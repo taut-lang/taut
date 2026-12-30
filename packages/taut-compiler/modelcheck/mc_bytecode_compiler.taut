@@ -1,0 +1,1009 @@
+// packages/taut-compiler/modelcheck/mc_bytecode_compiler.taut
+// Dense Flat Bytecode IR (`McBytecodeOp`, `McBytecodeChunk`, `CompiledMcProgram`) and
+// Fail-Closed Expression & Helper Lowerer (`McBytecodeCompiler`).
+//
+// Lean 4 soundness proofs: `proofs/lean4/ModelCheckCompiledRowSoundness.lean` (Section 3).
+
+import std.ffi
+import std.text
+import taut_compiler.syntax
+import taut_comptime_pure as ct
+
+pub const MIN_MC_INT Int = -9223372036854775807 - 1
+pub const MAX_VM_STEPS Int = 100000
+pub const MAX_VM_STACK Int = 128
+pub const MAX_VM_LOCALS Int = 64
+
+// ============================================================================
+// Nominal IDs & Closed `@ffi.repr(UInt8)` Bytecode Opcodes (`0` `_ =>` wildcards)
+// ============================================================================
+
+@derive(Eq, Ord, Hash, Display)
+pub type BcPc = Int where self >= 0
+
+@derive(Eq, Ord, Hash, Display)
+pub type BcLocalIdx = Int where self >= 0
+
+@ffi.repr(UInt8)
+@derive(EnumName)
+pub enum McBytecodeOp {
+    OpNop = 0
+    OpPushConst = 1
+    OpLoadCurSlot = 2
+    OpLoadNextSlot = 3
+    OpLoadLocal = 4
+    OpStoreLocal = 5
+    OpLoadEvTag = 6
+    OpLoadEvPayload = 7
+    OpAdd = 8
+    OpSub = 9
+    OpMul = 10
+    OpDiv = 11
+    OpRem = 12
+    OpNeg = 13
+    OpBitAnd = 14
+    OpBitOr = 15
+    OpBitXor = 16
+    OpBitNot = 17
+    OpShl = 18
+    OpShr = 19
+    OpEq = 20
+    OpNe = 21
+    OpLt = 22
+    OpLe = 23
+    OpGt = 24
+    OpGe = 25
+    OpBoolNot = 26
+    OpPop = 27
+    OpJmp = 28
+    OpJmpIfFalse = 29
+    OpJmpIfTrue = 30
+    OpJmpIfEvTagNe = 31
+    OpCopyCurToNext = 32
+    OpStoreNextSlot = 33
+    OpRetAccept = 34
+    OpRetReject = 35
+    OpRetBool = 36
+    OpTrap = 37
+}
+
+impl McBytecodeOp {
+    @deny(wildcard_match)
+    pub pure fn is_terminator(self) Bool {
+        match self {
+            OpRetAccept | OpRetReject | OpRetBool | OpTrap => true
+            OpNop | OpPushConst | OpLoadCurSlot | OpLoadNextSlot | OpLoadLocal | OpStoreLocal | OpLoadEvTag
+                | OpLoadEvPayload | OpAdd | OpSub | OpMul | OpDiv | OpRem | OpNeg | OpBitAnd | OpBitOr | OpBitXor
+                | OpBitNot | OpShl | OpShr | OpEq | OpNe | OpLt | OpLe | OpGt | OpGe | OpBoolNot | OpPop | OpJmp
+                | OpJmpIfFalse | OpJmpIfTrue | OpJmpIfEvTagNe | OpCopyCurToNext | OpStoreNextSlot => false
+        }
+    }
+
+    @deny(wildcard_match)
+    pub pure fn is_branch(self) Bool {
+        match self {
+            OpJmp | OpJmpIfFalse | OpJmpIfTrue | OpJmpIfEvTagNe => true
+            OpNop | OpPushConst | OpLoadCurSlot | OpLoadNextSlot | OpLoadLocal | OpStoreLocal | OpLoadEvTag
+                | OpLoadEvPayload | OpAdd | OpSub | OpMul | OpDiv | OpRem | OpNeg | OpBitAnd | OpBitOr | OpBitXor
+                | OpBitNot | OpShl | OpShr | OpEq | OpNe | OpLt | OpLe | OpGt | OpGe | OpBoolNot | OpPop
+                | OpCopyCurToNext | OpStoreNextSlot | OpRetAccept | OpRetReject | OpRetBool | OpTrap => false
+        }
+    }
+}
+
+@ffi.repr(UInt8)
+@derive(EnumName)
+pub enum McExecOutcome {
+    ExecAccept = 0
+    ExecReject = 1
+    ExecBoolTrue = 2
+    ExecBoolFalse = 3
+    ExecTrap = 4
+}
+
+impl McExecOutcome {
+    @deny(wildcard_match)
+    pub pure fn is_trap(self) Bool {
+        match self {
+            ExecTrap => true
+            ExecAccept | ExecReject | ExecBoolTrue | ExecBoolFalse => false
+        }
+    }
+
+    @deny(wildcard_match)
+    pub pure fn is_accept(self) Bool {
+        match self {
+            ExecAccept => true
+            ExecReject | ExecBoolTrue | ExecBoolFalse | ExecTrap => false
+        }
+    }
+}
+
+@ffi.repr(UInt8)
+@derive(EnumName)
+pub enum McCompileValKind {
+    VkInt = 0
+    VkBool = 1
+    VkEnum = 2
+    VkStateCur = 3
+    VkStateNext = 4
+    VkEvent = 5
+    VkUnit = 6
+}
+
+impl McCompileValKind {
+    @deny(wildcard_match)
+    pub pure fn is_scalar_value(self) Bool {
+        match self {
+            VkInt | VkBool | VkEnum => true
+            VkStateCur | VkStateNext | VkEvent | VkUnit => false
+        }
+    }
+}
+
+// ============================================================================
+// Unboxed Flat Event, Dense Bytecode Chunk & Compiled Program
+// ============================================================================
+
+pub record FlatEvent {
+    pub variant_idx   Int
+    pub payload_count Int
+    pub payload0      Int
+    pub payload1      Int
+    pub variant_name  Text
+    pub event_key     Text
+    pub event_display Text
+    pub event_val     McValId
+}
+
+impl FlatEvent {
+    pub pure fn payload_at(self, idx Int) Int {
+        if idx == 0 { self.payload0 } else if idx == 1 { self.payload1 } else { 0 }
+    }
+}
+
+/// Structure-of-Arrays dense bytecode chunk (zero per-instruction heap boxing).
+pub record McBytecodeChunk {
+    pub name        Text
+    pub ops         List[McBytecodeOp]
+    pub imms        List[Int]
+    pub auxs        List[Int]
+    pub local_count Int
+}
+
+impl McBytecodeChunk {
+    pub pure fn new(name Text) McBytecodeChunk
+        ensures result.ops.len() == 0 && result.local_count == 0
+    {
+        McBytecodeChunk {
+            name = name
+            ops = []
+            imms = []
+            auxs = []
+            local_count = 0
+        }
+    }
+
+    pub pure fn emit(inout self, op McBytecodeOp, imm Int, aux Int) BcPc
+        ensures result.raw() >= 0 && self.ops.len() >= 1
+    {
+        let pc = self.ops.len()
+        self.ops.push(op)
+        self.imms.push(imm)
+        self.auxs.push(aux)
+        BcPc.from(pc)
+    }
+
+    pub pure fn cur_pc(self) Int
+        ensures result >= 0
+    {
+        self.ops.len()
+    }
+
+    pub pure fn patch_imm(inout self, addr BcPc, target Int) {
+        let idx = addr.raw()
+        if idx >= 0 && idx < self.imms.len() {
+            self.imms[idx] = target
+        }
+    }
+
+    pub pure fn patch_aux(inout self, addr BcPc, target Int) {
+        let idx = addr.raw()
+        if idx >= 0 && idx < self.auxs.len() {
+            self.auxs[idx] = target
+        }
+    }
+}
+
+pub record CompiledMcProgram {
+    pub protocol         Text
+    pub layout           FlatStateLayout
+    pub init_row         List[UInt64]
+    pub event_enum_name  Text
+    pub event_variants   List[Text]
+    pub static_events    List[FlatEvent]
+    pub step_chunk       McBytecodeChunk
+    pub state_inv_chunks List[McBytecodeChunk]
+    pub trans_inv_chunks List[McBytecodeChunk]
+    pub witness_chunks   List[McBytecodeChunk]
+}
+
+// ============================================================================
+// Fail-Closed AST -> Flat Bytecode Compiler (`McBytecodeCompiler`)
+// ============================================================================
+
+record CompileValType {
+    kind      McCompileValKind
+    enum_name Text
+}
+
+impl CompileValType {
+    pure fn ty_int() CompileValType { CompileValType { kind = McCompileValKind.VkInt, enum_name = "" } }
+    pure fn ty_bool() CompileValType { CompileValType { kind = McCompileValKind.VkBool, enum_name = "" } }
+    pure fn ty_unit() CompileValType { CompileValType { kind = McCompileValKind.VkUnit, enum_name = "" } }
+    pure fn ty_enum(en Text) CompileValType { CompileValType { kind = McCompileValKind.VkEnum, enum_name = en } }
+    pure fn ty_cur() CompileValType { CompileValType { kind = McCompileValKind.VkStateCur, enum_name = "" } }
+    pure fn ty_next() CompileValType { CompileValType { kind = McCompileValKind.VkStateNext, enum_name = "" } }
+    pure fn ty_event(en Text) CompileValType { CompileValType { kind = McCompileValKind.VkEvent, enum_name = en } }
+
+    pure fn matches_eq(self, other CompileValType) Bool {
+        if self.kind.tag() != other.kind.tag() {
+            return false
+        }
+        if self.kind.tag() == McCompileValKind.VkEnum.tag() {
+            return self.enum_name == other.enum_name
+        }
+        self.kind.is_scalar_value()
+    }
+}
+
+record CompileLocal {
+    name      Text
+    slot      Int
+    ty        CompileValType
+    scope_lvl Int
+}
+
+record EventVariantMeta {
+    name          Text
+    payload_kinds List[McCompileValKind]
+}
+
+pub record McBytecodeCompiler {
+    pub ctx             ct.ComptimeContext
+    pub layout          FlatStateLayout
+    pub event_enum_name Text
+    pub event_meta      List[EventVariantMeta]
+}
+
+impl McBytecodeCompiler {
+    pub pure fn new(
+        ctx ct.ComptimeContext,
+        layout FlatStateLayout,
+        event_enum_name Text,
+        event_meta List[EventVariantMeta]
+    ) McBytecodeCompiler {
+        McBytecodeCompiler {
+            ctx = ctx
+            layout = layout
+            event_enum_name = event_enum_name
+            event_meta = event_meta
+        }
+    }
+
+    pure fn get_expr(self, eid syntax.ExprId) Option[syntax.ExprNode] {
+        if !eid.is_some() { return None }
+        let idx = eid.raw() - 1
+        if idx >= 0 && idx < self.ctx.arena.exprs.len() { Some(self.ctx.arena.exprs[idx]) } else { None }
+    }
+
+    pure fn get_stmt(self, sid syntax.StmtId) Option[syntax.StmtNode] {
+        if !sid.is_some() { return None }
+        let idx = sid.raw() - 1
+        if idx >= 0 && idx < self.ctx.arena.stmts.len() { Some(self.ctx.arena.stmts[idx]) } else { None }
+    }
+
+    pure fn get_pat(self, pid syntax.PatId) Option[syntax.PatNode] {
+        if !pid.is_some() { return None }
+        let idx = pid.raw() - 1
+        if idx >= 0 && idx < self.ctx.arena.pats.len() { Some(self.ctx.arena.pats[idx]) } else { None }
+    }
+
+    pure fn get_decl(self, did syntax.DeclId) Option[syntax.DeclNode] {
+        if !did.is_some() { return None }
+        let idx = did.raw() - 1
+        if idx >= 0 && idx < self.ctx.arena.decls.len() { Some(self.ctx.arena.decls[idx]) } else { None }
+    }
+
+    pure fn get_type(self, tid syntax.TypeId) Option[syntax.TypeNode] {
+        if !tid.is_some() { return None }
+        let idx = tid.raw() - 1
+        if idx >= 0 && idx < self.ctx.arena.types.len() { Some(self.ctx.arena.types[idx]) } else { None }
+    }
+
+    pure fn find_event_variant(self, vname Text) Option[Int] {
+        let leaf = McSpecExtractor.leaf_name(vname)
+        let n = self.event_meta.len()
+        var i = 0
+        while i < n
+            invariant 0 <= i && i <= n
+        {
+            if self.event_meta[i].name == leaf {
+                return Some(i)
+            }
+            i = i + 1
+        }
+        None
+    }
+
+    pure fn lookup_unit_enum_variant(self, enum_opt Text, vname Text) Option[(Text, Int)] {
+        let leaf_v = McSpecExtractor.leaf_name(vname)
+        let leaf_e = McSpecExtractor.leaf_name(enum_opt)
+        let n = self.ctx.enum_decls.len()
+        var matches = 0
+        var found_enum = ""
+        var found_idx = 0
+        var i = 0
+        while i < n
+            invariant 0 <= i && i <= n
+        {
+            let ed_ref = self.ctx.enum_decls[i]
+            if leaf_e.is_empty() || ed_ref.name == leaf_e {
+                match self.get_decl(ed_ref.decl_id) {
+                    Some(d) => {
+                        let vn = d.variants.len()
+                        var all_unit = vn > 0
+                        var vhit = 0
+                        var hit = false
+                        var vi = 0
+                        while vi < vn
+                            invariant 0 <= vi && vi <= vn
+                        {
+                            let v = d.variants[vi]
+                            if v.payload.len() > 0 || v.fields.len() > 0 {
+                                all_unit = false
+                            }
+                            if v.name == leaf_v {
+                                hit = true
+                                vhit = vi
+                            }
+                            vi = vi + 1
+                        }
+                        if all_unit && hit {
+                            matches = mc_step_inc(matches)
+                            found_enum = d.name
+                            found_idx = vhit
+                        }
+                    }
+                    None => {}
+                }
+            }
+            i = i + 1
+        }
+        if matches == 1 { Some((found_enum, found_idx)) } else { None }
+    }
+
+    /// Parses a plain signed 64-bit integer literal (`0`, `42`, `1_000`, `0xFF`). Rejects width suffixes fail-closed.
+    pure fn parse_plain_i64_lit(raw Text) Result[Int, Text] {
+        let s = raw.trim()
+        let n = s.len()
+        if n == 0 {
+            return Err("empty int literal")
+        }
+        var base = 10
+        var i = 0
+        if n >= 2 && s.byte_at(0) == b'0' && (s.byte_at(1) == b'x' || s.byte_at(1) == b'X') {
+            base = 16
+            i = 2
+        } else if n >= 2 && s.byte_at(0) == b'0' && (s.byte_at(1) == b'b' || s.byte_at(1) == b'B') {
+            base = 2
+            i = 2
+        }
+        if i >= n {
+            return Err("malformed int literal `" ++ s ++ "`")
+        }
+        var acc = 0
+        var digits = 0
+        while i < n
+            invariant 0 <= i && i <= n
+        {
+            let ch = s.byte_at(i)
+            if ch == b'_' {
+                i = i + 1
+                continue
+            }
+            var d = 99
+            if ch >= b'0' && ch <= b'9' {
+                d = ch - b'0'
+            } else if base == 16 && ch >= b'a' && ch <= b'f' {
+                d = 10 + (ch - b'a')
+            } else if base == 16 && ch >= b'A' && ch <= b'F' {
+                d = 10 + (ch - b'A')
+            } else {
+                return Err("suffixed or non-plain integer literal `" ++ s ++ "`")
+            }
+            if d >= base {
+                return Err("digit out of range in `" ++ s ++ "`")
+            }
+            if acc > (MAX_MC_INT - d) / base {
+                return Err("integer literal overflow `" ++ s ++ "`")
+            }
+            acc = acc * base + d
+            digits = mc_step_inc(digits)
+            i = i + 1
+        }
+        if digits == 0 { Err("no digits in `" ++ s ++ "`") } else { Ok(acc) }
+    }
+
+    pure fn is_min_i64_text(raw Text) Bool {
+        let s = raw.trim()
+        s == "9223372036854775808" || s == "9_223_372_036_854_775_808"
+    }
+
+    pure fn lookup_local(locals List[CompileLocal], name Text) Option[CompileLocal] {
+        var i = locals.len()
+        while i > 0
+            invariant 0 <= i && i <= locals.len()
+        {
+            i = i - 1
+            if locals[i].name == name {
+                return Some(locals[i])
+            }
+        }
+        None
+    }
+
+    pure fn pop_scope_locals(inout locals List[CompileLocal], lvl Int) {
+        var guard = locals.len()
+        while guard > 0 && locals.len() > 0
+            invariant 0 <= guard
+        {
+            guard = guard - 1
+            let last = locals.len() - 1
+            if locals[last].scope_lvl >= lvl {
+                discard locals.pop()
+            } else {
+                break
+            }
+        }
+    }
+
+    pure fn alloc_local(
+        inout chunk McBytecodeChunk,
+        inout locals List[CompileLocal],
+        name Text,
+        ty CompileValType,
+        scope_lvl Int
+    ) Result[Int, Text] {
+        let slot = chunk.local_count
+        if slot >= MAX_VM_LOCALS {
+            return Err("exceeded max compiled VM locals (64)")
+        }
+        chunk.local_count = mc_step_inc(slot)
+        locals.push(CompileLocal { name = name, slot = slot, ty = ty, scope_lvl = scope_lvl })
+        Ok(slot)
+    }
+
+    pure fn lookup_const_scalar(self, name Text) Option[(Int, CompileValType)] {
+        let n = self.ctx.const_decls.len()
+        var i = 0
+        while i < n
+            invariant 0 <= i && i <= n
+        {
+            let cr = self.ctx.const_decls[i]
+            if cr.name == name {
+                match self.get_decl(cr.decl_id) {
+                    Some(cd) => {
+                        if cd.ret_ty.is_some() {
+                            match self.get_type(cd.ret_ty) {
+                                Some(tn) => {
+                                    let tleaf = McSpecExtractor.leaf_name(tn.name)
+                                    if tleaf != "Int" && tleaf != "Int64" && tleaf != "Bool" {
+                                        return None
+                                    }
+                                }
+                                None => { return None }
+                            }
+                        }
+                        match self.get_expr(cd.expr) {
+                            Some(ce) => {
+                                if ce.kind.tag() == syntax.ExprKind.ExInt.tag() {
+                                    match McBytecodeCompiler.parse_plain_i64_lit(ce.text) {
+                                        Ok(v) => { return Some((v, CompileValType.ty_int())) }
+                                        Err(_) => { return None }
+                                    }
+                                }
+                                if ce.kind.tag() == syntax.ExprKind.ExBool.tag() {
+                                    let bv = if ce.text == "true" { 1 } else { 0 }
+                                    return Some((bv, CompileValType.ty_bool()))
+                                }
+                                if ce.kind.tag() == syntax.ExprKind.ExUnary.tag()
+                                    && ce.un_op.tag() == syntax.UnOpKind.UnNeg.tag() {
+                                    match self.get_expr(ce.lhs) {
+                                        Some(le) => {
+                                            if le.kind.tag() == syntax.ExprKind.ExInt.tag() {
+                                                if McBytecodeCompiler.is_min_i64_text(le.text) {
+                                                    return Some((MIN_MC_INT, CompileValType.ty_int()))
+                                                }
+                                                match McBytecodeCompiler.parse_plain_i64_lit(le.text) {
+                                                    Ok(v) => { return Some((wrapping { 0 - v }, CompileValType.ty_int())) }
+                                                    Err(_) => { return None }
+                                                }
+                                            }
+                                        }
+                                        None => {}
+                                    }
+                                }
+                                return None
+                            }
+                            None => { return None }
+                        }
+                    }
+                    None => {}
+                }
+            }
+            i = i + 1
+        }
+        None
+    }
+
+    @deny(wildcard_match)
+    pure fn slot_val_type(desc FlatSlotDesc) Result[CompileValType, Text] {
+        match desc.kind {
+            SkBool => Ok(CompileValType.ty_bool())
+            SkInt64 => Ok(CompileValType.ty_int())
+            SkUnitEnum => Ok(CompileValType.ty_enum(desc.type_name))
+            SkUInt64 | SkIntWidth => Err("non-bytecode-native integer width slot `" ++ desc.name ++ "`")
+        }
+    }
+
+    /// Checks statically that `events_cb` returns a state-independent list of flat enum literals.
+    pure fn is_static_events_decl(self, d syntax.DeclNode) Bool {
+        if d.params.len() > 1 || d.body.len() != 1 {
+            return false
+        }
+        let s = match self.get_stmt(d.body[0]) {
+            Some(x) => x
+            None => { return false }
+        }
+        if s.kind.tag() != syntax.StmtKind.StExpr.tag() && s.kind.tag() != syntax.StmtKind.StReturn.tag() {
+            return false
+        }
+        let le = match self.get_expr(s.expr) {
+            Some(x) => x
+            None => { return false }
+        }
+        if le.kind.tag() != syntax.ExprKind.ExList.tag() {
+            return false
+        }
+        let param_nm = if d.params.len() == 1 { d.params[0].name } else { "" }
+        let n = le.args.len()
+        var i = 0
+        while i < n
+            invariant 0 <= i && i <= n
+        {
+            if !self.is_const_event_elem(le.args[i], param_nm, 0) {
+                return false
+            }
+            i = i + 1
+        }
+        true
+    }
+
+    pure fn is_const_event_elem(self, eid syntax.ExprId, forbid_param Text, depth Int) Bool {
+        if depth > 8 { return false }
+        let e = match self.get_expr(eid) {
+            Some(x) => x
+            None => { return false }
+        }
+        if e.kind.tag() == syntax.ExprKind.ExIdent.tag() {
+            return forbid_param.is_empty() || e.text != forbid_param
+        }
+        if e.kind.tag() == syntax.ExprKind.ExField.tag() {
+            return self.is_const_event_elem(e.lhs, forbid_param, mc_step_inc(depth))
+        }
+        if e.kind.tag() == syntax.ExprKind.ExCall.tag() {
+            if !self.is_const_event_elem(e.lhs, forbid_param, mc_step_inc(depth)) {
+                return false
+            }
+            let an = e.args.len()
+            var ai = 0
+            while ai < an
+                invariant 0 <= ai && ai <= an
+            {
+                if !self.is_const_scalar_arg(e.args[ai], mc_step_inc(depth)) {
+                    return false
+                }
+                ai = ai + 1
+            }
+            return true
+        }
+        false
+    }
+
+    pure fn is_const_scalar_arg(self, eid syntax.ExprId, depth Int) Bool {
+        if depth > 8 { return false }
+        let e = match self.get_expr(eid) {
+            Some(x) => x
+            None => { return false }
+        }
+        if e.kind.tag() == syntax.ExprKind.ExInt.tag() || e.kind.tag() == syntax.ExprKind.ExBool.tag() {
+            return true
+        }
+        if e.kind.tag() == syntax.ExprKind.ExUnary.tag() && e.un_op.tag() == syntax.UnOpKind.UnNeg.tag() {
+            return self.is_const_scalar_arg(e.lhs, mc_step_inc(depth))
+        }
+        false
+    }
+
+    /// Compiles a pure value expression (`Int`, `Bool`, or `UnitEnum`) onto the VM stack.
+    @deny(wildcard_match)
+    pure fn compile_expr(
+        self,
+        eid syntax.ExprId,
+        inout chunk McBytecodeChunk,
+        inout locals List[CompileLocal],
+        scope_lvl Int,
+        depth Int,
+        inlining List[Text]
+    ) Result[CompileValType, Text] {
+        if depth > 48 {
+            return Err("expression nesting depth exceeded 48 in flat bytecode compiler")
+        }
+        let e = match self.get_expr(eid) {
+            Some(x) => x
+            None => { return Err("missing expression node") }
+        }
+        match e.kind {
+            ExInt => {
+                let iv = McBytecodeCompiler.parse_plain_i64_lit(e.text)?
+                discard chunk.emit(McBytecodeOp.OpPushConst, iv, 0)
+                Ok(CompileValType.ty_int())
+            }
+            ExBool => {
+                let bv = if e.text == "true" { 1 } else { 0 }
+                discard chunk.emit(McBytecodeOp.OpPushConst, bv, 0)
+                Ok(CompileValType.ty_bool())
+            }
+            ExIdent => {
+                match McBytecodeCompiler.lookup_local(locals, e.text) {
+                    Some(loc) => {
+                        if !loc.ty.kind.is_scalar_value() {
+                            return Err("cannot push non-scalar binding `" ++ e.text ++ "` onto flat stack")
+                        }
+                        discard chunk.emit(McBytecodeOp.OpLoadLocal, loc.slot, 0)
+                        return Ok(loc.ty)
+                    }
+                    None => {}
+                }
+                let vname = if e.text.starts_with(".") { e.text[1..e.text.len()] } else { e.text }
+                match self.lookup_unit_enum_variant("", vname) {
+                    Some((en, vidx)) => {
+                        discard chunk.emit(McBytecodeOp.OpPushConst, vidx, 0)
+                        return Ok(CompileValType.ty_enum(en))
+                    }
+                    None => {}
+                }
+                match self.lookup_const_scalar(e.text) {
+                    Some((cv, cty)) => {
+                        discard chunk.emit(McBytecodeOp.OpPushConst, cv, 0)
+                        return Ok(cty)
+                    }
+                    None => {}
+                }
+                Err("unsupported identifier `" ++ e.text ++ "` in flat bytecode")
+            }
+            ExField => {
+                let lhs_e = match self.get_expr(e.lhs) {
+                    Some(x) => x
+                    None => { return Err("missing field receiver") }
+                }
+                if lhs_e.kind.tag() != syntax.ExprKind.ExIdent.tag() {
+                    return Err("nested field access unsupported in flat bytecode")
+                }
+                match McBytecodeCompiler.lookup_local(locals, lhs_e.text) {
+                    Some(loc) => {
+                        if loc.ty.kind.tag() == McCompileValKind.VkStateCur.tag() {
+                            let sidx = match self.layout.slot_index(e.text) {
+                                Some(si) => si.raw()
+                                None => { return Err("unknown state field `" ++ e.text ++ "`") }
+                            }
+                            if sidx < 0 || sidx >= self.layout.slots.len() {
+                                return Err("state slot index out of range")
+                            }
+                            let sty = McBytecodeCompiler.slot_val_type(self.layout.slots[sidx])?
+                            discard chunk.emit(McBytecodeOp.OpLoadCurSlot, sidx, 0)
+                            return Ok(sty)
+                        }
+                        if loc.ty.kind.tag() == McCompileValKind.VkStateNext.tag() {
+                            let sidx = match self.layout.slot_index(e.text) {
+                                Some(si) => si.raw()
+                                None => { return Err("unknown next-state field `" ++ e.text ++ "`") }
+                            }
+                            if sidx < 0 || sidx >= self.layout.slots.len() {
+                                return Err("next-state slot index out of range")
+                            }
+                            let sty = McBytecodeCompiler.slot_val_type(self.layout.slots[sidx])?
+                            discard chunk.emit(McBytecodeOp.OpLoadNextSlot, sidx, 0)
+                            return Ok(sty)
+                        }
+                        return Err("field access on non-state local `" ++ lhs_e.text ++ "`")
+                    }
+                    None => {}
+                }
+                match self.lookup_unit_enum_variant(lhs_e.text, e.text) {
+                    Some((en, vidx)) => {
+                        discard chunk.emit(McBytecodeOp.OpPushConst, vidx, 0)
+                        Ok(CompileValType.ty_enum(en))
+                    }
+                    None => Err("unsupported field/path `" ++ lhs_e.text ++ "." ++ e.text ++ "`")
+                }
+            }
+            ExUnary => {
+                if e.un_op.tag() == syntax.UnOpKind.UnNeg.tag() {
+                    match self.get_expr(e.lhs) {
+                        Some(le) => {
+                            if le.kind.tag() == syntax.ExprKind.ExInt.tag()
+                                && McBytecodeCompiler.is_min_i64_text(le.text) {
+                                discard chunk.emit(McBytecodeOp.OpPushConst, MIN_MC_INT, 0)
+                                return Ok(CompileValType.ty_int())
+                            }
+                        }
+                        None => {}
+                    }
+                }
+                let sub_ty = self.compile_expr(e.lhs, chunk, locals, scope_lvl, mc_step_inc(depth), inlining)?
+                match e.un_op {
+                    UnNeg => {
+                        if sub_ty.kind.tag() != McCompileValKind.VkInt.tag() {
+                            return Err("unary `-` requires Int")
+                        }
+                        discard chunk.emit(McBytecodeOp.OpNeg, 0, 0)
+                        Ok(CompileValType.ty_int())
+                    }
+                    UnNot => {
+                        if sub_ty.kind.tag() != McCompileValKind.VkBool.tag() {
+                            return Err("unary `!` requires Bool")
+                        }
+                        discard chunk.emit(McBytecodeOp.OpBoolNot, 0, 0)
+                        Ok(CompileValType.ty_bool())
+                    }
+                    UnBitNot => {
+                        if sub_ty.kind.tag() != McCompileValKind.VkInt.tag() {
+                            return Err("unary `~` requires Int")
+                        }
+                        discard chunk.emit(McBytecodeOp.OpBitNot, 0, 0)
+                        Ok(CompileValType.ty_int())
+                    }
+                    UnAwait => Err("await unsupported in flat bytecode")
+                }
+            }
+            ExBinary => self.compile_binary_expr(e, chunk, locals, scope_lvl, depth, inlining)
+            ExImplies => {
+                let lt = self.compile_expr(e.lhs, chunk, locals, scope_lvl, mc_step_inc(depth), inlining)?
+                if lt.kind.tag() != McCompileValKind.VkBool.tag() {
+                    return Err("`==>` lhs must be Bool")
+                }
+                let j_true = chunk.emit(McBytecodeOp.OpJmpIfFalse, 0, 0)
+                let rt = self.compile_expr(e.rhs, chunk, locals, scope_lvl, mc_step_inc(depth), inlining)?
+                if rt.kind.tag() != McCompileValKind.VkBool.tag() {
+                    return Err("`==>` rhs must be Bool")
+                }
+                let j_end = chunk.emit(McBytecodeOp.OpJmp, 0, 0)
+                chunk.patch_imm(j_true, chunk.cur_pc())
+                discard chunk.emit(McBytecodeOp.OpPushConst, 1, 0)
+                chunk.patch_imm(j_end, chunk.cur_pc())
+                Ok(CompileValType.ty_bool())
+            }
+            ExIf => {
+                if e.pat.is_some() || !e.rhs.is_some() {
+                    return Err("if-let or missing-else unsupported in value expression")
+                }
+                let cond_ty = self.compile_expr(e.cond, chunk, locals, scope_lvl, mc_step_inc(depth), inlining)?
+                if cond_ty.kind.tag() != McCompileValKind.VkBool.tag() {
+                    return Err("`if` condition must be Bool")
+                }
+                let j_else = chunk.emit(McBytecodeOp.OpJmpIfFalse, 0, 0)
+                let tt = self.compile_stmts_val(
+                    e.stmts,
+                    chunk,
+                    locals,
+                    mc_step_inc(scope_lvl),
+                    mc_step_inc(depth),
+                    inlining
+                )?
+                let j_end = chunk.emit(McBytecodeOp.OpJmp, 0, 0)
+                chunk.patch_imm(j_else, chunk.cur_pc())
+                let et = self.compile_expr(e.rhs, chunk, locals, mc_step_inc(scope_lvl), mc_step_inc(depth), inlining)?
+                chunk.patch_imm(j_end, chunk.cur_pc())
+                if !tt.matches_eq(et) {
+                    return Err("`if`/`else` branch types differ in flat bytecode")
+                }
+                Ok(tt)
+            }
+            ExBlock => self.compile_stmts_val(e.stmts, chunk, locals, mc_step_inc(scope_lvl), mc_step_inc(depth), inlining)
+            ExMatch => self.compile_match_val(e, chunk, locals, scope_lvl, depth, inlining)
+            ExCall => self.compile_helper_call(e, chunk, locals, scope_lvl, depth, inlining)
+            ExFloat | ExStr | ExCStr | ExByteStr | ExFStr | ExRange | ExCoalesce | ExCast | ExMethodCall | ExTupleIdx
+                | ExIndex | ExSlice | ExTry | ExAwait | ExMacroCall | ExTuple | ExList | ExArrayRepeat | ExRecordLit
+                | ExLambda | ExComptime | ExUnsafe | ExWrapping | ExOld | ExPackBits | ExQuote | ExUnquote
+                | ExForall | ExExists | ExBreak | ExContinue => {
+                Err("unsupported expression `" ++ e.kind.name() ++ "` in flat bytecode")
+            }
+        }
+    }
+
+    @deny(wildcard_match)
+    pure fn compile_binary_expr(
+        self,
+        e syntax.ExprNode,
+        inout chunk McBytecodeChunk,
+        inout locals List[CompileLocal],
+        scope_lvl Int,
+        depth Int,
+        inlining List[Text]
+    ) Result[CompileValType, Text] {
+        // Short-circuit `&&` and `||`
+        if e.bin_op.tag() == syntax.BinOpKind.BinAnd.tag() {
+            let lt = self.compile_expr(e.lhs, chunk, locals, scope_lvl, mc_step_inc(depth), inlining)?
+            if lt.kind.tag() != McCompileValKind.VkBool.tag() { return Err("`&&` lhs must be Bool") }
+            let j_false = chunk.emit(McBytecodeOp.OpJmpIfFalse, 0, 0)
+            let rt = self.compile_expr(e.rhs, chunk, locals, scope_lvl, mc_step_inc(depth), inlining)?
+            if rt.kind.tag() != McCompileValKind.VkBool.tag() { return Err("`&&` rhs must be Bool") }
+            let j_end = chunk.emit(McBytecodeOp.OpJmp, 0, 0)
+            chunk.patch_imm(j_false, chunk.cur_pc())
+            discard chunk.emit(McBytecodeOp.OpPushConst, 0, 0)
+            chunk.patch_imm(j_end, chunk.cur_pc())
+            return Ok(CompileValType.ty_bool())
+        }
+        if e.bin_op.tag() == syntax.BinOpKind.BinOr.tag() {
+            let lt = self.compile_expr(e.lhs, chunk, locals, scope_lvl, mc_step_inc(depth), inlining)?
+            if lt.kind.tag() != McCompileValKind.VkBool.tag() { return Err("`||` lhs must be Bool") }
+            let j_true = chunk.emit(McBytecodeOp.OpJmpIfTrue, 0, 0)
+            let rt = self.compile_expr(e.rhs, chunk, locals, scope_lvl, mc_step_inc(depth), inlining)?
+            if rt.kind.tag() != McCompileValKind.VkBool.tag() { return Err("`||` rhs must be Bool") }
+            let j_end = chunk.emit(McBytecodeOp.OpJmp, 0, 0)
+            chunk.patch_imm(j_true, chunk.cur_pc())
+            discard chunk.emit(McBytecodeOp.OpPushConst, 1, 0)
+            chunk.patch_imm(j_end, chunk.cur_pc())
+            return Ok(CompileValType.ty_bool())
+        }
+        let lt = self.compile_expr(e.lhs, chunk, locals, scope_lvl, mc_step_inc(depth), inlining)?
+        let rt = self.compile_expr(e.rhs, chunk, locals, scope_lvl, mc_step_inc(depth), inlining)?
+        match e.bin_op {
+            BinEq => {
+                if !lt.matches_eq(rt) { return Err("`==` operand type mismatch") }
+                discard chunk.emit(McBytecodeOp.OpEq, 0, 0)
+                Ok(CompileValType.ty_bool())
+            }
+            BinNe => {
+                if !lt.matches_eq(rt) { return Err("`!=` operand type mismatch") }
+                discard chunk.emit(McBytecodeOp.OpNe, 0, 0)
+                Ok(CompileValType.ty_bool())
+            }
+            BinAdd | BinSub | BinMul | BinDiv | BinRem | BinBitAnd | BinBitOr | BinBitXor | BinShl | BinShr => {
+                if lt.kind.tag() != McCompileValKind.VkInt.tag() || rt.kind.tag() != McCompileValKind.VkInt.tag() {
+                    return Err("integer operator requires Int operands")
+                }
+                let op = match e.bin_op {
+                    BinAdd => McBytecodeOp.OpAdd
+                    BinSub => McBytecodeOp.OpSub
+                    BinMul => McBytecodeOp.OpMul
+                    BinDiv => McBytecodeOp.OpDiv
+                    BinRem => McBytecodeOp.OpRem
+                    BinBitAnd => McBytecodeOp.OpBitAnd
+                    BinBitOr => McBytecodeOp.OpBitOr
+                    BinBitXor => McBytecodeOp.OpBitXor
+                    BinShl => McBytecodeOp.OpShl
+                    BinShr => McBytecodeOp.OpShr
+                    BinNone | BinOr | BinAnd | BinEq | BinNe | BinLt | BinLe | BinGt | BinGe | BinConcat
+                        | BinMatMul => McBytecodeOp.OpTrap
+                }
+                discard chunk.emit(op, 0, 0)
+                Ok(CompileValType.ty_int())
+            }
+            BinLt | BinLe | BinGt | BinGe => {
+                if lt.kind.tag() != McCompileValKind.VkInt.tag() || rt.kind.tag() != McCompileValKind.VkInt.tag() {
+                    return Err("comparison operator requires Int operands")
+                }
+                let op = match e.bin_op {
+                    BinLt => McBytecodeOp.OpLt
+                    BinLe => McBytecodeOp.OpLe
+                    BinGt => McBytecodeOp.OpGt
+                    BinGe => McBytecodeOp.OpGe
+                    BinNone | BinOr | BinAnd | BinBitOr | BinBitXor | BinBitAnd | BinEq | BinNe | BinShl | BinShr
+                        | BinAdd | BinSub | BinConcat | BinMul | BinDiv | BinRem | BinMatMul => McBytecodeOp.OpTrap
+                }
+                discard chunk.emit(op, 0, 0)
+                Ok(CompileValType.ty_bool())
+            }
+            BinAnd | BinOr | BinNone | BinConcat | BinMatMul => Err("unsupported binary op in flat bytecode")
+        }
+    }
+
+    /// Inlines small non-recursive pure scalar helper functions (e.g. `is_waiting(s.phase)`).
+    pure fn compile_helper_call(
+        self,
+        e syntax.ExprNode,
+        inout chunk McBytecodeChunk,
+        inout locals List[CompileLocal],
+        scope_lvl Int,
+        depth Int,
+        inlining List[Text]
+    ) Result[CompileValType, Text] {
+        if inlining.len() >= 4 {
+            return Err("helper inline depth exceeded")
+        }
+        let callee_e = match self.get_expr(e.lhs) {
+            Some(x) => x
+            None => { return Err("missing call target") }
+        }
+        if callee_e.kind.tag() != syntax.ExprKind.ExIdent.tag() {
+            return Err("non-identifier call unsupported in flat bytecode")
+        }
+        let fname = callee_e.text
+        var ci = 0
+        while ci < inlining.len()
+            invariant 0 <= ci && ci <= inlining.len()
+        {
+            if inlining[ci] == fname {
+                return Err("recursive helper `" ++ fname ++ "` unsupported in flat bytecode")
+            }
+            ci = ci + 1
+        }
+        var found_decl Option[syntax.DeclNode] = None
+        let fn_n = self.ctx.fn_decls.len()
+        var fi = 0
+        while fi < fn_n
+            invariant 0 <= fi && fi <= fn_n
+        {
+            if self.ctx.fn_decls[fi].name == fname {
+                match self.get_decl(self.ctx.fn_decls[fi].decl_id) {
+                    Some(fd) => {
+                        if fd.params.len() == e.args.len() {
+                            found_decl = Some(fd)
+                            break
+                        }
+                    }
+                    None => {}
+                }
+            }
+            fi = fi + 1
+        }
+        let fd = match found_decl {
+            Some(d) => d
+            None => { return Err("unresolvable helper call `" ++ fname ++ "`") }
+        }
+        if fd.body.len() != 1 {
+            return Err("multi-statement helper `" ++ fname ++ "` unsupported for inline")
+        }
+        let st = match self.get_stmt(fd.body[0]) {
+            Some(s) => s
+            None => { return Err("missing helper body stmt") }
+        }
+        if st.kind.tag() != syntax.StmtKind.StExpr.tag() {
+            return Err("helper `" ++ fname ++ "` must be single expression")
+        }
+        var helper_locals List[CompileLocal] = []
+        let pn = fd.params.len()
+        if pn != e.args.len() {
+            return Err("helper call arity mismatch")
+        }
+        var pi = 0
+        while pi < pn
+            invariant 0 <= pi && pi <= pn
+        {
+            if fd.params[pi].is_inout || pi >= e.args.len() {
+                return Err("inout helper param unsupported")
+            }
+            let aty = self.compile_expr(e.args[pi], chunk, locals, scope_lvl, mc_step_inc(depth), inlining)?
+            let slot = McBytecodeCompiler.alloc_local(chunk, helper_locals, fd.params[pi].name, aty, 0)?
+            discard chunk.emit(McBytecodeOp.OpStoreLocal, slot, 0)
+            pi = pi + 1
+        }
+        var next_inl = inlining
+        next_inl.push(fname)
+        self.compile_expr(st.expr, chunk, helper_locals, 1, mc_step_inc(depth), next_inl)
+    }
+
+}

@@ -1,6 +1,6 @@
 name = "taut_proofs"
 version = "0.1.0"
-defaultTargets = ["CoreTautSoundness", "SlabAllocatorSoundness", "RtCoreOptimality", "MvsCowRefinement", "AlgebraicNumsMetatheory", "TautRtRuntimeSoundness", "Tier2PackagesSoundness", "Tier2AiGpuNnSoundness", "TautAiDosaMuonSoundness", "StdWave2Soundness", "FfiBoundaryAuditSoundness", "StdWave3Soundness", "Stage3NicheGpuStoreSoundness", "Stage3VerifierVelocitySoundness", "ExtremeVelocitySimdGpuSoundness", "Stage3ProofTacticsSoundness", "Stage3ExtremeVelocityDaemonSoundness", "RtSchedVelocitySoundness", "PalFstatatPthreadTlsSoundness"]
+defaultTargets = ["CoreTautSoundness", "SlabAllocatorSoundness", "RtCoreOptimality", "MvsCowRefinement", "AlgebraicNumsMetatheory", "TautRtRuntimeSoundness", "Tier2PackagesSoundness", "Tier2AiGpuNnSoundness", "TautAiDosaMuonSoundness", "StdWave2Soundness", "FfiBoundaryAuditSoundness", "StdWave3Soundness", "Stage3NicheGpuStoreSoundness", "Stage3VerifierVelocitySoundness", "ExtremeVelocitySimdGpuSoundness", "Stage3ProofTacticsSoundness", "Stage3ExtremeVelocityDaemonSoundness", "RtSchedVelocitySoundness", "PalFstatatPthreadTlsSoundness", "ModelCheckCompiledRowSoundness"]
 
 [[lean_lib]]
 name = "CoreTautSoundness"
@@ -58,3 +58,6 @@ name = "RtSchedVelocitySoundness"
 
 [[lean_lib]]
 name = "PalFstatatPthreadTlsSoundness"
+
+[[lean_lib]]
+name = "ModelCheckCompiledRowSoundness"

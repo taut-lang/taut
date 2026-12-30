@@ -1,0 +1,1265 @@
+// packages/taut-compiler/modelcheck/mc_flat_row.taut
+// Zero-Heap-Per-State Flat Unboxed `UInt64`-Packed State-Row Layout & Open-Addressing State Table:
+//   - `FlatStateLayout`: fail-closed eligibility planner (`try_build`) packing bounded scalar (`Bool`,
+//     `Int`/`Int64`, `UInt64`, fixed-width `Int8..32`/`UInt8..32`/`ISize`/`USize`) and all-unit `enum`
+//     record fields into fixed `UInt64` word slots with exact lossless pack/unpack bijection
+//   - `FlatStateTable`: single contiguous `List[UInt64]` stride buffer (`N * stride` words total)
+//     backed by an O(1) power-of-2 linear-probing open-addressing hash table with direct word equality
+//     (0 hash-collision false positives, 0 per-state `List[McVal]` heap allocations, 0 `Text` key
+//     allocations during BFS exploration)
+//
+// Lean 4 soundness proofs: `proofs/lean4/ModelCheckCompiledRowSoundness.lean` (Sections 1 & 2).
+
+import std.crypto
+import std.ffi
+import std.text
+import taut_compiler.syntax
+import taut_comptime_pure as ct
+
+pub const MAX_FLAT_STATE_SLOTS Int = 64
+pub const FLAT_HASH_SEED UInt64 = 0x9E3779B97F4A7C15u64
+pub const FLAT_HASH_MUL1 UInt64 = 0xBF58476D1CE4E5B9u64
+pub const FLAT_HASH_MUL2 UInt64 = 0x94D049BB133111EBu64
+pub const FLAT_HASH_STEP UInt64 = 0x517CC1B727220A95u64
+
+// ============================================================================
+// Nominal Zero-Cost IDs (`D-54`)
+// ============================================================================
+
+@derive(Eq, Ord, Hash, Display)
+pub type FlatRowId = Int where self >= 0
+
+@derive(Eq, Ord, Hash, Display)
+pub type FlatSlotIdx = Int where self >= 0
+
+impl FlatRowId {
+    pub pure fn init() FlatRowId
+        ensures result.raw() == 0
+    {
+        FlatRowId.from(0)
+    }
+
+    pub pure fn at(idx Int) FlatRowId
+        requires idx >= 0
+        ensures result.raw() == idx
+    {
+        FlatRowId.from(idx)
+    }
+
+    pub pure fn to_state_id(self) StateId {
+        StateId.at(self.raw())
+    }
+}
+
+impl FlatSlotIdx {
+    pub pure fn at(idx Int) FlatSlotIdx
+        requires idx >= 0
+        ensures result.raw() == idx
+    {
+        FlatSlotIdx.from(idx)
+    }
+}
+
+// ============================================================================
+// Closed `@ffi.repr(UInt8)` Flat Layout & Eligibility Enums (`0` `_ =>` wildcards)
+// ============================================================================
+
+@ffi.repr(UInt8)
+@derive(EnumName)
+pub enum FlatSlotKind {
+    SkBool = 0
+    SkInt64 = 1
+    SkUInt64 = 2
+    SkIntWidth = 3
+    SkUnitEnum = 4
+}
+
+impl FlatSlotKind {
+    @deny(wildcard_match)
+    pub pure fn is_bytecode_native(self) Bool {
+        match self {
+            SkBool | SkInt64 | SkUnitEnum => true
+            SkUInt64 | SkIntWidth => false
+        }
+    }
+
+    @deny(wildcard_match)
+    pub pure fn label(self) Text {
+        match self {
+            SkBool => "Bool"
+            SkInt64 => "Int64"
+            SkUInt64 => "UInt64"
+            SkIntWidth => "IntWidth"
+            SkUnitEnum => "UnitEnum"
+        }
+    }
+}
+
+@ffi.repr(UInt8)
+@derive(EnumName)
+pub enum FlatIneligibleReason {
+    IrEligible = 0
+    IrEmptyRecord = 1
+    IrNonRecordState = 2
+    IrMissingRecordDecl = 3
+    IrUnsupportedFieldType = 4
+    IrPayloadEnumField = 5
+    IrDuplicateFieldName = 6
+    IrTooManySlots = 7
+    IrDynamicHeapField = 8
+    IrValueSlotMismatch = 9
+}
+
+impl FlatIneligibleReason {
+    @deny(wildcard_match)
+    pub pure fn is_eligible(self) Bool {
+        match self {
+            IrEligible => true
+            IrEmptyRecord | IrNonRecordState | IrMissingRecordDecl | IrUnsupportedFieldType | IrPayloadEnumField
+                | IrDuplicateFieldName | IrTooManySlots | IrDynamicHeapField | IrValueSlotMismatch => false
+        }
+    }
+
+    @deny(wildcard_match)
+    pub pure fn message(self) Text {
+        match self {
+            IrEligible => "eligible for flat unboxed state-row packing"
+            IrEmptyRecord => "empty state record cannot be packed into non-zero stride"
+            IrNonRecordState => "state value is not a record"
+            IrMissingRecordDecl => "state record declaration not found in context"
+            IrUnsupportedFieldType => "state record contains unsupported field type"
+            IrPayloadEnumField => "state record contains payload-carrying enum field"
+            IrDuplicateFieldName => "state record contains duplicate field name"
+            IrTooManySlots => "state record exceeds 64-slot flat row cap"
+            IrDynamicHeapField => "state record contains dynamic heap field (List/Set/Map/Text/Record)"
+            IrValueSlotMismatch => "initial state field value does not match declared flat slot kind"
+        }
+    }
+}
+
+// ============================================================================
+// Single-Slot Descriptor & Exact Lossless `UInt64` Pack / Unpack
+// ============================================================================
+
+pub record FlatSlotDesc {
+    pub name          Text
+    pub kind          FlatSlotKind
+    pub int_bits      Int
+    pub is_unsigned   Bool
+    pub is_ptr_width  Bool
+    pub type_name     Text
+    pub pkg_name      Text
+    pub enum_variants List[Text]
+}
+
+impl FlatSlotDesc {
+    pub pure fn bool_slot(name Text) FlatSlotDesc
+        ensures result.kind.tag() == FlatSlotKind.SkBool.tag()
+    {
+        FlatSlotDesc { name, kind = FlatSlotKind.SkBool, int_bits = 1, is_unsigned = true, is_ptr_width = false, type_name = "Bool", pkg_name = "", enum_variants = [] }
+    }
+
+    pub pure fn int64_slot(name Text) FlatSlotDesc
+        ensures result.kind.tag() == FlatSlotKind.SkInt64.tag() && result.int_bits == 64
+    {
+        FlatSlotDesc { name, kind = FlatSlotKind.SkInt64, int_bits = 64, is_unsigned = false, is_ptr_width = false, type_name = "Int", pkg_name = "", enum_variants = [] }
+    }
+
+    pub pure fn uint64_slot(name Text) FlatSlotDesc
+        ensures result.kind.tag() == FlatSlotKind.SkUInt64.tag() && result.int_bits == 64
+    {
+        FlatSlotDesc { name, kind = FlatSlotKind.SkUInt64, int_bits = 64, is_unsigned = true, is_ptr_width = false, type_name = "UInt64", pkg_name = "", enum_variants = [] }
+    }
+
+    pub pure fn int_width_slot(
+        name Text,
+        type_name Text,
+        int_bits Int,
+        is_unsigned Bool,
+        is_ptr_width Bool
+    ) FlatSlotDesc
+        requires int_bits >= 8 && int_bits <= 64
+        ensures result.kind.tag() == FlatSlotKind.SkIntWidth.tag() && result.int_bits == int_bits
+    {
+        FlatSlotDesc { name, kind = FlatSlotKind.SkIntWidth, int_bits, is_unsigned, is_ptr_width, type_name, pkg_name = "", enum_variants = [] }
+    }
+
+    pub pure fn unit_enum_slot(
+        name Text,
+        pkg_name Text,
+        type_name Text,
+        variants List[Text]
+    ) FlatSlotDesc
+        ensures result.kind.tag() == FlatSlotKind.SkUnitEnum.tag()
+    {
+        FlatSlotDesc { name, kind = FlatSlotKind.SkUnitEnum, int_bits = 64, is_unsigned = true, is_ptr_width = false, type_name, pkg_name, enum_variants = variants }
+    }
+
+    pure fn find_variant_idx_impl(self, vname Text) Option[Int] {
+        let n = self.enum_variants.len()
+        var i = 0
+        while i < n
+            invariant 0 <= i && i <= n
+        {
+            if self.enum_variants[i] == vname {
+                return Some(i)
+            }
+            i = i + 1
+        }
+        None
+    }
+
+    /// Resolves a unit-enum variant name to its dense `0 .. card-1` tag index.
+    pub pure fn find_variant_idx(self, vname Text) Option[Int] {
+        self.find_variant_idx_impl(vname)
+    }
+
+    @deny(wildcard_match)
+    pure fn encode_mc_node_impl(self, n McValNode) Option[UInt64] {
+        match self.kind {
+            SkBool => {
+                if n.kind.tag() != McValKind.MvBool.tag() {
+                    return None
+                }
+                Some(if n.bool_val { 1u64 } else { 0u64 })
+            }
+            SkInt64 => {
+                if n.kind.tag() != McValKind.MvInt.tag() || n.is_unsigned || n.int_bits != 64 || n.is_ptr_width {
+                    return None
+                }
+                Some(n.int_val.wrapping_as(UInt64))
+            }
+            SkUInt64 => {
+                if n.kind.tag() != McValKind.MvInt.tag() || !n.is_unsigned || n.int_bits != 64 || n.is_ptr_width {
+                    return None
+                }
+                Some(n.int_val.wrapping_as(UInt64))
+            }
+            SkIntWidth => {
+                if n.kind.tag() != McValKind.MvInt.tag() || n.int_bits != self.int_bits
+                    || n.is_unsigned != self.is_unsigned || n.is_ptr_width != self.is_ptr_width {
+                    return None
+                }
+                Some(n.int_val.wrapping_as(UInt64))
+            }
+            SkUnitEnum => {
+                if n.kind.tag() != McValKind.MvEnum.tag() || n.items.len() != 0 {
+                    return None
+                }
+                match self.find_variant_idx_impl(n.variant_name) {
+                    Some(vidx) => Some(vidx.wrapping_as(UInt64))
+                    None => None
+                }
+            }
+        }
+    }
+
+    /// Encodes a single `McValNode` into an unboxed `UInt64` word, failing closed (`None`)
+    /// on any kind mismatch, dynamic heap value, or out-of-range unit-enum variant.
+    /// Lean 4 proof: `proofs/lean4/ModelCheckCompiledRowSoundness.lean#thm_encode_decode_slot_roundtrip`.
+    pub pure fn encode_mc_node(self, n McValNode) Option[UInt64] {
+        self.encode_mc_node_impl(n)
+    }
+
+    @deny(wildcard_match)
+    pure fn decode_to_mc_node_impl(self, w UInt64) Option[McValNode] {
+        match self.kind {
+            SkBool => {
+                if w != 0u64 && w != 1u64 {
+                    return None
+                }
+                var out = McValNode.empty(McValKind.MvBool)
+                out.bool_val = w == 1u64
+                Some(out)
+            }
+            SkInt64 | SkUInt64 | SkIntWidth => {
+                var out = McValNode.empty(McValKind.MvInt)
+                out.int_val = w.wrapping_as(Int)
+                out.int_bits = self.int_bits
+                out.is_unsigned = self.is_unsigned
+                out.is_ptr_width = self.is_ptr_width
+                Some(out)
+            }
+            SkUnitEnum => {
+                let raw = w.wrapping_as(Int)
+                if raw < 0 || raw >= self.enum_variants.len() {
+                    return None
+                }
+                var out = McValNode.empty(McValKind.MvEnum)
+                out.pkg_name = self.pkg_name
+                out.type_name = self.type_name
+                out.variant_name = self.enum_variants[raw]
+                Some(out)
+            }
+        }
+    }
+
+    /// Decodes a single unboxed `UInt64` word back into an exact `McValNode`, failing closed (`None`)
+    /// on non-canonical boolean bits (`w > 1`) or out-of-range enum variant tags.
+    /// Lean 4 proof: `proofs/lean4/ModelCheckCompiledRowSoundness.lean#thm_decode_encode_slot_roundtrip`.
+    pub pure fn decode_to_mc_node(self, w UInt64) Option[McValNode] {
+        self.decode_to_mc_node_impl(w)
+    }
+
+    /// Writes the exact `McValArena.canonical_key` fragment for `w` directly into `tb` (0 `McValNode` allocs).
+    @deny(wildcard_match)
+    pure fn write_canonical_word(self, w UInt64, tb text.TextBuilder) {
+        match self.kind {
+            SkBool => {
+                tb.push(if w != 0u64 { "B:1" } else { "B:0" })
+            }
+            SkInt64 => {
+                tb.push("I64s:")
+                tb.push_int(w.wrapping_as(Int))
+            }
+            SkUInt64 => {
+                tb.push("I64u:")
+                tb.push_int(w.wrapping_as(Int))
+            }
+            SkIntWidth => {
+                tb.push("I")
+                tb.push_int(self.int_bits)
+                tb.push(if self.is_unsigned { "u:" } else { "s:" })
+                tb.push_int(w.wrapping_as(Int))
+            }
+            SkUnitEnum => {
+                let raw = w.wrapping_as(Int)
+                let vname = if raw >= 0 && raw < self.enum_variants.len() {
+                    self.enum_variants[raw]
+                } else {
+                    "?"
+                }
+                tb.push("E:")
+                tb.push(self.type_name)
+                tb.push(".")
+                tb.push(vname)
+            }
+        }
+    }
+
+    /// Writes the exact `McValArena.format_val` fragment for `w` directly into `tb` (0 `McValNode` allocs).
+    @deny(wildcard_match)
+    pure fn write_format_word(self, w UInt64, tb text.TextBuilder) {
+        match self.kind {
+            SkBool => {
+                tb.push(if w != 0u64 { "true" } else { "false" })
+            }
+            SkInt64 | SkUInt64 | SkIntWidth => {
+                tb.push_int(w.wrapping_as(Int))
+            }
+            SkUnitEnum => {
+                let raw = w.wrapping_as(Int)
+                let vname = if raw >= 0 && raw < self.enum_variants.len() {
+                    self.enum_variants[raw]
+                } else {
+                    "?"
+                }
+                tb.push(vname)
+            }
+        }
+    }
+}
+
+// ============================================================================
+// Fail-Closed Flat State-Row Layout Planner (`FlatStateLayout`)
+// ============================================================================
+
+pub record FlatStateLayout {
+    pub record_name         Text
+    pub pkg_name            Text
+    pub slots               List[FlatSlotDesc]
+    pub canonical_order     List[Int]
+    pub stride              Int
+    pub all_bytecode_native Bool
+}
+
+impl FlatStateLayout {
+    pure fn lookup_record_decl(
+        ctx ct.ComptimeContext,
+        pkg_name Text,
+        rec_name Text
+    ) Option[syntax.DeclNode] {
+        let leaf = McSpecExtractor.leaf_name(rec_name)
+        let n = ctx.record_decls.len()
+        var i = 0
+        while i < n
+            invariant 0 <= i && i <= n
+        {
+            let r = ctx.record_decls[i]
+            if r.name == leaf && (pkg_name.is_empty() || r.pkg_name == pkg_name) {
+                match ctx.get_decl(r.decl_id) {
+                    Some(d) => { return Some(d) }
+                    None => {}
+                }
+            }
+            i = i + 1
+        }
+        var j = 0
+        while j < n
+            invariant 0 <= j && j <= n
+        {
+            let r = ctx.record_decls[j]
+            if r.name == leaf {
+                match ctx.get_decl(r.decl_id) {
+                    Some(d) => { return Some(d) }
+                    None => {}
+                }
+            }
+            j = j + 1
+        }
+        None
+    }
+
+    pure fn lookup_enum_decl(
+        ctx ct.ComptimeContext,
+        enum_name Text
+    ) Option[(Text, syntax.DeclNode)] {
+        let leaf = McSpecExtractor.leaf_name(enum_name)
+        let n = ctx.enum_decls.len()
+        var i = 0
+        while i < n
+            invariant 0 <= i && i <= n
+        {
+            let e = ctx.enum_decls[i]
+            if e.name == leaf {
+                match ctx.get_decl(e.decl_id) {
+                    Some(d) => { return Some((e.pkg_name, d)) }
+                    None => {}
+                }
+            }
+            i = i + 1
+        }
+        None
+    }
+
+    pure fn find_decl_field(fields List[syntax.FieldNode], fname Text) Option[syntax.FieldNode] {
+        let n = fields.len()
+        var i = 0
+        while i < n
+            invariant 0 <= i && i <= n
+        {
+            if fields[i].name == fname {
+                return Some(fields[i])
+            }
+            i = i + 1
+        }
+        None
+    }
+
+    @deny(wildcard_match)
+    pure fn classify_field_type(
+        ctx ct.ComptimeContext,
+        fname Text,
+        tid syntax.TypeId
+    ) Result[FlatSlotDesc, FlatIneligibleReason] {
+        let tn = match ctx.get_type(tid) {
+            Some(x) => x
+            None => { return Err(FlatIneligibleReason.IrUnsupportedFieldType) }
+        }
+        match tn.kind {
+            TyNamed => {
+                if tn.args.len() > 0 || tn.generic_args.len() > 0 {
+                    return Err(FlatIneligibleReason.IrDynamicHeapField)
+                }
+                let leaf = McSpecExtractor.leaf_name(tn.name)
+                if leaf == "Bool" {
+                    return Ok(FlatSlotDesc.bool_slot(fname))
+                }
+                if leaf == "Int" || leaf == "Int64" {
+                    return Ok(FlatSlotDesc.int64_slot(fname))
+                }
+                if leaf == "UInt64" {
+                    return Ok(FlatSlotDesc.uint64_slot(fname))
+                }
+                if leaf == "Int8" {
+                    return Ok(FlatSlotDesc.int_width_slot(fname, "Int8", 8, false, false))
+                }
+                if leaf == "Int16" {
+                    return Ok(FlatSlotDesc.int_width_slot(fname, "Int16", 16, false, false))
+                }
+                if leaf == "Int32" {
+                    return Ok(FlatSlotDesc.int_width_slot(fname, "Int32", 32, false, false))
+                }
+                if leaf == "ISize" {
+                    return Ok(FlatSlotDesc.int_width_slot(fname, "ISize", 64, false, true))
+                }
+                if leaf == "UInt8" || leaf == "Byte" {
+                    return Ok(FlatSlotDesc.int_width_slot(fname, leaf, 8, true, false))
+                }
+                if leaf == "UInt16" {
+                    return Ok(FlatSlotDesc.int_width_slot(fname, "UInt16", 16, true, false))
+                }
+                if leaf == "UInt32" {
+                    return Ok(FlatSlotDesc.int_width_slot(fname, "UInt32", 32, true, false))
+                }
+                if leaf == "USize" {
+                    return Ok(FlatSlotDesc.int_width_slot(fname, "USize", 64, true, true))
+                }
+                if leaf.match("Text" | "Bytes" | "Float" | "Float32" | "Float64" | "List" | "Map" | "Set" | "Option" |
+                    "Result") {
+                    return Err(FlatIneligibleReason.IrDynamicHeapField)
+                }
+                // Check whether `leaf` is a declared all-unit enum in `ctx.enum_decls`
+                match FlatStateLayout.lookup_enum_decl(ctx, leaf) {
+                    Some((epkg, ed)) => {
+                        if ed.variants.len() == 0 {
+                            return Err(FlatIneligibleReason.IrUnsupportedFieldType)
+                        }
+                        var vnames List[Text] = []
+                        let vn = ed.variants.len()
+                        var vi = 0
+                        while vi < vn
+                            invariant 0 <= vi && vi <= vn
+                        {
+                            let v = ed.variants[vi]
+                            if v.payload.len() > 0 || v.fields.len() > 0 {
+                                return Err(FlatIneligibleReason.IrPayloadEnumField)
+                            }
+                            vnames.push(v.name)
+                            vi = vi + 1
+                        }
+                        Ok(FlatSlotDesc.unit_enum_slot(fname, epkg, ed.name, vnames))
+                    }
+                    None => Err(FlatIneligibleReason.IrDynamicHeapField)
+                }
+            }
+            TyTuple | TyArray | TyFn | TyDyn | TyInferred => Err(FlatIneligibleReason.IrDynamicHeapField)
+        }
+    }
+
+    pure fn has_duplicate_field(names List[Text]) Bool {
+        let n = names.len()
+        var i = 0
+        while i < n
+            invariant 0 <= i && i <= n
+        {
+            var j = i + 1
+            while j < n
+                invariant i + 1 <= j && j <= n
+            {
+                if names[i] == names[j] {
+                    return true
+                }
+                j = j + 1
+            }
+            i = i + 1
+        }
+        false
+    }
+
+    /// Fail-closed eligibility planner inspecting BOTH the static record/enum AST declarations
+    /// AND the concrete `init_val` representation. Any dynamic field (`List`/`Set`/`Map`/`Text`/
+    /// `Bytes`/`Float`/nested `Record`/payload `Enum`) returns `Err(...)` to force clean fallback.
+    pub pure fn try_build(
+        ctx ct.ComptimeContext,
+        arena McValArena,
+        init_val McValId
+    ) Result[FlatStateLayout, FlatIneligibleReason]
+        ensures match result { Ok(l) => l.stride >= 1, Err(_) => true }
+    {
+        let root = arena.get(init_val)
+        if root.kind.tag() != McValKind.MvRecord.tag() {
+            return Err(FlatIneligibleReason.IrNonRecordState)
+        }
+        let nf = root.field_names.len()
+        if nf < 1 || nf != root.items.len() {
+            return Err(FlatIneligibleReason.IrEmptyRecord)
+        }
+        if nf > MAX_FLAT_STATE_SLOTS {
+            return Err(FlatIneligibleReason.IrTooManySlots)
+        }
+        if FlatStateLayout.has_duplicate_field(root.field_names) {
+            return Err(FlatIneligibleReason.IrDuplicateFieldName)
+        }
+        let rdecl = match FlatStateLayout.lookup_record_decl(ctx, root.pkg_name, root.type_name) {
+            Some(d) => d
+            None => { return Err(FlatIneligibleReason.IrMissingRecordDecl) }
+        }
+        var slots List[FlatSlotDesc] = []
+        var all_bc = true
+        var i = 0
+        while i < nf
+            invariant 0 <= i && i <= nf && slots.len() == i
+        {
+            let fname = root.field_names[i]
+            let fdecl = match FlatStateLayout.find_decl_field(rdecl.fields, fname) {
+                Some(fd) => fd
+                None => { return Err(FlatIneligibleReason.IrMissingRecordDecl) }
+            }
+            let desc = FlatStateLayout.classify_field_type(ctx, fname, fdecl.ty)?
+            // Verify initial concrete value matches declared slot kind fail-closed
+            let val_node = arena.get(root.items[i])
+            if desc.encode_mc_node(val_node).is_none() {
+                return Err(FlatIneligibleReason.IrValueSlotMismatch)
+            }
+            if !desc.kind.is_bytecode_native() {
+                all_bc = false
+            }
+            slots.push(desc)
+            i = i + 1
+        }
+        let canon_ord = sorted_text_indices(root.field_names)
+        Ok(FlatStateLayout {
+                record_name = root.type_name
+                pkg_name = root.pkg_name
+                slots = slots
+                canonical_order = canon_ord
+                stride = nf
+                all_bytecode_native = all_bc
+        })
+    }
+
+    pure fn slot_index_impl(self, fname Text) Option[FlatSlotIdx] {
+        let n = self.slots.len()
+        var i = 0
+        while i < n
+            invariant 0 <= i && i <= n
+        {
+            if self.slots[i].name == fname {
+                return Some(FlatSlotIdx.at(i))
+            }
+            i = i + 1
+        }
+        None
+    }
+
+    /// Finds the `FlatSlotIdx` of record field `fname`.
+    pub pure fn slot_index(self, fname Text) Option[FlatSlotIdx] {
+        self.slot_index_impl(fname)
+    }
+
+    pure fn pack_mc_val_into_impl(
+        self,
+        arena McValArena,
+        val_id McValId,
+        inout dst List[UInt64]
+    ) Bool {
+        let n = arena.get(val_id)
+        if n.kind.tag() != McValKind.MvRecord.tag() || n.type_name != self.record_name {
+            return false
+        }
+        let st = self.stride
+        if st <= 0 || st != self.slots.len() || dst.len() < st {
+            return false
+        }
+        if n.field_names.len() != st || n.items.len() != st {
+            return false
+        }
+        var i = 0
+        while i < st
+            invariant 0 <= i && i <= st
+        {
+            let desc = self.slots[i]
+            var item_idx = i
+            if n.field_names[i] != desc.name {
+                var found = false
+                var j = 0
+                while j < st
+                    invariant 0 <= j && j <= st
+                {
+                    if n.field_names[j] == desc.name {
+                        item_idx = j
+                        found = true
+                        break
+                    }
+                    j = j + 1
+                }
+                if !found {
+                    return false
+                }
+            }
+            if item_idx < 0 || item_idx >= n.items.len() {
+                return false
+            }
+            let fnode = arena.get(n.items[item_idx])
+            match desc.encode_mc_node(fnode) {
+                Some(w) => { dst[i] = w }
+                None => { return false }
+            }
+            i = i + 1
+        }
+        true
+    }
+
+    /// Packs `val_id` into reusable scratch buffer `dst` (`dst.len() >= self.stride`) with 0 heap allocs.
+    /// Returns `false` fail-closed on any type, field-name, or slot mismatch.
+    /// Lean 4 proof: `proofs/lean4/ModelCheckCompiledRowSoundness.lean#thm_pack_unpack_roundtrip`.
+    pub pure fn pack_mc_val_into(
+        self,
+        arena McValArena,
+        val_id McValId,
+        inout dst List[UInt64]
+    ) Bool {
+        self.pack_mc_val_into_impl(arena, val_id, dst)
+    }
+
+    pure fn pack_mc_val_impl(self, arena McValArena, val_id McValId) Option[List[UInt64]] {
+        if self.stride <= 0 {
+            return None
+        }
+        var row = List.filled(self.stride, 0u64)
+        if self.pack_mc_val_into_impl(arena, val_id, row) {
+            Some(row)
+        } else {
+            None
+        }
+    }
+
+    /// Allocates and returns a packed `List[UInt64]` row for `val_id` (fail-closed `None` on mismatch).
+    pub pure fn pack_mc_val(self, arena McValArena, val_id McValId) Option[List[UInt64]] {
+        self.pack_mc_val_impl(arena, val_id)
+    }
+
+    pure fn unpack_to_arena_impl(
+        self,
+        words List[UInt64],
+        base Int,
+        inout arena McValArena
+    ) Option[McValId] {
+        let st = self.stride
+        if st <= 0 || st != self.slots.len() || base < 0 || words.len() - base < st {
+            return None
+        }
+        var fnames List[Text] = []
+        var items List[McValId] = []
+        var i = 0
+        while i < st
+            invariant 0 <= i && i <= st
+        {
+            let desc = self.slots[i]
+            let w = words[base + i]
+            let fnode = match desc.decode_to_mc_node(w) {
+                Some(fn_n) => fn_n
+                None => { return None }
+            }
+            fnames.push(desc.name)
+            items.push(arena.alloc(fnode))
+            i = i + 1
+        }
+        var rec = McValNode.empty(McValKind.MvRecord)
+        rec.pkg_name = self.pkg_name
+        rec.type_name = self.record_name
+        rec.field_names = fnames
+        rec.items = items
+        Some(arena.alloc(rec))
+    }
+
+    /// Unpacks flat words `words[base .. base + stride]` back into an exact `McValId` inside `arena`.
+    /// Lean 4 proof: `proofs/lean4/ModelCheckCompiledRowSoundness.lean#thm_unpack_pack_roundtrip`.
+    pub pure fn unpack_to_arena(
+        self,
+        words List[UInt64],
+        base Int,
+        inout arena McValArena
+    ) Option[McValId] {
+        self.unpack_to_arena_impl(words, base, arena)
+    }
+
+    pure fn write_canonical_key_from_words_impl(
+        self,
+        words List[UInt64],
+        base Int,
+        tb text.TextBuilder
+    ) {
+        let st = self.stride
+        if st <= 0 || st != self.slots.len() || base < 0 || words.len() - base < st {
+            return
+        }
+        tb.push("R:")
+        tb.push(self.record_name)
+        tb.push("{")
+        let on = self.canonical_order.len()
+        var i = 0
+        while i < on
+            invariant 0 <= i && i <= on
+        {
+            let idx = self.canonical_order[i]
+            if idx >= 0 && idx < st {
+                if i > 0 { tb.push(",") }
+                let desc = self.slots[idx]
+                tb.push(desc.name)
+                tb.push("=")
+                desc.write_canonical_word(words[base + idx], tb)
+            }
+            i = i + 1
+        }
+        tb.push("}")
+    }
+
+    /// Writes the exact `McValArena.canonical_key` directly from flat `UInt64` words into `tb` (0 `McValNode`s).
+    pub pure fn write_canonical_key_from_words(
+        self,
+        words List[UInt64],
+        base Int,
+        tb text.TextBuilder
+    ) {
+        self.write_canonical_key_from_words_impl(words, base, tb)
+    }
+
+    /// Returns the exact canonical state key string directly from flat `UInt64` words.
+    pub pure fn canonical_key_from_words(self, words List[UInt64], base Int) Text
+        ensures result.len() >= 0
+    {
+        let tb = text.TextBuilder.new()
+        self.write_canonical_key_from_words_impl(words, base, tb)
+        tb.finish()
+    }
+
+    pure fn format_from_words_impl(self, words List[UInt64], base Int) Text {
+        let st = self.stride
+        if st <= 0 || st != self.slots.len() || base < 0 || words.len() - base < st {
+            return self.record_name ++ " { }"
+        }
+        let tb = text.TextBuilder.new()
+        tb.push(self.record_name)
+        tb.push(" { ")
+        let on = self.canonical_order.len()
+        var i = 0
+        while i < on
+            invariant 0 <= i && i <= on
+        {
+            let idx = self.canonical_order[i]
+            if idx >= 0 && idx < st {
+                if i > 0 { tb.push(", ") }
+                let desc = self.slots[idx]
+                tb.push(desc.name)
+                tb.push(" = ")
+                desc.write_format_word(words[base + idx], tb)
+            }
+            i = i + 1
+        }
+        tb.push(" }")
+        tb.finish()
+    }
+
+    /// Returns the exact human-readable Stage-0 state string directly from flat `UInt64` words.
+    pub pure fn format_from_words(self, words List[UInt64], base Int) Text
+        ensures result.len() >= 0
+    {
+        self.format_from_words_impl(words, base)
+    }
+}
+
+// ============================================================================
+// Contiguous Zero-Heap-Per-State `FlatStateTable` (O(1) Open-Addressing Hash Table)
+// ============================================================================
+
+/// Single parent-to-child BFS step reconstructed from `FlatStateTable` parent pointers.
+pub record FlatStemStep {
+    pub parent FlatRowId
+    pub ev_idx Int
+    pub child  FlatRowId
+}
+
+impl FlatStemStep {
+    pub pure fn new(parent FlatRowId, ev_idx Int, child FlatRowId) FlatStemStep {
+        FlatStemStep { parent = parent, ev_idx = ev_idx, child = child }
+    }
+}
+
+/// Contiguous unboxed `UInt64` state-row storage + O(1) linear-probing open-addressing hash table.
+/// State `sid` occupies `data[sid * stride .. (sid + 1) * stride]`.
+/// `buckets[b]` stores `0` for empty, or `sid + 1` for occupied state `sid`.
+/// `parent_state_p1[sid]` / `parent_event_p1[sid]` store `0` for `None`, or `idx + 1` for `Some(idx)`.
+pub record FlatStateTable {
+    pub stride          Int
+    pub data            List[UInt64]
+    pub depths          List[Int]
+    pub parent_state_p1 List[Int]
+    pub parent_event_p1 List[Int]
+    pub state_count     Int
+    pub max_depth       Int
+    pub buckets         List[Int]
+    pub cap             Int
+    pub mask            Int
+    pub dedup_hits      Int
+    pub probe_steps     Int
+    pub hash_collisions Int
+    pub rehash_count    Int
+}
+
+impl FlatStateTable {
+    pure fn next_pow2_cap(min_cap Int) Int
+        ensures result >= 16
+    {
+        var c = 16
+        let limit = if min_cap > 4194304 { 4194304 } else { min_cap }
+        while c < limit
+            invariant c >= 16
+        {
+            c = c * 2
+        }
+        c
+    }
+
+    pub pure fn new(stride Int, initial_cap Int) FlatStateTable
+        ensures result.stride >= 1 && result.state_count == 0 && result.cap >= 16
+    {
+        let st = if stride >= 1 { stride } else { 1 }
+        let c = FlatStateTable.next_pow2_cap(initial_cap)
+        FlatStateTable {
+            stride = st
+            data = []
+            depths = []
+            parent_state_p1 = []
+            parent_event_p1 = []
+            state_count = 0
+            max_depth = 0
+            buckets = List.filled(c, 0)
+            cap = c
+            mask = c - 1
+            dedup_hits = 0
+            probe_steps = 0
+            hash_collisions = 0
+            rehash_count = 0
+        }
+    }
+
+    pure fn hash_row_words_impl(words List[UInt64], base Int, stride Int) UInt64 {
+        var h = FLAT_HASH_SEED.wrapping_add(stride.wrapping_as(UInt64).wrapping_mul(FLAT_HASH_STEP))
+        if base < 0 || stride <= 0 || words.len() - base < stride {
+            return h
+        }
+        var k = 0
+        while k < stride
+            invariant 0 <= k && k <= stride
+        {
+            var x = words[base + k].wrapping_add(FLAT_HASH_SEED)
+            x = (x ^ (x >> 30u64)).wrapping_mul(FLAT_HASH_MUL1)
+            x = (x ^ (x >> 27u64)).wrapping_mul(FLAT_HASH_MUL2)
+            x = x ^ (x >> 31u64)
+            h = (h ^ x).wrapping_mul(FLAT_HASH_STEP).wrapping_add(FLAT_HASH_SEED)
+            k = k + 1
+        }
+        h = (h ^ (h >> 33u64)).wrapping_mul(FLAT_HASH_MUL1)
+        h = (h ^ (h >> 33u64)).wrapping_mul(FLAT_HASH_MUL2)
+        h ^ (h >> 33u64)
+    }
+
+    /// SplitMix64 full-avalanche 64-bit word hash directly over `words[base .. base + stride]`
+    /// with 0 heap allocations and 0 `Text` serialization.
+    pub pure fn hash_row_words(words List[UInt64], base Int, stride Int) UInt64 {
+        FlatStateTable.hash_row_words_impl(words, base, stride)
+    }
+
+    pure fn row_eq_slice_impl(
+        self,
+        sid FlatRowId,
+        cand List[UInt64],
+        cand_base Int
+    ) Bool {
+        let st = self.stride
+        let sraw = sid.raw()
+        if st <= 0 || sraw < 0 || sraw >= self.state_count || cand_base < 0 {
+            return false
+        }
+        let rbase = sraw * st
+        if rbase < 0 || self.data.len() - rbase < st || cand.len() - cand_base < st {
+            return false
+        }
+        var k = 0
+        while k < st
+            invariant 0 <= k && k <= st
+        {
+            if self.data[rbase + k] != cand[cand_base + k] {
+                return false
+            }
+            k = k + 1
+        }
+        true
+    }
+
+    /// Direct register-level word equality comparing stored row `sid` against `cand[cand_base ..]`.
+    pub pure fn row_eq_slice(
+        self,
+        sid FlatRowId,
+        cand List[UInt64],
+        cand_base Int
+    ) Bool {
+        self.row_eq_slice_impl(sid, cand, cand_base)
+    }
+
+    pure fn lookup_row_impl(self, cand List[UInt64], cand_base Int) Option[FlatRowId] {
+        if self.cap <= 0 || self.buckets.len() < self.cap || self.stride <= 0 {
+            return None
+        }
+        let h = FlatStateTable.hash_row_words_impl(cand, cand_base, self.stride)
+        let h_int = h.wrapping_as(Int)
+        var b = h_int & self.mask
+        var step = 0
+        while step < self.cap
+            invariant 0 <= step && step <= self.cap
+        {
+            if b < 0 || b >= self.buckets.len() {
+                return None
+            }
+            let entry = self.buckets[b]
+            if entry <= 0 {
+                return None
+            }
+            let sid = FlatRowId.at(entry - 1)
+            if self.row_eq_slice_impl(sid, cand, cand_base) {
+                return Some(sid)
+            }
+            b = (b + 1) & self.mask
+            step = step + 1
+        }
+        None
+    }
+
+    /// O(1) open-addressing linear-probing lookup with exact direct word equality.
+    /// Zero hash-collision false positives (Lean 4 `thm_probe_lookup_sound`).
+    pub pure fn lookup_row(self, cand List[UInt64], cand_base Int) Option[FlatRowId] {
+        self.lookup_row_impl(cand, cand_base)
+    }
+
+    pure fn rehash_grow(inout self) {
+        if self.cap <= 0 || self.cap >= 4194304 || self.stride <= 0 || self.state_count < 0 {
+            return
+        }
+        let new_cap = self.cap * 2
+        let new_mask = new_cap - 1
+        var new_buckets = List.filled(new_cap, 0)
+        let n = self.state_count
+        let st = self.stride
+        var sid = 0
+        while sid < n
+            invariant 0 <= sid && sid <= n
+        {
+            let rbase = sid * st
+            let h = FlatStateTable.hash_row_words(self.data, rbase, st).wrapping_as(Int)
+            var b = h & new_mask
+            var step = 0
+            while step < new_cap
+                invariant 0 <= step && step <= new_cap
+            {
+                if b >= 0 && b < new_buckets.len() && new_buckets[b] == 0 {
+                    new_buckets[b] = sid + 1
+                    break
+                }
+                b = (b + 1) & new_mask
+                step = step + 1
+            }
+            sid = sid + 1
+        }
+        self.buckets = new_buckets
+        self.cap = new_cap
+        self.mask = new_mask
+        self.rehash_count = mc_step_inc(self.rehash_count)
+    }
+
+    pure fn insert_or_get_row_impl(
+        inout self,
+        cand List[UInt64],
+        cand_base Int,
+        depth Int,
+        parent Option[FlatRowId],
+        via_event Option[Int]
+    ) (FlatRowId, Bool) {
+        if self.state_count < 0 {
+            self.state_count = 0
+        }
+        let st = self.stride
+        if st <= 0 || self.cap <= 0 || self.buckets.len() < self.cap {
+            return (FlatRowId.init(), false)
+        }
+        let h = FlatStateTable.hash_row_words_impl(cand, cand_base, st).wrapping_as(Int)
+        var b = h & self.mask
+        let cur_cap = self.cap
+        var step = 0
+        while step < cur_cap
+            invariant 0 <= step && step <= cur_cap
+        {
+            self.probe_steps = mc_step_inc(self.probe_steps)
+            if b < 0 || b >= self.buckets.len() {
+                break
+            }
+            let entry = self.buckets[b]
+            if entry <= 0 {
+                break
+            }
+            let existing = FlatRowId.at(entry - 1)
+            if self.row_eq_slice_impl(existing, cand, cand_base) {
+                self.dedup_hits = mc_step_inc(self.dedup_hits)
+                return (existing, false)
+            }
+            self.hash_collisions = mc_step_inc(self.hash_collisions)
+            b = (b + 1) & self.mask
+            step = step + 1
+        }
+
+        // Grow table BEFORE writing new slot if adding this state reaches 70% load factor
+        if (self.state_count + 1) * 10 >= self.cap * 7 {
+            self.rehash_grow()
+            b = h & self.mask
+            let gcap = if self.cap >= 0 { self.cap } else { 0 }
+            var gstep = 0
+            while gstep < gcap
+                invariant 0 <= gstep && gstep <= gcap
+            {
+                if b >= 0 && b < self.buckets.len() && self.buckets[b] == 0 {
+                    break
+                }
+                b = (b + 1) & self.mask
+                gstep = gstep + 1
+            }
+        }
+
+        let new_sid = if self.state_count >= 0 { self.state_count } else { 0 }
+        if cand_base >= 0 && cand.len() - cand_base >= st {
+            var k = 0
+            while k < st
+                invariant 0 <= k && k <= st
+            {
+                self.data.push(cand[cand_base + k])
+                k = k + 1
+            }
+        } else {
+            var k = 0
+            while k < st
+                invariant 0 <= k && k <= st
+            {
+                self.data.push(0u64)
+                k = k + 1
+            }
+        }
+        self.depths.push(depth)
+        let p_code = match parent {
+            Some(pid) => pid.raw() + 1
+            None => 0
+        }
+        let e_code = match via_event {
+            Some(eidx) => if eidx >= 0 { eidx + 1 } else { 0 }
+            None => 0
+        }
+        self.parent_state_p1.push(p_code)
+        self.parent_event_p1.push(e_code)
+        self.state_count = mc_step_inc(new_sid)
+        if depth > self.max_depth {
+            self.max_depth = depth
+        }
+        if b >= 0 && b < self.buckets.len() {
+            self.buckets[b] = new_sid + 1
+        }
+        (FlatRowId.at(new_sid), true)
+    }
+
+    /// Inserts `cand[cand_base .. cand_base + stride]` if unseen, or returns the existing `FlatRowId`.
+    /// Automatically maintains `< 0.7` load factor (`thm_load_factor_guarantees_empty_slot`).
+    /// Returns `(row_id, is_newly_inserted)`.
+    pub pure fn insert_or_get_row(
+        inout self,
+        cand List[UInt64],
+        cand_base Int,
+        depth Int,
+        parent Option[FlatRowId],
+        via_event Option[Int]
+    ) (FlatRowId, Bool) {
+        self.insert_or_get_row_impl(cand, cand_base, depth, parent, via_event)
+    }
+
+    /// Returns the BFS discovery depth of row `sid`.
+    pub pure fn depth_of(self, sid FlatRowId) Int {
+        let idx = sid.raw()
+        if idx >= 0 && idx < self.depths.len() { self.depths[idx] } else { 0 }
+    }
+
+    /// Returns the BFS parent row of `sid` (`None` for `Init`).
+    pub pure fn parent_of(self, sid FlatRowId) Option[FlatRowId] {
+        let idx = sid.raw()
+        if idx >= 0 && idx < self.parent_state_p1.len() {
+            let code = self.parent_state_p1[idx]
+            if code >= 1 { Some(FlatRowId.at(code - 1)) } else { None }
+        } else {
+            None
+        }
+    }
+
+    /// Returns the event index that first discovered `sid` (`None` for `Init`).
+    pub pure fn parent_event_of(self, sid FlatRowId) Option[Int] {
+        let idx = sid.raw()
+        if idx >= 0 && idx < self.parent_event_p1.len() {
+            let code = self.parent_event_p1[idx]
+            if code >= 1 { Some(code - 1) } else { None }
+        } else {
+            None
+        }
+    }
+
+    pure fn stem_steps_to_impl(self, target FlatRowId) List[FlatStemStep] {
+        var rev_parent List[Int] = []
+        var rev_ev List[Int] = []
+        var rev_child List[Int] = []
+        var cur = target
+        var guard = 0
+        let lim = mc_step_inc(self.state_count)
+        while guard < lim
+            invariant 0 <= guard && guard <= lim
+        {
+            match self.parent_of(cur) {
+                Some(p) => {
+                    match self.parent_event_of(cur) {
+                        Some(ev_idx) => {
+                            rev_parent.push(p.raw())
+                            rev_ev.push(ev_idx)
+                            rev_child.push(cur.raw())
+                            cur = p
+                        }
+                        None => { break }
+                    }
+                }
+                None => { break }
+            }
+            guard = guard + 1
+        }
+        var out List[FlatStemStep] = []
+        var k = rev_parent.len()
+        while k > 0
+            invariant 0 <= k && k <= rev_parent.len()
+        {
+            k = k - 1
+            if k < rev_ev.len() && k < rev_child.len() {
+                let pr = rev_parent[k]
+                let ev_i = rev_ev[k]
+                let cr = rev_child[k]
+                if pr >= 0 && cr >= 0 {
+                    out.push(FlatStemStep { parent = FlatRowId.at(pr), ev_idx = ev_i, child = FlatRowId.at(cr) })
+                }
+            }
+        }
+        out
+    }
+
+    /// Reconstructs the shortest sequence of `FlatStemStep` edges from `Init` to `target`.
+    pub pure fn stem_steps_to(self, target FlatRowId) List[FlatStemStep] {
+        self.stem_steps_to_impl(target)
+    }
+
+    /// Computes the exact SHA-256 digest matching `McGraph.compute_state_space_sha256` directly
+    /// from the contiguous `UInt64` buffer without allocating `McValNode`s or per-state key lists.
+    pub pure fn compute_state_space_sha256(self, layout FlatStateLayout) Text
+        ensures result.len() >= 0
+    {
+        let tb = text.TextBuilder.new()
+        let n = if self.state_count >= 0 { self.state_count } else { 0 }
+        let st = self.stride
+        var sid = 0
+        while sid < n
+            invariant 0 <= sid && sid <= n
+        {
+            tb.push_int(sid)
+            tb.push(":")
+            layout.write_canonical_key_from_words(self.data, sid * st, tb)
+            tb.push("\n")
+            sid = sid + 1
+        }
+        crypto.crypto_sha256_hex(tb.finish())
+    }
+
+    /// Total number of `UInt64` words currently stored in the flat contiguous row buffer.
+    pub pure fn total_words(self) Int
+        ensures result >= 0
+    {
+        self.data.len()
+    }
+}

@@ -1,0 +1,1133 @@
+// packages/taut-compiler/modelcheck/mc_compiled_exec.taut
+// Zero-Allocation Flat Bytecode VM (`McFlatVm`), Compiled Flat-Row BFS Engine (`McCompiledEngine`),
+// and Mandatory Differential Equivalence Oracle (`McDiffEquivOracle` / `verify_flat_vs_interp_equiv`).
+//
+// Lean 4 soundness proofs: `proofs/lean4/ModelCheckCompiledRowSoundness.lean` (Sections 3 & 4).
+
+import std.text
+import taut_comptime_pure as ct
+
+// ============================================================================
+// Zero-Allocation Flat Bytecode VM (`McFlatVm`)
+// ============================================================================
+
+pub record McFlatVm {
+    pub version Int
+}
+
+impl McFlatVm {
+    pure fn checked_add(a Int, b Int) Option[Int] {
+        if b > 0 && a > MAX_MC_INT - b { return None }
+        if b < 0 && a < MIN_MC_INT - b { return None }
+        Some(wrapping { a + b })
+    }
+
+    pure fn checked_sub(a Int, b Int) Option[Int] {
+        if b < 0 && a > MAX_MC_INT + b { return None }
+        if b > 0 && a < MIN_MC_INT + b { return None }
+        Some(wrapping { a - b })
+    }
+
+    pure fn checked_mul(a Int, b Int) Option[Int] {
+        if a == 0 || b == 0 { return Some(0) }
+        if (a == MIN_MC_INT && b == -1) || (b == MIN_MC_INT && a == -1) { return None }
+        let p = a.wrapping_mul(b)
+        if p / a != b { return None }
+        Some(p)
+    }
+
+    pure fn checked_div(a Int, b Int) Option[Int] {
+        if b == 0 || (a == MIN_MC_INT && b == -1) { return None }
+        Some(a / b)
+    }
+
+    pure fn checked_rem(a Int, b Int) Option[Int] {
+        if b == 0 || (a == MIN_MC_INT && b == -1) { return None }
+        Some(a % b)
+    }
+
+    @deny(wildcard_match)
+    pure fn exec_chunk_impl(
+        chunk McBytecodeChunk,
+        cur_data List[UInt64],
+        cur_base Int,
+        inout next_row List[UInt64],
+        ev FlatEvent,
+        stride Int,
+        inout stack List[Int],
+        inout locals List[Int]
+    ) McExecOutcome {
+        let n_ops = chunk.ops.len()
+        let stk_cap = stack.len()
+        let loc_cap = locals.len()
+        if n_ops == 0 || chunk.imms.len() < n_ops || chunk.auxs.len() < n_ops
+            || stk_cap < MAX_VM_STACK || loc_cap < MAX_VM_LOCALS {
+            return McExecOutcome.ExecTrap
+        }
+        var pc = 0
+        var sp = 0
+        var steps = 0
+        while pc >= 0 && pc < n_ops && steps < MAX_VM_STEPS
+            invariant 0 <= steps && steps <= MAX_VM_STEPS && 0 <= sp && sp <= stk_cap
+        {
+            steps = steps + 1
+            let op = chunk.ops[pc]
+            let imm = chunk.imms[pc]
+            let aux = chunk.auxs[pc]
+            pc = mc_step_inc(pc)
+            match op {
+                OpNop => {}
+                OpPushConst => {
+                    if sp >= stk_cap || sp >= stack.len() { return McExecOutcome.ExecTrap }
+                    stack[sp] = imm
+                    sp = sp + 1
+                }
+                OpLoadCurSlot => {
+                    if sp >= stk_cap || sp >= stack.len() || imm < 0 || imm >= stride || cur_base < 0
+                        || cur_data.len() - cur_base <= imm {
+                        return McExecOutcome.ExecTrap
+                    }
+                    stack[sp] = cur_data[cur_base + imm].wrapping_as(Int)
+                    sp = sp + 1
+                }
+                OpLoadNextSlot => {
+                    if sp >= stk_cap || sp >= stack.len() || imm < 0 || imm >= stride || imm >= next_row.len() {
+                        return McExecOutcome.ExecTrap
+                    }
+                    stack[sp] = next_row[imm].wrapping_as(Int)
+                    sp = sp + 1
+                }
+                OpLoadLocal => {
+                    if sp >= stk_cap || sp >= stack.len() || imm < 0 || imm >= locals.len() {
+                        return McExecOutcome.ExecTrap
+                    }
+                    stack[sp] = locals[imm]
+                    sp = sp + 1
+                }
+                OpStoreLocal => {
+                    if sp <= 0 || sp > stack.len() || imm < 0 || imm >= locals.len() {
+                        return McExecOutcome.ExecTrap
+                    }
+                    sp = sp - 1
+                    locals[imm] = stack[sp]
+                }
+                OpLoadEvTag => {
+                    if sp >= stk_cap || sp >= stack.len() { return McExecOutcome.ExecTrap }
+                    stack[sp] = ev.variant_idx
+                    sp = sp + 1
+                }
+                OpLoadEvPayload => {
+                    if sp >= stk_cap || sp >= stack.len() || imm < 0 || imm >= ev.payload_count {
+                        return McExecOutcome.ExecTrap
+                    }
+                    stack[sp] = ev.payload_at(imm)
+                    sp = sp + 1
+                }
+                OpAdd => {
+                    if sp < 2 || sp > stack.len() { return McExecOutcome.ExecTrap }
+                    let b = stack[sp - 1]
+                    let a = stack[sp - 2]
+                    match McFlatVm.checked_add(a, b) {
+                        Some(v) => {
+                            stack[sp - 2] = v
+                            sp = sp - 1
+                        }
+                        None => { return McExecOutcome.ExecTrap }
+                    }
+                }
+                OpSub => {
+                    if sp < 2 || sp > stack.len() { return McExecOutcome.ExecTrap }
+                    let b = stack[sp - 1]
+                    let a = stack[sp - 2]
+                    match McFlatVm.checked_sub(a, b) {
+                        Some(v) => {
+                            stack[sp - 2] = v
+                            sp = sp - 1
+                        }
+                        None => { return McExecOutcome.ExecTrap }
+                    }
+                }
+                OpMul => {
+                    if sp < 2 || sp > stack.len() { return McExecOutcome.ExecTrap }
+                    let b = stack[sp - 1]
+                    let a = stack[sp - 2]
+                    match McFlatVm.checked_mul(a, b) {
+                        Some(v) => {
+                            stack[sp - 2] = v
+                            sp = sp - 1
+                        }
+                        None => { return McExecOutcome.ExecTrap }
+                    }
+                }
+                OpDiv => {
+                    if sp < 2 || sp > stack.len() { return McExecOutcome.ExecTrap }
+                    let b = stack[sp - 1]
+                    let a = stack[sp - 2]
+                    match McFlatVm.checked_div(a, b) {
+                        Some(v) => {
+                            stack[sp - 2] = v
+                            sp = sp - 1
+                        }
+                        None => { return McExecOutcome.ExecTrap }
+                    }
+                }
+                OpRem => {
+                    if sp < 2 || sp > stack.len() { return McExecOutcome.ExecTrap }
+                    let b = stack[sp - 1]
+                    let a = stack[sp - 2]
+                    match McFlatVm.checked_rem(a, b) {
+                        Some(v) => {
+                            stack[sp - 2] = v
+                            sp = sp - 1
+                        }
+                        None => { return McExecOutcome.ExecTrap }
+                    }
+                }
+                OpNeg => {
+                    if sp < 1 || sp > stack.len() { return McExecOutcome.ExecTrap }
+                    let a = stack[sp - 1]
+                    if a == MIN_MC_INT { return McExecOutcome.ExecTrap }
+                    stack[sp - 1] = wrapping { 0 - a }
+                }
+                OpBitAnd => {
+                    if sp < 2 || sp > stack.len() { return McExecOutcome.ExecTrap }
+                    stack[sp - 2] = stack[sp - 2] & stack[sp - 1]
+                    sp = sp - 1
+                }
+                OpBitOr => {
+                    if sp < 2 || sp > stack.len() { return McExecOutcome.ExecTrap }
+                    stack[sp - 2] = stack[sp - 2] | stack[sp - 1]
+                    sp = sp - 1
+                }
+                OpBitXor => {
+                    if sp < 2 || sp > stack.len() { return McExecOutcome.ExecTrap }
+                    stack[sp - 2] = stack[sp - 2] ^ stack[sp - 1]
+                    sp = sp - 1
+                }
+                OpBitNot => {
+                    if sp < 1 || sp > stack.len() { return McExecOutcome.ExecTrap }
+                    stack[sp - 1] = ~stack[sp - 1]
+                }
+                OpShl => {
+                    if sp < 2 || sp > stack.len() { return McExecOutcome.ExecTrap }
+                    let sh = stack[sp - 1]
+                    if sh < 0 || sh >= 64 { return McExecOutcome.ExecTrap }
+                    stack[sp - 2] = wrapping { stack[sp - 2] << sh }
+                    sp = sp - 1
+                }
+                OpShr => {
+                    if sp < 2 || sp > stack.len() { return McExecOutcome.ExecTrap }
+                    let sh = stack[sp - 1]
+                    if sh < 0 || sh >= 64 { return McExecOutcome.ExecTrap }
+                    stack[sp - 2] = stack[sp - 2] >> sh
+                    sp = sp - 1
+                }
+                OpEq => {
+                    if sp < 2 || sp > stack.len() { return McExecOutcome.ExecTrap }
+                    stack[sp - 2] = if stack[sp - 2] == stack[sp - 1] { 1 } else { 0 }
+                    sp = sp - 1
+                }
+                OpNe => {
+                    if sp < 2 || sp > stack.len() { return McExecOutcome.ExecTrap }
+                    stack[sp - 2] = if stack[sp - 2] != stack[sp - 1] { 1 } else { 0 }
+                    sp = sp - 1
+                }
+                OpLt => {
+                    if sp < 2 || sp > stack.len() { return McExecOutcome.ExecTrap }
+                    stack[sp - 2] = if stack[sp - 2] < stack[sp - 1] { 1 } else { 0 }
+                    sp = sp - 1
+                }
+                OpLe => {
+                    if sp < 2 || sp > stack.len() { return McExecOutcome.ExecTrap }
+                    stack[sp - 2] = if stack[sp - 2] <= stack[sp - 1] { 1 } else { 0 }
+                    sp = sp - 1
+                }
+                OpGt => {
+                    if sp < 2 || sp > stack.len() { return McExecOutcome.ExecTrap }
+                    stack[sp - 2] = if stack[sp - 2] > stack[sp - 1] { 1 } else { 0 }
+                    sp = sp - 1
+                }
+                OpGe => {
+                    if sp < 2 || sp > stack.len() { return McExecOutcome.ExecTrap }
+                    stack[sp - 2] = if stack[sp - 2] >= stack[sp - 1] { 1 } else { 0 }
+                    sp = sp - 1
+                }
+                OpBoolNot => {
+                    if sp < 1 || sp > stack.len() { return McExecOutcome.ExecTrap }
+                    stack[sp - 1] = if stack[sp - 1] == 0 { 1 } else { 0 }
+                }
+                OpPop => {
+                    if sp < 1 { return McExecOutcome.ExecTrap }
+                    sp = sp - 1
+                }
+                OpJmp => { pc = imm }
+                OpJmpIfFalse => {
+                    if sp < 1 || sp > stack.len() { return McExecOutcome.ExecTrap }
+                    sp = sp - 1
+                    if stack[sp] == 0 { pc = imm }
+                }
+                OpJmpIfTrue => {
+                    if sp < 1 || sp > stack.len() { return McExecOutcome.ExecTrap }
+                    sp = sp - 1
+                    if stack[sp] != 0 { pc = imm }
+                }
+                OpJmpIfEvTagNe => {
+                    if ev.variant_idx != imm { pc = aux }
+                }
+                OpCopyCurToNext => {
+                    if stride <= 0 || cur_base < 0 || cur_data.len() - cur_base < stride || next_row.len() < stride {
+                        return McExecOutcome.ExecTrap
+                    }
+                    var k = 0
+                    while k < stride
+                        invariant 0 <= k && k <= stride
+                    {
+                        next_row[k] = cur_data[cur_base + k]
+                        k = k + 1
+                    }
+                }
+                OpStoreNextSlot => {
+                    if sp < 1 || sp > stack.len() || imm < 0 || imm >= stride || imm >= next_row.len() {
+                        return McExecOutcome.ExecTrap
+                    }
+                    sp = sp - 1
+                    next_row[imm] = stack[sp].wrapping_as(UInt64)
+                }
+                OpRetAccept => { return McExecOutcome.ExecAccept }
+                OpRetReject => { return McExecOutcome.ExecReject }
+                OpRetBool => {
+                    if sp < 1 || sp > stack.len() { return McExecOutcome.ExecTrap }
+                    return if stack[sp - 1] != 0 { McExecOutcome.ExecBoolTrue } else { McExecOutcome.ExecBoolFalse }
+                }
+                OpTrap => { return McExecOutcome.ExecTrap }
+            }
+        }
+        McExecOutcome.ExecTrap
+    }
+
+    /// Executes `chunk` directly over `cur_data[cur_base..]` and `next_row[0..stride]`
+    /// using preallocated `stack` & `locals` buffers (ZERO heap allocations per invocation!).
+    /// Lean 4 proof: `proofs/lean4/ModelCheckCompiledRowSoundness.lean#thm_compile_multi_rule_step_simulation`.
+    pub pure fn exec_chunk(
+        chunk McBytecodeChunk,
+        cur_data List[UInt64],
+        cur_base Int,
+        inout next_row List[UInt64],
+        ev FlatEvent,
+        stride Int,
+        inout stack List[Int],
+        inout locals List[Int]
+    ) McExecOutcome {
+        McFlatVm.exec_chunk_impl(chunk, cur_data, cur_base, next_row, ev, stride, stack, locals)
+    }
+}
+
+// ============================================================================
+// Compiled Flat-Row BFS Engine & Materialization Bridge (`McCompiledEngine`)
+// ============================================================================
+
+pub record McFlatExploreResult {
+    pub program              CompiledMcProgram
+    pub verdict              McVerdict
+    pub table                FlatStateTable
+    pub edge_src             List[Int]
+    pub edge_dst             List[Int]
+    pub edge_ev_idx          List[Int]
+    pub transitions_explored Int
+    pub deadlock_states      Int
+    pub violation            Option[McExploreViolation]
+    pub reason               Option[Text]
+}
+
+impl McFlatExploreResult {
+    @deny(wildcard_match)
+    pure fn to_mc_explore_output_impl(
+        self,
+        inout vals McValArena,
+        materialize_graph Bool
+    ) McExploreOutput {
+        var graph = McGraph.new()
+        let sha = self.table.compute_state_space_sha256(self.program.layout)
+        if materialize_graph {
+            let n = if self.table.state_count >= 0 { self.table.state_count } else { 0 }
+            let st = self.table.stride
+            var sid = 0
+            while sid < n
+                invariant 0 <= sid && sid <= n
+            {
+                let v_id = self.program.layout.unpack_to_arena(self.table.data, sid * st, vals) ?? McValId.none()
+                let k_txt = self.program.layout.canonical_key_from_words(self.table.data, sid * st)
+                let dp = self.table.depth_of(FlatRowId.at(sid))
+                let par = match self.table.parent_of(FlatRowId.at(sid)) {
+                    Some(p) => Some(p.to_state_id())
+                    None => None
+                }
+                discard graph.add_state(v_id, k_txt, dp, par, None)
+                sid = sid + 1
+            }
+            let en = self.edge_src.len()
+            var ei = 0
+            while ei < en
+                invariant 0 <= ei && ei <= en
+            {
+                if ei < self.edge_dst.len() && ei < self.edge_ev_idx.len() {
+                    let s_i = self.edge_src[ei]
+                    let d_i = self.edge_dst[ei]
+                    let ev_i = self.edge_ev_idx[ei]
+                    if s_i >= 0 && d_i >= 0 && ev_i >= 0 && ev_i < self.program.static_events.len() {
+                        let fe = self.program.static_events[ev_i]
+                        let edge = McEdge.new(
+                            StateId.at(s_i),
+                            StateId.at(d_i),
+                            fe.event_val,
+                            fe.variant_name,
+                            fe.event_key,
+                            fe.event_display
+                        )
+                        let eid = graph.add_edge(edge)
+                        if d_i < graph.parent_edge.len() && d_i < graph.parent_state.len()
+                            && graph.parent_edge[d_i].is_none() {
+                            match graph.parent_state[d_i] {
+                                Some(ps) => {
+                                    if ps.raw() == s_i {
+                                        graph.parent_edge[d_i] = Some(eid)
+                                    }
+                                }
+                                None => {}
+                            }
+                        }
+                    }
+                }
+                ei = ei + 1
+            }
+        }
+        graph.states_explored = self.table.state_count
+        graph.transitions_explored = self.transitions_explored
+        graph.max_depth_reached = self.table.max_depth
+        graph.dedup_hits = self.table.dedup_hits
+        graph.deadlock_states = self.deadlock_states
+        graph.truncated_reason = self.reason
+        graph.precomputed_sha256 = Some(sha)
+
+        match self.verdict {
+            ExhaustiveInModel => McExploreOutput.exhaustive(self.program.protocol, graph)
+            CounterexampleFound => {
+                match self.violation {
+                    Some(v) => McExploreOutput.counterexample(self.program.protocol, graph, v)
+                    None => McExploreOutput.spec_error(self.program.protocol, graph, "missing flat counterexample payload")
+                }
+            }
+            Unknown => McExploreOutput.unknown(self.program.protocol, graph, self.reason ?? "bound exceeded")
+            SpecError => McExploreOutput.spec_error(self.program.protocol, graph, self.reason ?? "flat execution trap")
+        }
+    }
+
+    /// Converts a flat-row exploration result into `McExploreOutput` with exact SHA-256 parity.
+    /// When `materialize_graph == false` (safety/deadlock/witness-only specs), hydrates ZERO `McValNode`s!
+    /// When `materialize_graph == true` (liveness specs needing `McLivenessChecker`), unpacks states & edges cleanly.
+    pub pure fn to_mc_explore_output(
+        self,
+        inout vals McValArena,
+        materialize_graph Bool
+    ) McExploreOutput {
+        self.to_mc_explore_output_impl(vals, materialize_graph)
+    }
+}
+
+pub record McCompiledEngine {
+    pub version Int
+}
+
+impl McCompiledEngine {
+    pure fn extract_event_meta(
+        ctx ct.ComptimeContext,
+        enum_name Text
+    ) Result[List[EventVariantMeta], Text] {
+        let ed = match FlatStateLayout.lookup_enum_decl(ctx, enum_name) {
+            Some((_, d)) => d
+            None => { return Err("event enum declaration `" ++ enum_name ++ "` not found") }
+        }
+        var out List[EventVariantMeta] = []
+        let vn = ed.variants.len()
+        var vi = 0
+        while vi < vn
+            invariant 0 <= vi && vi <= vn
+        {
+            let v = ed.variants[vi]
+            if v.fields.len() > 0 || v.payload.len() > 2 {
+                return Err("event variant `" ++ v.name ++ "` payload exceeds flat limit")
+            }
+            var pkinds List[McCompileValKind] = []
+            var pi = 0
+            while pi < v.payload.len()
+                invariant 0 <= pi && pi <= v.payload.len()
+            {
+                let tn = match ctx.get_type(v.payload[pi]) {
+                    Some(t) => t
+                    None => { return Err("missing payload type") }
+                }
+                let leaf = McSpecExtractor.leaf_name(tn.name)
+                if leaf == "Int" || leaf == "Int64" {
+                    pkinds.push(McCompileValKind.VkInt)
+                } else if leaf == "Bool" {
+                    pkinds.push(McCompileValKind.VkBool)
+                } else {
+                    return Err("unsupported event payload type `" ++ leaf ++ "`")
+                }
+                pi = pi + 1
+            }
+            out.push(EventVariantMeta { name = v.name, payload_kinds = pkinds })
+            vi = vi + 1
+        }
+        Ok(out)
+    }
+
+    pure fn build_flat_trace(
+        prog CompiledMcProgram,
+        table FlatStateTable,
+        target FlatRowId,
+        extra_ev Option[Text],
+        extra_words Option[List[UInt64]]
+    ) (List[Text], List[Text], List[Text]) {
+        let steps = table.stem_steps_to(target)
+        let st = table.stride
+        var trace List[Text] = ["Init"]
+        var events List[Text] = []
+        var states_fmt List[Text] = []
+        if table.state_count > 0 {
+            states_fmt.push(prog.layout.format_from_words(table.data, 0))
+        }
+        let static_evs = prog.static_events
+        var i = 0
+        while i < steps.len()
+            invariant 0 <= i && i <= steps.len()
+        {
+            let step_item = steps[i]
+            let ev_idx = step_item.ev_idx
+            let child_id = step_item.child
+            if ev_idx >= 0 && ev_idx < static_evs.len() {
+                let disp = static_evs[ev_idx].event_display
+                trace.push(disp)
+                events.push(disp)
+            }
+            let cidx = child_id.raw()
+            if cidx >= 0 && cidx < table.state_count {
+                states_fmt.push(prog.layout.format_from_words(table.data, cidx * st))
+            }
+            i = i + 1
+        }
+        match extra_ev {
+            Some(ed) => {
+                trace.push(ed)
+                events.push(ed)
+            }
+            None => {}
+        }
+        match extra_words {
+            Some(ws) => { states_fmt.push(prog.layout.format_from_words(ws, 0)) }
+            None => {}
+        }
+        (trace, events, states_fmt)
+    }
+
+    pure fn try_compile_impl(inout rt McRuntime, spec McSpec) Result[CompiledMcProgram, Text] {
+        if spec.max_states <= 0 || spec.init_fn.len() == 0 {
+            return Err("invalid spec bounds or init")
+        }
+        let init_cb = rt.resolve_callable(spec.init_fn, spec.protocol, false)?
+        let init_val = rt.call_val(init_cb, [])?
+        let runtime_ty = rt.vals.state_type_name(init_val)
+        let protocol = if !runtime_ty.is_empty() { runtime_ty } else { spec.protocol }
+
+        let layout = match FlatStateLayout.try_build(rt.eval.ctx, rt.vals, init_val) {
+            Ok(l) => l
+            Err(r) => { return Err(r.message()) }
+        }
+        if !layout.all_bytecode_native {
+            return Err("state contains non-i64 integer width slot (falling back to interpreter)")
+        }
+        let init_row = match layout.pack_mc_val(rt.vals, init_val) {
+            Some(r) => r
+            None => { return Err("failed to pack initial state row") }
+        }
+
+        let events_cb = rt.resolve_callable(spec.events_fn, protocol, false)?
+        let step_cb = if !spec.step_fn.is_empty() {
+            rt.resolve_callable(spec.step_fn, protocol, false)?
+        } else {
+            rt.resolve_callable("step", protocol, true)?
+        }
+
+        // Evaluate static events once ONLY if AST proves `events_cb` is state-independent
+        let ev_vals = rt.call_events(events_cb, init_val)?
+        if ev_vals.len() == 0 {
+            return Err("empty static events list")
+        }
+        let ev0 = rt.vals.get(ev_vals[0])
+        if ev0.kind.tag() != McValKind.MvEnum.tag() || ev0.type_name.is_empty() {
+            return Err("events must be enum values for flat compilation")
+        }
+        let ev_enum_name = ev0.type_name
+        let ev_meta = McCompiledEngine.extract_event_meta(rt.eval.ctx, ev_enum_name)?
+        let compiler = McBytecodeCompiler.new(rt.eval.ctx, layout, ev_enum_name, ev_meta)
+        if !compiler.is_static_events_decl(events_cb.decl) {
+            return Err("events function depends on state or uses unsupported expressions")
+        }
+
+        var ev_vnames List[Text] = []
+        var emi = 0
+        while emi < ev_meta.len()
+            invariant 0 <= emi && emi <= ev_meta.len()
+        {
+            ev_vnames.push(ev_meta[emi].name)
+            emi = emi + 1
+        }
+        var flat_events List[FlatEvent] = []
+        let evn = ev_vals.len()
+        var ei = 0
+        while ei < evn
+            invariant 0 <= ei && ei <= evn
+        {
+            let ev_id = ev_vals[ei]
+            let n = rt.vals.get(ev_id)
+            if n.kind.tag() != McValKind.MvEnum.tag() || n.type_name != ev_enum_name || n.items.len() > 2 {
+                return Err("heterogeneous or >2-payload event unsupported")
+            }
+            let vidx = match compiler.find_event_variant(n.variant_name) {
+                Some(vi) => vi
+                None => { return Err("unknown event variant `" ++ n.variant_name ++ "`") }
+            }
+            var p0 = 0
+            var p1 = 0
+            if n.items.len() >= 1 {
+                let pn0 = rt.vals.get(n.items[0])
+                if pn0.kind.tag() == McValKind.MvInt.tag() { p0 = pn0.int_val }
+                else if pn0.kind.tag() == McValKind.MvBool.tag() { p0 = if pn0.bool_val { 1 } else { 0 } }
+                else { return Err("non-scalar event payload 0") }
+            }
+            if n.items.len() >= 2 {
+                let pn1 = rt.vals.get(n.items[1])
+                if pn1.kind.tag() == McValKind.MvInt.tag() { p1 = pn1.int_val }
+                else if pn1.kind.tag() == McValKind.MvBool.tag() { p1 = if pn1.bool_val { 1 } else { 0 } }
+                else { return Err("non-scalar event payload 1") }
+            }
+            flat_events.push(FlatEvent {
+                    variant_idx = vidx
+                    payload_count = n.items.len()
+                    payload0 = p0
+                    payload1 = p1
+                    variant_name = n.variant_name
+                    event_key = rt.vals.canonical_key(ev_id)
+                    event_display = rt.vals.format_val(ev_id)
+                    event_val = ev_id
+            })
+            ei = ei + 1
+        }
+
+        let step_chunk = compiler.compile_step(step_cb)?
+
+        var state_inv_chunks List[McBytecodeChunk] = []
+        var trans_inv_chunks List[McBytecodeChunk] = []
+        var ii = 0
+        while ii < spec.invariants.len()
+            invariant 0 <= ii && ii <= spec.invariants.len()
+        {
+            let icb = rt.resolve_callable(spec.invariants[ii], protocol, false)?
+            if icb.decl.params.len() == 1 {
+                state_inv_chunks.push(compiler.compile_state_pred(icb)?)
+            } else if icb.decl.params.len() == 3 {
+                trans_inv_chunks.push(compiler.compile_trans_pred(icb)?)
+            } else {
+                return Err("invariant arity must be 1 or 3")
+            }
+            ii = ii + 1
+        }
+
+        var witness_chunks List[McBytecodeChunk] = []
+        var wi = 0
+        while wi < spec.witnesses.len()
+            invariant 0 <= wi && wi <= spec.witnesses.len()
+        {
+            let wcb = rt.resolve_callable(spec.witnesses[wi], protocol, false)?
+            witness_chunks.push(compiler.compile_state_pred(wcb)?)
+            wi = wi + 1
+        }
+
+        Ok(CompiledMcProgram {
+                protocol = protocol
+                layout = layout
+                init_row = init_row
+                event_enum_name = ev_enum_name
+                event_variants = ev_vnames
+                static_events = flat_events
+                step_chunk = step_chunk
+                state_inv_chunks = state_inv_chunks
+                trans_inv_chunks = trans_inv_chunks
+                witness_chunks = witness_chunks
+        })
+    }
+
+    /// Attempts to compile `spec` into a `CompiledMcProgram`. Fails closed (`Err`) on any
+    /// dynamic state shape, state-dependent events, or unsupported AST construct.
+    pub pure fn try_compile(inout rt McRuntime, spec McSpec) Result[CompiledMcProgram, Text] {
+        McCompiledEngine.try_compile_impl(rt, spec)
+    }
+
+    pure fn execute_compiled_impl(
+        prog CompiledMcProgram,
+        spec McSpec,
+        record_edges Bool
+    ) McFlatExploreResult {
+        let st = prog.layout.stride
+        let init_cap = if spec.max_states > 16 && spec.max_states <= 65536 { spec.max_states * 2 } else { 64 }
+        var table = FlatStateTable.new(st, init_cap)
+        var edge_src List[Int] = []
+        var edge_dst List[Int] = []
+        var edge_ev_idx List[Int] = []
+        var transitions = 0
+        var deadlocks = 0
+
+        if st <= 0 || prog.static_events.len() == 0 {
+            return McFlatExploreResult {
+                program = prog
+                verdict = McVerdict.SpecError
+                table = table
+                edge_src = edge_src
+                edge_dst = edge_dst
+                edge_ev_idx = edge_ev_idx
+                transitions_explored = 0
+                deadlock_states = 0
+                violation = None
+                reason = Some("invalid flat stride or empty events list")
+            }
+        }
+
+        var vm_stack = List.filled(MAX_VM_STACK, 0)
+        var vm_locals = List.filled(MAX_VM_LOCALS, 0)
+        var next_row = List.filled(st, 0u64)
+        let dummy_ev = prog.static_events[0]
+
+        let (init_id, _) = table.insert_or_get_row(prog.init_row, 0, 0, None, None)
+
+        // Check all 1-arg state invariants on `Init`
+        var si = 0
+        while si < prog.state_inv_chunks.len()
+            invariant 0 <= si && si <= prog.state_inv_chunks.len() && transitions >= 0
+        {
+            let res = McFlatVm.exec_chunk(
+                prog.state_inv_chunks[si],
+                table.data,
+                0,
+                next_row,
+                dummy_ev,
+                st,
+                vm_stack,
+                vm_locals
+            )
+            if res.is_trap() {
+                return McFlatExploreResult {
+                    program = prog
+                    verdict = McVerdict.SpecError
+                    table = table
+                    edge_src = edge_src
+                    edge_dst = edge_dst
+                    edge_ev_idx = edge_ev_idx
+                    transitions_explored = transitions
+                    deadlock_states = deadlocks
+                    violation = None
+                    reason = Some("evaluation trap in initial invariant `" ++ prog.state_inv_chunks[si].name ++ "`")
+                }
+            }
+            if res.tag() == McExecOutcome.ExecBoolFalse.tag() {
+                let (tr, evs, stf) = McCompiledEngine.build_flat_trace(prog, table, init_id, None, None)
+                let v = McExploreViolation.new(
+                    McViolationKind.SafetyInvariant,
+                    prog.state_inv_chunks[si].name,
+                    "safety invariant `" ++ prog.state_inv_chunks[si].name ++ "` violated in initial state",
+                    tr,
+                    evs,
+                    [],
+                    stf
+                )
+                return McFlatExploreResult {
+                    program = prog
+                    verdict = McVerdict.CounterexampleFound
+                    table = table
+                    edge_src = edge_src
+                    edge_dst = edge_dst
+                    edge_ev_idx = edge_ev_idx
+                    transitions_explored = transitions
+                    deadlock_states = deadlocks
+                    violation = Some(v)
+                    reason = None
+                }
+            }
+            si = si + 1
+        }
+
+        // Strict FIFO BFS exploration over contiguous `FlatStateTable` rows (0 per-state `McVal` allocs!)
+        var queue List[FlatRowId] = [init_id]
+        var q_head = 0
+        let ev_n = prog.static_events.len()
+        let tr_n = prog.trans_inv_chunks.len()
+        let inv_n = prog.state_inv_chunks.len()
+        while q_head < queue.len()
+            invariant q_head >= 0 && transitions >= 0
+        {
+            let cur_id = queue[q_head]
+            q_head = mc_step_inc(q_head)
+            let cur_raw = cur_id.raw()
+            let cur_base = cur_raw * st
+            let cur_depth = table.depth_of(cur_id)
+            var accepted_count = 0
+
+            var ei = 0
+            while ei < ev_n
+                invariant 0 <= ei && ei <= ev_n && accepted_count >= 0 && transitions >= 0
+            {
+                let ev = prog.static_events[ei]
+                let step_out = McFlatVm.exec_chunk(
+                    prog.step_chunk,
+                    table.data,
+                    cur_base,
+                    next_row,
+                    ev,
+                    st,
+                    vm_stack,
+                    vm_locals
+                )
+                if step_out.is_trap() {
+                    return McFlatExploreResult {
+                        program = prog
+                        verdict = McVerdict.SpecError
+                        table = table
+                        edge_src = edge_src
+                        edge_dst = edge_dst
+                        edge_ev_idx = edge_ev_idx
+                        transitions_explored = transitions
+                        deadlock_states = deadlocks
+                        violation = None
+                        reason = Some("evaluation error in `" ++ prog.step_chunk.name ++ "`")
+                    }
+                }
+                if step_out.is_accept() {
+                    accepted_count = mc_step_inc(accepted_count)
+                    // 1. Check 3-arg transition invariants BEFORE deduplication (exact reference parity!)
+                    var ti = 0
+                    while ti < tr_n
+                        invariant 0 <= ti && ti <= tr_n && transitions >= 0
+                    {
+                        let tr_out = McFlatVm.exec_chunk(
+                            prog.trans_inv_chunks[ti],
+                            table.data,
+                            cur_base,
+                            next_row,
+                            ev,
+                            st,
+                            vm_stack,
+                            vm_locals
+                        )
+                        if tr_out.is_trap() {
+                            return McFlatExploreResult {
+                                program = prog
+                                verdict = McVerdict.SpecError
+                                table = table
+                                edge_src = edge_src
+                                edge_dst = edge_dst
+                                edge_ev_idx = edge_ev_idx
+                                transitions_explored = transitions
+                                deadlock_states = deadlocks
+                                violation = None
+                                reason = Some("evaluation error in `" ++ prog.trans_inv_chunks[ti].name ++ "`")
+                            }
+                        }
+                        if tr_out.tag() == McExecOutcome.ExecBoolFalse.tag() {
+                            let (tr, evs, stf) = McCompiledEngine.build_flat_trace(
+                                prog,
+                                table,
+                                cur_id,
+                                Some(ev.event_display),
+                                Some(next_row)
+                            )
+                            let v = McExploreViolation.new(
+                                McViolationKind.TransitionInvariant,
+                                prog.trans_inv_chunks[ti].name,
+                                "transition invariant `" ++ prog.trans_inv_chunks[ti].name ++ "` violated",
+                                tr,
+                                evs,
+                                [],
+                                stf
+                            )
+                            return McFlatExploreResult {
+                                program = prog
+                                verdict = McVerdict.CounterexampleFound
+                                table = table
+                                edge_src = edge_src
+                                edge_dst = edge_dst
+                                edge_ev_idx = edge_ev_idx
+                                transitions_explored = transitions
+                                deadlock_states = deadlocks
+                                violation = Some(v)
+                                reason = None
+                            }
+                        }
+                        ti = ti + 1
+                    }
+
+                    // 2. Direct O(1) open-addressing lookup over flat `UInt64` words
+                    match table.lookup_row(next_row, 0) {
+                        Some(existing_id) => {
+                            table.dedup_hits = mc_step_inc(table.dedup_hits)
+                            transitions = mc_step_inc(transitions)
+                            if record_edges {
+                                edge_src.push(cur_raw)
+                                edge_dst.push(existing_id.raw())
+                                edge_ev_idx.push(ei)
+                            }
+                        }
+                        None => {
+                            let next_depth = mc_step_inc(cur_depth)
+                            match spec.max_depth {
+                                Some(dlim) => {
+                                    if next_depth > dlim {
+                                        let msg = "max_depth limit (" ++ text.from_int(dlim)
+                                            ++ ") exceeded before exhausting reachable state space"
+                                        return McFlatExploreResult {
+                                            program = prog
+                                            verdict = McVerdict.Unknown
+                                            table = table
+                                            edge_src = edge_src
+                                            edge_dst = edge_dst
+                                            edge_ev_idx = edge_ev_idx
+                                            transitions_explored = transitions
+                                            deadlock_states = deadlocks
+                                            violation = None
+                                            reason = Some(msg)
+                                        }
+                                    }
+                                }
+                                None => {}
+                            }
+                            if table.state_count >= spec.max_states {
+                                let msg = "max_states limit (" ++ text.from_int(spec.max_states)
+                                    ++ ") reached before exhausting reachable state space"
+                                return McFlatExploreResult {
+                                    program = prog
+                                    verdict = McVerdict.Unknown
+                                    table = table
+                                    edge_src = edge_src
+                                    edge_dst = edge_dst
+                                    edge_ev_idx = edge_ev_idx
+                                    transitions_explored = transitions
+                                    deadlock_states = deadlocks
+                                    violation = None
+                                    reason = Some(msg)
+                                }
+                            }
+                            let (new_id, _) = table.insert_or_get_row(
+                                next_row,
+                                0,
+                                next_depth,
+                                Some(cur_id),
+                                Some(ei)
+                            )
+                            transitions = mc_step_inc(transitions)
+                            if record_edges {
+                                edge_src.push(cur_raw)
+                                edge_dst.push(new_id.raw())
+                                edge_ev_idx.push(ei)
+                            }
+                            // 3. Check 1-arg state invariants directly on newly inserted row in `table.data`
+                            let new_base = new_id.raw() * st
+                            var iv = 0
+                            while iv < inv_n
+                                invariant 0 <= iv && iv <= inv_n && transitions >= 0
+                            {
+                                let inv_out = McFlatVm.exec_chunk(
+                                    prog.state_inv_chunks[iv],
+                                    table.data,
+                                    new_base,
+                                    next_row,
+                                    ev,
+                                    st,
+                                    vm_stack,
+                                    vm_locals
+                                )
+                                if inv_out.is_trap() {
+                                    return McFlatExploreResult {
+                                        program = prog
+                                        verdict = McVerdict.SpecError
+                                        table = table
+                                        edge_src = edge_src
+                                        edge_dst = edge_dst
+                                        edge_ev_idx = edge_ev_idx
+                                        transitions_explored = transitions
+                                        deadlock_states = deadlocks
+                                        violation = None
+                                        reason = Some("evaluation error in `" ++ prog.state_inv_chunks[iv].name ++ "`")
+                                    }
+                                }
+                                if inv_out.tag() == McExecOutcome.ExecBoolFalse.tag() {
+                                    let (
+                                        tr,
+                                        evs,
+                                        stf
+                                    ) = McCompiledEngine.build_flat_trace(prog, table, new_id, None, None)
+                                    let v = McExploreViolation.new(
+                                        McViolationKind.SafetyInvariant,
+                                        prog.state_inv_chunks[iv].name,
+                                        "safety invariant `" ++ prog.state_inv_chunks[iv].name ++ "` violated",
+                                        tr,
+                                        evs,
+                                        [],
+                                        stf
+                                    )
+                                    return McFlatExploreResult {
+                                        program = prog
+                                        verdict = McVerdict.CounterexampleFound
+                                        table = table
+                                        edge_src = edge_src
+                                        edge_dst = edge_dst
+                                        edge_ev_idx = edge_ev_idx
+                                        transitions_explored = transitions
+                                        deadlock_states = deadlocks
+                                        violation = Some(v)
+                                        reason = None
+                                    }
+                                }
+                                iv = iv + 1
+                            }
+                            queue.push(new_id)
+                        }
+                    }
+                }
+                ei = ei + 1
+            }
+
+            if accepted_count == 0 {
+                deadlocks = mc_step_inc(deadlocks)
+                if spec.deadlock_free {
+                    let (tr, evs, stf) = McCompiledEngine.build_flat_trace(prog, table, cur_id, None, None)
+                    let v = McExploreViolation.new(
+                        McViolationKind.Deadlock,
+                        "deadlock",
+                        "deadlock state reached with 0 enabled transitions (`deadlock_free = true`)",
+                        tr,
+                        evs,
+                        [],
+                        stf
+                    )
+                    return McFlatExploreResult {
+                        program = prog
+                        verdict = McVerdict.CounterexampleFound
+                        table = table
+                        edge_src = edge_src
+                        edge_dst = edge_dst
+                        edge_ev_idx = edge_ev_idx
+                        transitions_explored = transitions
+                        deadlock_states = deadlocks
+                        violation = Some(v)
+                        reason = None
+                    }
+                }
+            }
+        }
+
+        // Check reachability `witnesses` across all discovered flat rows
+        let wit_n = prog.witness_chunks.len()
+        let sc = if table.state_count >= 0 { table.state_count } else { 0 }
+        var wj = 0
+        while wj < wit_n
+            invariant 0 <= wj && wj <= wit_n && transitions >= 0
+        {
+            var witnessed = false
+            var sid = 0
+            while sid < sc
+                invariant 0 <= sid && sid <= sc && transitions >= 0
+            {
+                let w_out = McFlatVm.exec_chunk(
+                    prog.witness_chunks[wj],
+                    table.data,
+                    sid * st,
+                    next_row,
+                    dummy_ev,
+                    st,
+                    vm_stack,
+                    vm_locals
+                )
+                if w_out.is_trap() {
+                    return McFlatExploreResult {
+                        program = prog
+                        verdict = McVerdict.SpecError
+                        table = table
+                        edge_src = edge_src
+                        edge_dst = edge_dst
+                        edge_ev_idx = edge_ev_idx
+                        transitions_explored = transitions
+                        deadlock_states = deadlocks
+                        violation = None
+                        reason = Some("evaluation error in witness `" ++ prog.witness_chunks[wj].name ++ "`")
+                    }
+                }
+                if w_out.tag() == McExecOutcome.ExecBoolTrue.tag() {
+                    witnessed = true
+                    break
+                }
+                sid = sid + 1
+            }
+            if !witnessed {
+                let wlabel = "witness::" ++ prog.witness_chunks[wj].name
+                let init_fmt = if table.state_count > 0 {
+                    [prog.layout.format_from_words(table.data, 0)]
+                } else {
+                    []
+                }
+                let v = McExploreViolation.new(
+                    McViolationKind.WitnessUnreachable,
+                    wlabel,
+                    "reachability witness `" ++ prog.witness_chunks[wj].name ++ "` was never satisfied in any reachable state",
+                    ["Init"],
+                    [],
+                    [],
+                    init_fmt
+                )
+                return McFlatExploreResult {
+                    program = prog
+                    verdict = McVerdict.CounterexampleFound
+                    table = table
+                    edge_src = edge_src
+                    edge_dst = edge_dst
+                    edge_ev_idx = edge_ev_idx
+                    transitions_explored = transitions
+                    deadlock_states = deadlocks
+                    violation = Some(v)
+                    reason = None
+                }
+            }
+            wj = wj + 1
+        }
+
+        McFlatExploreResult {
+            program = prog
+            verdict = McVerdict.ExhaustiveInModel
+            table = table
+            edge_src = edge_src
+            edge_dst = edge_dst
+            edge_ev_idx = edge_ev_idx
+            transitions_explored = transitions
+            deadlock_states = deadlocks
+            violation = None
+            reason = None
+        }
+    }
+
+    /// Runs zero-heap-per-state compiled BFS directly over `FlatStateTable` with strict fail-closed
+    /// `max_states`/`max_depth` bounds, 1-arg & 3-arg invariants, `deadlock_free`, and `witnesses`.
+    pub pure fn execute_compiled(
+        prog CompiledMcProgram,
+        spec McSpec,
+        record_edges Bool
+    ) McFlatExploreResult {
+        McCompiledEngine.execute_compiled_impl(prog, spec, record_edges)
+    }
+}

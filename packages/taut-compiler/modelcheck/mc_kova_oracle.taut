@@ -1,0 +1,456 @@
+// packages/taut-compiler/modelcheck/mc_kova_oracle.taut
+// Kova-Ready Specialized Native Taut Stepper Emitter (`McKovaEmitter.emit_specialized_taut_source`)
+// and Mandatory Differential Equivalence Oracle (`McDiffEquivOracle.verify_flat_vs_interp_equiv`).
+//
+// Lean 4 soundness proofs: `proofs/lean4/ModelCheckCompiledRowSoundness.lean` (Section 4).
+
+import std.text
+import taut_compiler.syntax
+
+// ============================================================================
+// Kova-Ready Specialized Native Taut Stepper Emitter (`McKovaEmitter`)
+// ============================================================================
+
+/// Emits standalone, Kova-compilable Pure-Taut source code specialized to a compiled
+/// `@verify.model_check` protocol (`sTLA+` / `rattle-http1` style native flat-row stepper).
+pub record McKovaEmitter {
+    pub version Int
+}
+
+impl McKovaEmitter {
+    pure fn sanitize_ident(raw Text) Text {
+        let tb = text.TextBuilder.new()
+        let n = raw.len()
+        var i = 0
+        while i < n
+            invariant 0 <= i && i <= n
+        {
+            let b = raw.byte_at(i)
+            let is_alnum = (b >= b'a' && b <= b'z') || (b >= b'A' && b <= b'Z') || (b >= b'0' && b <= b'9') || b == b'_'
+            if is_alnum {
+                tb.push_byte(b)
+            } else {
+                tb.push("_")
+            }
+            i = i + 1
+        }
+        let s = tb.finish()
+        if s.is_empty() { "mc_fn" } else { s }
+    }
+
+    @deny(wildcard_match)
+    pure fn emit_bytecode_op_taut(
+        op McBytecodeOp,
+        imm Int,
+        aux Int,
+        tb text.TextBuilder
+    ) {
+        match op {
+            OpNop => { tb.push("            // nop\n") }
+            OpPushConst => {
+                tb.push("            stk[sp] = ")
+                tb.push_int(imm)
+                tb.push("; sp = sp + 1\n")
+            }
+            OpLoadCurSlot => {
+                tb.push("            stk[sp] = cur[cur_base + ")
+                tb.push_int(imm)
+                tb.push("].wrapping_as(Int); sp = sp + 1\n")
+            }
+            OpLoadNextSlot => {
+                tb.push("            stk[sp] = nxt[")
+                tb.push_int(imm)
+                tb.push("].wrapping_as(Int); sp = sp + 1\n")
+            }
+            OpLoadLocal => {
+                tb.push("            stk[sp] = loc[")
+                tb.push_int(imm)
+                tb.push("]; sp = sp + 1\n")
+            }
+            OpStoreLocal => {
+                tb.push("            sp = sp - 1; loc[")
+                tb.push_int(imm)
+                tb.push("] = stk[sp]\n")
+            }
+            OpLoadEvTag => { tb.push("            stk[sp] = ev_tag; sp = sp + 1\n") }
+            OpLoadEvPayload => {
+                if imm == 0 {
+                    tb.push("            stk[sp] = ev_p0; sp = sp + 1\n")
+                } else {
+                    tb.push("            stk[sp] = ev_p1; sp = sp + 1\n")
+                }
+            }
+            OpAdd => { tb.push("            stk[sp - 2] = stk[sp - 2] + stk[sp - 1]; sp = sp - 1\n") }
+            OpSub => { tb.push("            stk[sp - 2] = stk[sp - 2] - stk[sp - 1]; sp = sp - 1\n") }
+            OpMul => { tb.push("            stk[sp - 2] = stk[sp - 2] * stk[sp - 1]; sp = sp - 1\n") }
+            OpDiv => { tb.push("            stk[sp - 2] = stk[sp - 2] / stk[sp - 1]; sp = sp - 1\n") }
+            OpRem => { tb.push("            stk[sp - 2] = stk[sp - 2] % stk[sp - 1]; sp = sp - 1\n") }
+            OpNeg => { tb.push("            stk[sp - 1] = 0 - stk[sp - 1]\n") }
+            OpBitAnd => { tb.push("            stk[sp - 2] = stk[sp - 2] & stk[sp - 1]; sp = sp - 1\n") }
+            OpBitOr => { tb.push("            stk[sp - 2] = stk[sp - 2] | stk[sp - 1]; sp = sp - 1\n") }
+            OpBitXor => { tb.push("            stk[sp - 2] = stk[sp - 2] ^ stk[sp - 1]; sp = sp - 1\n") }
+            OpBitNot => { tb.push("            stk[sp - 1] = ~stk[sp - 1]\n") }
+            OpShl => { tb.push("            stk[sp - 2] = stk[sp - 2] << stk[sp - 1]; sp = sp - 1\n") }
+            OpShr => { tb.push("            stk[sp - 2] = stk[sp - 2] >> stk[sp - 1]; sp = sp - 1\n") }
+            OpEq => { tb.push("            stk[sp - 2] = if stk[sp - 2] == stk[sp - 1] { 1 } else { 0 }; sp = sp - 1\n") }
+            OpNe => { tb.push("            stk[sp - 2] = if stk[sp - 2] != stk[sp - 1] { 1 } else { 0 }; sp = sp - 1\n") }
+            OpLt => { tb.push("            stk[sp - 2] = if stk[sp - 2] < stk[sp - 1] { 1 } else { 0 }; sp = sp - 1\n") }
+            OpLe => { tb.push("            stk[sp - 2] = if stk[sp - 2] <= stk[sp - 1] { 1 } else { 0 }; sp = sp - 1\n") }
+            OpGt => { tb.push("            stk[sp - 2] = if stk[sp - 2] > stk[sp - 1] { 1 } else { 0 }; sp = sp - 1\n") }
+            OpGe => { tb.push("            stk[sp - 2] = if stk[sp - 2] >= stk[sp - 1] { 1 } else { 0 }; sp = sp - 1\n") }
+            OpBoolNot => { tb.push("            stk[sp - 1] = if stk[sp - 1] == 0 { 1 } else { 0 }\n") }
+            OpPop => { tb.push("            sp = sp - 1\n") }
+            OpJmp => {
+                tb.push("            pc = ")
+                tb.push_int(imm)
+                tb.push("; continue\n")
+            }
+            OpJmpIfFalse => {
+                tb.push("            sp = sp - 1; if stk[sp] == 0 { pc = ")
+                tb.push_int(imm)
+                tb.push("; continue }\n")
+            }
+            OpJmpIfTrue => {
+                tb.push("            sp = sp - 1; if stk[sp] != 0 { pc = ")
+                tb.push_int(imm)
+                tb.push("; continue }\n")
+            }
+            OpJmpIfEvTagNe => {
+                tb.push("            if ev_tag != ")
+                tb.push_int(imm)
+                tb.push(" { pc = ")
+                tb.push_int(aux)
+                tb.push("; continue }\n")
+            }
+            OpCopyCurToNext => {
+                tb.push("            var ck = 0; while ck < MC_STRIDE { nxt[ck] = cur[cur_base + ck]; ck = ck + 1 }\n")
+            }
+            OpStoreNextSlot => {
+                tb.push("            sp = sp - 1; nxt[")
+                tb.push_int(imm)
+                tb.push("] = stk[sp].wrapping_as(UInt64)\n")
+            }
+            OpRetAccept => { tb.push("            return 1\n") }
+            OpRetReject => { tb.push("            return 0\n") }
+            OpRetBool => { tb.push("            return if stk[sp - 1] != 0 { 1 } else { 0 }\n") }
+            OpTrap => { tb.push("            return 2\n") }
+        }
+    }
+
+    pure fn emit_chunk_fn(
+        fn_name Text,
+        chunk McBytecodeChunk,
+        tb text.TextBuilder
+    ) {
+        tb.push("pub pure fn ")
+        tb.push(fn_name)
+        tb.push("(cur List[UInt64], cur_base Int, ev_tag Int, ev_p0 Int, ev_p1 Int, inout nxt List[UInt64]) Int {\n")
+        tb.push("    var stk = List.filled(64, 0)\n")
+        tb.push("    var loc = List.filled(32, 0)\n")
+        tb.push("    var sp = 0\n")
+        tb.push("    var pc = 0\n")
+        tb.push("    while pc < ")
+        tb.push_int(chunk.ops.len())
+        tb.push(" {\n")
+        let n = chunk.ops.len()
+        var i = 0
+        while i < n
+            invariant 0 <= i && i <= n
+        {
+            tb.push(if i == 0 { "        if pc == " } else { "        else if pc == " })
+            tb.push_int(i)
+            tb.push(" {\n")
+            let imm = if i < chunk.imms.len() { chunk.imms[i] } else { 0 }
+            let aux = if i < chunk.auxs.len() { chunk.auxs[i] } else { 0 }
+            McKovaEmitter.emit_bytecode_op_taut(chunk.ops[i], imm, aux, tb)
+            tb.push("            pc = ")
+            tb.push_int(i + 1)
+            tb.push("\n        }\n")
+            i = i + 1
+        }
+        tb.push("        else { return 2 }\n")
+        tb.push("    }\n")
+        tb.push("    2\n")
+        tb.push("}\n\n")
+    }
+
+    /// Emits complete, syntax-valid, Kova-lowerable Pure-Taut flat-row stepper & invariant source code
+    /// specialized for `prog` (zero `McVal` allocations, direct contiguous `List[UInt64]` words).
+    pub pure fn emit_specialized_taut_source(prog CompiledMcProgram) Text
+        ensures result.len() >= 0
+    {
+        let tb = text.TextBuilder.new()
+        tb.push("// Auto-generated Kova-ready specialized flat-row model-checker kernel for `")
+        tb.push(prog.protocol)
+        tb.push("`\n")
+        tb.push("// Zero per-state `McVal` heap allocations; direct unboxed `UInt64` stride layout.\n\n")
+        tb.push("pub const MC_STRIDE Int = ")
+        tb.push_int(prog.layout.stride)
+        tb.push("\npub const MC_EVENT_COUNT Int = ")
+        tb.push_int(prog.static_events.len())
+        tb.push("\n")
+        var si = 0
+        while si < prog.layout.slots.len()
+            invariant 0 <= si && si <= prog.layout.slots.len()
+        {
+            tb.push("pub const MC_SLOT_")
+            tb.push(McKovaEmitter.sanitize_ident(prog.layout.slots[si].name))
+            tb.push(" Int = ")
+            tb.push_int(si)
+            tb.push("\n")
+            si = si + 1
+        }
+        tb.push("\npub pure fn mc_init_flat_row() List[UInt64] {\n    [")
+        var ri = 0
+        while ri < prog.init_row.len()
+            invariant 0 <= ri && ri <= prog.init_row.len()
+        {
+            if ri > 0 { tb.push(", ") }
+            tb.push_int(prog.init_row[ri].wrapping_as(Int))
+            tb.push(".wrapping_as(UInt64)")
+            ri = ri + 1
+        }
+        tb.push("]\n}\n\n")
+        McKovaEmitter.emit_chunk_fn("mc_step_flat_specialized", prog.step_chunk, tb)
+        var ii = 0
+        while ii < prog.state_inv_chunks.len()
+            invariant 0 <= ii && ii <= prog.state_inv_chunks.len()
+        {
+            let nm = "mc_inv_" ++ McKovaEmitter.sanitize_ident(prog.state_inv_chunks[ii].name)
+            McKovaEmitter.emit_chunk_fn(nm, prog.state_inv_chunks[ii], tb)
+            ii = ii + 1
+        }
+        var ti = 0
+        while ti < prog.trans_inv_chunks.len()
+            invariant 0 <= ti && ti <= prog.trans_inv_chunks.len()
+        {
+            let nm = "mc_trans_inv_" ++ McKovaEmitter.sanitize_ident(prog.trans_inv_chunks[ti].name)
+            McKovaEmitter.emit_chunk_fn(nm, prog.trans_inv_chunks[ti], tb)
+            ti = ti + 1
+        }
+        tb.finish()
+    }
+}
+
+// ============================================================================
+// Mandatory Differential Equivalence Oracle (`McDiffEquivOracle`)
+// ============================================================================
+
+/// Exact differential comparison telemetry between the flat-compiled engine and the
+/// reference `McVal` BFS interpreter (`verify_flat_vs_interp_equiv`).
+pub record McDiffEquivReport {
+    pub protocol             Text
+    pub case_name            Text
+    pub used_flat_compiled   Bool
+    pub fallback_reason      Option[Text]
+    pub equiv_ok             Bool
+    pub mismatch_detail      Option[Text]
+    pub verdict              McVerdict
+    pub states_explored      Int
+    pub transitions_explored Int
+    pub dedup_hits           Int
+    pub deadlock_states      Int
+    pub state_space_sha256   Text
+    pub flat_words_stored    Int
+    pub flat_val_allocs      Int
+    pub interp_val_allocs    Int
+}
+
+impl McDiffEquivReport {
+    pub pure fn is_exact_match(self) Bool {
+        self.equiv_ok
+    }
+}
+
+pub record McDiffEquivOracle {
+    pub version Int
+}
+
+impl McDiffEquivOracle {
+    pure fn check_outputs_bit_exact(
+        flat_out McExploreOutput,
+        ref_out McExploreOutput
+    ) Option[Text] {
+        if flat_out.verdict.tag() != ref_out.verdict.tag() {
+            return Some(
+                "verdict mismatch: flat=" ++ flat_out.verdict.label()
+                ++ " vs interp=" ++ ref_out.verdict.label()
+            )
+        }
+        if flat_out.graph.states_explored != ref_out.graph.states_explored {
+            return Some(
+                "states_explored mismatch: flat=" ++ text.from_int(flat_out.graph.states_explored)
+                ++ " vs interp=" ++ text.from_int(ref_out.graph.states_explored)
+            )
+        }
+        if flat_out.graph.transitions_explored != ref_out.graph.transitions_explored {
+            return Some(
+                "transitions_explored mismatch: flat=" ++ text.from_int(flat_out.graph.transitions_explored)
+                ++ " vs interp=" ++ text.from_int(ref_out.graph.transitions_explored)
+            )
+        }
+        if flat_out.graph.max_depth_reached != ref_out.graph.max_depth_reached {
+            return Some(
+                "max_depth_reached mismatch: flat=" ++ text.from_int(flat_out.graph.max_depth_reached)
+                ++ " vs interp=" ++ text.from_int(ref_out.graph.max_depth_reached)
+            )
+        }
+        if flat_out.graph.dedup_hits != ref_out.graph.dedup_hits {
+            return Some(
+                "dedup_hits mismatch: flat=" ++ text.from_int(flat_out.graph.dedup_hits)
+                ++ " vs interp=" ++ text.from_int(ref_out.graph.dedup_hits)
+            )
+        }
+        if flat_out.graph.deadlock_states != ref_out.graph.deadlock_states {
+            return Some(
+                "deadlock_states mismatch: flat=" ++ text.from_int(flat_out.graph.deadlock_states)
+                ++ " vs interp=" ++ text.from_int(ref_out.graph.deadlock_states)
+            )
+        }
+        let flat_sha = flat_out.graph.compute_state_space_sha256()
+        let ref_sha = ref_out.graph.compute_state_space_sha256()
+        if flat_sha != ref_sha {
+            return Some("state_space_sha256 mismatch: flat=" ++ flat_sha ++ " vs interp=" ++ ref_sha)
+        }
+        match flat_out.violation {
+            Some(vf) => {
+                match ref_out.violation {
+                    Some(vr) => {
+                        if vf.kind.tag() != vr.kind.tag() {
+                            return Some("violation kind mismatch: " ++ vf.kind.label() ++ " vs " ++ vr.kind.label())
+                        }
+                        if vf.violated_name != vr.violated_name {
+                            return Some("violated_name mismatch: " ++ vf.violated_name ++ " vs " ++ vr.violated_name)
+                        }
+                        if vf.events.len() != vr.events.len() {
+                            return Some("counterexample event length mismatch")
+                        }
+                        var i = 0
+                        while i < vf.events.len()
+                            invariant 0 <= i && i <= vf.events.len()
+                        {
+                            if vf.events[i] != vr.events[i] {
+                                return Some("counterexample event mismatch at step " ++ text.from_int(i))
+                            }
+                            i = i + 1
+                        }
+                        if vf.states_formatted.len() != vr.states_formatted.len() {
+                            return Some("counterexample formatted state count mismatch")
+                        }
+                        var si = 0
+                        while si < vf.states_formatted.len()
+                            invariant 0 <= si && si <= vf.states_formatted.len()
+                        {
+                            if vf.states_formatted[si] != vr.states_formatted[si] {
+                                return Some(
+                                    "counterexample formatted state mismatch at step " ++ text.from_int(si)
+                                    ++ ": flat=`" ++ vf.states_formatted[si]
+                                    ++ "` vs interp=`" ++ vr.states_formatted[si] ++ "`"
+                                )
+                            }
+                            si = si + 1
+                        }
+                    }
+                    None => { return Some("flat found violation but interpreter did not") }
+                }
+            }
+            None => {
+                if ref_out.violation.is_some() {
+                    return Some("interpreter found violation but flat did not")
+                }
+            }
+        }
+        None
+    }
+
+    pure fn verify_flat_vs_interp_equiv_impl(
+        source_path Text,
+        parsed syntax.ParseOutput,
+        spec McSpec
+    ) Result[McDiffEquivReport, Text] {
+        var rt_flat = McRuntime.from_parsed(source_path, parsed)?
+        var rt_ref = McRuntime.from_parsed(source_path, parsed)?
+
+        let ref_before = rt_ref.vals.nodes.len()
+        let ref_out = rt_ref.explore_bfs_interp(spec)
+        let ref_allocs = if rt_ref.vals.nodes.len() >= ref_before {
+            rt_ref.vals.nodes.len() - ref_before
+        } else {
+            0
+        }
+
+        let flat_before = rt_flat.vals.nodes.len()
+        var used_flat = false
+        var fb_reason Option[Text] = None
+        var flat_words = 0
+        let flat_out = match McCompiledEngine.try_compile(rt_flat, spec) {
+            Ok(prog) => {
+                used_flat = true
+                let fres = McCompiledEngine.execute_compiled(prog, spec, spec.has_liveness())
+                flat_words = fres.table.total_words()
+                fres.to_mc_explore_output(rt_flat.vals, spec.has_liveness())
+            }
+            Err(why) => {
+                fb_reason = Some(why)
+                rt_flat.explore_bfs_interp(spec)
+            }
+        }
+        let flat_allocs = if rt_flat.vals.nodes.len() >= flat_before {
+            rt_flat.vals.nodes.len() - flat_before
+        } else {
+            0
+        }
+
+        let mismatch = McDiffEquivOracle.check_outputs_bit_exact(flat_out, ref_out)
+        let sha = flat_out.graph.compute_state_space_sha256()
+        let se = if flat_out.graph.states_explored >= 0 { flat_out.graph.states_explored } else { 0 }
+        let te = if flat_out.graph.transitions_explored >= 0 { flat_out.graph.transitions_explored } else { 0 }
+        Ok(McDiffEquivReport {
+                protocol = flat_out.resolved_protocol
+                case_name = spec.case_name
+                used_flat_compiled = used_flat
+                fallback_reason = fb_reason
+                equiv_ok = mismatch.is_none()
+                mismatch_detail = mismatch
+                verdict = flat_out.verdict
+                states_explored = se
+                transitions_explored = te
+                dedup_hits = flat_out.graph.dedup_hits
+                deadlock_states = flat_out.graph.deadlock_states
+                state_space_sha256 = sha
+                flat_words_stored = flat_words
+                flat_val_allocs = flat_allocs
+                interp_val_allocs = ref_allocs
+        })
+    }
+
+    /// Mandatory Differential Equivalence Oracle (`verify_flat_vs_interp_equiv`):
+    /// runs BOTH the flat-compiled engine and the reference `McVal` interpreter on `spec`
+    /// and verifies 100% bit-exact parity across state count, transition count, dedup hits,
+    /// deadlock count, SHA-256 digest, verdict, and counterexample trace!
+    /// Lean 4 proof: `proofs/lean4/ModelCheckCompiledRowSoundness.lean#thm_diff_oracle_sound`.
+    pub pure fn verify_flat_vs_interp_equiv(
+        source_path Text,
+        parsed syntax.ParseOutput,
+        spec McSpec
+    ) Result[McDiffEquivReport, Text] {
+        McDiffEquivOracle.verify_flat_vs_interp_equiv_impl(source_path, parsed, spec)
+    }
+
+    pure fn verify_source_case_impl(src Text, case_idx Int) Result[McDiffEquivReport, Text] {
+        let parsed = match syntax.Parser.parse_source(src) {
+            Ok(p) => p
+            Err(e) => { return Err(e.message) }
+        }
+        let specs = McSpecExtractor.new(parsed.arena).extract_specs(parsed.program)?
+        if case_idx < 0 || case_idx >= specs.len() {
+            return Err("case index out of range")
+        }
+        McDiffEquivOracle.verify_flat_vs_interp_equiv_impl("<diff-oracle>", parsed, specs[case_idx])
+    }
+
+    /// Convenience entrypoint verifying a single spec index from source text.
+    pub pure fn verify_source_case(src Text, case_idx Int) Result[McDiffEquivReport, Text] {
+        McDiffEquivOracle.verify_source_case_impl(src, case_idx)
+    }
+}

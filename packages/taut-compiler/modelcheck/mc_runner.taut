@@ -246,12 +246,17 @@ impl McReport {
 
 /// Top-level facade for the 100% Pure-Taut L2-b `@verify.model_check` verification engine.
 pub record ModelChecker {
-    pub version Text
+    pub version           Text
+    pub use_flat_compiled Bool
 }
 
 impl ModelChecker {
     pub pure fn new() ModelChecker {
-        ModelChecker { version = "0.8.0" }
+        ModelChecker { version = "0.8.0", use_flat_compiled = true }
+    }
+
+    pub pure fn with_flat_compiled(use_flat_compiled Bool) ModelChecker {
+        ModelChecker { version = "0.8.0", use_flat_compiled = use_flat_compiled }
     }
 
     pure fn event_display_matches_action(ev_display Text, fault_action Text) Bool {
@@ -289,7 +294,8 @@ impl ModelChecker {
     pure fn run_single_spec(
         inout rt McRuntime,
         spec McSpec,
-        baseline_status collections.Map[Text, Bool]
+        baseline_status collections.Map[Text, Bool],
+        use_flat_compiled Bool
     ) McCaseResult {
         // Validate paired `baseline` reference exists & passed before accepting negative-control proof
         match spec.baseline {
@@ -350,8 +356,8 @@ impl ModelChecker {
             None => {}
         }
 
-        // Phase 1: BFS state-space exploration + safety + transition invariants + deadlock + witnesses
-        var exp_out = rt.explore_bfs(spec)
+        // Phase 1: BFS state-space exploration (automatic flat-compiled fast path when `use_flat_compiled == true`)
+        var exp_out = rt.explore_bfs_with_mode(spec, use_flat_compiled)
         let protocol = exp_out.resolved_protocol
 
         // Phase 2: Iterative Tarjan SCC temporal liveness (`eventually` + `leads_to` with WF/SF)
@@ -639,12 +645,17 @@ impl ModelChecker {
 
     /// Parses and exhaustively model-checks all `@verify.model_check(...)` specs in `src`.
     pub pure fn check_source(src Text) McReport {
-        ModelChecker.check_source_named("<source>", src)
+        ModelChecker.check_source_with_deps_mode("<source>", src, [], true)
+    }
+
+    /// Parses and exhaustively model-checks `src`, explicitly selecting flat-compiled fast path vs interpreter.
+    pub pure fn check_source_with_mode(src Text, use_flat_compiled Bool) McReport {
+        ModelChecker.check_source_with_deps_mode("<source>", src, [], use_flat_compiled)
     }
 
     /// Parses and exhaustively model-checks all `@verify.model_check(...)` specs in `src`, tagging `source_path`.
     pure fn check_source_named(source_path Text, src Text) McReport {
-        ModelChecker.check_source_with_deps(source_path, src, [])
+        ModelChecker.check_source_with_deps_mode(source_path, src, [], true)
     }
 
     /// Parses and exhaustively model-checks all `@verify.model_check(...)` specs in `src` with imported modules `deps`.
@@ -652,6 +663,17 @@ impl ModelChecker {
         source_path Text,
         src Text,
         deps List[ct.ModuleSource]
+    ) McReport
+        ensures result.source_path.len() == source_path.len()
+    {
+        ModelChecker.check_source_with_deps_mode(source_path, src, deps, true)
+    }
+
+    pub pure fn check_source_with_deps_mode(
+        source_path Text,
+        src Text,
+        deps List[ct.ModuleSource],
+        use_flat_compiled Bool
     ) McReport
         ensures result.source_path.len() == source_path.len()
     {
@@ -709,7 +731,7 @@ impl ModelChecker {
             invariant i >= 0
         {
             if specs[i].baseline.is_none() {
-                let res = ModelChecker.run_single_spec(rt, specs[i], baseline_status)
+                let res = ModelChecker.run_single_spec(rt, specs[i], baseline_status, use_flat_compiled)
                 baseline_status.set(res.case_name, res.passed && res.verdict.is_exhaustive())
                 results[i] = Some(res)
             }
@@ -722,7 +744,7 @@ impl ModelChecker {
             invariant j >= 0
         {
             if specs[j].baseline.is_some() {
-                let res = ModelChecker.run_single_spec(rt, specs[j], baseline_status)
+                let res = ModelChecker.run_single_spec(rt, specs[j], baseline_status, use_flat_compiled)
                 baseline_status.set(res.case_name, res.passed && res.verdict.is_exhaustive())
                 results[j] = Some(res)
             }

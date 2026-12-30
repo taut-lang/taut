@@ -55,6 +55,7 @@ pub record McGraph {
     pub dedup_hits           Int
     pub deadlock_states      Int
     pub truncated_reason     Option[Text]
+    pub precomputed_sha256   Option[Text]
 }
 
 impl McGraph {
@@ -75,6 +76,7 @@ impl McGraph {
             dedup_hits = 0
             deadlock_states = 0
             truncated_reason = None
+            precomputed_sha256 = None
         }
     }
 
@@ -153,6 +155,10 @@ impl McGraph {
 
     /// Computes a deterministic SHA-256 hex digest over all canonical state keys in discovery order.
     pub pure fn compute_state_space_sha256(self) Text {
+        match self.precomputed_sha256 {
+            Some(sha) => { return sha }
+            None => {}
+        }
         let tb = text.TextBuilder.new()
         var i = 0
         while i < len(self.state_keys) {
@@ -637,9 +643,40 @@ impl McRuntime {
         (trace, events, states_fmt)
     }
 
-    /// Runs explicit-state BFS exploration, safety & transition invariants, `deadlock_free`,
-    /// `max_states`/`max_depth` fail-closed guards, and `witnesses` reachability checks.
-    pure fn explore_bfs(inout self, spec McSpec) McExploreOutput
+    pure fn explore_bfs_with_mode_impl(
+        inout self,
+        spec McSpec,
+        use_flat_compiled Bool
+    ) McExploreOutput {
+        if use_flat_compiled {
+            match McCompiledEngine.try_compile(self, spec) {
+                Ok(prog) => {
+                    let fres = McCompiledEngine.execute_compiled(prog, spec, spec.has_liveness())
+                    return fres.to_mc_explore_output(self.vals, spec.has_liveness())
+                }
+                Err(_) => {}
+            }
+        }
+        self.explore_bfs_interp(spec)
+    }
+
+    /// Runs BFS exploration with automatic flat unboxed compiled fast path when `use_flat_compiled == true`,
+    /// falling back cleanly fail-closed to the reference `McVal` interpreter for dynamic state shapes.
+    pub pure fn explore_bfs_with_mode(
+        inout self,
+        spec McSpec,
+        use_flat_compiled Bool
+    ) McExploreOutput {
+        self.explore_bfs_with_mode_impl(spec, use_flat_compiled)
+    }
+
+    /// Automatic fast-path BFS entrypoint (`use_flat_compiled = true` with fail-closed interpreter fallback).
+    pub pure fn explore_bfs(inout self, spec McSpec) McExploreOutput {
+        self.explore_bfs_with_mode_impl(spec, true)
+    }
+
+    /// Reference explicit-state `McVal` BFS interpreter (ground-truth oracle for differential equivalence).
+    pub pure fn explore_bfs_interp(inout self, spec McSpec) McExploreOutput
         ensures result.states_checked >= 0
     {
         var graph = McGraph.new()

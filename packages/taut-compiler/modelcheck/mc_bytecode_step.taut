@@ -1,0 +1,859 @@
+// packages/taut-compiler/modelcheck/mc_bytecode_step.taut
+// Fail-Closed Pattern, Statement, Step Transition Lowering (`impl McBytecodeCompiler`)
+// and Kova-Ready Specialized Native Taut Stepper Codegen Emitter (`McKovaEmitter`).
+//
+// Lean 4 soundness proofs: `proofs/lean4/ModelCheckCompiledRowSoundness.lean` (Sections 3 & 4).
+
+import std.text
+import taut_compiler.syntax
+
+impl McBytecodeCompiler {
+    /// Emits pattern test against a scalar local `scrut_slot` of type `scrut_ty`.
+    /// Returns list of fail-jump addresses to patch to the next arm.
+    @deny(wildcard_match)
+    pure fn compile_scalar_pat_test(
+        self,
+        pid syntax.PatId,
+        scrut_slot Int,
+        scrut_ty CompileValType,
+        inout chunk McBytecodeChunk,
+        inout locals List[CompileLocal],
+        scope_lvl Int,
+        depth Int
+    ) Result[List[BcPc], Text] {
+        if depth > 32 {
+            return Err("pattern nesting depth exceeded 32")
+        }
+        let p = match self.get_pat(pid) {
+            Some(x) => x
+            None => { return Err("missing pattern node") }
+        }
+        match p.kind {
+            PatWild => Ok([])
+            PatBool => {
+                if scrut_ty.kind.tag() != McCompileValKind.VkBool.tag() {
+                    return Err("bool pattern on non-bool scrutinee")
+                }
+                let bv = if p.name == "true" { 1 } else { 0 }
+                discard chunk.emit(McBytecodeOp.OpLoadLocal, scrut_slot, 0)
+                discard chunk.emit(McBytecodeOp.OpPushConst, bv, 0)
+                discard chunk.emit(McBytecodeOp.OpEq, 0, 0)
+                Ok([chunk.emit(McBytecodeOp.OpJmpIfFalse, 0, 0)])
+            }
+            PatInt => {
+                if scrut_ty.kind.tag() != McCompileValKind.VkInt.tag() {
+                    return Err("int pattern on non-int scrutinee")
+                }
+                let iv = McBytecodeCompiler.parse_plain_i64_lit(p.name)?
+                discard chunk.emit(McBytecodeOp.OpLoadLocal, scrut_slot, 0)
+                discard chunk.emit(McBytecodeOp.OpPushConst, iv, 0)
+                discard chunk.emit(McBytecodeOp.OpEq, 0, 0)
+                Ok([chunk.emit(McBytecodeOp.OpJmpIfFalse, 0, 0)])
+            }
+            PatIdent | PatVariant => {
+                if p.sub_pats.len() > 0 {
+                    return Err("payload pattern unsupported on scalar scrutinee")
+                }
+                if scrut_ty.kind.tag() == McCompileValKind.VkEnum.tag() {
+                    match self.lookup_unit_enum_variant(scrut_ty.enum_name, p.name) {
+                        Some((_, vidx)) => {
+                            discard chunk.emit(McBytecodeOp.OpLoadLocal, scrut_slot, 0)
+                            discard chunk.emit(McBytecodeOp.OpPushConst, vidx, 0)
+                            discard chunk.emit(McBytecodeOp.OpEq, 0, 0)
+                            return Ok([chunk.emit(McBytecodeOp.OpJmpIfFalse, 0, 0)])
+                        }
+                        None => {}
+                    }
+                }
+                if p.kind.tag() == syntax.PatKind.PatIdent.tag() {
+                    let bslot = McBytecodeCompiler.alloc_local(chunk, locals, p.name, scrut_ty, scope_lvl)?
+                    discard chunk.emit(McBytecodeOp.OpLoadLocal, scrut_slot, 0)
+                    discard chunk.emit(McBytecodeOp.OpStoreLocal, bslot, 0)
+                    return Ok([])
+                }
+                Err("unmatched variant pattern `" ++ p.name ++ "`")
+            }
+            PatOr => {
+                if p.sub_pats.len() == 0 { return Err("empty or-pattern") }
+                var ok_jmps List[BcPc] = []
+                let sn = p.sub_pats.len()
+                var si = 0
+                while si < sn
+                    invariant 0 <= si && si <= sn
+                {
+                    let sub_fails = self.compile_scalar_pat_test(
+                        p.sub_pats[si],
+                        scrut_slot,
+                        scrut_ty,
+                        chunk,
+                        locals,
+                        scope_lvl,
+                        mc_step_inc(depth)
+                    )?
+                    ok_jmps.push(chunk.emit(McBytecodeOp.OpJmp, 0, 0))
+                    let next_p = chunk.cur_pc()
+                    var fi = 0
+                    while fi < sub_fails.len()
+                        invariant 0 <= fi && fi <= sub_fails.len()
+                    {
+                        chunk.patch_imm(sub_fails[fi], next_p)
+                        fi = fi + 1
+                    }
+                    si = si + 1
+                }
+                let fail_all = chunk.emit(McBytecodeOp.OpJmp, 0, 0)
+                let body_pc = chunk.cur_pc()
+                var oi = 0
+                while oi < ok_jmps.len()
+                    invariant 0 <= oi && oi <= ok_jmps.len()
+                {
+                    chunk.patch_imm(ok_jmps[oi], body_pc)
+                    oi = oi + 1
+                }
+                Ok([fail_all])
+            }
+            PatStr | PatRange | PatTuple | PatRecord | PatBind | PatUnquote => {
+                Err("unsupported pattern `" ++ p.kind.name() ++ "` in flat value match")
+            }
+        }
+    }
+
+    pure fn compile_match_val(
+        self,
+        e syntax.ExprNode,
+        inout chunk McBytecodeChunk,
+        inout locals List[CompileLocal],
+        scope_lvl Int,
+        depth Int,
+        inlining List[Text]
+    ) Result[CompileValType, Text] {
+        let an = e.arms.len()
+        if an == 0 { return Err("empty match expression") }
+        let sty = self.compile_expr(e.lhs, chunk, locals, scope_lvl, mc_step_inc(depth), inlining)?
+        let scrut_slot = McBytecodeCompiler.alloc_local(chunk, locals, "__mc_scrut", sty, mc_step_inc(scope_lvl))?
+        discard chunk.emit(McBytecodeOp.OpStoreLocal, scrut_slot, 0)
+        var end_jmps List[BcPc] = []
+        var res_ty Option[CompileValType] = None
+        var i = 0
+        while i < an
+            invariant 0 <= i && i <= an
+        {
+            let arm = e.arms[i]
+            let arm_lvl = mc_step_inc(mc_step_inc(scope_lvl))
+            let fails = self.compile_scalar_pat_test(arm.pat, scrut_slot, sty, chunk, locals, arm_lvl, 0)?
+            var guard_fail Option[BcPc] = None
+            if arm.guard.is_some() {
+                let gty = self.compile_expr(arm.guard, chunk, locals, arm_lvl, mc_step_inc(depth), inlining)?
+                if gty.kind.tag() != McCompileValKind.VkBool.tag() { return Err("match guard must be Bool") }
+                guard_fail = Some(chunk.emit(McBytecodeOp.OpJmpIfFalse, 0, 0))
+            }
+            let bty = self.compile_expr(arm.body, chunk, locals, arm_lvl, mc_step_inc(depth), inlining)?
+            McBytecodeCompiler.pop_scope_locals(locals, arm_lvl)
+            match res_ty {
+                Some(prev) => {
+                    if !prev.matches_eq(bty) { return Err("match arm result types differ") }
+                }
+                None => { res_ty = Some(bty) }
+            }
+            end_jmps.push(chunk.emit(McBytecodeOp.OpJmp, 0, 0))
+            let next_pc = chunk.cur_pc()
+            var fi = 0
+            while fi < fails.len()
+                invariant 0 <= fi && fi <= fails.len()
+            {
+                chunk.patch_imm(fails[fi], next_pc)
+                fi = fi + 1
+            }
+            match guard_fail {
+                Some(gf) => { chunk.patch_imm(gf, next_pc) }
+                None => {}
+            }
+            i = i + 1
+        }
+        discard chunk.emit(McBytecodeOp.OpTrap, 0, 0)
+        let end_pc = chunk.cur_pc()
+        var ei = 0
+        while ei < end_jmps.len()
+            invariant 0 <= ei && ei <= end_jmps.len()
+        {
+            chunk.patch_imm(end_jmps[ei], end_pc)
+            ei = ei + 1
+        }
+        McBytecodeCompiler.pop_scope_locals(locals, mc_step_inc(scope_lvl))
+        match res_ty {
+            Some(rt) => Ok(rt)
+            None => Err("match produced no type")
+        }
+    }
+
+    @deny(wildcard_match)
+    pure fn compile_assign_stmt(
+        self,
+        s syntax.StmtNode,
+        inout chunk McBytecodeChunk,
+        inout locals List[CompileLocal],
+        scope_lvl Int,
+        depth Int,
+        inlining List[Text]
+    ) Result[Bool, Text] {
+        let lhs_e = match self.get_expr(s.lhs) {
+            Some(x) => x
+            None => { return Err("missing assignment lhs") }
+        }
+        if lhs_e.kind.tag() != syntax.ExprKind.ExIdent.tag() {
+            return Err("non-local assignment unsupported in flat bytecode")
+        }
+        let loc = match McBytecodeCompiler.lookup_local(locals, lhs_e.text) {
+            Some(l) => l
+            None => { return Err("unknown assignment target `" ++ lhs_e.text ++ "`") }
+        }
+        if !loc.ty.kind.is_scalar_value() {
+            return Err("cannot assign non-scalar local `" ++ lhs_e.text ++ "`")
+        }
+        match s.assign_op {
+            AssignEq => {
+                let rty = self.compile_expr(s.expr, chunk, locals, scope_lvl, mc_step_inc(depth), inlining)?
+                if !loc.ty.matches_eq(rty) { return Err("assignment type mismatch") }
+                discard chunk.emit(McBytecodeOp.OpStoreLocal, loc.slot, 0)
+                Ok(true)
+            }
+            AssignAdd | AssignSub | AssignMul | AssignDiv | AssignBitAnd | AssignBitOr | AssignBitXor | AssignShl
+                | AssignShr => {
+                if loc.ty.kind.tag() != McCompileValKind.VkInt.tag() {
+                    return Err("compound assignment requires Int local")
+                }
+                discard chunk.emit(McBytecodeOp.OpLoadLocal, loc.slot, 0)
+                let rty = self.compile_expr(s.expr, chunk, locals, scope_lvl, mc_step_inc(depth), inlining)?
+                if rty.kind.tag() != McCompileValKind.VkInt.tag() {
+                    return Err("compound assignment rhs must be Int")
+                }
+                let op = match s.assign_op {
+                    AssignAdd => McBytecodeOp.OpAdd
+                    AssignSub => McBytecodeOp.OpSub
+                    AssignMul => McBytecodeOp.OpMul
+                    AssignDiv => McBytecodeOp.OpDiv
+                    AssignBitAnd => McBytecodeOp.OpBitAnd
+                    AssignBitOr => McBytecodeOp.OpBitOr
+                    AssignBitXor => McBytecodeOp.OpBitXor
+                    AssignShl => McBytecodeOp.OpShl
+                    AssignShr => McBytecodeOp.OpShr
+                    AssignEq => McBytecodeOp.OpTrap
+                }
+                discard chunk.emit(op, 0, 0)
+                discard chunk.emit(McBytecodeOp.OpStoreLocal, loc.slot, 0)
+                Ok(true)
+            }
+        }
+    }
+
+    @deny(wildcard_match)
+    pure fn compile_stmts_val(
+        self,
+        stmts List[syntax.StmtId],
+        inout chunk McBytecodeChunk,
+        inout locals List[CompileLocal],
+        scope_lvl Int,
+        depth Int,
+        inlining List[Text]
+    ) Result[CompileValType, Text] {
+        let n = stmts.len()
+        if n == 0 {
+            return Err("empty value block unsupported")
+        }
+        var last_ty = CompileValType.ty_unit()
+        var i = 0
+        while i < n
+            invariant 0 <= i && i <= n
+        {
+            let s = match self.get_stmt(stmts[i]) {
+                Some(x) => x
+                None => { return Err("missing stmt node") }
+            }
+            let is_last = i + 1 == n
+            match s.kind {
+                StLet | StVar => {
+                    if s.pat.is_some() || s.else_body.len() > 0 || s.name.is_empty() {
+                        return Err("destructuring or let-else unsupported in flat bytecode")
+                    }
+                    let vty = self.compile_expr(s.expr, chunk, locals, scope_lvl, mc_step_inc(depth), inlining)?
+                    let slot = McBytecodeCompiler.alloc_local(chunk, locals, s.name, vty, scope_lvl)?
+                    discard chunk.emit(McBytecodeOp.OpStoreLocal, slot, 0)
+                    last_ty = CompileValType.ty_unit()
+                }
+                StAssign => {
+                    discard self.compile_assign_stmt(s, chunk, locals, scope_lvl, depth, inlining)?
+                    last_ty = CompileValType.ty_unit()
+                }
+                StExpr => {
+                    let ety = self.compile_expr(s.expr, chunk, locals, scope_lvl, mc_step_inc(depth), inlining)?
+                    if !is_last {
+                        discard chunk.emit(McBytecodeOp.OpPop, 0, 0)
+                    }
+                    last_ty = ety
+                }
+                StReturn => {
+                    let rty = self.compile_expr(s.expr, chunk, locals, scope_lvl, mc_step_inc(depth), inlining)?
+                    if rty.kind.tag() != McCompileValKind.VkBool.tag() {
+                        return Err("early return in predicate must be Bool")
+                    }
+                    discard chunk.emit(McBytecodeOp.OpRetBool, 0, 0)
+                    last_ty = rty
+                }
+                StDiscard => {
+                    if s.expr.is_some() {
+                        discard self.compile_expr(s.expr, chunk, locals, scope_lvl, mc_step_inc(depth), inlining)?
+                        discard chunk.emit(McBytecodeOp.OpPop, 0, 0)
+                    }
+                    last_ty = CompileValType.ty_unit()
+                }
+                StGhost | StProof | StDefer | StPhase => {}
+                StWhile | StFor | StBreak | StContinue | StAssert | StDecl => {
+                    return Err("unsupported statement `" ++ s.kind.name() ++ "` in flat value block")
+                }
+            }
+            i = i + 1
+        }
+        McBytecodeCompiler.pop_scope_locals(locals, scope_lvl)
+        Ok(last_ty)
+    }
+
+    /// Compiles a record-construction expression `Rec { ..self, f = e }` or `Rec { f0 = e0, ... }`
+    /// into direct flat-row slot writes followed by `OpRetAccept`.
+    pure fn compile_record_state_emit(
+        self,
+        rec_eid syntax.ExprId,
+        inout chunk McBytecodeChunk,
+        inout locals List[CompileLocal],
+        scope_lvl Int,
+        depth Int,
+        inlining List[Text]
+    ) Result[Bool, Text] {
+        let re = match self.get_expr(rec_eid) {
+            Some(x) => x
+            None => { return Err("missing record expr in step") }
+        }
+        if re.kind.tag() == syntax.ExprKind.ExIdent.tag() {
+            match McBytecodeCompiler.lookup_local(locals, re.text) {
+                Some(loc) => {
+                    if loc.ty.kind.tag() == McCompileValKind.VkStateCur.tag() {
+                        discard chunk.emit(McBytecodeOp.OpCopyCurToNext, 0, 0)
+                        discard chunk.emit(McBytecodeOp.OpRetAccept, 0, 0)
+                        return Ok(true)
+                    }
+                }
+                None => {}
+            }
+            return Err("unsupported state identifier `" ++ re.text ++ "` in step")
+        }
+        if re.kind.tag() != syntax.ExprKind.ExRecordLit.tag() {
+            return Err("step must construct state record literal")
+        }
+        if McSpecExtractor.leaf_name(re.text) != self.layout.record_name {
+            return Err("step record name mismatch: got `" ++ re.text ++ "`")
+        }
+        let st = self.layout.stride
+        if st <= 0 || st != self.layout.slots.len() {
+            return Err("invalid flat stride")
+        }
+        var assigned = List.filled(st, false)
+        if re.rhs.is_some() {
+            let be = match self.get_expr(re.rhs) {
+                Some(x) => x
+                None => { return Err("missing record update base") }
+            }
+            if be.kind.tag() != syntax.ExprKind.ExIdent.tag() {
+                return Err("record update base must be state parameter")
+            }
+            match McBytecodeCompiler.lookup_local(locals, be.text) {
+                Some(loc) => {
+                    if loc.ty.kind.tag() != McCompileValKind.VkStateCur.tag() {
+                        return Err("record update base `" ++ be.text ++ "` is not current state")
+                    }
+                }
+                None => { return Err("unknown record update base `" ++ be.text ++ "`") }
+            }
+            discard chunk.emit(McBytecodeOp.OpCopyCurToNext, 0, 0)
+            var bi = 0
+            while bi < st && bi < assigned.len()
+                invariant 0 <= bi && bi <= st
+            {
+                assigned[bi] = true
+                bi = bi + 1
+            }
+        }
+        let an = re.args.len()
+        if an != re.arg_names.len() {
+            return Err("mismatched record literal field names")
+        }
+        var i = 0
+        while i < an
+            invariant 0 <= i && i <= an
+        {
+            let fnm = re.arg_names[i]
+            let sidx = match self.layout.slot_index(fnm) {
+                Some(si) => si.raw()
+                None => { return Err("unknown record field `" ++ fnm ++ "`") }
+            }
+            if sidx < 0 || sidx >= self.layout.slots.len() || sidx >= assigned.len() {
+                return Err("record slot index out of range")
+            }
+            let expected_ty = McBytecodeCompiler.slot_val_type(self.layout.slots[sidx])?
+            let actual_ty = self.compile_expr(re.args[i], chunk, locals, scope_lvl, mc_step_inc(depth), inlining)?
+            if !expected_ty.matches_eq(actual_ty) {
+                return Err("field `" ++ fnm ++ "` value type mismatch in step")
+            }
+            discard chunk.emit(McBytecodeOp.OpStoreNextSlot, sidx, 0)
+            assigned[sidx] = true
+            i = i + 1
+        }
+        var ci = 0
+        while ci < st && ci < assigned.len() && ci < self.layout.slots.len()
+            invariant 0 <= ci && ci <= st
+        {
+            if !assigned[ci] {
+                return Err("incomplete state record literal missing field `" ++ self.layout.slots[ci].name ++ "`")
+            }
+            ci = ci + 1
+        }
+        discard chunk.emit(McBytecodeOp.OpRetAccept, 0, 0)
+        Ok(true)
+    }
+
+    /// Compiles an event-enum match pattern against the active `FlatEvent`, emitting fast `OpJmpIfEvTagNe`
+    /// and binding payload locals via `OpLoadEvPayload`.
+    @deny(wildcard_match)
+    pure fn compile_event_pat_test(
+        self,
+        pid syntax.PatId,
+        inout chunk McBytecodeChunk,
+        inout locals List[CompileLocal],
+        scope_lvl Int
+    ) Result[List[(BcPc, Bool)], Text] {
+        // Each fail entry is `(addr, patch_aux)` where `patch_aux == true` for `OpJmpIfEvTagNe`
+        let p = match self.get_pat(pid) {
+            Some(x) => x
+            None => { return Err("missing event pattern") }
+        }
+        match p.kind {
+            PatWild => Ok([])
+            PatIdent | PatVariant => {
+                let vidx = match self.find_event_variant(p.name) {
+                    Some(vi) => vi
+                    None => { return Err("unknown event variant pattern `" ++ p.name ++ "`") }
+                }
+                if vidx < 0 || vidx >= self.event_meta.len() {
+                    return Err("event variant index out of range")
+                }
+                let meta = self.event_meta[vidx]
+                if p.sub_pats.len() != meta.payload_kinds.len() {
+                    return Err("event variant `" ++ p.name ++ "` payload arity mismatch")
+                }
+                let j_ne = chunk.emit(McBytecodeOp.OpJmpIfEvTagNe, vidx, 0)
+                var fails List[(BcPc, Bool)] = [(j_ne, true)]
+                let pn = p.sub_pats.len()
+                var pi = 0
+                while pi < pn && pi < meta.payload_kinds.len()
+                    invariant 0 <= pi && pi <= pn
+                {
+                    let sp = match self.get_pat(p.sub_pats[pi]) {
+                        Some(x) => x
+                        None => { return Err("missing event payload sub-pattern") }
+                    }
+                    let pk = meta.payload_kinds[pi]
+                    let pty = if pk.tag() == McCompileValKind.VkBool.tag() {
+                        CompileValType.ty_bool()
+                    } else {
+                        CompileValType.ty_int()
+                    }
+                    match sp.kind {
+                        PatWild => {}
+                        PatIdent => {
+                            let lslot = McBytecodeCompiler.alloc_local(chunk, locals, sp.name, pty, scope_lvl)?
+                            discard chunk.emit(McBytecodeOp.OpLoadEvPayload, pi, 0)
+                            discard chunk.emit(McBytecodeOp.OpStoreLocal, lslot, 0)
+                        }
+                        PatInt => {
+                            if pk.tag() != McCompileValKind.VkInt.tag() { return Err("int pat on non-int payload") }
+                            let iv = McBytecodeCompiler.parse_plain_i64_lit(sp.name)?
+                            discard chunk.emit(McBytecodeOp.OpLoadEvPayload, pi, 0)
+                            discard chunk.emit(McBytecodeOp.OpPushConst, iv, 0)
+                            discard chunk.emit(McBytecodeOp.OpEq, 0, 0)
+                            fails.push((chunk.emit(McBytecodeOp.OpJmpIfFalse, 0, 0), false))
+                        }
+                        PatBool => {
+                            if pk.tag() != McCompileValKind.VkBool.tag() { return Err("bool pat on non-bool payload") }
+                            let bv = if sp.name == "true" { 1 } else { 0 }
+                            discard chunk.emit(McBytecodeOp.OpLoadEvPayload, pi, 0)
+                            discard chunk.emit(McBytecodeOp.OpPushConst, bv, 0)
+                            discard chunk.emit(McBytecodeOp.OpEq, 0, 0)
+                            fails.push((chunk.emit(McBytecodeOp.OpJmpIfFalse, 0, 0), false))
+                        }
+                        PatStr | PatRange | PatTuple | PatVariant | PatRecord | PatOr | PatBind | PatUnquote => {
+                            return Err("unsupported event payload pattern `" ++ sp.kind.name() ++ "`")
+                        }
+                    }
+                    pi = pi + 1
+                }
+                Ok(fails)
+            }
+            PatOr => {
+                if p.sub_pats.len() == 0 { return Err("empty event or-pattern") }
+                var ok_jmps List[BcPc] = []
+                let sn = p.sub_pats.len()
+                var si = 0
+                while si < sn
+                    invariant 0 <= si && si <= sn
+                {
+                    let sp = match self.get_pat(p.sub_pats[si]) {
+                        Some(x) => x
+                        None => { return Err("missing sub-pattern") }
+                    }
+                    if sp.sub_pats.len() > 0 { return Err("payload binding inside or-pattern unsupported") }
+                    let vidx = match self.find_event_variant(sp.name) {
+                        Some(vi) => vi
+                        None => { return Err("unknown variant in event or-pattern `" ++ sp.name ++ "`") }
+                    }
+                    discard chunk.emit(McBytecodeOp.OpLoadEvTag, 0, 0)
+                    discard chunk.emit(McBytecodeOp.OpPushConst, vidx, 0)
+                    discard chunk.emit(McBytecodeOp.OpEq, 0, 0)
+                    ok_jmps.push(chunk.emit(McBytecodeOp.OpJmpIfTrue, 0, 0))
+                    si = si + 1
+                }
+                let j_fail = chunk.emit(McBytecodeOp.OpJmp, 0, 0)
+                let body_pc = chunk.cur_pc()
+                var oi = 0
+                while oi < ok_jmps.len()
+                    invariant 0 <= oi && oi <= ok_jmps.len()
+                {
+                    chunk.patch_imm(ok_jmps[oi], body_pc)
+                    oi = oi + 1
+                }
+                Ok([(j_fail, false)])
+            }
+            PatInt | PatBool | PatStr | PatRange | PatTuple | PatRecord | PatBind | PatUnquote => {
+                Err("unsupported event match pattern `" ++ p.kind.name() ++ "`")
+            }
+        }
+    }
+
+    pure fn patch_ev_fails(inout chunk McBytecodeChunk, fails List[(BcPc, Bool)], target Int) {
+        let n = fails.len()
+        var i = 0
+        while i < n
+            invariant 0 <= i && i <= n
+        {
+            let (addr, is_aux) = fails[i]
+            if is_aux { chunk.patch_aux(addr, target) } else { chunk.patch_imm(addr, target) }
+            i = i + 1
+        }
+    }
+
+    /// Compiles a step-producing expression (`Ok(Rec{...})`, `Err(...)`, `Some(...)`, `None`, `if`, `match`, `{...}`).
+    @deny(wildcard_match)
+    pure fn compile_step_expr(
+        self,
+        eid syntax.ExprId,
+        inout chunk McBytecodeChunk,
+        inout locals List[CompileLocal],
+        scope_lvl Int,
+        depth Int,
+        inlining List[Text]
+    ) Result[Bool, Text] {
+        if depth > 48 {
+            return Err("step expression nesting depth exceeded 48")
+        }
+        let e = match self.get_expr(eid) {
+            Some(x) => x
+            None => { return Err("missing step expression") }
+        }
+        match e.kind {
+            ExIdent => {
+                if e.text == "None" {
+                    discard chunk.emit(McBytecodeOp.OpRetReject, 0, 0)
+                    return Ok(true)
+                }
+                self.compile_record_state_emit(eid, chunk, locals, scope_lvl, depth, inlining)
+            }
+            ExRecordLit => self.compile_record_state_emit(eid, chunk, locals, scope_lvl, depth, inlining)
+            ExCall => {
+                let callee = match self.get_expr(e.lhs) {
+                    Some(x) => x
+                    None => { return Err("missing step call target") }
+                }
+                if callee.kind.tag() == syntax.ExprKind.ExIdent.tag() {
+                    if (callee.text == "Ok" || callee.text == "Some") && e.args.len() == 1 {
+                        return self.compile_record_state_emit(e.args[0], chunk, locals, scope_lvl, depth, inlining)
+                    }
+                    if callee.text == "Err" {
+                        discard chunk.emit(McBytecodeOp.OpRetReject, 0, 0)
+                        return Ok(true)
+                    }
+                }
+                Err("unsupported call in step return position")
+            }
+            ExIf => {
+                if e.pat.is_some() { return Err("if-let unsupported in step") }
+                let cond_ty = self.compile_expr(e.cond, chunk, locals, scope_lvl, mc_step_inc(depth), inlining)?
+                if cond_ty.kind.tag() != McCompileValKind.VkBool.tag() {
+                    return Err("step `if` condition must be Bool")
+                }
+                let j_else = chunk.emit(McBytecodeOp.OpJmpIfFalse, 0, 0)
+                discard self.compile_stmts_step(
+                    e.stmts,
+                    chunk,
+                    locals,
+                    mc_step_inc(scope_lvl),
+                    mc_step_inc(depth),
+                    inlining
+                )?
+                let j_end = chunk.emit(McBytecodeOp.OpJmp, 0, 0)
+                chunk.patch_imm(j_else, chunk.cur_pc())
+                if e.rhs.is_some() {
+                    discard self.compile_step_expr(
+                        e.rhs,
+                        chunk,
+                        locals,
+                        mc_step_inc(scope_lvl),
+                        mc_step_inc(depth),
+                        inlining
+                    )?
+                }
+                chunk.patch_imm(j_end, chunk.cur_pc())
+                Ok(true)
+            }
+            ExBlock => self.compile_stmts_step(e.stmts, chunk, locals, mc_step_inc(scope_lvl), mc_step_inc(depth), inlining)
+            ExMatch => {
+                let lhs_e = match self.get_expr(e.lhs) {
+                    Some(x) => x
+                    None => { return Err("missing match scrutinee in step") }
+                }
+                var is_ev_match = false
+                if lhs_e.kind.tag() == syntax.ExprKind.ExIdent.tag() {
+                    match McBytecodeCompiler.lookup_local(locals, lhs_e.text) {
+                        Some(loc) => {
+                            if loc.ty.kind.tag() == McCompileValKind.VkEvent.tag() {
+                                is_ev_match = true
+                            }
+                        }
+                        None => {}
+                    }
+                }
+                let an = e.arms.len()
+                if an == 0 { return Err("empty match in step") }
+                if is_ev_match {
+                    var i = 0
+                    while i < an
+                        invariant 0 <= i && i <= an
+                    {
+                        let arm = e.arms[i]
+                        let arm_lvl = mc_step_inc(scope_lvl)
+                        let fails = self.compile_event_pat_test(arm.pat, chunk, locals, arm_lvl)?
+                        var gfail Option[BcPc] = None
+                        if arm.guard.is_some() {
+                            let gt = self.compile_expr(arm.guard, chunk, locals, arm_lvl, mc_step_inc(depth), inlining)?
+                            if gt.kind.tag() != McCompileValKind.VkBool.tag() { return Err("event guard must be Bool") }
+                            gfail = Some(chunk.emit(McBytecodeOp.OpJmpIfFalse, 0, 0))
+                        }
+                        discard self.compile_step_expr(arm.body, chunk, locals, arm_lvl, mc_step_inc(depth), inlining)?
+                        McBytecodeCompiler.pop_scope_locals(locals, arm_lvl)
+                        let next_pc = chunk.cur_pc()
+                        McBytecodeCompiler.patch_ev_fails(chunk, fails, next_pc)
+                        match gfail {
+                            Some(gf) => { chunk.patch_imm(gf, next_pc) }
+                            None => {}
+                        }
+                        i = i + 1
+                    }
+                    discard chunk.emit(McBytecodeOp.OpTrap, 0, 0)
+                    return Ok(true)
+                }
+                // Scalar/enum match inside step
+                let sty = self.compile_expr(e.lhs, chunk, locals, scope_lvl, mc_step_inc(depth), inlining)?
+                let scrut_slot = McBytecodeCompiler.alloc_local(
+                    chunk,
+                    locals,
+                    "__mc_sscrut",
+                    sty,
+                    mc_step_inc(scope_lvl)
+                )?
+                discard chunk.emit(McBytecodeOp.OpStoreLocal, scrut_slot, 0)
+                var i = 0
+                while i < an
+                    invariant 0 <= i && i <= an
+                {
+                    let arm = e.arms[i]
+                    let arm_lvl = mc_step_inc(mc_step_inc(scope_lvl))
+                    let fails = self.compile_scalar_pat_test(arm.pat, scrut_slot, sty, chunk, locals, arm_lvl, 0)?
+                    var gfail Option[BcPc] = None
+                    if arm.guard.is_some() {
+                        let gt = self.compile_expr(arm.guard, chunk, locals, arm_lvl, mc_step_inc(depth), inlining)?
+                        if gt.kind.tag() != McCompileValKind.VkBool.tag() {
+                            return Err("step match guard must be Bool")
+                        }
+                        gfail = Some(chunk.emit(McBytecodeOp.OpJmpIfFalse, 0, 0))
+                    }
+                    discard self.compile_step_expr(arm.body, chunk, locals, arm_lvl, mc_step_inc(depth), inlining)?
+                    McBytecodeCompiler.pop_scope_locals(locals, arm_lvl)
+                    let next_pc = chunk.cur_pc()
+                    var fi = 0
+                    while fi < fails.len()
+                        invariant 0 <= fi && fi <= fails.len()
+                    {
+                        chunk.patch_imm(fails[fi], next_pc)
+                        fi = fi + 1
+                    }
+                    match gfail {
+                        Some(gf) => { chunk.patch_imm(gf, next_pc) }
+                        None => {}
+                    }
+                    i = i + 1
+                }
+                discard chunk.emit(McBytecodeOp.OpTrap, 0, 0)
+                McBytecodeCompiler.pop_scope_locals(locals, mc_step_inc(scope_lvl))
+                Ok(true)
+            }
+            ExInt | ExFloat | ExBool | ExStr | ExCStr | ExByteStr | ExFStr | ExBinary | ExUnary | ExImplies | ExRange
+                | ExCoalesce | ExCast | ExMethodCall | ExField | ExTupleIdx | ExIndex | ExSlice | ExTry | ExAwait
+                | ExMacroCall | ExTuple | ExList | ExArrayRepeat | ExLambda | ExComptime | ExUnsafe | ExWrapping
+                | ExOld | ExPackBits | ExQuote | ExUnquote | ExForall | ExExists | ExBreak | ExContinue => {
+                Err("unsupported step expression `" ++ e.kind.name() ++ "`")
+            }
+        }
+    }
+
+    @deny(wildcard_match)
+    pure fn compile_stmts_step(
+        self,
+        stmts List[syntax.StmtId],
+        inout chunk McBytecodeChunk,
+        inout locals List[CompileLocal],
+        scope_lvl Int,
+        depth Int,
+        inlining List[Text]
+    ) Result[Bool, Text] {
+        let n = stmts.len()
+        var i = 0
+        while i < n
+            invariant 0 <= i && i <= n
+        {
+            let s = match self.get_stmt(stmts[i]) {
+                Some(x) => x
+                None => { return Err("missing stmt node in step") }
+            }
+            let is_last = i + 1 == n
+            match s.kind {
+                StLet | StVar => {
+                    if s.pat.is_some() || s.else_body.len() > 0 || s.name.is_empty() {
+                        return Err("destructuring or let-else unsupported in step")
+                    }
+                    let vty = self.compile_expr(s.expr, chunk, locals, scope_lvl, mc_step_inc(depth), inlining)?
+                    let slot = McBytecodeCompiler.alloc_local(chunk, locals, s.name, vty, scope_lvl)?
+                    discard chunk.emit(McBytecodeOp.OpStoreLocal, slot, 0)
+                }
+                StAssign => {
+                    discard self.compile_assign_stmt(s, chunk, locals, scope_lvl, depth, inlining)?
+                }
+                StReturn => {
+                    discard self.compile_step_expr(s.expr, chunk, locals, scope_lvl, mc_step_inc(depth), inlining)?
+                }
+                StExpr => {
+                    if is_last {
+                        discard self.compile_step_expr(s.expr, chunk, locals, scope_lvl, mc_step_inc(depth), inlining)?
+                    } else {
+                        // Early-exit `if cond { return Err(...) }` statement inside `step`
+                        let se = match self.get_expr(s.expr) {
+                            Some(x) => x
+                            None => { return Err("missing stmt expr") }
+                        }
+                        if se.kind.tag() == syntax.ExprKind.ExIf.tag() {
+                            discard self.compile_step_expr(
+                                s.expr,
+                                chunk,
+                                locals,
+                                scope_lvl,
+                                mc_step_inc(depth),
+                                inlining
+                            )?
+                        } else {
+                            return Err("non-tail expression in step must be `if` guard")
+                        }
+                    }
+                }
+                StDiscard => {
+                    if s.expr.is_some() {
+                        discard self.compile_expr(s.expr, chunk, locals, scope_lvl, mc_step_inc(depth), inlining)?
+                        discard chunk.emit(McBytecodeOp.OpPop, 0, 0)
+                    }
+                }
+                StGhost | StProof | StDefer | StPhase => {}
+                StWhile | StFor | StBreak | StContinue | StAssert | StDecl => {
+                    return Err("unsupported stmt `" ++ s.kind.name() ++ "` in step")
+                }
+            }
+            i = i + 1
+        }
+        McBytecodeCompiler.pop_scope_locals(locals, scope_lvl)
+        Ok(true)
+    }
+
+    /// Compiles a 1-arg boolean predicate (`inv(s)` or `witness(s)`) into a `McBytecodeChunk`.
+    pub pure fn compile_state_pred(self, cb McCallable) Result[McBytecodeChunk, Text] {
+        if cb.decl.params.len() != 1 {
+            return Err("state predicate `" ++ cb.name ++ "` must take 1 parameter")
+        }
+        var chunk = McBytecodeChunk.new(cb.name)
+        var locals List[CompileLocal] = [
+            CompileLocal { name = cb.decl.params[0].name, slot = 0, ty = CompileValType.ty_cur(), scope_lvl = 0 }
+        ]
+        let rty = self.compile_stmts_val(cb.decl.body, chunk, locals, 1, 0, [])?
+        if rty.kind.tag() != McCompileValKind.VkBool.tag() {
+            return Err("predicate `" ++ cb.name ++ "` must return Bool")
+        }
+        discard chunk.emit(McBytecodeOp.OpRetBool, 0, 0)
+        Ok(chunk)
+    }
+
+    /// Compiles a 3-arg transition invariant `inv(prev, ev, next)` into a `McBytecodeChunk`.
+    pub pure fn compile_trans_pred(self, cb McCallable) Result[McBytecodeChunk, Text] {
+        if cb.decl.params.len() != 3 {
+            return Err("transition invariant `" ++ cb.name ++ "` must take 3 parameters")
+        }
+        var chunk = McBytecodeChunk.new(cb.name)
+        var locals List[CompileLocal] = [
+            CompileLocal { name = cb.decl.params[0].name, slot = 0, ty = CompileValType.ty_cur(), scope_lvl = 0 },
+            CompileLocal {
+                name = cb.decl.params[1].name
+                slot = 0
+                ty = CompileValType.ty_event(self.event_enum_name)
+                scope_lvl = 0
+            },
+            CompileLocal { name = cb.decl.params[2].name, slot = 0, ty = CompileValType.ty_next(), scope_lvl = 0 }
+        ]
+        let rty = self.compile_stmts_val(cb.decl.body, chunk, locals, 1, 0, [])?
+        if rty.kind.tag() != McCompileValKind.VkBool.tag() {
+            return Err("transition invariant `" ++ cb.name ++ "` must return Bool")
+        }
+        discard chunk.emit(McBytecodeOp.OpRetBool, 0, 0)
+        Ok(chunk)
+    }
+
+    /// Compiles `step(self, ev)` into a `McBytecodeChunk`.
+    pub pure fn compile_step(self, cb McCallable) Result[McBytecodeChunk, Text] {
+        if cb.decl.params.len() != 2 {
+            return Err("step function `" ++ cb.name ++ "` must take 2 parameters `(state, event)`")
+        }
+        var chunk = McBytecodeChunk.new(cb.name)
+        var locals List[CompileLocal] = [
+            CompileLocal { name = cb.decl.params[0].name, slot = 0, ty = CompileValType.ty_cur(), scope_lvl = 0 },
+            CompileLocal {
+                name = cb.decl.params[1].name
+                slot = 0
+                ty = CompileValType.ty_event(self.event_enum_name)
+                scope_lvl = 0
+            }
+        ]
+        discard self.compile_stmts_step(cb.decl.body, chunk, locals, 1, 0, [])?
+        discard chunk.emit(McBytecodeOp.OpTrap, 0, 0)
+        Ok(chunk)
+    }
+}
