@@ -666,10 +666,8 @@ impl SafetyChecker {
 
         // 3. Evaluate arguments, consume by-value `@linear` args, and check ghost leaks
         let callee_sig = types.find_fn(callee_name)
-        let callee_is_ghost = match callee_sig {
-            Some(fs) => fs.is_ghost
-            None => false
-        }
+        let callee_is_ghost = match callee_sig { Some(fs) => fs.is_ghost, None => false }
+        self.check_proof_fn_runtime_call(arena, callee_name, callee_sig, in_ghost, en.span)
         var ai = 0
         while ai < en.args.len() {
             let aid = en.args[ai]

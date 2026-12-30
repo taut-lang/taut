@@ -1079,3 +1079,32 @@ pure fn match_list_push_pop_loop(
             lim_hi = VERIFY_I64_MAX, is_const_lim = bk.is_empty(), is_twoptr_dec = !is_push
     })
 }
+
+impl SafetyChecker {
+    /// Rejects calling any erased `proof fn` from runtime non-ghost code (`E0703`).
+    pure fn check_proof_fn_runtime_call(
+        inout self,
+        arena syntax.AstArena,
+        callee_name Text,
+        callee_sig Option[FnSigInfo],
+        in_ghost Bool,
+        sp syntax.Span
+    ) {
+        if in_ghost { return }
+        let callee_is_proof = match callee_sig {
+            Some(fs) => match arena_get_decl(arena, fs.decl_id) {
+                Some(cd) => cd.is_proof
+                None => false
+            }
+            None => false
+        }
+        if callee_is_proof {
+            self.add_diag(
+                DiagCode.E0703,
+                "cannot call erased `proof fn " ++ callee_name ++ "` from runtime code",
+                "call `proof fn` only inside `proof fn`, `ghost fn`, `proof { ... }`, `ghost { ... }`, or `assert ... by { ... }`",
+                sp
+            )
+        }
+    }
+}

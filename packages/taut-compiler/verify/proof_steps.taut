@@ -720,6 +720,28 @@ impl L0Verifier {
     }
 }
 
+pub record D85AutoScopeInit {
+    pub ok          Bool
+    pub sig_pending Int
+    pub goal        D85Subgoal
+    pub error_msg   Text
+}
+
+impl D85AutoScopeInit {
+    pub pure fn ready(g D85Subgoal) D85AutoScopeInit
+        ensures result.ok && result.sig_pending == 0
+    {
+        D85AutoScopeInit { ok = true, sig_pending = 0, goal = g, error_msg = "" }
+    }
+
+    pub pure fn fail(msg Text) D85AutoScopeInit
+        ensures !result.ok
+    {
+        let empty_goal = D85Subgoal { hyps = [], target = "", forall_vars = [], pending_hyps = [], revealed_fns = [] }
+        D85AutoScopeInit { ok = false, sig_pending = 1, goal = empty_goal, error_msg = msg }
+    }
+}
+
 impl D85Subgoal {
     pub pure fn from_decl(arena syntax.AstArena, d syntax.DeclNode) D85Subgoal
         ensures result.hyps.len() == 0
@@ -732,7 +754,7 @@ impl D85Subgoal {
             tpi = v_inc(tpi)
         }
         let rtxt = if d.ret_ty.is_some() { syntax.SyntaxFmt.type_to_text(arena, d.ret_ty).trim() } else { "" }
-        let has_prop_ret = !rtxt.is_empty() && rtxt != "Unit" && rtxt != "()"
+        let has_prop_ret = d.is_proof && !rtxt.is_empty() && !rtxt.match("Unit" | "()" | "Int" | "Nat" | "Bool")
         var pi = 0
         while pi < d.params.len() {
             let p = d.params[pi]
@@ -758,6 +780,133 @@ impl D85Subgoal {
             ci = v_inc(ci)
         }
         D85Subgoal { hyps = [], target = if target.is_empty() { "true" } else { target }, forall_vars = fvars, pending_hyps = phyps, revealed_fns = [] }
+    }
+
+    pure fn fresh_pos_req_name(hyps List[D85Hyp], idx Int) Text {
+        let base = "h" ++ text.from_int(idx)
+        if d85_find_hyp(hyps, base).is_none() { return base }
+        var k = idx
+        var guard = 0
+        while guard < 64 {
+            let cand = "_req" ++ text.from_int(k)
+            if d85_find_hyp(hyps, cand).is_none() { return cand }
+            k = v_inc(k)
+            guard = v_inc(guard)
+        }
+        "_req_" ++ text.from_int(hyps.len())
+    }
+
+    /// Auto-scoped initial subgoal for flat `proof fn` bodies:
+    /// binds all type params, value params, and `requires` clauses (`h: P`, `P as h`, or
+    /// positional) directly into `hyps` at entry, rejecting shadowed/duplicate names fail-closed.
+    pub pure fn from_decl_auto_scoped(arena syntax.AstArena, d syntax.DeclNode) D85AutoScopeInit
+        ensures result.ok => result.sig_pending == 0
+    {
+        let rtxt = if d.ret_ty.is_some() { syntax.SyntaxFmt.type_to_text(arena, d.ret_ty).trim() } else { "" }
+        let has_prop_ret = d.is_proof && !rtxt.is_empty() && !rtxt.match("Unit" | "()" | "Int" | "Nat" | "Bool")
+        D85Subgoal.from_decl_auto_scoped_impl(arena, d, rtxt, has_prop_ret)
+    }
+
+    pure fn from_decl_auto_scoped_impl(
+        arena syntax.AstArena,
+        d syntax.DeclNode,
+        rtxt Text,
+        has_prop_ret Bool
+    ) D85AutoScopeInit
+        ensures result.ok => result.sig_pending == 0
+    {
+        var hyps List[D85Hyp] = []
+        var tpi = 0
+        while tpi < d.type_params.len() {
+            let tnm = d.type_params[tpi]
+            if d85_find_hyp(hyps, tnm).is_some() {
+                return D85AutoScopeInit.fail("duplicate/shadowed type parameter `" ++ tnm ++ "` in `proof fn " ++ d.name ++ "`")
+            }
+            hyps.push(D85Hyp { name = tnm, prop = "Prop", kind = "var" })
+            tpi = v_inc(tpi)
+        }
+        var pi = 0
+        while pi < d.params.len() {
+            let p = d.params[pi]
+            if d85_find_hyp(hyps, p.name).is_some() {
+                return D85AutoScopeInit.fail("duplicate/shadowed parameter `" ++ p.name ++ "` in `proof fn " ++ d.name ++ "`")
+            }
+            let pty = if p.ty.is_some() { syntax.SyntaxFmt.type_to_text(arena, p.ty).trim() } else { "Int" }
+            if has_prop_ret && !pty.match("Int" | "Nat" | "Bool") {
+                hyps.push(D85Hyp { name = p.name, prop = pty, kind = "prop" })
+            } else {
+                hyps.push(D85Hyp { name = p.name, prop = pty, kind = "var" })
+            }
+            pi = v_inc(pi)
+        }
+        var target = if has_prop_ret { rtxt } else { "" }
+        var req_idx = 0
+        var ci = 0
+        while ci < d.clauses.len() {
+            let ck = if ci < d.clause_kinds.len() { d.clause_kinds[ci] } else { "" }
+            let ctxt = syntax.d85_strip_parens(syntax.SyntaxFmt.expr_to_text(arena, d.clauses[ci]))
+            if ck == "requires" {
+                let explicit_nm = if ci < d.clause_names.len() { d.clause_names[ci] } else { "" }
+                let cname = if !explicit_nm.is_empty() {
+                    if d85_find_hyp(hyps, explicit_nm).is_some() {
+                        return D85AutoScopeInit.fail("shadowed `requires` hypothesis `" ++ explicit_nm ++ "` collides with existing binder in `proof fn " ++ d.name ++ "`")
+                    }
+                    explicit_nm
+                } else {
+                    D85Subgoal.fresh_pos_req_name(hyps, req_idx)
+                }
+                let hk = if syntax.d85_split_binop(ctxt, "==", false).is_some() { "eq" } else { "prop" }
+                hyps.push(D85Hyp { name = cname, prop = ctxt, kind = hk })
+                req_idx = v_inc(req_idx)
+            } else if ck == "ensures" && !has_prop_ret {
+                target = if target.is_empty() { ctxt } else { target ++ " && " ++ ctxt }
+            }
+            ci = v_inc(ci)
+        }
+        D85AutoScopeInit.ready(D85Subgoal { hyps = hyps, target = if target.is_empty() { "true" } else { target }, forall_vars = [], pending_hyps = [], revealed_fns = [] })
+    }
+
+    /// Returns `true` iff a legacy wrapped `proof fn ... { proof { ... } }` script begins with
+    /// explicit signature `intro`/`intros` (preserving 100% Stage-0/D-85 compatibility) rather
+    /// than relying on auto-scoped parameters.
+    pub pure fn wrapped_uses_legacy_intros(
+        arena syntax.AstArena,
+        d syntax.DeclNode,
+        steps List[D85TacticStep]
+    ) Bool
+        ensures steps.len() == 0 => !result
+    {
+        if steps.len() == 0 {
+            false
+        } else {
+            D85Subgoal.wrapped_uses_legacy_intros_impl(arena, d, steps)
+        }
+    }
+
+    pure fn wrapped_uses_legacy_intros_impl(
+        arena syntax.AstArena,
+        d syntax.DeclNode,
+        steps List[D85TacticStep]
+    ) Bool {
+        if steps.len() == 0 { return false }
+        let leg = D85Subgoal.from_decl(arena, d)
+        let sig_cnt = leg.forall_vars.len() + leg.pending_hyps.len()
+        if sig_cnt == 0 { return false }
+        let op0 = steps[0].op
+        if op0.tag() != D85TacticOp.D85Intro.tag() && op0.tag() != D85TacticOp.D85Intros.tag() {
+            return false
+        }
+        let goal_has_binder = syntax.d85_split_forall(leg.target).is_some()
+            || syntax.d85_split_imp(leg.target).is_some()
+        if !goal_has_binder { return true }
+        if steps[0].args.len() > 0 {
+            let a0 = steps[0].args[0]
+            if leg.forall_vars.len() > 0 && leg.forall_vars[0] == a0 { return true }
+            if leg.forall_vars.len() == 0 && leg.pending_hyps.len() > 0 && leg.pending_hyps[0].name == a0 {
+                return true
+            }
+        }
+        false
     }
 }
 
@@ -798,4 +947,137 @@ impl D85LemmaSpec {
         }
         out
     }
+}
+
+impl D85TacticStep {
+    pure fn decl_has_param(d syntax.DeclNode, name Text) Bool {
+        var i = 0
+        while i < d.params.len() {
+            if d.params[i].name == name { return true }
+            i = v_inc(i)
+        }
+        false
+    }
+
+    /// Classifies a declaration body as non-proof, legacy wrapped `proof { ... }`, flat tactic
+    /// body, or structural (`match`/`calc`/Lean-import/empty) body using `declared_fns`.
+    pub pure fn classify_proof_fn_body_with_fns(
+        arena syntax.AstArena,
+        declared_fns List[Text],
+        d syntax.DeclNode
+    ) ProofFnBodyKind
+        ensures match result {
+        ProofFnBodyKind.PfbNonProof => true
+        ProofFnBodyKind.PfbWrappedProofBlock | ProofFnBodyKind.PfbFlatTacticBody
+            | ProofFnBodyKind.PfbStructuralBody => d.is_proof
+    }
+    {
+        if !d.is_proof { return ProofFnBodyKind.PfbNonProof }
+        if attrs_has(d.attrs, "proof.axiom") || d.body.len() == 0 {
+            return ProofFnBodyKind.PfbStructuralBody
+        }
+        var si = 0
+        while si < d.body.len() {
+            match arena_get_stmt(arena, d.body[si]) {
+                Some(st) => if st.kind.tag() == syntax.StmtKind.StProof.tag() && st.label != "calc" {
+                    return ProofFnBodyKind.PfbWrappedProofBlock
+                }
+                None => {}
+            }
+            si = v_inc(si)
+        }
+        var all_tactic = true
+        var has_tactic = false
+        var only_calc = true
+        var i = 0
+        while i < d.body.len() {
+            match arena_get_stmt(arena, d.body[i]) {
+                Some(st) => match st.kind {
+                    syntax.StmtKind.StExpr => match arena_get_expr(arena, st.expr) {
+                        Some(en) => if en.kind.tag() == syntax.ExprKind.ExIdent.tag() {
+                            if syntax.d85_is_tactic_name(en.text) && !D85TacticStep.decl_has_param(d, en.text) {
+                                only_calc = false
+                                has_tactic = true
+                            } else {
+                                all_tactic = false
+                            }
+                        } else {
+                            match p2_extract_call_name_args(arena, st.expr) {
+                                Some((cname, _)) => {
+                                    only_calc = false
+                                    let is_known_tac = D85TacticOp.parse_name(cname).tag() != D85TacticOp.D85Unknown.tag()
+                                    let is_qualified = cname.contains(".")
+                                    let is_builtin_fn = cname.match(
+                                        "Some" | "Ok" | "Err" | "len" | "is_prime" | "yield_val"
+                                        | "block_on" | "print" | "println" | "panic" | "unreachable"
+                                    )
+                                    if is_known_tac
+                                        || (!is_qualified && !list_has_text(declared_fns, cname) && !is_builtin_fn) {
+                                        has_tactic = true
+                                    } else {
+                                        all_tactic = false
+                                    }
+                                }
+                                None => { all_tactic = false }
+                            }
+                        }
+                        None => { all_tactic = false }
+                    }
+                    syntax.StmtKind.StProof => {}
+                    syntax.StmtKind.StLet | syntax.StmtKind.StVar | syntax.StmtKind.StAssign
+                        | syntax.StmtKind.StReturn | syntax.StmtKind.StWhile | syntax.StmtKind.StFor
+                        | syntax.StmtKind.StBreak | syntax.StmtKind.StContinue | syntax.StmtKind.StAssert
+                        | syntax.StmtKind.StDefer | syntax.StmtKind.StDiscard | syntax.StmtKind.StGhost
+                        | syntax.StmtKind.StPhase | syntax.StmtKind.StDecl => {
+                        all_tactic = false
+                    }
+                }
+                None => { all_tactic = false }
+            }
+            i = v_inc(i)
+        }
+        if all_tactic && has_tactic && !only_calc {
+            ProofFnBodyKind.PfbFlatTacticBody
+        } else {
+            ProofFnBodyKind.PfbStructuralBody
+        }
+    }
+
+    /// Classifies a declaration body using all top-level function names declared in `prog`.
+    pub pure fn classify_proof_fn_body(
+        arena syntax.AstArena,
+        prog syntax.ProgramNode,
+        d syntax.DeclNode
+    ) ProofFnBodyKind
+        ensures match result {
+        ProofFnBodyKind.PfbNonProof => true
+        ProofFnBodyKind.PfbWrappedProofBlock | ProofFnBodyKind.PfbFlatTacticBody
+            | ProofFnBodyKind.PfbStructuralBody => d.is_proof
+    }
+    {
+        if !d.is_proof { return ProofFnBodyKind.PfbNonProof }
+        var fn_names List[Text] = []
+        var di = 0
+        while di < prog.decls.len() {
+            match arena_get_decl(arena, prog.decls[di]) {
+                Some(dd) => if dd.kind.tag() == syntax.DeclKind.DkFn.tag() {
+                    fn_names.push(dd.name)
+                }
+                None => {}
+            }
+            di = v_inc(di)
+        }
+        D85TacticStep.classify_proof_fn_body_with_fns(arena, fn_names, d)
+    }
+}
+
+pure fn d85_ctx_mentions_name(hyps List[D85Hyp], name Text) Bool {
+    var i = 0
+    while i < hyps.len() {
+        if hyps[i].name == name || syntax.d85_contains_ident(hyps[i].prop, name) {
+            return true
+        }
+        i = v_inc(i)
+    }
+    false
 }

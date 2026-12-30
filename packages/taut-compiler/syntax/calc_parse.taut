@@ -346,3 +346,138 @@ impl Parser {
         Ok(parts)
     }
 }
+
+/// Returns `true` iff `name` is an unambiguously proof-only tactic disallowed bare in ordinary `fn`s.
+pub pure fn d85_is_proof_only_tactic(name Text) Bool {
+    name.match(
+        "intro" | "intros" | "induction" | "rewrite" | "rewrite_back" | "rw_rev"
+        | "refl" | "rfl" | "omega" | "simp" | "trivial" | "contradiction" | "assumption"
+    )
+}
+
+/// Returns `true` iff whole identifier `target` occurs anywhere in `raw` (free or bound).
+pub pure fn d85_contains_ident(raw Text, target Text) Bool
+    ensures raw.len() == 0 => !result
+{
+    if raw.len() == 0 || target.len() == 0 {
+        false
+    } else {
+        d85_contains_ident_impl(raw, target)
+    }
+}
+
+pure fn d85_contains_ident_impl(raw Text, target Text) Bool {
+    let n = raw.len()
+    var i = 0
+    while i < n
+        invariant i >= 0
+    {
+        if d85_is_ident_ch(raw.byte_at(i)) {
+            let start = i
+            while i < n
+                invariant i >= 0
+            {
+                if !d85_is_ident_ch(raw.byte_at(i)) { break }
+                i = step_inc(i)
+            }
+            if d85_slice(raw, start, i) == target { return true }
+        } else {
+            i = step_inc(i)
+        }
+    }
+    false
+}
+
+/// Splits `forall x Type { body }` or `forall i in lo..hi { body }` into `Some((var, ty, body))`.
+pub pure fn d85_split_forall(raw Text) Option[(Text, Text, Text)]
+    ensures match result { Some(_) => raw.len() > 0, None => true }
+{
+    if raw.len() == 0 { return None }
+    let s = d85_strip_parens(raw)
+    if !s.starts_with("forall ") || !s.ends_with("}") || s.len() <= 9 { return None }
+    let n = s.len()
+    var bpos = -1
+    var d = 0
+    var i = 7
+    while i < n
+        invariant i >= 7 && d >= 0 && d <= 1000000
+    {
+        let c = s.byte_at(i)
+        if c == b'(' || c == b'[' { if d < 1000000 { d = step_inc(d) } }
+        else if c == b')' || c == b']' { if d > 0 { d = d - 1 } }
+        else if d == 0 && c == b'{' {
+            bpos = i
+            break
+        }
+        i = step_inc(i)
+    }
+    if bpos <= 7 || bpos + 1 >= n { return None }
+    let hdr = d85_slice(s, 7, bpos).trim()
+    let body = d85_slice(s, step_inc(bpos), step_dec(n)).trim()
+    if hdr.is_empty() || body.is_empty() { return None }
+    let hn = hdr.len()
+    var vi = 0
+    while vi < hn
+        invariant vi >= 0
+    {
+        if !d85_is_ident_ch(hdr.byte_at(vi)) { break }
+        vi = step_inc(vi)
+    }
+    if vi == 0 || vi >= hn { return None }
+    let vname = d85_slice(hdr, 0, vi)
+    let rest = d85_slice(hdr, vi, hn).trim()
+    if rest.is_empty() { return None }
+    if rest.starts_with("in ") && rest.len() > 3 {
+        let rng = d85_slice(rest, 3, rest.len()).trim()
+        match d85_split_binop(rng, "..=", false) {
+            Some((lo, hi)) => {
+                let gbody = "(" ++ lo ++ " <= " ++ vname ++ " && " ++ vname ++ " <= " ++ hi ++ ") ==> (" ++ body ++ ")"
+                return Some((vname, "Int", gbody))
+            }
+            None => {}
+        }
+        match d85_split_binop(rng, "..", false) {
+            Some((lo, hi)) => {
+                let gbody = "(" ++ lo ++ " <= " ++ vname ++ " && " ++ vname ++ " < " ++ hi ++ ") ==> (" ++ body ++ ")"
+                return Some((vname, "Int", gbody))
+            }
+            None => { return None }
+        }
+    }
+    Some((vname, rest, body))
+}
+
+impl D85TacticPolicy {
+    pure fn decl_has_param_name(d DeclNode, nm Text) Bool {
+        var pi = 0
+        while pi < d.params.len() {
+            if d.params[pi].name == nm { return true }
+            pi = step_inc(pi)
+        }
+        false
+    }
+
+    pure fn check_flat_proof_fn_stmts(self, arena AstArena, d DeclNode, inout errs List[SyntaxError]) {
+        if !self.strict_call_syntax || !d.is_proof { return }
+        var i = 0
+        while i < d.body.len() {
+            let sid = d.body[i]; let sidx = sid.raw() - 1
+            if sid.is_some() && sidx >= 0 && sidx < arena.stmts.len() {
+                let st = arena.stmts[sidx]
+                if st.kind.tag() == StmtKind.StExpr.tag() && st.expr.is_some() {
+                    let eidx = st.expr.raw() - 1
+                    if eidx >= 0 && eidx < arena.exprs.len() {
+                        let en = arena.exprs[eidx]
+                        if en.kind.tag() == ExprKind.ExIdent.tag()
+                            && d85_is_tactic_name(en.text)
+                            && !D85TacticPolicy.decl_has_param_name(d, en.text) {
+                            let msg = "bare tactic identifier `" ++ en.text ++ "` is retired under D-85; use canonical Taut call syntax `" ++ en.text ++ "()`"
+                            errs.push(SyntaxError.new("E0459", msg, en.span))
+                        }
+                    }
+                }
+            }
+            i = step_inc(i)
+        }
+    }
+}

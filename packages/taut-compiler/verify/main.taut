@@ -293,12 +293,13 @@ impl PureVerifier {
     ) (SorryTaintReport, DepElabReport, List[ProofStepCertRecord], Int, DepP3Report)
         ensures result.3 >= 0
     {
-        ProofStepGate.check_std_proof_gate(parsed.arena, parsed.program, diags)
+        let d85_proved_fns = ProofStepGate.check_std_proof_gate_with_proved(parsed.arena, parsed.program, diags)
         DepP3NatBridge.check_p3_std_proof_gate(parsed.arena, parsed.program, diags)
         DepP3NatBridge.check_nat_d08_bridge(parsed.arena, parsed.program, diags)
         let sorry_taint = SorryTaintAnalyzer.analyze_program(parsed.arena, parsed.program)
         SorryTaintAnalyzer.check_requires_binder_non_interference(parsed.arena, parsed.program, diags)
         SorryTaintAnalyzer.enforce_fail_closed_taint(parsed.arena, parsed.program, sorry_taint, l0, diags)
+        D85ProofScriptEngine.upgrade_proved_proof_fns(d85_proved_fns, sorry_taint, l0, diags)
         hir.has_sorry_taint = sorry_taint.has_any_taint()
         var dep_rep = DepKernelElabReplayer.elaborate_and_replay_program(parsed.arena, parsed.program, sorry_taint)
         var ci = 0

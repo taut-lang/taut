@@ -905,7 +905,7 @@ impl L0Verifier {
         }
         self.active_may_trap = false
         self.active_in_test = attrs_has(d.attrs, "test")
-        self.in_ghost = d.is_ghost
+        self.in_ghost = d.is_ghost || d.is_proof
         self.active_body = d.body
         self.active_ensures = ens_clauses
         self.active_requires = req_clauses

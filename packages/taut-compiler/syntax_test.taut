@@ -2419,3 +2419,112 @@ fn test_layer3_p3_dependent_proof_syntax_and_zero_keyword_leakage() {
         }
     }
 }
+
+@test
+fn test_flat_proof_fn_body_parse_fmt_and_named_requires() {
+    // 1. Flat `proof fn` parses directly into `d.body` with NO outer `proof { ... }` wrapper
+    let flat_src = """
+import std.proof
+
+pub proof fn add_zero(n Int)
+    ensures n + 0 == n
+{
+    induction(n)
+    refl()
+    rewrite(ih)
+    refl()
+}
+
+pub proof fn eq_sym_colon(a Int, b Int)
+    requires h: a == b
+    ensures b == a
+{
+    sym()
+    exact(h)
+}
+
+pub proof fn eq_sym_as(a Int, b Int)
+    requires a == b as h
+    ensures b == a
+{
+    sym()
+    exact(h)
+}
+"""
+    match syntax.Parser.parse_source_d85_strict(flat_src) {
+        Err(e) => {
+            io.println("flat proof fn parse error: " ++ e.format("flat.taut"))
+            assert false
+        }
+        Ok(po) => {
+            assert po.program.decls.len() == 4
+            let d_add = po.arena.decls[po.program.decls[1].raw() - 1]
+            assert d_add.is_proof && d_add.name == "add_zero"
+            assert d_add.body.len() == 4
+            assert po.arena.stmts[d_add.body[0].raw() - 1].kind.tag() == syntax.StmtKind.StExpr.tag()
+
+            let d_col = po.arena.decls[po.program.decls[2].raw() - 1]
+            assert d_col.is_proof && d_col.clauses.len() == 2
+            assert d_col.clause_kinds[0] == "requires" && d_col.clause_names[0] == "h"
+
+            let d_as = po.arena.decls[po.program.decls[3].raw() - 1]
+            assert d_as.is_proof && d_as.clause_kinds[0] == "requires" && d_as.clause_names[0] == "h"
+
+            // Cursor context sees `is_proof_decl == true`, params, and named `requires h: a == b`
+            let off = syntax.CursorContextExtractor.line_col_1based_to_offset(flat_src, 16, 5)
+            let cctx = syntax.CursorContextExtractor.extract(po.arena, po.program, flat_src, off)
+            assert cctx.found_decl && cctx.is_proof_decl && cctx.decl_name == "eq_sym_colon"
+            assert cctx.params.len() == 2 && cctx.hypotheses.len() >= 1 && cctx.hypotheses[0].name == "h"
+        }
+    }
+
+    // 2. Lossless idempotent formatting (`SyntaxFmt.format_source`) on multiline & semicolon flat `proof fn`
+    match syntax.SyntaxFmt.format_source(flat_src) {
+        Err(msg) => {
+            io.println("format_source flat_src error: " ++ msg)
+            assert false
+        }
+        Ok(f1) => {
+            assert f1.contains("pub proof fn add_zero(n Int)")
+            assert f1.contains("    induction(n)")
+            assert !f1.contains("proof {")
+            match syntax.SyntaxFmt.format_source(f1) {
+                Err(_) => { assert false }
+                Ok(f2) => { assert f2 == f1 }
+            }
+        }
+    }
+    let oneline_flat = "import std.proof\npub proof fn add_zero(n Int) ensures n + 0 == n { induction(n); refl(); rewrite(ih); refl() }\n"
+    match syntax.SyntaxFmt.format_source(oneline_flat) {
+        Err(_) => { assert false }
+        Ok(mf) => {
+            assert mf.contains("    induction(n)\n    refl()\n    rewrite(ih)\n    refl()\n")
+            match syntax.SyntaxFmt.format_source(mf) {
+                Err(_) => { assert false }
+                Ok(mf2) => { assert mf2 == mf }
+            }
+        }
+    }
+
+    // 3. `d85_split_forall` & `d85_contains_ident` helpers
+    match syntax.d85_split_forall("forall k Int { 0 + k == k }") {
+        Some((v, ty, body)) => {
+            assert v == "k" && ty == "Int" && body == "0 + k == k"
+        }
+        None => { assert false }
+    }
+    assert syntax.d85_contains_ident("n + 1 == k", "n")
+    assert !syntax.d85_contains_ident("n0 + 1 == k", "n")
+
+    // 4. Negative controls: duplicate `requires` naming (`E0014`) & bare-ident tactic in flat `proof fn` (`E0459`)
+    let dup_req = "import std.proof\npub proof fn bad(a Int, b Int)\n    requires h1: a == b as h2\n    ensures b == a\n{\n    sym()\n    exact(h1)\n}\n"
+    match syntax.Parser.parse_source(dup_req) {
+        Ok(_) => { assert false }
+        Err(e) => { assert e.code == "E0014" }
+    }
+    let bare_flat = "import std.proof\npub proof fn bad_bare(n Int)\n    ensures 0 + n == n\n{\n    refl\n}\n"
+    match syntax.Parser.parse_source_d85_strict(bare_flat) {
+        Ok(_) => { assert false }
+        Err(e) => { assert e.code == "E0459" && e.message.contains("refl()") }
+    }
+}

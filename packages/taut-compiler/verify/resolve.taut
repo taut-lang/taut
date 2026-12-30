@@ -786,6 +786,19 @@ impl Resolver {
             self.syms.truncate_to(mark)
             return
         }
+        if d.is_proof {
+            var dfns List[Text] = []
+            var fi = 0
+            while fi < self.types.fns.len() {
+                dfns.push(self.types.fns[fi].name)
+                fi = v_inc(fi)
+            }
+            if D85TacticStep.classify_proof_fn_body_with_fns(arena, dfns, d).tag()
+            == ProofFnBodyKind.PfbFlatTacticBody.tag() {
+                self.syms.truncate_to(mark)
+                return
+            }
+        }
         let ret_ty = if d.ret_ty.is_some() { self.resolve_ast_type_in_resolver(arena, d.ret_ty) } else { self.types.ty_unit() }
         let prev_ret_ty = self.active_ret_ty
         self.active_ret_ty = ret_ty

@@ -840,3 +840,30 @@ Measured live against freshly built Stage-3 `tautc` (`packages/taut-compiler/dri
   1. *Why prior formal layers missed these defects*: Prior MIR tests exercised single-file unqualified imports and never lowered bundled cross-package `@gpu.graph` + `@ffi.c_src` + `OpTrap` inside non-terminal blocks (`gpu_auto_linear_relu`), `Enum.Variant.method()` 3-segment method calls (`CacheDomain.DomainVerifyMeta.label()`), or parallel-shard speculation over `@verify.lean` functions with `.tautfn.bin` caching.
   2. *What invariants kill the entire bug classes permanently*: `Stage3GpuImportLoweringSoundness.lean` locks alias collision/shadow/unbound rejection, qualified enum resolution, `@gpu.graph` fusion equivalence, and `Tensor2D` shape preservation; `KbcFnBuf.emit_inline_trap` structurally guarantees `K_OP_TRAP` is always a KBC block terminator; `compute_lean_pins_digest` + `verify_report_certified_by_lean_pins` enforce fail-closed live-audited 0-sorry Lean pin discharge with automatic cache invalidation on any 1-byte `.lean` edit; and `test_p0_cutover_pkg_qualified_import_lowering_and_neg_controls` locks positive + 6 negative controls in Kova (`live=0`).
   3. *Roadmap gap promoted next*: Complete `[P0 Cutover]` Item 3 (`D-85` canonical call-syntax tactic cutover across the 6 remaining legacy tactic files + `D85_STRICT_TACTICS_DEFAULT = true`) to reach 100% single-generation Stage-3 CI across all language layers.
+
+---
+
+## 2026-12-30 · Flat `proof fn` Body & Auto-Scoped Signature Context (Strict FTDD 4R)
+
+### Design Summary
+- **Flattened `proof fn` body**: Inside `proof fn ... { ... }`, the function body itself is directly a canonical D-85 proof tactic block — no outer `proof { ... }` wrapper is required (`PfbFlatTacticBody`).
+- **Auto-scoped signature context**: Signature type parameters, value/prop parameters, and `requires` clauses (`requires h: P`, `requires P as h`, and positional `requires P` auto-named `h0`/`_reqN`) are automatically bound in the proof context at entry via `D85Subgoal.from_decl_auto_scoped` (`D85AutoScopeInit`), eliminating redundant leading `intro(...)` on signature binders while preserving `intro(...)` for explicit `forall` / `==>` goal binders.
+- **Smooth backwards compatibility & Stage-0 parity**: Legacy wrapped `proof fn ... { proof { ... } }` (`PfbWrappedProofBlock`) continues to work in both legacy explicit-intro mode and unwrapped auto-scoped style; ordinary runtime `fn` / `pure fn` still requires `proof { ... }` or `assert P by { ... }` for local tactics (bare tactics directly in ordinary `fn` fail closed with `E0751`). `std/proof/*.taut` remains untouched so frozen Stage-0 (`v0.6.1`) `taut api check` and `taut check std/proof/*.taut` stay 100% green.
+- **Soundness invariants**:
+  - `E0750` (`import std.proof` isolation), `E0751` (incomplete/unsound/unknown/`sorry()` tactic fail-closed), `E0459` (canonical D-85 call syntax in strict mode), `E0703` (runtime non-ghost calls to erased `proof fn` rejected via `SafetyChecker.check_proof_fn_runtime_call`), and 0-byte / 0-symbol runtime erasure are strictly preserved.
+  - Alpha-renaming in `apply_intro_one` checks BOTH `d85_ctx_mentions_name` AND `syntax.d85_contains_ident(body, name)` (free and inner-bound occurrences) to block variable-capture / shadowing attacks fail-closed.
+
+### Formal Verification & Test Evidence
+- **Lean 4.36.0 Metatheory ([`proofs/lean4/FlatProofFnSoundness.lean`](../proofs/lean4/FlatProofFnSoundness.lean))**: **62 public `0-sorry` theorems** (`42` named `thm_*` theorems + `20` proved supporting lemmas; standard axioms `[propext, Classical.choice, Quot.sound]` ONLY; `lake build FlatProofFnSoundness` and `lake setup-file FlatProofFnSoundness.lean` exit `0`).
+- **Stage-3 Proof Coverage (`--proof-coverage --require-full-coverage`)**:
+  - `packages/taut-compiler/syntax`: **522/522 (100.0%)** (`512 AutoProvedByKernel + 10 ExternalLeanProved`, `NeedsProofOrSpec: 0`, `W0466: 0`).
+  - `packages/taut-compiler/verify`: **2,906/2,906 (100.0%)** (`2,879 AutoProvedByKernel + 27 ExternalLeanProved`, `NeedsProofOrSpec: 0`, `W0466: 0`).
+- **Kova Executable Suites (`live=0`)**: `packages/taut-compiler/syntax_test.taut` (28/28, `PURE_PARSER_CORPUS: 814/814`) and `packages/taut-compiler/verify/verify_test.taut` / `d85_tactics_test.taut` (153/153, covering 18 flat positive proofs, wrapped backwards-compat parity, and 12 fail-closed negative controls).
+
+### FTDD 3-Question Formal Reflection
+1. **Why prior formal layers missed these defects**:
+   - Encoding `stepIntroSafe` in Lean 4 surfaced a subtle capture case where checking only free variables in `ctx` still permitted `intro(y)` on `forall x { forall y { x == y } }` to capture inner-bound `y`; separately, `from_decl` treated non-Unit return types like `Int` on ordinary runtime `fn`s as Curry-Howard proposition targets, and `classify_proof_fn_body_with_fns` initially misclassified module-qualified Lean import calls (`my_arith.add_zero(n)`) as flat tactics.
+2. **What invariants kill the entire bug classes permanently**:
+   - `FlatProofFnSoundness.lean` formally proves capture-free `stepIntroSafe` (`ctxMentionsName` + `formulaMentionsName`), flat-vs-wrapped normalization equivalence & idempotence, auto-scoped `requires` soundness, `E0750`/`E0751`/`E0703` fail-closed guards, and 0-byte erasure; Pure-Taut mirrors these exact guards (`has_prop_ret` gated on `d.is_proof` and non-scalar return types, `is_qualified` exclusion for `mod.fn(...)` calls, and conjunction-splitting `ptac_collect_conjunct_hles` for `omega()`).
+3. **Roadmap gap promoted next**:
+   - Once CI cuts over exclusively to Stage-3 `tautc` (retiring frozen Stage-0 `v0.6.1` parsing of `std/proof/`), migrate `std/proof/*.taut` theorems from wrapped `proof { intro(...); ... }` to flat auto-scoped `proof fn` syntax in a dedicated cutover PR.

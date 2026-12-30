@@ -183,54 +183,7 @@ impl ProofStepGate {
         if prog.decls.len() == 0 {
             return
         }
-        let prog_arg = prog
-        if syntax.CursorContextExtractor.program_imports_std_proof(arena, prog_arg) {
-            D85ProofScriptEngine.enforce_program_policy_and_proofs(arena, prog_arg, diags)
-            return
-        }
-        SorryTaintAnalyzer.check_ungated_sorry(arena, prog_arg, diags)
-        var di = 0
-        while di < prog.decls.len() {
-            match arena_get_decl(arena, prog.decls[di]) {
-                Some(d) => {
-                    if d.kind.tag() == syntax.DeclKind.DkFn.tag() {
-                        if d.is_proof {
-                            diags.push(Diag.new(
-                                    DiagCode.E0750,
-                                    "`proof fn " ++ d.name ++ "` requires `import std.proof`",
-                                    "add `import std.proof` at the top of this file",
-                                    d.span
-                            ))
-                        }
-                        ProofStepGate.check_stmts_proof_gate(arena, d.body, diags, 0)
-                    } else if d.kind.tag() == syntax.DeclKind.DkImpl.tag()
-                        || d.kind.tag() == syntax.DeclKind.DkTrait.tag() {
-                        var mi = 0
-                        while mi < d.methods.len() {
-                            match arena_get_decl(arena, d.methods[mi]) {
-                                Some(md) => {
-                                    if md.kind.tag() == syntax.DeclKind.DkFn.tag() {
-                                        if md.is_proof {
-                                            diags.push(Diag.new(
-                                                    DiagCode.E0750,
-                                                    "`proof fn " ++ md.name ++ "` requires `import std.proof`",
-                                                    "add `import std.proof` at the top of this file",
-                                                    md.span
-                                            ))
-                                        }
-                                        ProofStepGate.check_stmts_proof_gate(arena, md.body, diags, 0)
-                                    }
-                                }
-                                None => {}
-                            }
-                            mi = v_inc(mi)
-                        }
-                    }
-                }
-                None => {}
-            }
-            di = v_inc(di)
-        }
+        discard ProofStepGate.check_std_proof_gate_with_proved(arena, prog, diags)
     }
 }
 
