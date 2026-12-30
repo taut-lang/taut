@@ -54,7 +54,7 @@
   <main id="main">
     <section class="page-hero">
       <div class="container">
-        <p class="eyebrow">Standard Library Reference &middot; <!-- BEGIN AUTO-GENERATED:STDLIB_COUNTS -->25 namespaces &middot; 114 modules<!-- END AUTO-GENERATED:STDLIB_COUNTS --> &middot; 2,704/2,704 Verified Safe</p>
+        <p class="eyebrow">Standard Library Reference &middot; <!-- BEGIN AUTO-GENERATED:STDLIB_COUNTS -->25 namespaces &middot; 115 modules<!-- END AUTO-GENERATED:STDLIB_COUNTS --> &middot; 2,704/2,704 Verified Safe</p>
         <h1>Pure-Taut Standard Library</h1>
         <p class="lead">Frozen Tier-0/Tier-1 zero-GC modules written in Pure Taut (<code>43/43 LOCKED_100</code>, <code>live_objects = 0</code>, auto-generated from <code>std/</code> via <code>scripts/sync_site.py</code>). Import any package via <code>import std.&lt;namespace&gt;</code> &mdash; expand any card's <strong>Public API symbols</strong> drawer to browse exported types and functions directly in your browser.</p>
       </div>
@@ -230,20 +230,21 @@
               <a class="secondary-src" href="https://github.com/taut-lang/taut/tree/main/std/collections">Browse source</a>
             </div>
           </article>
-          <article id="ns-text" class="stdlib-card" data-filter-item data-category="core" data-search="std/text text builder TextBuilder finish new push push_byte push_bytes_range push_int push_line push_slice push_str buf_push_int byte_at byte_len contains count_byte ends_with find find_byte find_from from_byte from_f32 from_float from_int is_empty join_text len lines pad_left pad_right parse parse_float parse_int repeat replace_all unicode is_valid_utf8 is_valid_utf8_bytes unicode_case_fold_char utf8_case_fold utf8_char_count utf8_chars utf8_encode_char utf8_eq_ignore_case utf8_from_chars utf8_grapheme_count utf8_graphemes utf8_is_char_boundary utf8_next_char utf8_next_grapheme utf8_slice_chars utf8_to_upper">
+          <article id="ns-text" class="stdlib-card" data-filter-item data-category="core" data-search="std/text text builder TextBuilder finish new push push_byte push_bytes_range push_int push_line push_slice push_str compact COMPACT_TEXT_MAX_INLINE_LEN CompactText CompactTextTag byte_at byte_len concat empty ends_with eq from_bytes from_text hash64 is_empty is_inline len slice starts_with tag to_text buf_push_int contains count_byte find find_byte find_from from_byte from_f32 from_float from_int join_text lines pad_left pad_right parse parse_float parse_int repeat replace_all unicode is_valid_utf8 is_valid_utf8_bytes unicode_case_fold_char utf8_case_fold utf8_char_count utf8_chars utf8_encode_char utf8_eq_ignore_case utf8_from_chars utf8_grapheme_count utf8_graphemes utf8_is_char_boundary utf8_next_char utf8_next_grapheme utf8_slice_chars utf8_to_upper">
             <div class="stdlib-head">
               <span class="language-token">std/text</span>
-              <span class="badge badge-neutral">3 modules</span>
+              <span class="badge badge-neutral">4 modules</span>
             </div>
             <h3>Text, Builder &amp; Unicode</h3>
             <p class="stdlib-summary">SIMD-accelerated scanning, linear-time string builder, UTF-8 rune utilities, splitting, trimming, and formatting.</p>
             <div class="mod-pills" aria-label="Modules in std/text">
               <span class="mod-pill">builder</span>
+              <span class="mod-pill">compact</span>
               <span class="mod-pill">text</span>
               <span class="mod-pill">unicode</span>
             </div>
             <details class="api-preview">
-              <summary>Public API symbols (67)</summary>
+              <summary>Public API symbols (78)</summary>
               <div class="sym-list">
                 <code>TextBuilder</code>
                 <code>finish</code>
@@ -255,21 +256,21 @@
                 <code>push_line</code>
                 <code>push_slice</code>
                 <code>push_str</code>
-                <code>buf_push_int</code>
+                <code>COMPACT_TEXT_MAX_INLINE_LEN</code>
+                <code>CompactText</code>
+                <code>CompactTextTag</code>
                 <code>byte_at</code>
                 <code>byte_len</code>
-                <code>contains</code>
-                <code>count_byte</code>
+                <code>concat</code>
+                <code>empty</code>
                 <code>ends_with</code>
-                <code>find</code>
-                <code>find_byte</code>
-                <code>find_from</code>
-                <code>from_byte</code>
-                <code>from_f32</code>
-                <code>from_float</code>
-                <code>from_int</code>
+                <code>eq</code>
+                <code>from_bytes</code>
+                <code>from_text</code>
+                <code>hash64</code>
                 <code>is_empty</code>
-                <code>+43 more</code>
+                <code>is_inline</code>
+                <code>+54 more</code>
               </div>
             </details>
             <div class="stdlib-foot">
