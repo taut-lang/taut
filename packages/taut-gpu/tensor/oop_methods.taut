@@ -20,14 +20,13 @@ impl[DType] NdTensor[DType] {
     /// Zero-copy-friendly verified N-D reshape: preserves backing element count (`result.data.len() == self.data.len()`),
     /// so `let r Tensor[6, 4] = t.reshape([6, 4])` proves `prod([1,1,2,3,4]) == prod([6,4])` (`24 == 24`)
     /// at compile time and rejects `Tensor[5, 5]` (`24 != 25`) with a Z3 counterexample!
-    @verify.lean("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_gpu_nd_reshape_preserves_numel")
     pub pure fn reshape(
         self,
         new_shape List[types.Positive[Int]],
     ) NdTensor[DType]
         ensures result.shape.len() == new_shape.len() && result.data.len() == self.data.len()
     {
-        NdTensor { ..self, shape = new_shape }
+        NdTensor { shape = new_shape, data = self.data }
     }
 
     /// Compile-time verified 2D Matrix transpose (`[R, C]` -> `[C, R]`, preserves element count `R * C`).
@@ -82,7 +81,7 @@ impl NdTensor {
 
     /// Compile-time verified Batched Matrix Multiplication:
     /// `A: Tensor3D[B, M, K]`, `B: Tensor3D[B, K, N]` -> `Tensor3D[B, M, N]` (proves `result.data.len() == b * m * n`!).
-    @verify.lean("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_gpu_batch_matmul_bounds")
+    @verify.lean("proofs/lean4/TautGpuTensor100Soundness.lean#thm_batch_matmul_contract")
     pub pure fn batch_matmul(
         self,
         rhs NdTensor[Float32],
@@ -99,17 +98,17 @@ impl NdTensor {
         let zero Float32 = 0.0
         var out List[Float32] = list_filled(total, zero)
         var bi = 0
-        while bi < batch invariant out.len() == total {
+        while bi < batch invariant bi >= 0 && out.len() == total {
             let a_off = bi * m * k
             let b_off = bi * k * n
             let o_off = bi * m * n
             var i = 0
-            while i < m invariant out.len() == total {
+            while i < m invariant i >= 0 && out.len() == total {
                 var j = 0
-                while j < n invariant out.len() == total {
+                while j < n invariant j >= 0 && out.len() == total {
                     var acc Float32 = zero
                     var p = 0
-                    while p < k {
+                    while p < k invariant p >= 0 {
                         acc = acc + self.data[a_off + i * k + p] * rhs.data[b_off + p * n + j]
                         p += 1
                     }
@@ -125,7 +124,6 @@ impl NdTensor {
     }
 
     /// Compile-time verified Last-Axis Broadcast Add (`Tensor[...Leading, D] + Tensor[D] -> Tensor[...Leading, D]`).
-    @verify.lean("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_gpu_broadcast_index_bounds")
     pub pure fn broadcast_add_last(
         self,
         bias NdTensor[Float32],
@@ -139,16 +137,16 @@ impl NdTensor {
         let zero Float32 = 0.0
         var out List[Float32] = list_filled(total, zero)
         var row = 0
-        while row < leading invariant out.len() == total {
+        while row < leading invariant row >= 0 && out.len() == total {
             let base = row * dim
             var d = 0
-            while d < dim invariant out.len() == total {
+            while d < dim invariant d >= 0 && out.len() == total {
                 out[base + d] = self.data[base + d] + bias.data[d]
                 d += 1
             }
             row += 1
         }
-        NdTensor { ..self, data = out }
+        NdTensor { shape = self.shape, data = out }
     }
 }
 

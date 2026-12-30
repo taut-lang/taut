@@ -1,6 +1,10 @@
 name = "taut_proofs"
 version = "0.1.0"
+<<<<<<< HEAD
 defaultTargets = ["CoreTautSoundness", "SlabAllocatorSoundness", "RtCoreOptimality", "MvsCowRefinement", "AlgebraicNumsMetatheory", "TautRtRuntimeSoundness", "Tier2PackagesSoundness", "Tier2AiGpuNnSoundness", "TautAiDosaMuonSoundness", "StdWave2Soundness", "FfiBoundaryAuditSoundness", "StdWave3Soundness", "Stage3NicheGpuStoreSoundness", "Stage3VerifierVelocitySoundness", "ExtremeVelocitySimdGpuSoundness", "Stage3ProofTacticsSoundness", "Stage3ExtremeVelocityDaemonSoundness", "RtSchedVelocitySoundness", "PalFstatatPthreadTlsSoundness", "ModelCheckCompiledRowSoundness", "TextSsoRefinement", "PerceusSlabBiasedRcSoundness", "PerceusLargeCacheUninitSoundness", "PerceusCompactHdr16Soundness", "RtListCapGrowthSoundness", "SpecMutateFastFunnelSoundness"]
+=======
+defaultTargets = ["CoreTautSoundness", "SlabAllocatorSoundness", "RtCoreOptimality", "MvsCowRefinement", "AlgebraicNumsMetatheory", "TautRtRuntimeSoundness", "Tier2PackagesSoundness", "Tier2AiGpuNnSoundness", "TautAiDosaMuonSoundness", "StdWave2Soundness", "FfiBoundaryAuditSoundness", "StdWave3Soundness", "Stage3NicheGpuStoreSoundness", "Stage3VerifierVelocitySoundness", "ExtremeVelocitySimdGpuSoundness", "Stage3ProofTacticsSoundness", "Stage3ExtremeVelocityDaemonSoundness", "RtSchedVelocitySoundness", "PalFstatatPthreadTlsSoundness", "TautGpuTensor100Soundness"]
+>>>>>>> 1864541d (feat(gpu,lean4,verify): close final 42 ALLOWLIST fns in taut-gpu/{runtime,tensor} -> 59/59 LOCKED_100 (0 ALLOWLIST) (+57 Lean 4))
 
 [[lean_lib]]
 name = "CoreTautSoundness"
@@ -79,3 +83,6 @@ name = "RtListCapGrowthSoundness"
 
 [[lean_lib]]
 name = "SpecMutateFastFunnelSoundness"
+
+[[lean_lib]]
+name = "TautGpuTensor100Soundness"
