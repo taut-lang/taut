@@ -550,6 +550,7 @@ impl CompileOptions {
             show_spans = self.show_spans
             warn_redundant_checks = self.warn_redundant_checks
             audit_ffi_boundary = self.audit_ffi_boundary
+            diff_spec_guard_base = self.diff_spec_guard_base
             pins_path = self.pins_path
             pins_root = self.pins_root
             pins_scan = self.pins_scan
