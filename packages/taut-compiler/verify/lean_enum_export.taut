@@ -833,12 +833,15 @@ pure fn build_enum_contract_kernel_steps_json(
         ++ ",\"rup_lemmas\":[[]]}]")
 }
 
-/// Emits the finite-enum case-split tactic block (`dsimp only [fn_id]`, optional `intro`, `cases e0 <;> ...`).
+/// Emits O(1) non-splitting tactics for multi-parameter or large-enum theorems (preventing O(N^2)/O(N^3)
+/// Lean 4 heartbeat explosions!), and bounded `cases` only when the Cartesian split space is `<= 64`.
 pure fn lean_emit_enum_proof_tactic(
     tb text.TextBuilder,
     fn_id Text,
     imp_cnt Int,
-    enum_params List[Text]
+    enum_params List[Text],
+    enums List[LeanEnumDef],
+    enum_param_tys List[Text]
 ) {
     tb.push("  dsimp only [")
     tb.push(fn_id)
@@ -853,8 +856,26 @@ pure fn lean_emit_enum_proof_tactic(
         }
         tb.push_line("")
     }
-    tb.push("  ")
+    var split_prod = 1
     var epi = 0
+    while epi < enum_param_tys.len() {
+        let card = match find_lean_enum(enums, enum_param_tys[epi]) {
+            Some(ed) => if ed.variants.len() > 0 { ed.variants.len() } else { 1 }
+            None => 65
+        }
+        if split_prod > 64 || card > 64 {
+            split_prod = 65
+            break
+        }
+        split_prod = split_prod * card
+        epi = v_inc(epi)
+    }
+    if enum_params.len() > 1 || split_prod > 64 {
+        tb.push_line("  first | assumption | rfl | decide | omega | simp_all | simp_all [beq_iff_eq]")
+        return
+    }
+    tb.push("  ")
+    epi = 0
     while epi < enum_params.len() {
         if epi > 0 { tb.push(" <;> ") }
         tb.push("cases ")

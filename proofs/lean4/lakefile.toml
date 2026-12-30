@@ -1,6 +1,10 @@
 name = "taut_proofs"
 version = "0.1.0"
+<<<<<<< HEAD
 defaultTargets = ["CoreTautSoundness", "SlabAllocatorSoundness", "RtCoreOptimality", "MvsCowRefinement", "AlgebraicNumsMetatheory", "TautRtRuntimeSoundness", "Tier2PackagesSoundness", "Tier2AiGpuNnSoundness", "TautAiDosaMuonSoundness", "StdWave2Soundness", "FfiBoundaryAuditSoundness", "StdWave3Soundness", "Stage3NicheGpuStoreSoundness", "Stage3VerifierVelocitySoundness", "ExtremeVelocitySimdGpuSoundness", "Stage3ProofTacticsSoundness", "Stage3ExtremeVelocityDaemonSoundness", "RtSchedVelocitySoundness", "PalFstatatPthreadTlsSoundness", "ModelCheckCompiledRowSoundness", "TextSsoRefinement", "PerceusSlabBiasedRcSoundness", "PerceusLargeCacheUninitSoundness", "PerceusCompactHdr16Soundness", "RtListCapGrowthSoundness", "SpecMutateFastFunnelSoundness", "TautGpuTensor100Soundness", "Stage3GpuImportLoweringSoundness", "FlatProofFnSoundness", "P0CutoverD85StrictSoundness"]
+=======
+defaultTargets = ["CoreTautSoundness", "SlabAllocatorSoundness", "RtCoreOptimality", "MvsCowRefinement", "AlgebraicNumsMetatheory", "TautRtRuntimeSoundness", "Tier2PackagesSoundness", "Tier2AiGpuNnSoundness", "TautAiDosaMuonSoundness", "StdWave2Soundness", "FfiBoundaryAuditSoundness", "StdWave3Soundness", "Stage3NicheGpuStoreSoundness", "Stage3VerifierVelocitySoundness", "ExtremeVelocitySimdGpuSoundness", "Stage3ProofTacticsSoundness", "Stage3ExtremeVelocityDaemonSoundness", "RtSchedVelocitySoundness", "PalFstatatPthreadTlsSoundness", "ModelCheckCompiledRowSoundness", "TextSsoRefinement", "PerceusSlabBiasedRcSoundness", "PerceusLargeCacheUninitSoundness", "PerceusCompactHdr16Soundness", "RtListCapGrowthSoundness", "SpecMutateFastFunnelSoundness", "DeriveO1LargeEnumSoundness"]
+>>>>>>> b2f7ad31 (feat(stage3): O(1) tiered large-enum/wide-record @derive codegen and O(1) Lean 4 trait_law export)
 
 [[lean_lib]]
 name = "CoreTautSoundness"
@@ -91,3 +95,6 @@ name = "FlatProofFnSoundness"
 
 [[lean_lib]]
 name = "P0CutoverD85StrictSoundness"
+
+[[lean_lib]]
+name = "DeriveO1LargeEnumSoundness"

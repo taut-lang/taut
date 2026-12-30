@@ -1172,7 +1172,7 @@ impl KbcEmitter {
                 if ins.imm_int >= 0 && ins.imm_int < m.funcs.len()
                     && m.funcs[ins.imm_int].is_extern && mir_is_freestanding_intrinsic(m.funcs[ins.imm_int].name) {
                     fb.emit_freestanding_intrinsic(
-                        m, m.funcs[ins.imm_int].name, ins.args, m2k, m2k_ty, m2k_mty, false
+                        m, m.funcs[ins.imm_int].name, ins.args, m2k, m2k_ty, m2k_mty, false, rt.unit_enum_blob
                     )?
                 } else {
                     var cargs List[Int] = []

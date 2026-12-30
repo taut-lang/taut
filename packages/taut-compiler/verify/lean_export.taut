@@ -1164,7 +1164,7 @@ pure fn export_single_pure_fn_obligations(
         if ens_is_eq_body[ei] {
             tb.push_line("  rfl")
         } else if has_enum_params {
-            lean_emit_enum_proof_tactic(tb, fn_id, imp_cnt, enum_params)
+            lean_emit_enum_proof_tactic(tb, fn_id, imp_cnt, enum_params, enums, enum_param_tys)
         } else if ret_lean_ty == "Int" {
             tb.push("  dsimp only [")
             tb.push(fn_id)

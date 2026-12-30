@@ -397,6 +397,12 @@ impl LeanExporter {
             di = v_inc(di)
         }
 
+        // 3. O(1) opaque-tag `@derive(Eq, Ord, Hash)` trait-law theorems for unit enums & wide records (`taut#465`)
+        let added_laws = lean_export_derived_trait_laws(arena, prog, full_b, def_acc, obls)
+        if added_laws > 0 && contract_cnt <= VERIFY_I64_MAX - added_laws {
+            contract_cnt = contract_cnt + added_laws
+        }
+
         Ok(LeanExportBundle {
                 spec_lean = full_b.finish()
                 obligations = obls

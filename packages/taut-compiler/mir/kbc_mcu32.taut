@@ -113,7 +113,8 @@ pure fn mir_is_valid_section_name(sec Text, is_code Bool) Bool {
 pure fn mir_is_freestanding_intrinsic(name Text) Bool {
     if name.match(
         "__mir_mmio_write8" | "__mir_mmio_write32" | "__mir_mmio_read8" | "__mir_mmio_read32"
-        | "__mir_ptr_read8" | "__mir_ptr_read32" | "__mir_ptr_write8" | "__mir_ptr_write32"
+        | "__mir_ptr_read8" | "__mir_ptr_read32" | "__mir_ptr_read64"
+        | "__mir_ptr_write8" | "__mir_ptr_write32" | "__mir_ptr_add" | "__mir_unit_enum_at"
     ) {
         return true
     }

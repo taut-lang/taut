@@ -1,0 +1,918 @@
+// packages/taut-compiler/mir/derive_emit.taut
+// Stage-3 Tiered O(1) `@derive(Eq, PartialEq, Ord, PartialOrd, Hash, FromRepr, Name, EnumName, Display)`
+// Enum & Record Body Emitters (`taut#465` §3):
+//   - Unit enums: O(1) scalar tag `Eq`/`Ord`/`Hash`, O(1) unsigned-range `FromRepr` (contiguous),
+//     O(1) `.rodata` presence LUT (sparse dense), O(log N) sorted binary search (very sparse),
+//     and O(1) self-contained `.rodata` packed `Name`/`Display` LUT (0 allocs, 0 relocs, `live=0`).
+//   - Payload enums: fast tag-mismatch guard + single-level O(N) `TermSwitch` (0 Cartesian `O(N^2)`).
+//   - Records: exact `is_packed_eq_pod` O(W) SWAR64 64-bit word-wise XOR-OR `Eq` and linear O(F)
+//     field-wise `Eq`/`Ord`/`Hash` (preserving IEEE-754 float semantics).
+//
+// 100% pure (zero OS imports, `arch_dag.txt` Layer 1c), strictly ZERO `_ =>` wildcards (`H22`).
+
+import std.text
+
+impl AstLowerer {
+    /// Scenario 1: Emits O(1) tag-compare `Enum__eq` for unit enums, OR fast tag-mismatch guard +
+    /// single-level O(N) `TermSwitch` for payload enums (zero O(N^2) Cartesian match!).
+    pure fn emit_derived_enum_eq(inout self, ed MirEnumDef, plan EnumDeriveTierPlan) {
+        let fidx = self.begin_derived_fn(ed.name ++ "__eq", ed.name)
+        if fidx < 0 || self.cur_fn.params.len() < 2 {
+            return
+        }
+        let lv = self.cur_fn.params[0].val
+        let rv = self.cur_fn.params[1].val
+        let ta = self.fresh_val(MirType.int64())
+        var tia = MirInst.make(ta, MirOpKind.OpEnumTag, MirType.int64())
+        tia.a0 = lv
+        self.emit_inst(tia)
+        let tb = self.fresh_val(MirType.int64())
+        var tib = MirInst.make(tb, MirOpKind.OpEnumTag, MirType.int64())
+        tib.a0 = rv
+        self.emit_inst(tib)
+
+        let tags_eq = self.fresh_val(MirType.bool_ty())
+        var tcmp = MirInst.make_int_cmp(tags_eq, MirOpKind.OpEq, MirType.int64())
+        tcmp.a0 = ta
+        tcmp.a1 = tb
+        self.emit_inst(tcmp)
+
+        match plan.eq_tier {
+            DeriveEqTier.EqUnitScalarTag => {
+                self.emit_term(MirTerm.ret(tags_eq))
+            }
+            DeriveEqTier.EqPayloadTagGuardSwitch | DeriveEqTier.EqRecordPackedSwar64
+                | DeriveEqTier.EqRecordFieldWise => {
+                // Fast tag-mismatch guard: `if ta != tb { return false }`
+                let sw_bb = self.fresh_block("eq_pay_sw")
+                let false_bb = self.fresh_block("eq_pay_false")
+                let true_bb = self.fresh_block("eq_pay_true")
+                self.emit_term(MirTerm.branch(tags_eq, sw_bb, [], false_bb, []))
+
+                self.cur_bb = false_bb
+                let fv = self.emit_const_bool(false)
+                self.emit_term(MirTerm.ret(fv))
+
+                self.cur_bb = true_bb
+                let tv = self.emit_const_bool(true)
+                self.emit_term(MirTerm.ret(tv))
+
+                // Single-level O(N) TermSwitch on `ta` for payload-carrying variants only
+                var cases List[MirSwitchCase] = []
+                var case_vis List[Int] = []
+                var vi = 0
+                while vi < ed.variant_tags.len() && vi < ed.has_payload.len() {
+                    if ed.has_payload[vi] {
+                        let cbb = self.fresh_block("eq_var_" ++ text.from_int(vi))
+                        cases.push(MirSwitchCase { tag = ed.variant_tags[vi], target = cbb })
+                        case_vis.push(vi)
+                    }
+                    vi = mir_inc(vi)
+                }
+                self.cur_bb = sw_bb
+                self.emit_term(MirTerm.switch_term(ta, true_bb, cases))
+
+                var ci = 0
+                while ci < cases.len() && ci < case_vis.len() {
+                    self.cur_bb = cases[ci].target
+                    let slot_tys = self.variant_payload_slot_tys(ed, case_vis[ci])
+                    var pi = 0
+                    while pi < slot_tys.len() {
+                        let sty = slot_tys[pi]
+                        let lp = self.fresh_val(sty)
+                        var lpl = MirInst.make(lp, MirOpKind.OpEnumPayload, sty)
+                        lpl.a0 = lv
+                        lpl.imm_int = pi
+                        self.emit_inst(lpl)
+                        let rp = self.fresh_val(sty)
+                        var rpl = MirInst.make(rp, MirOpKind.OpEnumPayload, sty)
+                        rpl.a0 = rv
+                        rpl.imm_int = pi
+                        self.emit_inst(rpl)
+                        let peq = self.emit_derived_val_eq(lp, rp, sty)
+                        if mir_inc(pi) == slot_tys.len() {
+                            self.emit_term(MirTerm.ret(peq))
+                        } else {
+                            let next_p = self.fresh_block("eq_pnext")
+                            self.emit_term(MirTerm.branch(peq, next_p, [], false_bb, []))
+                            self.cur_bb = next_p
+                        }
+                        pi = mir_inc(pi)
+                    }
+                    if !self.cur_block_terminated() {
+                        self.emit_term(MirTerm.jump(true_bb, []))
+                    }
+                    ci = mir_inc(ci)
+                }
+            }
+        }
+        self.end_derived_fn(fidx)
+    }
+
+    /// Scenario 2: Emits O(1) scalar tag `Enum__cmp` for unit enums, OR tag-first + single-level
+    /// O(N) `TermSwitch` for payload enums.
+    pure fn emit_derived_enum_cmp(inout self, ed MirEnumDef, plan EnumDeriveTierPlan) {
+        let fidx = self.begin_derived_fn(ed.name ++ "__cmp", ed.name)
+        if fidx < 0 || self.cur_fn.params.len() < 2 {
+            return
+        }
+        let lv = self.cur_fn.params[0].val
+        let rv = self.cur_fn.params[1].val
+        let ta = self.fresh_val(MirType.int64())
+        var tia = MirInst.make(ta, MirOpKind.OpEnumTag, MirType.int64())
+        tia.a0 = lv
+        self.emit_inst(tia)
+        let tb = self.fresh_val(MirType.int64())
+        var tib = MirInst.make(tb, MirOpKind.OpEnumTag, MirType.int64())
+        tib.a0 = rv
+        self.emit_inst(tib)
+
+        match plan.ord_tier {
+            DeriveOrdTier.OrdUnitScalarTag => {
+                let cv = self.emit_cmp_int_val(ta, tb, MirType.int64())
+                self.emit_term(MirTerm.ret(cv))
+            }
+            DeriveOrdTier.OrdPayloadTagFirstSwitch | DeriveOrdTier.OrdRecordLexFieldWise => {
+                let tc = self.emit_cmp_int_val(ta, tb, MirType.int64())
+                let z = self.emit_const_int(0)
+                let eq_t = self.fresh_val(MirType.bool_ty())
+                var zc = MirInst.make_int_cmp(eq_t, MirOpKind.OpEq, MirType.int64())
+                zc.a0 = tc
+                zc.a1 = z
+                self.emit_inst(zc)
+                let sw_bb = self.fresh_block("cmp_pay_sw")
+                let diff_bb = self.fresh_block("cmp_tag_diff")
+                let zero_bb = self.fresh_block("cmp_zero")
+                self.emit_term(MirTerm.branch(eq_t, sw_bb, [], diff_bb, []))
+
+                self.cur_bb = diff_bb
+                self.emit_term(MirTerm.ret(tc))
+
+                self.cur_bb = zero_bb
+                let z_ret = self.emit_const_int(0)
+                self.emit_term(MirTerm.ret(z_ret))
+
+                var cases List[MirSwitchCase] = []
+                var case_vis List[Int] = []
+                var vi = 0
+                while vi < ed.variant_tags.len() && vi < ed.has_payload.len() {
+                    if ed.has_payload[vi] {
+                        let cbb = self.fresh_block("cmp_var_" ++ text.from_int(vi))
+                        cases.push(MirSwitchCase { tag = ed.variant_tags[vi], target = cbb })
+                        case_vis.push(vi)
+                    }
+                    vi = mir_inc(vi)
+                }
+                self.cur_bb = sw_bb
+                self.emit_term(MirTerm.switch_term(ta, zero_bb, cases))
+
+                var ci = 0
+                while ci < cases.len() && ci < case_vis.len() {
+                    self.cur_bb = cases[ci].target
+                    let slot_tys = self.variant_payload_slot_tys(ed, case_vis[ci])
+                    var pi = 0
+                    while pi < slot_tys.len() {
+                        let sty = slot_tys[pi]
+                        let lp = self.fresh_val(sty)
+                        var lpl = MirInst.make(lp, MirOpKind.OpEnumPayload, sty)
+                        lpl.a0 = lv
+                        lpl.imm_int = pi
+                        self.emit_inst(lpl)
+                        let rp = self.fresh_val(sty)
+                        var rpl = MirInst.make(rp, MirOpKind.OpEnumPayload, sty)
+                        rpl.a0 = rv
+                        rpl.imm_int = pi
+                        self.emit_inst(rpl)
+                        let pc = self.emit_derived_val_cmp(lp, rp, sty)
+                        if mir_inc(pi) == slot_tys.len() {
+                            self.emit_term(MirTerm.ret(pc))
+                        } else {
+                            let z0 = self.emit_const_int(0)
+                            let is_z = self.fresh_val(MirType.bool_ty())
+                            var c0 = MirInst.make_int_cmp(is_z, MirOpKind.OpEq, MirType.int64())
+                            c0.a0 = pc
+                            c0.a1 = z0
+                            self.emit_inst(c0)
+                            let next_p = self.fresh_block("cmp_pnext")
+                            let ret_p = self.fresh_block("cmp_pret")
+                            self.emit_term(MirTerm.branch(is_z, next_p, [], ret_p, []))
+                            self.cur_bb = ret_p
+                            self.emit_term(MirTerm.ret(pc))
+                            self.cur_bb = next_p
+                        }
+                        pi = mir_inc(pi)
+                    }
+                    if !self.cur_block_terminated() {
+                        self.emit_term(MirTerm.jump(zero_bb, []))
+                    }
+                    ci = mir_inc(ci)
+                }
+            }
+        }
+        self.end_derived_fn(fidx)
+    }
+
+    /// Scenario 3: Emits O(1) scalar tag `Enum__hash` for unit enums, OR single-level payload hash.
+    pure fn emit_derived_enum_hash(inout self, ed MirEnumDef, plan EnumDeriveTierPlan) {
+        let fidx = self.begin_derived_fn(ed.name ++ "__hash", ed.name)
+        if fidx < 0 || self.cur_fn.params.len() < 1 {
+            return
+        }
+        let sv = self.cur_fn.params[0].val
+        let tv = self.fresh_val(MirType.int64())
+        var ti = MirInst.make(tv, MirOpKind.OpEnumTag, MirType.int64())
+        ti.a0 = sv
+        self.emit_inst(ti)
+        let h0 = self.emit_hash_int_val(tv)
+        match plan.hash_tier {
+            DeriveHashTier.HashUnitScalarTag => {
+                self.emit_term(MirTerm.ret(h0))
+            }
+            DeriveHashTier.HashPayloadTagSwitch | DeriveHashTier.HashRecordFieldWise => {
+                let def_bb = self.fresh_block("hash_unit_def")
+                self.cur_bb = def_bb
+                self.emit_term(MirTerm.ret(h0))
+                self.cur_bb = MirBlockId.entry()
+
+                var cases List[MirSwitchCase] = []
+                var case_vis List[Int] = []
+                var vi = 0
+                while vi < ed.variant_tags.len() && vi < ed.has_payload.len() {
+                    if ed.has_payload[vi] {
+                        let cbb = self.fresh_block("hash_var_" ++ text.from_int(vi))
+                        cases.push(MirSwitchCase { tag = ed.variant_tags[vi], target = cbb })
+                        case_vis.push(vi)
+                    }
+                    vi = mir_inc(vi)
+                }
+                self.emit_term(MirTerm.switch_term(tv, def_bb, cases))
+
+                var ci = 0
+                while ci < cases.len() && ci < case_vis.len() {
+                    self.cur_bb = cases[ci].target
+                    let slot_tys = self.variant_payload_slot_tys(ed, case_vis[ci])
+                    var acc = h0
+                    var pi = 0
+                    while pi < slot_tys.len() {
+                        let sty = slot_tys[pi]
+                        let pv = self.fresh_val(sty)
+                        var ppl = MirInst.make(pv, MirOpKind.OpEnumPayload, sty)
+                        ppl.a0 = sv
+                        ppl.imm_int = pi
+                        self.emit_inst(ppl)
+                        let ph = self.emit_derived_val_hash(pv, sty)
+                        acc = self.emit_hash_combine_val(acc, ph)
+                        pi = mir_inc(pi)
+                    }
+                    self.emit_term(MirTerm.ret(acc))
+                    ci = mir_inc(ci)
+                }
+            }
+        }
+        self.end_derived_fn(fidx)
+    }
+
+    /// Materializes a unit enum value at runtime in O(1) using either `__mir_unit_enums` (`0 <= tag < 256`)
+    /// or a dedicated `.rodata` immortal singleton table (`lo < 0 || hi >= 256`).
+    pure fn emit_unit_enum_from_delta_o1(
+        inout self,
+        ed MirEnumDef,
+        plan EnumDeriveTierPlan,
+        raw_v MirValId,
+        delta_u MirValId,
+        ety MirType
+    ) MirValId {
+        if plan.fits_global_unit_table {
+            return self.emit_derive_unit_enum_at(raw_v, ety)
+        }
+        let sing_blob = "__taut_esing_" ++ ed.name
+        if self.module.find_data_blob(sing_blob).is_none()
+            && plan.span >= 1 && plan.span <= DERIVE_DENSE_LUT_MAX_SPAN {
+            let sbytes = DeriveTierPlan.build_enum_singleton_table_blob(ed, plan.min_tag, plan.span)
+            discard self.module.add_rodata_blob(sing_blob, sbytes, 8, "")
+        }
+        let tbl_p = self.emit_rodata_blob_addr(sing_blob)
+        let sh5 = self.emit_const_int_typed(5, MirType.uint64())
+        let boff = self.fresh_val(MirType.uint64())
+        var sh_i = MirInst.make(boff, MirOpKind.OpShl, MirType.uint64())
+        sh_i.a0 = delta_u
+        sh_i.a1 = sh5
+        sh_i.proved_safe = true
+        self.emit_inst(sh_i)
+        self.emit_derive_ptr_add_as(tbl_p, boff, ety)
+    }
+
+    /// Scenario 4: Tiered O(1) / O(log N) / compact `Enum.from_tag(v)` / `from_int(v)` / `from_repr(v)`!
+    ///   - `FromReprContiguousRange`: single unsigned range guard `(v - lo) u<= (hi - lo)` + O(1) lookup!
+    ///   - `FromReprDenseLut`: unsigned range guard + `.rodata` presence byte LUT rejecting every hole in O(1)!
+    ///   - `FromReprBinarySearch`: O(log N) compile-time sorted balanced binary search tree!
+    ///   - `FromReprCompactMatch`: compact comparison chain for tiny `N <= 8`!
+    pure fn emit_enum_from_tag_tiered(inout self, ed MirEnumDef, raw_v MirValId) MirValId {
+        let plan = DeriveTierPlan.classify_enum(ed)
+        let opt_ty = MirType.enum_of("Option", ed.name)
+        let ety = MirType.enum_ty(ed.name, 2)
+        if ed.variant_tags.len() == 0 || plan.has_duplicate_tags {
+            let nv0 = self.fresh_val(opt_ty)
+            var n0 = MirInst.make(nv0, MirOpKind.OpEnumNew, opt_ty)
+            n0.imm_int = 0
+            n0.imm_str = "Option"
+            self.emit_inst(n0)
+            return nv0
+        }
+        match plan.from_repr_tier {
+            DeriveFromReprTier.FromReprContiguousRange => {
+                if !plan.fits_global_unit_table
+                    && (self.ptr_bits != 64 || plan.span > DERIVE_DENSE_LUT_MAX_SPAN || plan.span < 1) {
+                    return self.emit_enum_from_tag_bsearch(ed, raw_v, opt_ty, ety)
+                }
+                let raw64 = self.coerce_mir_int(raw_v, MirType.int64())
+                let lo_c = self.emit_const_int(plan.min_tag)
+                let delta_i = self.fresh_val(MirType.int64())
+                var sub_i = MirInst.make(delta_i, MirOpKind.OpSub, MirType.int64())
+                sub_i.a0 = raw64
+                sub_i.a1 = lo_c
+                self.emit_inst(sub_i)
+                let delta_u = self.coerce_mir_int(delta_i, MirType.uint64())
+                let max_d = self.emit_const_int_typed(plan.span - 1, MirType.uint64())
+                let in_rng = self.fresh_val(MirType.bool_ty())
+                var cmp = MirInst.make_int_cmp(in_rng, MirOpKind.OpLe, MirType.uint64())
+                cmp.a0 = delta_u
+                cmp.a1 = max_d
+                self.emit_inst(cmp)
+
+                let hit_bb = self.fresh_block("ftag_o1_hit")
+                let none_bb = self.fresh_block("ftag_o1_none")
+                let merge_bb = self.fresh_block("ftag_o1_merge")
+                let res_p = self.cur_fn.add_block_param(merge_bb, opt_ty)
+                while self.val_tys.len() <= res_p.raw() {
+                    self.val_tys.push(opt_ty)
+                }
+                self.val_tys[res_p.raw()] = opt_ty
+                self.emit_term(MirTerm.branch(in_rng, hit_bb, [], none_bb, []))
+
+                self.cur_bb = hit_bb
+                let ev = self.emit_unit_enum_from_delta_o1(ed, plan, raw64, delta_u, ety)
+                let sv = self.fresh_val(opt_ty)
+                var s_ins = MirInst.make(sv, MirOpKind.OpEnumNew, opt_ty)
+                s_ins.imm_int = 1
+                s_ins.imm_str = "Option"
+                s_ins.args = [ev]
+                self.emit_inst(s_ins)
+                self.emit_term(MirTerm.jump(merge_bb, [sv]))
+
+                self.cur_bb = none_bb
+                let nv = self.fresh_val(opt_ty)
+                var n_ins = MirInst.make(nv, MirOpKind.OpEnumNew, opt_ty)
+                n_ins.imm_int = 0
+                n_ins.imm_str = "Option"
+                self.emit_inst(n_ins)
+                self.emit_term(MirTerm.jump(merge_bb, [nv]))
+
+                self.cur_bb = merge_bb
+                res_p
+            }
+            DeriveFromReprTier.FromReprDenseLut => {
+                if (!plan.fits_global_unit_table && self.ptr_bits != 64)
+                    || plan.span < 1 || plan.span > DERIVE_DENSE_LUT_MAX_SPAN {
+                    return self.emit_enum_from_tag_bsearch(ed, raw_v, opt_ty, ety)
+                }
+                let lut_blob = "__taut_efrom_lut_" ++ ed.name
+                if self.module.find_data_blob(lut_blob).is_none() {
+                    let lbytes = DeriveTierPlan.build_enum_valid_lut_blob(ed, plan.min_tag, plan.span)
+                    discard self.module.add_rodata_blob(lut_blob, lbytes, 4, "")
+                }
+                let raw64 = self.coerce_mir_int(raw_v, MirType.int64())
+                let lo_c = self.emit_const_int(plan.min_tag)
+                let delta_i = self.fresh_val(MirType.int64())
+                var sub_i = MirInst.make(delta_i, MirOpKind.OpSub, MirType.int64())
+                sub_i.a0 = raw64
+                sub_i.a1 = lo_c
+                self.emit_inst(sub_i)
+                let delta_u = self.coerce_mir_int(delta_i, MirType.uint64())
+                let max_d = self.emit_const_int_typed(plan.span - 1, MirType.uint64())
+                let in_rng = self.fresh_val(MirType.bool_ty())
+                var cmp = MirInst.make_int_cmp(in_rng, MirOpKind.OpLe, MirType.uint64())
+                cmp.a0 = delta_u
+                cmp.a1 = max_d
+                self.emit_inst(cmp)
+
+                let lut_bb = self.fresh_block("ftag_lut_chk")
+                let hit_bb = self.fresh_block("ftag_lut_hit")
+                let none_bb = self.fresh_block("ftag_lut_none")
+                let merge_bb = self.fresh_block("ftag_lut_merge")
+                let res_p = self.cur_fn.add_block_param(merge_bb, opt_ty)
+                while self.val_tys.len() <= res_p.raw() {
+                    self.val_tys.push(opt_ty)
+                }
+                self.val_tys[res_p.raw()] = opt_ty
+                self.emit_term(MirTerm.branch(in_rng, lut_bb, [], none_bb, []))
+
+                self.cur_bb = lut_bb
+                let lut_p = self.emit_rodata_blob_addr(lut_blob)
+                let ok_b = self.emit_derive_ptr_read8(lut_p, delta_u)
+                let z8 = self.emit_const_int_typed(0, MirType.uint8())
+                let is_ok = self.fresh_val(MirType.bool_ty())
+                var bcmp = MirInst.make_int_cmp(is_ok, MirOpKind.OpNe, MirType.uint8())
+                bcmp.a0 = ok_b
+                bcmp.a1 = z8
+                self.emit_inst(bcmp)
+                self.emit_term(MirTerm.branch(is_ok, hit_bb, [], none_bb, []))
+
+                self.cur_bb = hit_bb
+                let ev = self.emit_unit_enum_from_delta_o1(ed, plan, raw64, delta_u, ety)
+                let sv = self.fresh_val(opt_ty)
+                var s_ins = MirInst.make(sv, MirOpKind.OpEnumNew, opt_ty)
+                s_ins.imm_int = 1
+                s_ins.imm_str = "Option"
+                s_ins.args = [ev]
+                self.emit_inst(s_ins)
+                self.emit_term(MirTerm.jump(merge_bb, [sv]))
+
+                self.cur_bb = none_bb
+                let nv = self.fresh_val(opt_ty)
+                var n_ins = MirInst.make(nv, MirOpKind.OpEnumNew, opt_ty)
+                n_ins.imm_int = 0
+                n_ins.imm_str = "Option"
+                self.emit_inst(n_ins)
+                self.emit_term(MirTerm.jump(merge_bb, [nv]))
+
+                self.cur_bb = merge_bb
+                res_p
+            }
+            DeriveFromReprTier.FromReprBinarySearch => {
+                self.emit_enum_from_tag_bsearch(ed, raw_v, opt_ty, ety)
+            }
+            DeriveFromReprTier.FromReprCompactMatch => {
+                self.emit_enum_from_tag_compact(ed, raw_v, opt_ty, ety)
+            }
+        }
+    }
+
+    pure fn emit_enum_from_tag_bsearch(
+        inout self,
+        ed MirEnumDef,
+        raw_v MirValId,
+        opt_ty MirType,
+        ety MirType
+    ) MirValId {
+        let sorted = DeriveTierPlan.sorted_unique_tags(ed)
+        let raw64 = self.coerce_mir_int(raw_v, MirType.int64())
+        let merge_bb = self.fresh_block("ftag_bs_merge")
+        let none_bb = self.fresh_block("ftag_bs_none")
+        let res_p = self.cur_fn.add_block_param(merge_bb, opt_ty)
+        while self.val_tys.len() <= res_p.raw() {
+            self.val_tys.push(opt_ty)
+        }
+        self.val_tys[res_p.raw()] = opt_ty
+        if sorted.len() == 0 {
+            self.emit_term(MirTerm.jump(none_bb, []))
+        } else {
+            self.emit_from_tag_bsearch_node(
+                ed.name, sorted, 0, sorted.len() - 1, raw64, opt_ty, ety, merge_bb, none_bb, 0
+            )
+        }
+        self.cur_bb = none_bb
+        let nv = self.fresh_val(opt_ty)
+        var n_ins = MirInst.make(nv, MirOpKind.OpEnumNew, opt_ty)
+        n_ins.imm_int = 0
+        n_ins.imm_str = "Option"
+        self.emit_inst(n_ins)
+        self.emit_term(MirTerm.jump(merge_bb, [nv]))
+        self.cur_bb = merge_bb
+        res_p
+    }
+
+    pure fn emit_from_tag_bsearch_node(
+        inout self,
+        enum_name Text,
+        sorted List[Int],
+        lo_i Int,
+        hi_i Int,
+        raw64 MirValId,
+        opt_ty MirType,
+        ety MirType,
+        merge_bb MirBlockId,
+        none_bb MirBlockId,
+        depth Int
+    ) {
+        if depth > 24 {
+            self.emit_term(MirTerm.jump(none_bb, []))
+            return
+        }
+        if lo_i > hi_i || lo_i < 0 || hi_i >= sorted.len() {
+            self.emit_term(MirTerm.jump(none_bb, []))
+            return
+        }
+        let mid = lo_i + (hi_i - lo_i) / 2
+        if mid < 0 || mid >= sorted.len() {
+            self.emit_term(MirTerm.jump(none_bb, []))
+            return
+        }
+        let mid_tag = sorted[mid]
+        let kc = self.emit_const_int(mid_tag)
+        let eq = self.fresh_val(MirType.bool_ty())
+        var ecmp = MirInst.make_int_cmp(eq, MirOpKind.OpEq, MirType.int64())
+        ecmp.a0 = raw64
+        ecmp.a1 = kc
+        self.emit_inst(ecmp)
+
+        let hit_bb = self.fresh_block("ftag_bs_hit")
+        if lo_i == hi_i {
+            self.emit_term(MirTerm.branch(eq, hit_bb, [], none_bb, []))
+        } else {
+            let split_bb = self.fresh_block("ftag_bs_split")
+            self.emit_term(MirTerm.branch(eq, hit_bb, [], split_bb, []))
+            self.cur_bb = split_bb
+            let lt = self.fresh_val(MirType.bool_ty())
+            var lcmp = MirInst.make_int_cmp(lt, MirOpKind.OpLt, MirType.int64())
+            lcmp.a0 = raw64
+            lcmp.a1 = kc
+            self.emit_inst(lcmp)
+            let has_left = lo_i <= mid - 1
+            let has_right = mir_inc(mid) <= hi_i
+            let left_bb = if has_left { self.fresh_block("ftag_bs_l") } else { none_bb }
+            let right_bb = if has_right { self.fresh_block("ftag_bs_r") } else { none_bb }
+            self.emit_term(MirTerm.branch(lt, left_bb, [], right_bb, []))
+            if has_left {
+                self.cur_bb = left_bb
+                self.emit_from_tag_bsearch_node(
+                    enum_name, sorted, lo_i, mid - 1, raw64, opt_ty, ety, merge_bb, none_bb, depth + 1
+                )
+            }
+            if has_right {
+                self.cur_bb = right_bb
+                self.emit_from_tag_bsearch_node(
+                    enum_name, sorted, mir_inc(mid), hi_i, raw64, opt_ty, ety, merge_bb, none_bb, depth + 1
+                )
+            }
+        }
+        self.cur_bb = hit_bb
+        let ev = self.fresh_val(ety)
+        var e_ins = MirInst.make(ev, MirOpKind.OpEnumNew, ety)
+        e_ins.imm_int = mid_tag
+        e_ins.imm_str = enum_name
+        self.emit_inst(e_ins)
+        let sv = self.fresh_val(opt_ty)
+        var s_ins = MirInst.make(sv, MirOpKind.OpEnumNew, opt_ty)
+        s_ins.imm_int = 1
+        s_ins.imm_str = "Option"
+        s_ins.args = [ev]
+        self.emit_inst(s_ins)
+        self.emit_term(MirTerm.jump(merge_bb, [sv]))
+    }
+
+    pure fn emit_enum_from_tag_compact(
+        inout self,
+        ed MirEnumDef,
+        raw_v MirValId,
+        opt_ty MirType,
+        ety MirType
+    ) MirValId {
+        let merge_bb = self.fresh_block("ftag_merge")
+        let res_p = self.cur_fn.add_block_param(merge_bb, opt_ty)
+        while self.val_tys.len() <= res_p.raw() {
+            self.val_tys.push(opt_ty)
+        }
+        self.val_tys[res_p.raw()] = opt_ty
+        var vi = 0
+        while vi < ed.variant_tags.len() {
+            let tag_k = ed.variant_tags[vi]
+            let hit_bb = self.fresh_block("ftag_hit")
+            let next_bb = self.fresh_block("ftag_next")
+            let kc = self.emit_const_int(tag_k)
+            let eq = self.fresh_val(MirType.bool_ty())
+            var cmp = MirInst.make_int_cmp(eq, MirOpKind.OpEq, MirType.int64())
+            cmp.a0 = raw_v
+            cmp.a1 = kc
+            self.emit_inst(cmp)
+            self.emit_term(MirTerm.branch(eq, hit_bb, [], next_bb, []))
+
+            self.cur_bb = hit_bb
+            let ev = self.fresh_val(ety)
+            var e_ins = MirInst.make(ev, MirOpKind.OpEnumNew, ety)
+            e_ins.imm_int = tag_k
+            e_ins.imm_str = ed.name
+            self.emit_inst(e_ins)
+            let sv = self.fresh_val(opt_ty)
+            var s_ins = MirInst.make(sv, MirOpKind.OpEnumNew, opt_ty)
+            s_ins.imm_int = 1
+            s_ins.imm_str = "Option"
+            s_ins.args = [ev]
+            self.emit_inst(s_ins)
+            self.emit_term(MirTerm.jump(merge_bb, [sv]))
+
+            self.cur_bb = next_bb
+            vi = mir_inc(vi)
+        }
+        let nv = self.fresh_val(opt_ty)
+        var n_ins = MirInst.make(nv, MirOpKind.OpEnumNew, opt_ty)
+        n_ins.imm_int = 0
+        n_ins.imm_str = "Option"
+        self.emit_inst(n_ins)
+        self.emit_term(MirTerm.jump(merge_bb, [nv]))
+        self.cur_bb = merge_bb
+        res_p
+    }
+
+    /// Scenario 5: Tiered O(1) `.rodata` packed `Name` LUT (for dense/contiguous unit enums `N > 8`)
+    /// OR compact switch/match for tiny/very-sparse enums!
+    pure fn emit_enum_name_fn_tiered(inout self, ed MirEnumDef, plan EnumDeriveTierPlan, full_name Text) {
+        let fidx = self.begin_derived_fn(full_name, ed.name)
+        if fidx < 0 || self.cur_fn.params.len() == 0 {
+            if fidx >= 0 {
+                let emp = self.emit_const_str("")
+                self.emit_term(MirTerm.ret(emp))
+                self.end_derived_fn(fidx)
+            }
+            return
+        }
+        let self_v = self.cur_fn.params[0].val
+        let tag_v = self.fresh_val(MirType.int64())
+        var tg = MirInst.make(tag_v, MirOpKind.OpEnumTag, MirType.int64())
+        tg.a0 = self_v
+        self.emit_inst(tg)
+
+        match plan.name_tier {
+            DeriveNameTier.NameDenseRodataLut => {
+                if self.ptr_bits == 64 && plan.span >= 1 && plan.span <= DERIVE_DENSE_LUT_MAX_SPAN {
+                    let lut_blob = "__taut_ename_lut_" ++ ed.name
+                    if self.module.find_data_blob(lut_blob).is_none() {
+                        let lbytes = DeriveTierPlan.build_enum_name_lut_blob(ed, plan.min_tag, plan.span)
+                        discard self.module.add_rodata_blob(lut_blob, lbytes, 8, "")
+                    }
+                    let lo_c = self.emit_const_int(plan.min_tag)
+                    let delta_i = self.fresh_val(MirType.int64())
+                    var sub_i = MirInst.make(delta_i, MirOpKind.OpSub, MirType.int64())
+                    sub_i.a0 = tag_v
+                    sub_i.a1 = lo_c
+                    self.emit_inst(sub_i)
+                    let delta_u = self.coerce_mir_int(delta_i, MirType.uint64())
+                    let span_u = self.emit_const_int_typed(plan.span, MirType.uint64())
+                    let in_rng = self.fresh_val(MirType.bool_ty())
+                    var cmp = MirInst.make_int_cmp(in_rng, MirOpKind.OpLt, MirType.uint64())
+                    cmp.a0 = delta_u
+                    cmp.a1 = span_u
+                    self.emit_inst(cmp)
+
+                    let hit_bb = self.fresh_block("ename_lut_hit")
+                    let miss_bb = self.fresh_block("ename_lut_miss")
+                    self.emit_term(MirTerm.branch(in_rng, hit_bb, [], miss_bb, []))
+
+                    self.cur_bb = hit_bb
+                    let base_p = self.emit_rodata_blob_addr(lut_blob)
+                    let sh2 = self.emit_const_int_typed(2, MirType.uint64())
+                    let tbl_off = self.fresh_val(MirType.uint64())
+                    var sh_i = MirInst.make(tbl_off, MirOpKind.OpShl, MirType.uint64())
+                    sh_i.a0 = delta_u
+                    sh_i.a1 = sh2
+                    sh_i.proved_safe = true
+                    self.emit_inst(sh_i)
+                    let str_off32 = self.emit_derive_ptr_read32(base_p, tbl_off)
+                    let str_off64 = self.coerce_mir_int(str_off32, MirType.uint64())
+                    let txt_v = self.emit_derive_ptr_add_as(base_p, str_off64, MirType.text_ty())
+                    self.emit_term(MirTerm.ret(txt_v))
+
+                    self.cur_bb = miss_bb
+                    let emp = self.emit_const_str("")
+                    self.emit_term(MirTerm.ret(emp))
+                    self.end_derived_fn(fidx)
+                    return
+                }
+                self.emit_enum_name_switch_body(ed, tag_v)
+            }
+            DeriveNameTier.NameCompactSwitch => {
+                self.emit_enum_name_switch_body(ed, tag_v)
+            }
+        }
+        self.end_derived_fn(fidx)
+    }
+
+    pure fn emit_enum_name_switch_body(inout self, ed MirEnumDef, tag_v MirValId) {
+        let def_bb = self.fresh_block("ename_def")
+        var cases List[MirSwitchCase] = []
+        var cnames List[Text] = []
+        var vi = 0
+        while vi < ed.variant_names.len() && vi < ed.variant_tags.len() {
+            let tk = ed.variant_tags[vi]
+            var dup = false
+            var pj = 0
+            while pj < cases.len() {
+                if cases[pj].tag == tk {
+                    dup = true
+                    break
+                }
+                pj = mir_inc(pj)
+            }
+            if !dup {
+                let cbb = self.fresh_block("ename_c_" ++ text.from_int(vi))
+                cases.push(MirSwitchCase { tag = tk, target = cbb })
+                cnames.push(ed.variant_names[vi])
+            }
+            vi = mir_inc(vi)
+        }
+        self.emit_term(MirTerm.switch_term(tag_v, def_bb, cases))
+        var ci = 0
+        while ci < cases.len() && ci < cnames.len() {
+            self.cur_bb = cases[ci].target
+            let sv = self.emit_const_str(cnames[ci])
+            self.emit_term(MirTerm.ret(sv))
+            ci = mir_inc(ci)
+        }
+        self.cur_bb = def_bb
+        let empty_s = self.emit_const_str("")
+        self.emit_term(MirTerm.ret(empty_s))
+    }
+
+    /// Scenario 6: Emits O(W) SWAR64 64-bit word-wise XOR-OR `Rec__eq` for packed non-FP POD records,
+    /// OR linear O(F) field-wise short-circuit `Rec__eq` (preserving float `NaN`/`-0.0`, padding, & RC).
+    pure fn emit_derived_record_eq(inout self, rd MirRecordDef, plan RecordDeriveTierPlan) {
+        let fidx = self.begin_derived_fn(rd.name ++ "__eq", rd.name)
+        if fidx < 0 || self.cur_fn.params.len() < 2 {
+            return
+        }
+        let lv = self.cur_fn.params[0].val
+        let rv = self.cur_fn.params[1].val
+        let nf = rd.field_tys.len()
+        if nf == 0 {
+            let tv = self.emit_const_bool(true)
+            self.emit_term(MirTerm.ret(tv))
+            self.end_derived_fn(fidx)
+            return
+        }
+        let use_swar = plan.eq_tier.tag() == DeriveEqTier.EqRecordPackedSwar64.tag()
+            && self.ptr_bits == 64 && !mir_record_has_v128(self.module, rd.name)
+        if use_swar {
+            // O(W) SWAR64 word-wise XOR-OR comparison over 4-word batches (every scalar slot at 32 + i*8 is canonical i64)
+            let groups = (nf + 3) / 4
+            let need_false = groups > 1
+            let false_bb = if need_false { self.fresh_block("req_swar_false") } else { MirBlockId.entry() }
+            var gi = 0
+            while gi < groups {
+                let base_fi = gi * 4
+                var acc_diff = self.emit_const_int_typed(0, MirType.uint64())
+                var b = 0
+                while b < 4 {
+                    let fi = base_fi + b
+                    if fi < nf {
+                        let off_v = self.emit_const_int_typed(32 + fi * 8, MirType.uint64())
+                        let wa = self.emit_derive_ptr_read64(lv, off_v)
+                        let wb = self.emit_derive_ptr_read64(rv, off_v)
+                        let xr = self.fresh_val(MirType.uint64())
+                        var xi = MirInst.make(xr, MirOpKind.OpBitXor, MirType.uint64())
+                        xi.a0 = wa
+                        xi.a1 = wb
+                        self.emit_inst(xi)
+                        if b == 0 {
+                            acc_diff = xr
+                        } else {
+                            let nxt = self.fresh_val(MirType.uint64())
+                            var oi = MirInst.make(nxt, MirOpKind.OpBitOr, MirType.uint64())
+                            oi.a0 = acc_diff
+                            oi.a1 = xr
+                            self.emit_inst(oi)
+                            acc_diff = nxt
+                        }
+                    }
+                    b = mir_inc(b)
+                }
+                let z64 = self.emit_const_int_typed(0, MirType.uint64())
+                let grp_ok = self.fresh_val(MirType.bool_ty())
+                var gcmp = MirInst.make_int_cmp(grp_ok, MirOpKind.OpEq, MirType.uint64())
+                gcmp.a0 = acc_diff
+                gcmp.a1 = z64
+                self.emit_inst(gcmp)
+                if mir_inc(gi) == groups {
+                    self.emit_term(MirTerm.ret(grp_ok))
+                } else {
+                    let nxt_bb = self.fresh_block("req_swar_nxt")
+                    self.emit_term(MirTerm.branch(grp_ok, nxt_bb, [], false_bb, []))
+                    self.cur_bb = nxt_bb
+                }
+                gi = mir_inc(gi)
+            }
+            if need_false {
+                self.cur_bb = false_bb
+                let fv = self.emit_const_bool(false)
+                self.emit_term(MirTerm.ret(fv))
+            }
+            self.end_derived_fn(fidx)
+            return
+        }
+        // Linear O(F) field-by-field short-circuit comparison
+        let need_false = nf > 1
+        let false_bb = if need_false { self.fresh_block("req_fld_false") } else { MirBlockId.entry() }
+        var fi = 0
+        while fi < nf {
+            let fty = rd.field_tys[fi]
+            let fnm = if fi < rd.field_names.len() { rd.field_names[fi] } else { "" }
+            let lf = self.fresh_val(fty)
+            var lg = MirInst.make(lf, MirOpKind.OpFieldGet, fty)
+            lg.a0 = lv
+            lg.imm_int = fi
+            lg.imm_str = fnm
+            self.emit_inst(lg)
+            let rf = self.fresh_val(fty)
+            var rg = MirInst.make(rf, MirOpKind.OpFieldGet, fty)
+            rg.a0 = rv
+            rg.imm_int = fi
+            rg.imm_str = fnm
+            self.emit_inst(rg)
+            let feq = self.emit_derived_val_eq(lf, rf, fty)
+            if mir_inc(fi) == nf {
+                self.emit_term(MirTerm.ret(feq))
+            } else {
+                let nxt_bb = self.fresh_block("req_fld_nxt")
+                self.emit_term(MirTerm.branch(feq, nxt_bb, [], false_bb, []))
+                self.cur_bb = nxt_bb
+            }
+            fi = mir_inc(fi)
+        }
+        if need_false {
+            self.cur_bb = false_bb
+            let fv = self.emit_const_bool(false)
+            self.emit_term(MirTerm.ret(fv))
+        }
+        self.end_derived_fn(fidx)
+    }
+
+    /// Scenario 6: Linear O(F) lexicographic `Rec__cmp` (`is_noinline` when `F >= 16`).
+    pure fn emit_derived_record_cmp(inout self, rd MirRecordDef, plan RecordDeriveTierPlan) {
+        discard plan
+        let fidx = self.begin_derived_fn(rd.name ++ "__cmp", rd.name)
+        if fidx < 0 || self.cur_fn.params.len() < 2 {
+            return
+        }
+        let lv = self.cur_fn.params[0].val
+        let rv = self.cur_fn.params[1].val
+        let nf = rd.field_tys.len()
+        if nf == 0 {
+            let z = self.emit_const_int(0)
+            self.emit_term(MirTerm.ret(z))
+            self.end_derived_fn(fidx)
+            return
+        }
+        var fi = 0
+        while fi < nf {
+            let fty = rd.field_tys[fi]
+            let fnm = if fi < rd.field_names.len() { rd.field_names[fi] } else { "" }
+            let lf = self.fresh_val(fty)
+            var lg = MirInst.make(lf, MirOpKind.OpFieldGet, fty)
+            lg.a0 = lv
+            lg.imm_int = fi
+            lg.imm_str = fnm
+            self.emit_inst(lg)
+            let rf = self.fresh_val(fty)
+            var rg = MirInst.make(rf, MirOpKind.OpFieldGet, fty)
+            rg.a0 = rv
+            rg.imm_int = fi
+            rg.imm_str = fnm
+            self.emit_inst(rg)
+            let fc = self.emit_derived_val_cmp(lf, rf, fty)
+            if mir_inc(fi) == nf {
+                self.emit_term(MirTerm.ret(fc))
+            } else {
+                let z = self.emit_const_int(0)
+                let is_z = self.fresh_val(MirType.bool_ty())
+                var c0 = MirInst.make_int_cmp(is_z, MirOpKind.OpEq, MirType.int64())
+                c0.a0 = fc
+                c0.a1 = z
+                self.emit_inst(c0)
+                let nxt_bb = self.fresh_block("rcmp_nxt")
+                let ret_bb = self.fresh_block("rcmp_ret")
+                self.emit_term(MirTerm.branch(is_z, nxt_bb, [], ret_bb, []))
+                self.cur_bb = ret_bb
+                self.emit_term(MirTerm.ret(fc))
+                self.cur_bb = nxt_bb
+            }
+            fi = mir_inc(fi)
+        }
+        self.end_derived_fn(fidx)
+    }
+
+    /// Scenario 6: Linear O(F) `Rec__hash` (`is_noinline` when `F >= 16`).
+    pure fn emit_derived_record_hash(inout self, rd MirRecordDef, plan RecordDeriveTierPlan) {
+        discard plan
+        let fidx = self.begin_derived_fn(rd.name ++ "__hash", rd.name)
+        if fidx < 0 || self.cur_fn.params.len() < 1 {
+            return
+        }
+        let sv = self.cur_fn.params[0].val
+        var acc = self.emit_const_int(1469598103934665603)
+        var fi = 0
+        while fi < rd.field_tys.len() {
+            let fty = rd.field_tys[fi]
+            let fnm = if fi < rd.field_names.len() { rd.field_names[fi] } else { "" }
+            let fv = self.fresh_val(fty)
+            var fg = MirInst.make(fv, MirOpKind.OpFieldGet, fty)
+            fg.a0 = sv
+            fg.imm_int = fi
+            fg.imm_str = fnm
+            self.emit_inst(fg)
+            let fh = self.emit_derived_val_hash(fv, fty)
+            acc = self.emit_hash_combine_val(acc, fh)
+            fi = mir_inc(fi)
+        }
+        self.emit_term(MirTerm.ret(acc))
+        self.end_derived_fn(fidx)
+    }
+}

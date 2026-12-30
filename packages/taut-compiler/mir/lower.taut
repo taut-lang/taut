@@ -1115,26 +1115,15 @@ impl AstLowerer {
             }
             i = mir_inc(i)
         }
-        // Third sub-pass: register synthesized `@derive(EnumName)` / `@derive(Name)` `.name(self) Text` methods
+        // Third sub-pass: register synthesized tiered `@derive(Eq, Ord, Hash, Name, EnumName, Display)` methods
         i = 0
         while i < decls.len() {
             let did = decls[i]
             if did.is_some() {
                 let idx = did.raw() - 1
                 if idx >= 0 && idx < self.arena.decls.len() {
-                    let d = self.arena.decls[idx]
-                    if d.kind.tag() == syntax.DeclKind.DkEnum.tag()
-                        && (self.attrs_has_derive(d.attrs, "EnumName") || self.attrs_has_derive(d.attrs, "Name")) {
-                        let mname = d.name ++ "__name"
-                        if self.module.find_func(mname) < 0 {
-                            let fid = MirFuncId.from(self.module.funcs.len())
-                            let is_ext_en = mir_text_list_has(self.extern_fn_names, mname)
-                            var f = MirFunc.new(fid, mname, MirType.text_ty(), is_ext_en)
-                            let pv = f.alloc_val()
-                            f.params.push(MirParam { name = "self", ty = MirType.enum_ty(d.name, 2), val = pv, is_inout = false })
-                            self.module.funcs.push(f)
-                        }
-                    }
+                    let d_node = self.arena.decls[idx]
+                    self.register_derived_methods_for_decl(d_node)
                 }
             }
             i = mir_inc(i)
@@ -1248,27 +1237,15 @@ impl AstLowerer {
             }
             i = mir_inc(i)
         }
-        // Emit bodies for synthesized `@derive(EnumName)` / `@derive(Name)` `.name(self) Text` methods
+        // Emit bodies for synthesized tiered `@derive(Eq, Ord, Hash, Name, EnumName, Display)` methods
         i = 0
         while i < decls.len() {
             let did = decls[i]
             if did.is_some() {
                 let idx = did.raw() - 1
                 if idx >= 0 && idx < self.arena.decls.len() {
-                    let d = self.arena.decls[idx]
-                    if d.kind.tag() == syntax.DeclKind.DkEnum.tag()
-                        && (self.attrs_has_derive(d.attrs, "EnumName") || self.attrs_has_derive(d.attrs, "Name")) {
-                        let eidx = self.module.find_enum(d.name)
-                        if eidx >= 0 && eidx < self.module.enums.len() {
-                            let fidx = self.module.find_func(d.name ++ "__name")
-                            if fidx >= 0 && fidx < self.module.funcs.len() && !self.module.funcs[fidx].is_extern
-                                && self.module.funcs[fidx].blocks.len() > 0
-                                && self.module.funcs[fidx].blocks[0].insts.len() == 0 {
-                                let ed_copy = self.module.enums[eidx]
-                                self.emit_enum_name_fn(ed_copy)
-                            }
-                        }
-                    }
+                    let d_node = self.arena.decls[idx]
+                    self.lower_derived_methods_for_decl(d_node)
                 }
             }
             i = mir_inc(i)

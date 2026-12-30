@@ -1,0 +1,512 @@
+// packages/taut-compiler/mir/cli/mir_derive_o1_test.taut
+// End-to-end MIR + KBC + Native Kova Execution (`live=0`) tests for Stage-3 Tiered O(1)
+// Large-Enum & Wide-Record `@derive` codegen (`taut#465` §3, ALL 6 Scenarios + Negative Controls):
+//   1. Scenario 1–5: 64-variant `@ffi.repr(UInt8)` contiguous enum `Op64` (`@derive(Eq, Ord, Hash,
+//      FromRepr, Name, Display)`) — verifies O(1) MIR block counts (`from_tag <= 5` BBs vs baseline
+//      130; `name <= 3` BBs vs baseline 129; `eq/cmp/hash == 1` BB) and native Kova execution!
+//   2. Scenario 4b: Negative contiguous discriminants (`lo = -10 .. hi = 5`) using `.rodata`
+//      immortal singleton table + O(1) unsigned range check + O(1) `.rodata` Name LUT.
+//   3. Scenario 4c: Sparse dense enum with holes (`FromReprDenseLut`) — rejects EVERY hole!
+//   4. Scenario 4d: Very sparse enum (`FromReprBinarySearch`) — O(log N) binary search tree!
+//   5. Scenario 1–3 Payload Enum (`N = 10 > 8`, `is_noinline = true`) — fast tag-mismatch guard
+//      + single-level O(N) `TermSwitch` for `Eq`/`Ord`/`Hash` (0 Cartesian `O(N^2)`).
+//   6. Scenario 6: Packed non-FP POD record `Packed5` (multi-batch SWAR64 XOR-OR `Eq`), Wide
+//      20-field record `Wide20` with nested `Op64` (`is_noinline = true`), and ALL `is_packed_eq_pod`
+//      negative controls (IEEE-754 `Float` `NaN != NaN` & `-0.0 == 0.0`, interior/trailing padding,
+//      indirect `Text`, empty record).
+
+import std.os.io
+import std.text
+import taut_compiler.mir
+
+pure fn build_op64_source(extra_body Text) Text {
+    let tb = text.TextBuilder.new()
+    tb.push("@ffi.repr(UInt8)\n@derive(Eq, Ord, Hash, FromRepr, Name, Display)\npub enum Op64 {\n")
+    var i = 0
+    while i < 64 {
+        tb.push("    Op")
+        tb.push_int(i)
+        tb.push(" = ")
+        tb.push_int(i)
+        tb.push("\n")
+        i = mir.mir_inc(i)
+    }
+    tb.push("}\n\n")
+    tb.push(extra_body)
+    tb.finish()
+}
+
+@test
+fn test_derive_o1_scenario1_to_5_op64_contiguous_native_exec() {
+    let body = """
+pub pure fn decode_op(raw Int) Option[Op64] {
+    Op64.from_tag(raw)
+}
+
+pub pure fn decode_repr(raw Int) Option[Op64] {
+    Op64.from_repr(raw)
+}
+
+pub fn main() Int {
+    // 1. Roundtrip ALL 64 discriminants via from_tag & from_repr
+    var i = 0
+    while i < 64 {
+        match decode_op(i) {
+            Some(v) => {
+                if v.tag() != i { return 10 + i }
+            }
+            None => { return 100 + i }
+        }
+        match decode_repr(i) {
+            Some(v2) => {
+                if v2.tag() != i { return 200 + i }
+            }
+            None => { return 300 + i }
+        }
+        i = i + 1
+    }
+    // 2. Fail-closed OOB rejection (negative, hi+1, huge)
+    match decode_op(-1) { Some(_) => { return 401 }, None => {} }
+    match decode_op(-1000) { Some(_) => { return 402 }, None => {} }
+    match decode_op(64) { Some(_) => { return 403 }, None => {} }
+    match decode_op(255) { Some(_) => { return 404 }, None => {} }
+    match decode_op(999999) { Some(_) => { return 405 }, None => {} }
+
+    // 3. O(1) `.rodata` packed Name & Display LUT verification
+    let o0 = Op64.Op0
+    let o31 = Op64.Op31
+    let o63 = Op64.Op63
+    if o0.name() != "Op0" { return 501 }
+    if o31.name() != "Op31" { return 502 }
+    if o63.name() != "Op63" { return 503 }
+    if o63.display() != "Op63" { return 504 }
+
+    // 4. O(1) Eq, PartialEq, Ord, PartialOrd, Hash verification
+    if !(o0 == Op64.Op0) || (o0 == o31) { return 601 }
+    if !o0.eq(Op64.Op0) || o0.eq(o63) || !o0.ne(o63) { return 602 }
+    if !(o0 < o31) || !(o31 < o63) || !(o0 <= o0) || !(o63 >= o31) || (o63 < o0) { return 603 }
+    if o0.cmp(o31) != -1 || o31.cmp(o31) != 0 || o63.cmp(o31) != 1 { return 604 }
+    if o31.hash() != Op64.Op31.hash() { return 605 }
+    if o0.hash() == o63.hash() { return 606 }
+    0
+}
+"""
+    let src = build_op64_source(body)
+    let m = match mir.AstLowerer.lower_source("derive_o1_op64", src) {
+        Ok(mm) => mm
+        Err(e) => {
+            io.println("derive_o1_op64 lower err: " ++ e)
+            assert false
+            return
+        }
+    }
+    assert m.validate_ssa().is_ok()
+
+    // Verify exact classifier tiers for Op64
+    let eidx = m.find_enum("Op64")
+    assert eidx >= 0
+    let plan = mir.DeriveTierPlan.classify_enum(m.enums[eidx])
+    assert plan.variant_count == 64
+    assert plan.is_unit_only
+    assert plan.is_contiguous
+    assert plan.fits_global_unit_table
+    assert plan.eq_tier.tag() == mir.DeriveEqTier.EqUnitScalarTag.tag()
+    assert plan.ord_tier.tag() == mir.DeriveOrdTier.OrdUnitScalarTag.tag()
+    assert plan.hash_tier.tag() == mir.DeriveHashTier.HashUnitScalarTag.tag()
+    assert plan.from_repr_tier.tag() == mir.DeriveFromReprTier.FromReprContiguousRange.tag()
+    assert plan.name_tier.tag() == mir.DeriveNameTier.NameDenseRodataLut.tag()
+    assert !plan.mark_noinline
+
+    // Verify O(1) MIR CFG block counts (vs baseline 130 BBs for from_tag & 129 BBs for name!)
+    let f_dec = m.find_func("decode_op")
+    let f_name = m.find_func("Op64__name")
+    let f_eq = m.find_func("Op64__eq")
+    let f_cmp = m.find_func("Op64__cmp")
+    let f_hash = m.find_func("Op64__hash")
+    assert f_dec >= 0 && f_name >= 0 && f_eq >= 0 && f_cmp >= 0 && f_hash >= 0
+    assert m.funcs[f_dec].blocks.len() <= 5
+    assert m.funcs[f_name].blocks.len() <= 3
+    assert m.funcs[f_eq].blocks.len() == 1
+    assert m.funcs[f_cmp].blocks.len() == 1
+    assert m.funcs[f_hash].blocks.len() == 1
+
+    let kbc = match mir.KbcEmitter.new().emit_module(m) {
+        Ok(bs) => bs
+        Err(e) => {
+            io.println("derive_o1_op64 emit err: " ++ e)
+            assert false
+            return
+        }
+    }
+    let (rc, out) = run_kbc_native_for_test("derive_o1_op64", kbc)
+    if rc != 0 {
+        io.println("derive_o1_op64 rc=" ++ text.from_int(rc) ++ " out=" ++ out)
+    }
+    assert rc == 0
+}
+
+@test
+fn test_derive_o1_scenario4_negative_sparse_lut_and_bsearch_native_exec() {
+    let src = """
+@ffi.repr(Int32)
+@derive(Eq, Ord, Hash, FromRepr, Name)
+pub enum NegOp {
+    N0 = -10
+    N1 = -9
+    N2 = -8
+    N3 = -7
+    N4 = -6
+    N5 = -5
+    N6 = -4
+    N7 = -3
+    N8 = -2
+    N9 = -1
+    N10 = 0
+    N11 = 1
+    N12 = 2
+    N13 = 3
+    N14 = 4
+    N15 = 5
+}
+
+@ffi.repr(UInt8)
+@derive(Eq, FromRepr, Name)
+pub enum SparseDense {
+    S0 = 0
+    S2 = 2
+    S5 = 5
+    S10 = 10
+    S11 = 11
+    S15 = 15
+    S20 = 20
+    S25 = 25
+    S30 = 30
+    S35 = 35
+}
+
+@ffi.repr(Int32)
+@derive(Eq, FromRepr, Name)
+pub enum VerySparse {
+    V0 = 0
+    V1 = 1000
+    V2 = 2000
+    V3 = 3000
+    V4 = 4000
+    V5 = 5000
+    V6 = 6000
+    V7 = 7000
+    V8 = 8000
+    V9 = 9000
+}
+
+pub fn main() Int {
+    // 1. Negative contiguous discriminants: [-10..5]
+    var k = -10
+    while k <= 5 {
+        match NegOp.from_tag(k) {
+            Some(v) => { if v.tag() != k { return 10 } }
+            None => { return 11 }
+        }
+        k = k + 1
+    }
+    match NegOp.from_tag(-11) { Some(_) => { return 12 }, None => {} }
+    match NegOp.from_tag(6) { Some(_) => { return 13 }, None => {} }
+    if NegOp.N0.name() != "N0" || NegOp.N10.name() != "N10" || NegOp.N15.name() != "N15" { return 14 }
+    if !(NegOp.N0 < NegOp.N10) || !(NegOp.N10 < NegOp.N15) { return 15 }
+
+    // 2. Sparse dense LUT: valid tags accept, EVERY hole rejects
+    let valid_sd = [0, 2, 5, 10, 11, 15, 20, 25, 30, 35]
+    var vi = 0
+    while vi < valid_sd.len() {
+        let t = valid_sd[vi]
+        match SparseDense.from_tag(t) {
+            Some(v) => { if v.tag() != t { return 20 } }
+            None => { return 21 }
+        }
+        vi = vi + 1
+    }
+    let holes_sd = [-1, 1, 3, 4, 6, 9, 12, 14, 16, 19, 21, 24, 26, 34, 36, 255]
+    var hi = 0
+    while hi < holes_sd.len() {
+        match SparseDense.from_tag(holes_sd[hi]) {
+            Some(_) => { return 22 }
+            None => {}
+        }
+        hi = hi + 1
+    }
+    if SparseDense.S0.name() != "S0" || SparseDense.S35.name() != "S35" { return 23 }
+
+    // 3. Very sparse O(log N) binary search: valid tags accept, gaps reject
+    var bi = 0
+    while bi < 10 {
+        let t = bi * 1000
+        match VerySparse.from_tag(t) {
+            Some(v) => { if v.tag() != t { return 30 } }
+            None => { return 31 }
+        }
+        bi = bi + 1
+    }
+    let gaps_vs = [-1000, -1, 1, 500, 999, 1001, 4500, 8999, 9001, 50000]
+    var gi = 0
+    while gi < gaps_vs.len() {
+        match VerySparse.from_tag(gaps_vs[gi]) {
+            Some(_) => { return 32 }
+            None => {}
+        }
+        gi = gi + 1
+    }
+    if VerySparse.V0.name() != "V0" || VerySparse.V9.name() != "V9" { return 33 }
+    0
+}
+"""
+    let m = match mir.AstLowerer.lower_source("derive_o1_sparse", src) {
+        Ok(mm) => mm
+        Err(e) => {
+            io.println("derive_o1_sparse lower err: " ++ e)
+            assert false
+            return
+        }
+    }
+    assert m.validate_ssa().is_ok()
+
+    // Check exact tier classification for all 3 sparse/negative shapes
+    let p_neg = mir.DeriveTierPlan.classify_enum(m.enums[m.find_enum("NegOp")])
+    assert p_neg.is_contiguous && !p_neg.fits_global_unit_table
+    assert p_neg.from_repr_tier.tag() == mir.DeriveFromReprTier.FromReprContiguousRange.tag()
+    assert p_neg.name_tier.tag() == mir.DeriveNameTier.NameDenseRodataLut.tag()
+
+    let p_sd = mir.DeriveTierPlan.classify_enum(m.enums[m.find_enum("SparseDense")])
+    assert !p_sd.is_contiguous
+    assert p_sd.from_repr_tier.tag() == mir.DeriveFromReprTier.FromReprDenseLut.tag()
+    assert p_sd.name_tier.tag() == mir.DeriveNameTier.NameDenseRodataLut.tag()
+
+    let p_vs = mir.DeriveTierPlan.classify_enum(m.enums[m.find_enum("VerySparse")])
+    assert !p_vs.is_contiguous
+    assert p_vs.from_repr_tier.tag() == mir.DeriveFromReprTier.FromReprBinarySearch.tag()
+    assert p_vs.name_tier.tag() == mir.DeriveNameTier.NameCompactSwitch.tag()
+
+    let kbc = match mir.KbcEmitter.new().emit_module(m) {
+        Ok(bs) => bs
+        Err(e) => {
+            io.println("derive_o1_sparse emit err: " ++ e)
+            assert false
+            return
+        }
+    }
+    let (rc, out) = run_kbc_native_for_test("derive_o1_sparse", kbc)
+    if rc != 0 {
+        io.println("derive_o1_sparse rc=" ++ text.from_int(rc) ++ " out=" ++ out)
+    }
+    assert rc == 0
+}
+
+@test
+fn test_derive_o1_payload_enum_and_scenario6_pod_swar_wide20_and_negatives() {
+    let body = """
+@derive(Eq, Ord, Hash)
+pub enum BigPayload {
+    U0
+    U1
+    U2
+    U3
+    U4
+    U5
+    P6(Int)
+    P7(Int, Int)
+    P8(Op64)
+    P9(Text)
+}
+
+@derive(Eq, Ord, Hash)
+pub record Packed5 {
+    pub a Int
+    pub b Int
+    pub c Int
+    pub d Int
+    pub e Int
+}
+
+@derive(Eq, Ord, Hash)
+pub record Wide20 {
+    pub op Op64
+    pub f1 Int
+    pub f2 Int
+    pub f3 Int
+    pub f4 Int
+    pub f5 Int
+    pub f6 Int
+    pub f7 Int
+    pub f8 Int
+    pub f9 Int
+    pub f10 Int
+    pub f11 Int
+    pub f12 Int
+    pub f13 Int
+    pub f14 Int
+    pub f15 Int
+    pub f16 Int
+    pub f17 Int
+    pub f18 Int
+    pub f19 Int
+}
+
+@derive(Eq)
+pub record HasFloat {
+    pub x Float
+    pub n Int
+}
+
+@derive(Eq)
+pub record HasInteriorPad {
+    pub a UInt8
+    pub b Int
+}
+
+@derive(Eq)
+pub record HasTrailingPad {
+    pub a Int
+    pub b UInt8
+}
+
+@derive(Eq)
+pub record HasText {
+    pub s Text
+    pub n Int
+}
+
+pub fn main() Int {
+    // 1. Payload enum (`N = 10 > 8`, tag-mismatch fast guard + single-level TermSwitch)
+    let a0 = BigPayload.U0
+    let a1 = BigPayload.U1
+    let p6a = BigPayload.P6(42)
+    let p6b = BigPayload.P6(42)
+    let p6c = BigPayload.P6(99)
+    let p7a = BigPayload.P7(3, 7)
+    let p7b = BigPayload.P7(3, 8)
+    let p8a = BigPayload.P8(Op64.Op5)
+    let p8b = BigPayload.P8(Op64.Op5)
+    let p8c = BigPayload.P8(Op64.Op6)
+    let p9a = BigPayload.P9("hello")
+    let p9b = BigPayload.P9("hello")
+    let p9c = BigPayload.P9("world")
+
+    if !(a0 == BigPayload.U0) || (a0 == a1) || (a0 == p6a) { return 101 }
+    if !(p6a == p6b) || (p6a == p6c) { return 102 }
+    if (p7a == p7b) || !(p7a < p7b) { return 103 }
+    if !(p8a == p8b) || (p8a == p8c) || !(p8a < p8c) { return 104 }
+    if !(p9a == p9b) || (p9a == p9c) { return 105 }
+    if !(a0 < p6a) || !(p6a < p6c) { return 106 }
+    if p6a.hash() != p6b.hash() || p9a.hash() != p9b.hash() { return 107 }
+
+    // 2. Scenario 6a: Packed5 multi-batch SWAR64 XOR-OR Eq + Ord + Hash
+    let k1 = Packed5 { a = 1, b = 2, c = 3, d = 4, e = 5 }
+    let k2 = Packed5 { a = 1, b = 2, c = 3, d = 4, e = 5 }
+    let k3 = Packed5 { a = 1, b = 2, c = 3, d = 4, e = 6 }
+    let k4 = Packed5 { a = 9, b = 2, c = 3, d = 4, e = 5 }
+    if !(k1 == k2) || (k1 != k2) { return 201 }
+    if (k1 == k3) || (k1 == k4) { return 202 }
+    if !(k1 < k3) || !(k3 < k4) || k1.cmp(k2) != 0 { return 203 }
+    if k1.hash() != k2.hash() { return 204 }
+
+    // 3. Scenario 6b: Wide20 (20 fields with nested Op64)
+    let w1 = Wide20 {
+        op = Op64.Op12, f1 = 1, f2 = 2, f3 = 3, f4 = 4, f5 = 5, f6 = 6, f7 = 7, f8 = 8, f9 = 9,
+        f10 = 10, f11 = 11, f12 = 12, f13 = 13, f14 = 14, f15 = 15, f16 = 16, f17 = 17, f18 = 18, f19 = 19
+    }
+    let w2 = Wide20 {
+        op = Op64.Op12, f1 = 1, f2 = 2, f3 = 3, f4 = 4, f5 = 5, f6 = 6, f7 = 7, f8 = 8, f9 = 9,
+        f10 = 10, f11 = 11, f12 = 12, f13 = 13, f14 = 14, f15 = 15, f16 = 16, f17 = 17, f18 = 18, f19 = 19
+    }
+    let w3 = Wide20 {
+        op = Op64.Op12, f1 = 1, f2 = 2, f3 = 3, f4 = 4, f5 = 5, f6 = 6, f7 = 7, f8 = 8, f9 = 9,
+        f10 = 10, f11 = 11, f12 = 12, f13 = 13, f14 = 14, f15 = 15, f16 = 16, f17 = 17, f18 = 18, f19 = 20
+    }
+    let w4 = Wide20 {
+        op = Op64.Op13, f1 = 1, f2 = 2, f3 = 3, f4 = 4, f5 = 5, f6 = 6, f7 = 7, f8 = 8, f9 = 9,
+        f10 = 10, f11 = 11, f12 = 12, f13 = 13, f14 = 14, f15 = 15, f16 = 16, f17 = 17, f18 = 18, f19 = 19
+    }
+    if !(w1 == w2) || (w1 == w3) || (w1 == w4) { return 301 }
+    if !(w1 < w3) || !(w3 < w4) { return 302 }
+    if w1.hash() != w2.hash() { return 303 }
+
+    // 4. Scenario 6c: Float IEEE-754 negative control (`NaN != NaN` and `-0.0 == +0.0`!)
+    let zero = 0.0
+    let nan_v = zero / zero
+    let neg_z = -0.0
+    let fn1 = HasFloat { x = nan_v, n = 7 }
+    let fn2 = HasFloat { x = nan_v, n = 7 }
+    if fn1 == fn2 { return 401 }
+    let fz1 = HasFloat { x = neg_z, n = 7 }
+    let fz2 = HasFloat { x = 0.0, n = 7 }
+    if !(fz1 == fz2) { return 402 }
+    0
+}
+"""
+    let src = build_op64_source(body)
+    let m = match mir.AstLowerer.lower_source("derive_o1_sc6", src) {
+        Ok(mm) => mm
+        Err(e) => {
+            io.println("derive_o1_sc6 lower err: " ++ e)
+            assert false
+            return
+        }
+    }
+    assert m.validate_ssa().is_ok()
+
+    // 1. Check payload enum plan + `is_noinline`
+    let bp_plan = mir.DeriveTierPlan.classify_enum(m.enums[m.find_enum("BigPayload")])
+    assert !bp_plan.is_unit_only
+    assert bp_plan.eq_tier.tag() == mir.DeriveEqTier.EqPayloadTagGuardSwitch.tag()
+    assert bp_plan.ord_tier.tag() == mir.DeriveOrdTier.OrdPayloadTagFirstSwitch.tag()
+    assert bp_plan.hash_tier.tag() == mir.DeriveHashTier.HashPayloadTagSwitch.tag()
+    assert bp_plan.mark_noinline
+    assert m.funcs[m.find_func("BigPayload__eq")].is_noinline
+    assert m.funcs[m.find_func("BigPayload__cmp")].is_noinline
+    assert m.funcs[m.find_func("BigPayload__hash")].is_noinline
+
+    // 2. Check Packed5 SWAR64 POD classification + MIR uses OpBitXor & __mir_ptr_read64
+    let pk_plan = mir.DeriveTierPlan.classify_record(m.records[m.find_record("Packed5")])
+    assert pk_plan.is_packed_eq_pod
+    assert pk_plan.pod_reason.tag() == mir.RecordPodEqReason.PodEqOk.tag()
+    assert pk_plan.eq_tier.tag() == mir.DeriveEqTier.EqRecordPackedSwar64.tag()
+    assert !pk_plan.mark_noinline
+    let pk_dump = m.dump()
+    assert pk_dump.contains("OpBitXor") && pk_dump.contains("__mir_ptr_read64")
+
+    // 3. Check Wide20 (`F = 20 >= 16`, `is_noinline = true`, nested enum rejects SWAR64)
+    let w_plan = mir.DeriveTierPlan.classify_record(m.records[m.find_record("Wide20")])
+    assert !w_plan.is_packed_eq_pod
+    assert w_plan.pod_reason.tag() == mir.RecordPodEqReason.PodEqHasIndirectOrRc.tag()
+    assert w_plan.eq_tier.tag() == mir.DeriveEqTier.EqRecordFieldWise.tag()
+    assert w_plan.mark_noinline
+    assert m.funcs[m.find_func("Wide20__eq")].is_noinline
+    assert m.funcs[m.find_func("Wide20__cmp")].is_noinline
+    assert m.funcs[m.find_func("Wide20__hash")].is_noinline
+
+    // 4. Check ALL `is_packed_eq_pod` negative controls
+    let a_flt = mir.DeriveTierPlan.analyze_record_pod_eq(m.records[m.find_record("HasFloat")])
+    assert !a_flt.eligible && a_flt.reason.tag() == mir.RecordPodEqReason.PodEqHasFloat.tag()
+    let a_ipad = mir.DeriveTierPlan.analyze_record_pod_eq(m.records[m.find_record("HasInteriorPad")])
+    assert !a_ipad.eligible && a_ipad.reason.tag() == mir.RecordPodEqReason.PodEqHasPadding.tag()
+    let a_tpad = mir.DeriveTierPlan.analyze_record_pod_eq(m.records[m.find_record("HasTrailingPad")])
+    assert !a_tpad.eligible && a_tpad.reason.tag() == mir.RecordPodEqReason.PodEqHasPadding.tag()
+    let a_txt = mir.DeriveTierPlan.analyze_record_pod_eq(m.records[m.find_record("HasText")])
+    assert !a_txt.eligible && a_txt.reason.tag() == mir.RecordPodEqReason.PodEqHasIndirectOrRc.tag()
+    let empty_rd = mir.MirRecordDef { name = "EmptyRec", field_names = [], field_tys = [] }
+    let a_emp = mir.DeriveTierPlan.analyze_record_pod_eq(empty_rd)
+    assert !a_emp.eligible && a_emp.reason.tag() == mir.RecordPodEqReason.PodEqEmpty.tag()
+
+    let kbc = match mir.KbcEmitter.new().emit_module(m) {
+        Ok(bs) => bs
+        Err(e) => {
+            io.println("derive_o1_sc6 emit err: " ++ e)
+            assert false
+            return
+        }
+    }
+    let (rc, out) = run_kbc_native_for_test("derive_o1_sc6", kbc)
+    if rc != 0 {
+        io.println("derive_o1_sc6 rc=" ++ text.from_int(rc) ++ " out=" ++ out)
+    }
+    assert rc == 0
+}
