@@ -379,7 +379,7 @@ impl ZeroCRuntimeLinker {
                 cc_args.push(extra_objs[ei])
                 ei = d_inc(ei)
             }
-            CompanionBuildHelper.append_post_obj_link_flags(cc_args, opts)
+            CompanionBuildHelper.append_post_obj_link_flags_for_target(cc_args, target, opts)
             cc_args.push("-o")
             cc_args.push(out_bin)
             let link_res = LinkRspHelper.spawn_cc_link(cc_bin, cc_args, target, "")?

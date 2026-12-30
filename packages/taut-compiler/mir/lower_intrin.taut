@@ -150,7 +150,7 @@ impl AstLowerer {
         arg_eids List[syntax.ExprId],
         depth Int
     ) Result[Option[MirValId], Text] {
-        if mod_name == "math" && arg_eids.len() == 1
+        if (mod_name == "math" || self.import_alias_is_mod(mod_name, "std.math")) && arg_eids.len() == 1
             && fn_name.match(
             "sqrt_nonnegative_float" | "sqrt" | "math_sqrt" | "abs" | "fabs"
             | "floor" | "ceil" | "trunc" | "rint"
@@ -237,6 +237,7 @@ impl AstLowerer {
             | "__mir_popcnt" | "__mir_bitrev64" | "__mir_bswap" | "__mir_rotl" | "__mir_rotr"
             | "math_sqrt" | "sqrt_nonnegative_float" | "__mir_fsqrt" | "__mir_fsqrt_nonneg"
             | "__mir_fabs" | "__mir_ffloor" | "__mir_fceil" | "__mir_ftrunc" | "__mir_frint"
+            | "list_data_ptr"
         )
         let is_unqual_fp = arg_eids.len() == 1 && self.module.find_func(cname) < 0
             && cname.match("sqrt" | "fabs" | "floor" | "ceil" | "trunc" | "rint")
@@ -498,6 +499,9 @@ impl AstLowerer {
             let k = if cname.ends_with("rotl") { MirIntrinKind.MiBitRotl } else { MirIntrinKind.MiBitRotr }
             let rty = if self.val_type(av[0]).kind.is_int() { self.val_type(av[0]) } else { MirType.int64() }
             return Ok(Some(self.emit_mir_intrin(k, rty, av, false, MirCowGuard.CgNone)))
+        }
+        if cname == "list_data_ptr" && na == 1 {
+            return Ok(Some(self.emit_mir_intrin(MirIntrinKind.MiListDataPtr, MirType.ptr_ty(), av, false, MirCowGuard.CgNone)))
         }
         if na == 1 {
             let fp_v = self.try_lower_scalar_fp_intrin(cname, av[0], true)

@@ -8,6 +8,7 @@
 #import <dispatch/dispatch.h>
 #include <float.h>
 #include <math.h>
+#include <stdlib.h>
 #include <string.h>
 
 static id<MTLDevice> device;
@@ -18,6 +19,9 @@ static int64_t status;
 int64_t tn_linear_relu_metal_status(void) {
   static dispatch_once_t once;
   dispatch_once(&once, ^{
+    const char *force_cpu = getenv("TAUT_GPU_FORCE_CPU");
+    if (force_cpu && force_cpu[0] == '1' && force_cpu[1] == '\0')
+      return;
     device = MTLCreateSystemDefaultDevice();
     if (!device)
       return;

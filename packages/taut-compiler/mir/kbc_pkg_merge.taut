@@ -1243,6 +1243,10 @@ pure fn kbc_emit_mir_intrin(
         MirIntrinKind.MiFsqrtNonneg => {
             kbc_emit_fsqrt_nonneg_intrin(fb, ins.ty.is_float32(), v0, t0, mt0)
         }
+        MirIntrinKind.MiListDataPtr => {
+            let lp = KbcEmitter.coerce_val_mir(fb, v0, t0, mt0, K_TY_PTR)
+            fb.emit_list_data_ptr(lp)
+        }
     }
     Ok(out_vid)
 }

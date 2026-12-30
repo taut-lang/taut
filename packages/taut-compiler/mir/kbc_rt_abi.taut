@@ -5,7 +5,7 @@
 
 import std.ffi
 
-pub const KBC_RT_HELPER_COUNT Int = 42
+pub const KBC_RT_HELPER_COUNT Int = 47
 pub const KBC_LIST_FLAG_PACKED_F32 Int = 2
 pub const KBC_LIST_FLAG_ELEM_TEXT Int = 4
 
@@ -67,18 +67,23 @@ pub record KbcRtSyms {
     pub list_cow_idx    Int
     pub bytes_cow_idx   Int
     pub rc_dec_cold_idx Int
-    pub text_rc_inc_idx Int
-    pub text_rc_dec_idx Int
-    pub save_args_idx   Int
-    pub saved_argc_idx  Int
-    pub saved_argv_idx  Int
-    pub unit_enum_blob  Int
-    pub cli_args_blob   Int
+    pub text_rc_inc_idx   Int
+    pub text_rc_dec_idx   Int
+    pub getenv_idx        Int
+    pub rc_stat_alloc_idx Int
+    pub rc_stat_cow_idx   Int
+    pub rc_stat_free_idx  Int
+    pub print_stats_idx   Int
+    pub save_args_idx     Int
+    pub saved_argc_idx    Int
+    pub saved_argv_idx    Int
+    pub unit_enum_blob    Int
+    pub cli_args_blob     Int
 }
 
 impl KbcRtSyms {
     pure fn extra_helper_count(user_save Int, user_argc Int, user_argv Int) Int {
-        var n = 39
+        var n = 44
         if user_save < 0 { n = mir_inc(n) }
         if user_argc < 0 { n = mir_inc(n) }
         if user_argv < 0 { n = mir_inc(n) }
@@ -90,7 +95,7 @@ impl KbcRtSyms {
     }
 
     pure fn allocate_for_module(base_idx Int, user_save Int, user_argc Int, user_argv Int) KbcRtSyms {
-        var next_idx = base_idx + 39
+        var next_idx = base_idx + 44
         var save_i = user_save
         if save_i < 0 {
             save_i = next_idx
@@ -146,6 +151,11 @@ impl KbcRtSyms {
             rc_dec_cold_idx = base_idx + 36
             text_rc_inc_idx = base_idx + 37
             text_rc_dec_idx = base_idx + 38
+            getenv_idx = base_idx + 39
+            rc_stat_alloc_idx = base_idx + 40
+            rc_stat_cow_idx = base_idx + 41
+            rc_stat_free_idx = base_idx + 42
+            print_stats_idx = base_idx + 43
             save_args_idx = save_i
             saved_argc_idx = argc_i
             saved_argv_idx = argv_i
@@ -194,30 +204,33 @@ impl KbcRtSyms {
             fbs.push(KbcFnBuf.new_extern("puts", [K_TY_PTR], [K_TY_I32]))
             fbs.push(KbcFnBuf.new_extern("putchar", [K_TY_I32], [K_TY_I32]))
         }
+        let st_alloc = if is_wasi { -1 } else { self.rc_stat_alloc_idx }
+        let st_cow = if is_wasi { -1 } else { self.rc_stat_cow_idx }
+        let st_free = if is_wasi { -1 } else { self.rc_stat_free_idx }
         fbs.push(build_print_int_helper(self.putchar_idx, self.print_int_idx))
-        fbs.push(build_list_new_helper(self.malloc_idx))
+        fbs.push(build_list_new_helper(self.malloc_idx, st_alloc))
         fbs.push(build_list_push_helper(self.realloc_idx, self.rc_inc_idx, self.text_rc_inc_idx))
         fbs.push(build_buf_len_helper("__mir_list_len"))
         fbs.push(build_list_get_helper())
         fbs.push(build_list_set_helper(self.rc_inc_idx, self.rc_dec_idx, self.text_rc_inc_idx, self.text_rc_dec_idx))
-        fbs.push(build_list_filled_helper(self.malloc_idx, self.rc_inc_idx, self.text_rc_inc_idx))
+        fbs.push(build_list_filled_helper(self.malloc_idx, self.rc_inc_idx, self.text_rc_inc_idx, st_alloc))
         fbs.push(build_list_pop_helper())
-        fbs.push(build_bytes_new_helper(self.malloc_idx))
+        fbs.push(build_bytes_new_helper(self.malloc_idx, st_alloc))
         fbs.push(build_bytes_push_helper(self.realloc_idx))
         fbs.push(build_buf_len_helper("__mir_bytes_len"))
         fbs.push(build_bytes_get_helper())
         fbs.push(build_bytes_set_helper())
         fbs.push(build_text_len_helper(self.strlen_idx))
-        fbs.push(build_text_concat_helper(self.strlen_idx, self.malloc_idx, self.memcpy_idx))
+        fbs.push(build_text_concat_helper(self.strlen_idx, self.malloc_idx, self.memcpy_idx, st_alloc))
         fbs.push(build_text_byte_at_helper())
         fbs.push(build_text_eq_helper(self.strcmp_idx))
-        fbs.push(build_text_from_int_helper(self.malloc_idx, self.memcpy_idx))
-        fbs.push(build_text_slice_helper(self.malloc_idx, self.memcpy_idx))
+        fbs.push(build_text_from_int_helper(self.malloc_idx, self.memcpy_idx, st_alloc))
+        fbs.push(build_text_slice_helper(self.malloc_idx, self.memcpy_idx, st_alloc))
         fbs.push(kbc_build_tb_push_str_fast(self.strlen_idx, self.realloc_idx, self.memcpy_idx))
-        fbs.push(build_tb_finish_helper(self.malloc_idx, self.memcpy_idx))
+        fbs.push(build_tb_finish_helper(self.malloc_idx, self.memcpy_idx, st_alloc))
         fbs.push(KbcFnBuf.new_extern("strtod", [K_TY_PTR, K_TY_PTR], [K_TY_F64]))
         fbs.push(build_text_from_float_helper(
-                self.malloc_idx, self.strlen_idx, self.memcpy_idx, self.text_fint_idx, self.text_rc_dec_idx
+                self.malloc_idx, self.strlen_idx, self.memcpy_idx, self.text_fint_idx, self.text_rc_dec_idx, st_alloc
         ))
         if is_wasi {
             fbs.push(build_wasi_free(self.cli_args_blob))
@@ -226,12 +239,27 @@ impl KbcRtSyms {
         }
         fbs.push(build_rc_inc_helper())
         fbs.push(kbc_build_rc_dec_fast(self.rc_dec_cold_idx))
-        fbs.push(build_rec_cow_unique_helper(self.malloc_idx, self.memcpy_idx, self.rc_inc_idx, self.text_rc_inc_idx))
-        fbs.push(build_list_cow_unique_helper(self.malloc_idx, self.memcpy_idx, self.rc_inc_idx, self.text_rc_inc_idx))
-        fbs.push(build_bytes_cow_unique_helper(self.malloc_idx, self.memcpy_idx))
-        fbs.push(build_rc_dec_cold_helper(self.free_idx, self.rc_dec_idx, self.text_rc_dec_idx))
+        fbs.push(build_rec_cow_unique_helper(
+                self.malloc_idx, self.memcpy_idx, self.rc_inc_idx, self.text_rc_inc_idx, st_cow
+        ))
+        fbs.push(build_list_cow_unique_helper(
+                self.malloc_idx, self.memcpy_idx, self.rc_inc_idx, self.text_rc_inc_idx, st_cow
+        ))
+        fbs.push(build_bytes_cow_unique_helper(self.malloc_idx, self.memcpy_idx, st_cow))
+        fbs.push(build_rc_dec_cold_helper(self.free_idx, self.rc_dec_idx, self.text_rc_dec_idx, st_free))
         fbs.push(mir_txt_build_rc_inc_helper())
-        fbs.push(mir_txt_build_rc_dec_helper(self.free_idx))
+        fbs.push(mir_txt_build_rc_dec_helper(self.free_idx, st_free))
+        if is_wasi {
+            fbs.push(KbcFnBuf.new_extern("__mir_rt_getenv_wasi_unused", [K_TY_PTR], [K_TY_PTR]))
+        } else {
+            fbs.push(KbcFnBuf.new_extern("getenv", [K_TY_PTR], [K_TY_PTR]))
+        }
+        fbs.push(build_rc_stat_alloc_helper(self.cli_args_blob, is_wasi))
+        fbs.push(build_rc_stat_cow_helper(self.cli_args_blob, is_wasi))
+        fbs.push(build_rc_stat_free_helper(self.cli_args_blob, is_wasi))
+        fbs.push(build_maybe_print_stats_helper(
+                self.cli_args_blob, self.getenv_idx, self.putchar_idx, self.print_int_idx, is_wasi
+        ))
         if emit_save { fbs.push(build_rt_save_args_abi(self.cli_args_blob)) }
         if emit_argc { fbs.push(build_rt_saved_argc_abi(self.cli_args_blob)) }
         if emit_argv { fbs.push(build_rt_saved_argv_abi(self.cli_args_blob)) }
@@ -272,7 +300,7 @@ impl KbcFnBuf {
 
 /// Allocates a 40-byte RC-managed List header `{ rc=1, meta=(KIND_LIST<<56)|flags, len=0, cap=0, data=null }`
 /// with lazy zero-capacity backing buffer allocation (eliminates millions of unused 64B buffers on empty `[]`).
-pure fn build_list_new_helper(malloc_idx Int) KbcFnBuf {
+pure fn build_list_new_helper(malloc_idx Int, rc_stat_alloc_idx Int) KbcFnBuf {
     var fb = KbcFnBuf.new_defined("__mir_list_new", [K_TY_I64], [K_TY_PTR])
     let sz_hdr = fb.const_int(K_TY_I64, 40)
     let hdr = fb.emit_call(malloc_idx, K_TY_PTR, [sz_hdr])
@@ -283,6 +311,9 @@ pure fn build_list_new_helper(malloc_idx Int) KbcFnBuf {
     let meta_base = fb.const_int(K_TY_I64, KBC_OBJ_META_LIST)
     let meta = fb.emit(K_OP_OR, K_FLAG_NONE, K_TY_I64, 0, meta_base, flags, MK_A0_A1_VID)
     fb.emit_buf_hdr40(hdr, meta, zero, zero, null_dat)
+    if rc_stat_alloc_idx >= 0 {
+        discard fb.emit_call(rc_stat_alloc_idx, K_TY_VOID, [])
+    }
     fb.emit_ret([hdr])
     fb
 }
@@ -537,7 +568,7 @@ pure fn build_list_pop_helper() KbcFnBuf {
 }
 
 /// Allocates a 40-byte RC-managed `Bytes` (`is_tb == 0`) or interior-mutable `TextBuilder` (`is_tb != 0`) header.
-pure fn build_bytes_new_helper(malloc_idx Int) KbcFnBuf {
+pure fn build_bytes_new_helper(malloc_idx Int, rc_stat_alloc_idx Int) KbcFnBuf {
     var fb = KbcFnBuf.new_defined("__mir_bytes_new", [K_TY_I64], [K_TY_PTR])
     let v_is_tb = 0
     let bb_tb = fb.alloc_bb()
@@ -562,6 +593,9 @@ pure fn build_bytes_new_helper(malloc_idx Int) KbcFnBuf {
     let hdr = fb.emit_call(malloc_idx, K_TY_PTR, [sz_hdr])
     let null_dat = fb.emit(K_OP_BITCAST, K_FLAG_NONE, K_TY_PTR, 0, zero, 0, MK_A0_VID)
     fb.emit_buf_hdr40(hdr, v_meta, zero, zero, null_dat)
+    if rc_stat_alloc_idx >= 0 {
+        discard fb.emit_call(rc_stat_alloc_idx, K_TY_VOID, [])
+    }
     fb.emit_ret([hdr])
     fb
 }
@@ -645,7 +679,12 @@ pure fn build_text_len_helper(strlen_idx Int) KbcFnBuf {
 }
 
 /// Concatenates two NUL-terminated `Text` strings into a fresh negative-offset RC-managed buffer.
-pure fn build_text_concat_helper(strlen_idx Int, malloc_idx Int, memcpy_idx Int) KbcFnBuf {
+pure fn build_text_concat_helper(
+    strlen_idx Int,
+    malloc_idx Int,
+    memcpy_idx Int,
+    rc_stat_alloc_idx Int
+) KbcFnBuf {
     var fb = KbcFnBuf.new_defined("__mir_text_concat", [K_TY_PTR, K_TY_PTR], [K_TY_PTR])
     let la = fb.emit_call(strlen_idx, K_TY_I64, [0])
     let lb = fb.emit_call(strlen_idx, K_TY_I64, [1])
@@ -653,7 +692,7 @@ pure fn build_text_concat_helper(strlen_idx Int, malloc_idx Int, memcpy_idx Int)
     let sum = fb.emit(K_OP_ADD, K_FLAG_NONE, K_TY_I64, 0, la, lb, MK_A0_A1_VID)
     let tot = fb.emit(K_OP_ADD, K_FLAG_NONE, K_TY_I64, 0, sum, one, MK_A0_A1_VID)
     let lb1 = fb.emit(K_OP_ADD, K_FLAG_NONE, K_TY_I64, 0, lb, one, MK_A0_A1_VID)
-    let out = mir_txt_emit_alloc_hdr16(fb, malloc_idx, tot)
+    let out = mir_txt_emit_alloc_hdr16(fb, malloc_idx, rc_stat_alloc_idx, tot)
     discard fb.emit_call(memcpy_idx, K_TY_PTR, [out, 0, la])
     let dst_b = fb.emit(K_OP_PTR_ADD, K_FLAG_NONE, K_TY_PTR, 0, out, la, MK_A0_A1_VID)
     discard fb.emit_call(memcpy_idx, K_TY_PTR, [dst_b, 1, lb1])
@@ -730,7 +769,8 @@ pure fn build_text_from_float_helper(
     strlen_idx Int,
     memcpy_idx Int,
     text_fint_idx Int,
-    text_rc_dec_idx Int
+    text_rc_dec_idx Int,
+    rc_stat_alloc_idx Int
 ) KbcFnBuf {
     var fb = KbcFnBuf.new_defined("__mir_text_from_float", [K_TY_I64], [K_TY_PTR])
     let v_bits = 0
@@ -776,7 +816,7 @@ pure fn build_text_from_float_helper(
     let fin_pos = fb.add_bb_param(bb_done, K_TY_I64)
 
     let sz64 = fb.const_int(K_TY_I64, 64)
-    let buf = mir_txt_emit_alloc_hdr16(fb, malloc_idx, sz64)
+    let buf = mir_txt_emit_alloc_hdr16(fb, malloc_idx, rc_stat_alloc_idx, sz64)
     let sh63 = fb.const_int(K_TY_I64, 63)
     let sh52 = fb.const_int(K_TY_I64, 52)
     let one = fb.const_int(K_TY_I64, 1)
@@ -999,7 +1039,12 @@ pure fn build_rc_inc_helper() KbcFnBuf {
 
 /// Cold recursive drop & `free` path for `__mir_rc_dec` (entered ONLY when `p != null` and `rc == 1`).
 /// Drops both 0-offset RC children (`rc_dec_idx`) AND `-16`-offset `MtText` children (`text_rc_dec_idx`).
-pure fn build_rc_dec_cold_helper(free_idx Int, rc_dec_idx Int, text_rc_dec_idx Int) KbcFnBuf {
+pure fn build_rc_dec_cold_helper(
+    free_idx Int,
+    rc_dec_idx Int,
+    text_rc_dec_idx Int,
+    rc_stat_free_idx Int
+) KbcFnBuf {
     var fb = KbcFnBuf.new_defined("__mir_rc_dec_cold", [K_TY_PTR], [])
     let v_p = 0
     let bb_re = fb.alloc_bb()
@@ -1214,6 +1259,9 @@ pure fn build_rc_dec_cold_helper(free_idx Int, rc_dec_idx Int, text_rc_dec_idx I
     fb.emit_jmp(bb_free_self, [])
 
     fb.switch_to(bb_free_self)
+    if rc_stat_free_idx >= 0 {
+        discard fb.emit_call(rc_stat_free_idx, K_TY_VOID, [])
+    }
     discard fb.emit_call(free_idx, K_TY_VOID, [v_p])
     fb.emit_ret([])
     fb

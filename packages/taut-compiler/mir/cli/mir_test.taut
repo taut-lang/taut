@@ -739,6 +739,8 @@ pub fn use_both() Int {
         call_bind_idx = []
         call_bind_table = []
         fn_decl_ids = []
+        import_aliases = []
+        type_param_defaults = []
         coro_xor_lhs = ""
         coro_xor_rhs = ""
         coro_xor_local = mir.MirLocalId.zero()
@@ -2845,4 +2847,179 @@ pub fn main() Int {
     }
     let (rc_g, _) = run_kbc_native_for_test("gpu_graph_fusion_mir", kbc_g)
     assert rc_g == 0
+}
+
+@test
+fn test_p0_cutover_pkg_qualified_import_lowering_and_neg_controls() {
+    // 1. Positive: package-qualified imports (`taut_gpu.tensor`, `taut_gpu.runtime`, `as alias`),
+    //    default generic record param (`Tensor2D[DType = Float32]`), qualified enum paths,
+    //    qualified `@gpu.graph` fusion (`Linear+ReLU` + `2-layer MLP`), packed `List[Float32]`
+    //    `list_filled(n, 0.0)`, and `list_data_ptr(xs)` (`MiListDataPtr`).
+    let pos_src = """
+import taut_gpu.tensor
+import taut_gpu.runtime
+import acme.helpers as h
+
+pub enum GraphBackend {
+    CpuBackend
+    MetalBackend
+    CudaBackend
+}
+
+impl GraphBackend {
+    pub pure fn code(self) Int {
+        match self {
+            GraphBackend.CpuBackend => 0
+            GraphBackend.MetalBackend => 1
+            GraphBackend.CudaBackend => 2
+        }
+    }
+}
+
+pub record Tensor2D[DType = Float32] {
+    pub rows Int
+    pub cols Int
+    pub data List[DType]
+}
+
+pub const MAGIC_BIAS Int = 7
+
+pub pure fn tensor2d_matmul(a Int, w Int) Int { a * w }
+pub pure fn tensor2d_add_relu(a Int, b Int) Int { a + b }
+pub pure fn gpu_auto_linear_relu(a Int, w Int, b Int) Int { 100 + a * w + b }
+pub pure fn gpu_auto_mlp(a Int, w1 Int, b1 Int, w2 Int, b2 Int) Int { 200 + (a * w1 + b1) * w2 + b2 }
+pub pure fn bump(x Int) Int { x + 1 }
+
+@gpu.graph
+pub pure fn q_fused_lr(a Int, w Int, b Int) Int {
+    let p = tensor.tensor2d_matmul(a, w)
+    tensor.tensor2d_add_relu(p, b)
+}
+
+@gpu.graph
+pub pure fn q_fused_mlp(a Int, w1 Int, b1 Int, w2 Int, b2 Int) Int {
+    let hid = tensor.tensor2d_add_relu(tensor.tensor2d_matmul(a, w1), b1)
+    tensor.tensor2d_add_relu(tensor.tensor2d_matmul(hid, w2), b2)
+}
+
+pub fn main() Int {
+    var buf List[Float32] = list_filled(2, 0.0)
+    buf[0] = 3.5f32
+    let t = tensor.Tensor2D { rows = 1, cols = 2, data = buf }
+    let p = list_data_ptr(t.data)
+    let be = runtime.GraphBackend.MetalBackend
+    let bcode = match be {
+        runtime.GraphBackend.CpuBackend => 0
+        runtime.GraphBackend.MetalBackend => 1
+        runtime.GraphBackend.CudaBackend => 2
+    }
+    let v1 = q_fused_lr(2, 3, 4)
+    let v2 = q_fused_mlp(2, 3, 4, 5, 6)
+    let v3 = h.bump(h.MAGIC_BIAS)
+    let m1 = GraphBackend.MetalBackend.code()
+    let m2 = runtime.GraphBackend.CudaBackend.code()
+    if bcode == 1 && m1 == 1 && m2 == 2 && v1 == 110 && v2 == 256 && v3 == 8 && t.data[0] == 3.5f32 && p != 0 { 0 } else { 1 }
+}
+"""
+    let mp = match mir.AstLowerer.lower_source("pkg_qual_gpu_pos", pos_src) {
+        Ok(mm) => mm
+        Err(e) => {
+            io.println("pkg_qual_gpu_pos lower err: " ++ e)
+            assert false
+            return
+        }
+    }
+    assert mp.validate_ssa().is_ok()
+    let pdump = mp.dump()
+    assert pdump.contains("gpu_auto_linear_relu")
+    assert pdump.contains("gpu_auto_mlp")
+    let kbc_p = match mir.KbcEmitter.new().emit_module(mp) {
+        Ok(bs) => bs
+        Err(e) => {
+            io.println("pkg_qual_gpu_pos emit err: " ++ e)
+            assert false
+            return
+        }
+    }
+    let (rc_p, _) = run_kbc_native_for_test("pkg_qual_gpu_pos", kbc_p)
+    assert rc_p == 0
+
+    // 2. Negative Control: ambiguous import alias collision fails closed
+    let neg_ambig = """
+import pkg_a.tensor
+import pkg_b.tensor
+pub fn main() Int { 0 }
+"""
+    match mir.AstLowerer.lower_source("neg_ambig_alias", neg_ambig) {
+        Ok(_) => { assert false }
+        Err(e) => { assert e.contains("ambiguous import alias") }
+    }
+
+    // 3. Negative Control: unbound module qualifier in call fails closed
+    let neg_call = """
+pub pure fn tensor2d_matmul(a Int, b Int) Int { a * b }
+pub fn main() Int { bogus.tensor2d_matmul(2, 3) }
+"""
+    match mir.AstLowerer.lower_source("neg_unbound_call", neg_call) {
+        Ok(_) => { assert false }
+        Err(e) => { assert e.contains("unbound module qualifier") }
+    }
+
+    // 4. Negative Control: unbound module qualifier in record literal fails closed
+    let neg_rec = """
+pub record Tensor2D { pub rows Int }
+pub fn main() Int { let t = bogus.Tensor2D { rows = 2 }; t.rows }
+"""
+    match mir.AstLowerer.lower_source("neg_unbound_rec", neg_rec) {
+        Ok(_) => { assert false }
+        Err(e) => { assert e.contains("unbound module qualifier") }
+    }
+
+    // 5. Negative Control: unbound module qualifier in qualified enum fails closed
+    let neg_enum_q = """
+pub enum GraphBackend { CpuBackend, MetalBackend }
+pub fn main() Int { let b = bogus.GraphBackend.MetalBackend; 0 }
+"""
+    match mir.AstLowerer.lower_source("neg_unbound_enum", neg_enum_q) {
+        Ok(_) => { assert false }
+        Err(e) => { assert e.contains("unbound module qualifier") }
+    }
+
+    // 6. Negative Control: mismatched enum variant on valid qualified enum fails closed
+    let neg_var = """
+import taut_gpu.runtime
+pub enum GraphBackend { CpuBackend, MetalBackend }
+pub fn main() Int { let b = runtime.GraphBackend.NoSuchBackend; 0 }
+"""
+    match mir.AstLowerer.lower_source("neg_bad_variant", neg_var) {
+        Ok(_) => { assert false }
+        Err(e) => { assert e.contains("unknown qualified enum variant") }
+    }
+
+    // 7. Negative Control: unbound qualifier inside `@gpu.graph` refuses fusion and fails closed
+    let neg_gpu = """
+pub pure fn tensor2d_matmul(a Int, w Int) Int { a * w }
+pub pure fn tensor2d_add_relu(a Int, b Int) Int { a + b }
+pub pure fn gpu_auto_linear_relu(a Int, w Int, b Int) Int { 100 + a * w + b }
+@gpu.graph
+pub pure fn bad_layer(a Int, w Int, b Int) Int {
+    bogus.tensor2d_add_relu(bogus.tensor2d_matmul(a, w), b)
+}
+pub fn main() Int { bad_layer(1, 2, 3) }
+"""
+    match mir.AstLowerer.lower_source("neg_gpu_unbound", neg_gpu) {
+        Ok(_) => { assert false }
+        Err(e) => { assert e.contains("unbound module qualifier") }
+    }
+
+    // 8. Negative Control: unbound 3-segment qualifier in `bogus.Tensor2D.make()` fails closed
+    let neg_3seg = """
+pub record Tensor2D { pub rows Int }
+impl Tensor2D { pub pure fn make() Int { 1 } }
+pub fn main() Int { bogus.Tensor2D.make() }
+"""
+    match mir.AstLowerer.lower_source("neg_unbound_3seg", neg_3seg) {
+        Ok(_) => { assert false }
+        Err(e) => { assert e.contains("unbound module qualifier") }
+    }
 }

@@ -1077,7 +1077,7 @@ impl PkgKbcCache {
         let filtered_out = all_tests.len() - tests.len()
         let raw_mod = CompilerPipeline.module_name_from_path(path)
         let mod_name = if raw_mod.is_empty() || raw_mod.match("." | "..") { "taut_test" } else { raw_mod }
-        var bopts = opts
+        var bopts = opts.with_ffi_attrs(bp.ffi_attrs())
         if !bopts.explicit_require_full_coverage && !bopts.strict_coverage
             && !bopts.skip_verify && bopts.coverage_policy == CoveragePolicy.FullRequired {
             bopts.coverage_policy = CoveragePolicy.PartialAllowed

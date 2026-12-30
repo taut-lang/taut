@@ -293,6 +293,7 @@ impl VerifyParallelRunner {
                         if !ent.is_method {
                             qn = d.name
                             if d.body.len() > 0 && tv.decl_has_ensures_spec(d)
+                                && !tv.attrs_has(d.attrs, "verify.lean")
                                 && !sorry_taint.is_tainted(qn)
                                 && !tv.SorryTaintAnalyzer.decl_has_direct_sorry(norm_p.arena, d) {
                                 spec_ens = true
@@ -302,6 +303,7 @@ impl VerifyParallelRunner {
                                 Some(md) => {
                                     qn = if d.name.is_empty() { md.name } else { d.name ++ "." ++ md.name }
                                     if md.body.len() > 0 && tv.decl_has_ensures_spec(md)
+                                        && !tv.attrs_has(md.attrs, "verify.lean")
                                         && !sorry_taint.is_tainted(qn)
                                         && !tv.SorryTaintAnalyzer.decl_has_direct_sorry(norm_p.arena, md) {
                                         spec_ens = true
@@ -1109,12 +1111,22 @@ impl VerifyParallelRunner {
                                         ext_dep_sha, embed_sha, qn,
                                         htbl.fn_body_shas[fidx], htbl.fn_cone_shas[fidx]
                                     )
-                                    if fs.is_file(loader.PathUtil.join(fns_dir, fk ++ ".json")) {
+                                    if fs.is_file(loader.PathUtil.join(fns_dir, fk ++ ".tautfn.bin"))
+                                        || fs.is_file(loader.PathUtil.join(fns_dir, fk ++ ".json")) {
                                         is_hit = true
                                     }
                                 }
                             }
-                            if !is_hit { uncached.push(oi) }
+                            var is_lean_pinned = false
+                            if !ent.is_method {
+                                is_lean_pinned = tv.attrs_has(d.attrs, "verify.lean")
+                            } else if ent.method_idx >= 0 && ent.method_idx < d.methods.len() {
+                                match tv.arena_get_decl(norm_p.arena, d.methods[ent.method_idx]) {
+                                    Some(md2) => { is_lean_pinned = tv.attrs_has(md2.attrs, "verify.lean") }
+                                    None => {}
+                                }
+                            }
+                            if !is_hit && !is_lean_pinned { uncached.push(oi) }
                         }
                     }
                     None => {}
@@ -1152,10 +1164,12 @@ impl VerifyParallelRunner {
             return ParallelFnStepResult { seed = s0, mismatch = true }
         }
         var mism = false
+        var was_spec_fn = false
         match par_batch_opt {
             Some(bat) => {
                 let was_spec = order_idx >= 0 && order_idx < bat.speculated_ensures.len()
                     && bat.speculated_ensures[order_idx]
+                was_spec_fn = was_spec
                 if order_idx >= 0 && order_idx < bat.outcomes_by_oi.len() {
                     match bat.outcomes_by_oi[order_idx] {
                         Some(sh) => if sh.ok && (!was_spec || sh.ensures_verified) {
@@ -1170,7 +1184,7 @@ impl VerifyParallelRunner {
             None => {}
         }
         let s = sess.l0.verify_single_fn_incremental(arena, self_ty, d, sess.types_idx, has_ens)
-        if has_ens && !sess.l0.has_verified_ensures_pub(qn) { mism = true }
+        if was_spec_fn && has_ens && !sess.l0.has_verified_ensures_pub(qn) { mism = true }
         ParallelFnStepResult { seed = s, mismatch = mism }
     }
 

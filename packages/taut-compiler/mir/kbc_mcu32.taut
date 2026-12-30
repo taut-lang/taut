@@ -1179,7 +1179,7 @@ pure fn build_wasi_sys_env_alias(
     fb.emit_br(nz, bb_ok, [], bb_nil, [])
 
     fb.switch_to(bb_ok)
-    let cp = mir_txt_emit_copy_cstr(fb, strlen_idx, malloc_idx, memcpy_idx, p)
+    let cp = mir_txt_emit_copy_cstr(fb, strlen_idx, malloc_idx, memcpy_idx, -1, p)
     fb.emit_ret([cp])
 
     fb.switch_to(bb_nil)

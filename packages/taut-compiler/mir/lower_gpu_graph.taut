@@ -315,9 +315,9 @@ impl AstLowerer {
             && e.bin_op.tag() == syntax.BinOpKind.BinMatMul.tag() {
             return (true, e.lhs, e.rhs)
         }
-        if e.kind.tag() == syntax.ExprKind.ExCall.tag() && e.args.len() == 2 {
-            let cname = self.gpu_callee_base_name(e.lhs)
-            if cname.match("tensor2d_matmul" | "tg_matmul") {
+        let mm_name = self.gpu_extract_call_name(e)
+        if !mm_name.is_empty() && e.args.len() == 2 {
+            if mm_name.match("tensor2d_matmul" | "tg_matmul") {
                 return (true, e.args[0], e.args[1])
             }
         }
@@ -347,8 +347,8 @@ impl AstLowerer {
             return (false, syntax.ExprId.none(), syntax.ExprId.none(), syntax.ExprId.none())
         }
         let e = self.arena.exprs[idx]
-        if e.kind.tag() == syntax.ExprKind.ExCall.tag() {
-            let cname = self.gpu_callee_base_name(e.lhs)
+        let cname = self.gpu_extract_call_name(e)
+        if !cname.is_empty() {
             if cname == "tensor2d_add_relu" && e.args.len() == 2 {
                 let (ok_mm, a_e, w_e) = self.gpu_match_matmul(e.args[0], bind_names, bind_exprs, mir_inc(depth))
                 if ok_mm {
@@ -361,8 +361,8 @@ impl AstLowerer {
                     let iidx = inner.raw() - 1
                     if iidx >= 0 && iidx < self.arena.exprs.len() {
                         let ie = self.arena.exprs[iidx]
-                        if ie.kind.tag() == syntax.ExprKind.ExCall.tag() && ie.args.len() == 2 {
-                            let iname = self.gpu_callee_base_name(ie.lhs)
+                        let iname = self.gpu_extract_call_name(ie)
+                        if !iname.is_empty() && ie.args.len() == 2 {
                             if iname.match("tg_add" | "tensor2d_add") {
                                 let (
                                     ok_mm,

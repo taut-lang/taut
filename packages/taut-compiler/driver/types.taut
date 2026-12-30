@@ -294,6 +294,7 @@ pub record CompileOptions {
     pub c_srcs                List[Text]
     pub link_libs             List[Text]
     pub link_dirs             List[Text]
+    pub link_frameworks       List[Text]
     pub receipt_out_path      Text
     pub export_lean4_dir      Text
     pub proof_coverage_out    Text
@@ -392,6 +393,7 @@ impl CompileOptions {
             c_srcs = []
             link_libs = []
             link_dirs = []
+            link_frameworks = []
             receipt_out_path = ""
             export_lean4_dir = ""
             proof_coverage_out = ""
@@ -470,6 +472,152 @@ impl CompileOptions {
             use_daemon = false
         }
     }
+
+    /// Returns a copy of `self` with AST-discovered `@ffi.c_src` / `@ffi.link` items merged uniquely.
+    pub pure fn with_ffi_attrs(self, attrs FfiBuildAttrs) CompileOptions
+        ensures result.c_srcs.len() >= self.c_srcs.len()
+        ensures result.link_libs.len() >= self.link_libs.len()
+        ensures result.link_frameworks.len() >= self.link_frameworks.len()
+    {
+        let merged_c = ws_merge_unique_texts(self.c_srcs, attrs.c_srcs)
+        let merged_libs = ws_merge_unique_texts(self.link_libs, attrs.link_libs)
+        let merged_fws = ws_merge_unique_texts(self.link_frameworks, attrs.link_frameworks)
+        CompileOptions {
+            out_path = self.out_path
+            emit_kbc_path = self.emit_kbc_path
+            emit_obj_path = self.emit_obj_path
+            emit_kir_path = self.emit_kir_path
+            emit_asm_path = self.emit_asm_path
+            emit_header_path = self.emit_header_path
+            shared_soname = self.shared_soname
+            lib_kind = self.lib_kind
+            backend = self.backend
+            no_runtime = self.no_runtime
+            strip_symbols = self.strip_symbols
+            debug_info = self.debug_info
+            linker = self.linker
+            sysroot = self.sysroot
+            c_srcs = merged_c
+            link_libs = merged_libs
+            link_dirs = self.link_dirs
+            link_frameworks = merged_fws
+            receipt_out_path = self.receipt_out_path
+            export_lean4_dir = self.export_lean4_dir
+            proof_coverage_out = self.proof_coverage_out
+            std_override = self.std_override
+            peer_compiler = self.peer_compiler
+            s2_compiler = self.s2_compiler
+            target_override = self.target_override
+            rt_dir = self.rt_dir
+            opt_level = self.opt_level
+            proof_solver = self.proof_solver
+            pcc_solver = self.pcc_solver
+            pcc_solver_explicit = self.pcc_solver_explicit
+            verify_pcc = self.verify_pcc
+            verbose_pcc = self.verbose_pcc
+            spec_mutate = self.spec_mutate
+            spec_mutate_fn = self.spec_mutate_fn
+            spec_mutate_cache_dir = self.spec_mutate_cache_dir
+            write_spec_lock_path = self.write_spec_lock_path
+            lock_specs_path = self.lock_specs_path
+            emit_view_iface_path = self.emit_view_iface_path
+            view_iface_path = self.view_iface_path
+            diff_oracle = self.diff_oracle
+            diff_oracle_fn = self.diff_oracle_fn
+            emit_cex_test = self.emit_cex_test
+            emit_cex_test_path = self.emit_cex_test_path
+            three_surface_receipt = self.three_surface_receipt
+            strict_overflow = self.strict_overflow
+            max_z3_per_fn = self.max_z3_per_fn
+            strict_coverage = self.strict_coverage
+            proof_coverage = self.proof_coverage
+            proof_coverage_json = self.proof_coverage_json
+            require_full_coverage = self.require_full_coverage
+            coverage_policy = self.coverage_policy
+            explicit_require_full_coverage = self.explicit_require_full_coverage
+            explicit_allow_partial = self.explicit_allow_partial
+            explicit_unproved = self.explicit_unproved
+            quiet_coverage_warn = self.quiet_coverage_warn
+            zero_c_rt = self.zero_c_rt
+            skip_verify = self.skip_verify
+            json_output = self.json_output
+            ai_json = self.ai_json
+            fmt_check_only = self.fmt_check_only
+            no_origins = self.no_origins
+            show_erased = self.show_erased
+            show_spans = self.show_spans
+            warn_redundant_checks = self.warn_redundant_checks
+            audit_ffi_boundary = self.audit_ffi_boundary
+            pins_path = self.pins_path
+            pins_root = self.pins_root
+            pins_scan = self.pins_scan
+            strict_wired = self.strict_wired
+            test_filter = self.test_filter
+            test_exact = self.test_exact
+            affected_only = self.affected_only
+            force_test = self.force_test
+            run_args = self.run_args
+            profile_slow_fns_enabled = self.profile_slow_fns_enabled
+            profile_slow_fns_print = self.profile_slow_fns_print
+            profile_slow_fns_top = self.profile_slow_fns_top
+            profile_json_path = self.profile_json_path
+            cache_dir = self.cache_dir
+            store_dir = self.store_dir
+            no_cache = self.no_cache
+            verify_timeout_ms = self.verify_timeout_ms
+            slow_fn_ms = self.slow_fn_ms
+            z3_rlimit = self.z3_rlimit
+            z3_jobs = self.z3_jobs
+            max_jobs = self.max_jobs
+            verify_jobs = self.verify_jobs
+            fast_noop = self.fast_noop
+            watchdog_enabled = self.watchdog_enabled
+            watchdog_heartbeat_ms = self.watchdog_heartbeat_ms
+            show_goals_spec = self.show_goals_spec
+            dep_cert_out_path = self.dep_cert_out_path
+            verify_parity = self.verify_parity
+            use_daemon = self.use_daemon
+        }
+    }
+}
+
+/// Collected AST `@ffi.c_src` and `@ffi.link` build metadata across bundled modules.
+pub record FfiBuildAttrs {
+    pub c_srcs          List[Text]
+    pub link_libs       List[Text]
+    pub link_frameworks List[Text]
+}
+
+impl FfiBuildAttrs {
+    pub pure fn empty() FfiBuildAttrs
+        ensures result.c_srcs.len() == 0 && result.link_libs.len() == 0 && result.link_frameworks.len() == 0
+    {
+        FfiBuildAttrs { c_srcs = [], link_libs = [], link_frameworks = [] }
+    }
+}
+
+pure fn ws_text_in_list(xs List[Text], v Text) Bool {
+    var i = 0
+    while i < xs.len() {
+        if xs[i] == v { return true }
+        i = d_inc(i)
+    }
+    false
+}
+
+pure fn ws_merge_unique_texts(base List[Text], extra List[Text]) List[Text]
+    ensures result.len() >= base.len()
+{
+    var out = base
+    var i = 0
+    while i < extra.len()
+        invariant i >= 0 && out.len() >= base.len()
+    {
+        let v = extra[i]
+        if !v.is_empty() && !ws_text_in_list(out, v) { out.push(v) }
+        i = d_inc(i)
+    }
+    out
 }
 
 pub record CheckSummary {

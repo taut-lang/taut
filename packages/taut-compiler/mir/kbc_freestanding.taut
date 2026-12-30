@@ -167,6 +167,11 @@ impl KbcRtSyms {
             rc_dec_cold_idx = -1
             text_rc_inc_idx = -1
             text_rc_dec_idx = -1
+            getenv_idx = -1
+            rc_stat_alloc_idx = -1
+            rc_stat_cow_idx = -1
+            rc_stat_free_idx = -1
+            print_stats_idx = -1
             save_args_idx = -1
             saved_argc_idx = -1
             saved_argv_idx = -1

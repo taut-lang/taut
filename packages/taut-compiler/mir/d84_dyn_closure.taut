@@ -877,7 +877,11 @@ pure fn kbc_emit_d84_inst(
                 promo_slot
             } else {
                 let sz_v = fb.const_int(K_TY_I64, if is_txt_d { 64 } else { 48 })
-                fb.emit_call(rt.malloc_idx, K_TY_PTR, [sz_v])
+                let p_dv = fb.emit_call(rt.malloc_idx, K_TY_PTR, [sz_v])
+                if rt.rc_stat_alloc_idx >= 0 {
+                    discard fb.emit_call(rt.rc_stat_alloc_idx, K_TY_VOID, [])
+                }
+                p_dv
             }
             let d64 = KbcEmitter.coerce_to_i64_mir(fb, a0, a0_ty, a0_mty)
             var mask_lo = 0
@@ -945,7 +949,11 @@ pure fn kbc_emit_d84_inst(
                 promo_slot
             } else {
                 let sz_v = fb.const_int(K_TY_I64, if has_txt_cap { base_cbytes + 16 } else { base_cbytes })
-                fb.emit_call(rt.malloc_idx, K_TY_PTR, [sz_v])
+                let p_cv = fb.emit_call(rt.malloc_idx, K_TY_PTR, [sz_v])
+                if rt.rc_stat_alloc_idx >= 0 {
+                    discard fb.emit_call(rt.rc_stat_alloc_idx, K_TY_VOID, [])
+                }
+                p_cv
             }
             let fn_p = fb.emit(K_OP_SYM_ADDR, K_FLAG_NONE, K_TY_PTR, ins.imm_int, 1, 0, MK_RAW)
             let fn64 = fb.emit(K_OP_BITCAST, K_FLAG_NONE, K_TY_I64, 0, fn_p, 0, MK_A0_VID)

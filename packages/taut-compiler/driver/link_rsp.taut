@@ -245,11 +245,12 @@ impl CompilerPipeline {
         target Text,
         opts CompileOptions,
         inout prof PhaseProfiler
-    ) Result[(Text, mir.MirModule, List[Text]), Text]
+    ) Result[(Text, mir.MirModule, List[Text], FfiBuildAttrs), Text]
         ensures match result { Ok(_) => in_path.len() > 0, Err(_) => true }
     {
         if in_path.len() == 0 { return Err("FAIL-CLOSED: empty input path") }
         let bp = CompilerPipeline.bundle_entry_path(in_path, opts.std_override, false)?
+        let ffi_a = bp.ffi_attrs()
         prof.mark("bundle_load")
         var mod_name = CompilerPipeline.module_name_from_path(in_path)
         if !bp.pkg_name.is_empty() { mod_name = bp.pkg_name.replace_all("-", "_") }
@@ -272,7 +273,7 @@ impl CompilerPipeline {
         }
         prof.mark("mir_lower")
         if ffi_renames.len() > 0 { LibArtifactLinker.apply_ffi_export_renames(m, ffi_renames) }
-        Ok((mod_name, m, exported_syms))
+        Ok((mod_name, m, exported_syms, ffi_a))
     }
 
     /// Phase-scoped helper 2: validates SSA, runs MIR inline/spec, runs streaming Perceus RC, and
@@ -284,11 +285,11 @@ impl CompilerPipeline {
         opts CompileOptions,
         simd_ext Int,
         inout prof PhaseProfiler
-    ) Result[(Text, Bytes, Int, Int, List[Text]), Text]
+    ) Result[(Text, Bytes, Int, Int, List[Text], FfiBuildAttrs), Text]
         ensures match result { Ok(_) => in_path.len() > 0, Err(_) => true }
     {
         if in_path.len() == 0 { return Err("FAIL-CLOSED: empty input path") }
-        let (mod_name, m_in, exported_syms) = CompilerPipeline.lean_lower_skip_verify_to_mir(
+        let (mod_name, m_in, exported_syms, ffi_a) = CompilerPipeline.lean_lower_skip_verify_to_mir(
             in_path, target, opts, prof
         )?
         var m = m_in
@@ -317,7 +318,7 @@ impl CompilerPipeline {
             Ok(h) => h
             Err(e) => { return Err("KBC header validation failed: " ++ e) }
         }
-        Ok((mod_name, kbc, hdr.fn_count, rc_plans, exported_syms))
+        Ok((mod_name, kbc, hdr.fn_count, rc_plans, exported_syms, ffi_a))
     }
 
     /// Memory-bounded hosted `--skip-verify --no-cache` KBC stage: guarantees `AstArena`, `MirModule`,
@@ -337,7 +338,7 @@ impl CompilerPipeline {
         if !spec.verify_gate_allows_emit(false, opts.skip_verify) {
             return Err("FAIL-CLOSED internal gate violation")
         }
-        let (mod_name, final_kbc, final_fn_count, rc_plans, exported_syms) =
+        let (mod_name, final_kbc, final_fn_count, rc_plans, exported_syms, ffi_a) =
         CompilerPipeline.lean_opt_rc_and_emit_kbc(in_path, target, is_lib_mode, opts, simd_ext, prof)?
         let cov_stamp = ReceiptCoverageStamp.unproved()
         let cov_warn = ProofCoverageReporter.format_unproved_warning(in_path)
@@ -360,7 +361,7 @@ impl CompilerPipeline {
                 kbc_sha = kbc_sha, fn_count = final_fn_count, rc_plans = rc_plans, gate = spec.GateVerdict.GateSkipped,
                 check_stats = CheckSummary.ok_empty(), cov_mode_label = cov_stamp.mode.label(),
                 pkg_kbc_hits = 0, pkg_kbc_misses = 0, unit_kbcs = [],
-                exported_syms = exported_syms, hdr_src = "", rec_json = ""
+                exported_syms = exported_syms, hdr_src = "", rec_json = "", ffi_attrs = ffi_a
         })
     }
 }

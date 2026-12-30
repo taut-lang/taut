@@ -3,50 +3,80 @@ import taut_gpu.tensor
 import taut_nn.gpu
 
 @gpu.graph
-pub fn model(a tensor.Tensor2D, w tensor.Tensor2D, bias tensor.Tensor2D, w2 tensor.Tensor2D, bias2 tensor.Tensor2D) tensor.Tensor2D
+@verify.lean("proofs/lean4/Stage3GpuImportLoweringSoundness.lean#twoLayerMlp_preserves_postcondition")
+pub fn model(
+    a tensor.Tensor2D,
+    w tensor.Tensor2D,
+    bias tensor.Tensor2D,
+    w2 tensor.Tensor2D,
+    bias2 tensor.Tensor2D
+) tensor.Tensor2D
     requires a.rows <= 4096 && a.cols <= 4096 && w.cols <= 4096
     requires a.cols == w.rows && (bias.rows == 1 || bias.rows == a.rows) && bias.cols == w.cols
-    requires len(a.data) == a.rows * a.cols && len(w.data) == w.rows * w.cols
-    requires len(bias.data) == bias.rows * bias.cols
+    requires a.data.len() == a.rows * a.cols && w.data.len() == w.rows * w.cols
+    requires bias.data.len() == bias.rows * bias.cols
     requires w2.cols <= 4096 && w.cols == w2.rows && (bias2.rows == 1 || bias2.rows == a.rows) && bias2.cols == w2.cols
-    requires len(w2.data) == w2.rows * w2.cols && len(bias2.data) == bias2.rows * bias2.cols
+    requires w2.data.len() == w2.rows * w2.cols && bias2.data.len() == bias2.rows * bias2.cols
+    ensures result.rows == a.rows && result.cols == w2.cols && result.data.len() == a.rows * w2.cols
 {
-    let h = tensor.tg_relu(tensor.tg_add(tensor.tensor2d_matmul(a,w),bias))
-    tensor.tensor2d_add_relu(tensor.tensor2d_matmul(h,w2),bias2)
+    let h = tensor.tg_relu(tensor.tg_add(tensor.tensor2d_matmul(a, w), bias))
+    tensor.tensor2d_add_relu(tensor.tensor2d_matmul(h, w2), bias2)
 }
 
-pub fn main() Int {
-    let a = tensor.tensor2d_from_data(2,3,[1.0f32,-2.0f32,0.5f32,4.0f32,1.0f32,-1.0f32])
-    let w = tensor.tensor2d_from_data(3,2,[2.0f32,-1.0f32,3.0f32,0.5f32,4.0f32,2.0f32])
-    let bias = tensor.tensor2d_from_data(1,2,[1.0f32,2.0f32])
-    let w2 = tensor.tensor2d_from_data(2,3,[1.0f32,0.5f32,-2.0f32,3.0f32,-1.0f32,1.0f32])
-    let bias2 = tensor.tensor2d_from_data(1,3,[1.0f32,-2.0f32,2.0f32])
-    let output = model(a,w,bias,w2,bias2)
+pub fn main() Int
+    ensures result == 0 || result == 1
+{
+    let a_data List[Float32] = [1.0f32, -2.0f32, 0.5f32, 4.0f32, 1.0f32, -1.0f32]
+    let w_data List[Float32] = [2.0f32, -1.0f32, 3.0f32, 0.5f32, 4.0f32, 2.0f32]
+    let b_data List[Float32] = [1.0f32, 2.0f32]
+    let w2_data List[Float32] = [1.0f32, 0.5f32, -2.0f32, 3.0f32, -1.0f32, 1.0f32]
+    let b2_data List[Float32] = [1.0f32, -2.0f32, 2.0f32]
+    if a_data.len() != 6 || w_data.len() != 6 || b_data.len() != 2 || w2_data.len() != 6 || b2_data.len() != 3 {
+        return 1
+    }
+    let a = tensor.tensor2d_from_data(2, 3, a_data)
+    let w = tensor.tensor2d_from_data(3, 2, w_data)
+    let bias = tensor.tensor2d_from_data(1, 2, b_data)
+    let w2 = tensor.tensor2d_from_data(2, 3, w2_data)
+    let bias2 = tensor.tensor2d_from_data(1, 3, b2_data)
+    if a.rows != 2 || a.cols != 3 || w.rows != 3 || w.cols != 2 || bias.rows != 1 || bias.cols != 2
+        || w2.rows != 2 || w2.cols != 3 || bias2.rows != 1 || bias2.cols != 3
+        || a.data.len() != 6 || w.data.len() != 6 || bias.data.len() != 2
+        || w2.data.len() != 6 || bias2.data.len() != 3 {
+        return 1
+    }
+    let output = model(a, w, bias, w2, bias2)
     let backend = match runtime.gpu_last_linear_relu_trace() {
         None => -1
         Some(trace) => match trace.actual_backend {
-            CpuBackend => if trace.fused_passes == 0 { 0 } else { -1 }
-            MetalBackend => if trace.fused_passes == 2 { 1 } else { -1 }
-            CudaBackend => if trace.fused_passes == 2 { 2 } else { -1 }
+            runtime.GraphBackend.CpuBackend => if trace.fused_passes == 0 { 0 } else { -1 }
+            runtime.GraphBackend.MetalBackend => if trace.fused_passes == 2 { 1 } else { -1 }
+            runtime.GraphBackend.CudaBackend => if trace.fused_passes == 2 { 2 } else { -1 }
         }
     }
     print(backend)
-    let expected List[Float32] = [4.0f32,0.0f32,3.0f32,9.0f32,2.0f32,0.0f32]
-    let cpu_ok = match runtime.gpu_run_mlp(a,w,bias,w2,bias2,CpuOnly) {
+    let expected List[Float32] = [4.0f32, 0.0f32, 3.0f32, 9.0f32, 2.0f32, 0.0f32]
+    let cpu_ok = match runtime.gpu_run_mlp(a, w, bias, w2, bias2, runtime.FallbackPolicy.CpuOnly) {
         Ok(cpu) => {
-            var ok = true
-            var i = 0
-            while i < 6 {
-                if output.data[i] != expected[i] || cpu.output.data[i] != expected[i] { ok = false }
-                i += 1
+            if output.data.len() != 6 || cpu.output.data.len() != 6 || expected.len() != 6 {
+                false
+            } else {
+                var ok = true
+                var i = 0
+                while i < 6
+                    invariant i >= 0 && output.data.len() == 6 && cpu.output.data.len() == 6 && expected.len() == 6
+                {
+                    if output.data[i] != expected[i] || cpu.output.data[i] != expected[i] { ok = false }
+                    i += 1
+                }
+                ok
             }
-            ok
         }
         Err(_) => false
     }
-    let strict_ok = match runtime.gpu_run_mlp(a,w,bias,w2,bias2,RequireGpu) {
+    let strict_ok = match runtime.gpu_run_mlp(a, w, bias, w2, bias2, runtime.FallbackPolicy.RequireGpu) {
         Ok(run) => run.trace.fused_passes == 2 && backend > 0
-        Err(reason) => len(reason) > 0 && backend == 0
+        Err(reason) => reason.len() > 0 && backend == 0
     }
     if backend >= 0 && cpu_ok && strict_ok { 0 } else { 1 }
 }

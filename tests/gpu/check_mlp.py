@@ -17,10 +17,22 @@ def main():
     parser.add_argument("--taut", type=Path, default=ROOT / "target/release/taut")
     args = parser.parse_args()
     cli = args.taut.resolve()
-    env = dict(
-        os.environ, TAUT_PRINT_STATS="1", TAUT_NO_CACHE="1", TAUT_NO_DISK_CACHE="1"
-    )
+    is_stage3 = "tautc" in cli.name
     with tempfile.TemporaryDirectory() as tmp:
+        # Use a fresh per-run cache directory so Stage-3 `tautc` shares verified
+        # fine-grained `taut-gpu` artifacts across JIT/AOT and both examples
+        # without stale cross-run state (Stage-0 keeps `TAUT_NO_CACHE=1`).
+        env = dict(
+            os.environ,
+            TAUT_PRINT_STATS="1",
+            TAUT_CACHE_DIR=str(Path(tmp) / "cache"),
+        )
+        if not is_stage3:
+            env["TAUT_NO_CACHE"] = "1"
+            env["TAUT_NO_DISK_CACHE"] = "1"
+        else:
+            env.pop("TAUT_NO_CACHE", None)
+            env.pop("TAUT_NO_DISK_CACHE", None)
         for name in ["linear_relu", "two_layer_mlp"]:
             src = ROOT / "examples/gpu" / (name + ".taut")
             binary = Path(tmp) / name
