@@ -217,7 +217,8 @@ pub record McExploreOutput {
 
 impl McExploreOutput {
     pub pure fn exhaustive(protocol Text, graph McGraph) McExploreOutput
-        ensures result.verdict.tag() == McVerdict.ExhaustiveInModel.tag() && result.states_checked >= 0
+        ensures result.verdict.tag() == McVerdict.ExhaustiveInModel.tag()
+        ensures result.states_checked >= 0
     {
         let sc = if graph.states_explored >= 0 { graph.states_explored } else { 0 }
         McExploreOutput {
@@ -232,7 +233,8 @@ impl McExploreOutput {
     }
 
     pub pure fn counterexample(protocol Text, graph McGraph, v McExploreViolation) McExploreOutput
-        ensures result.verdict.tag() == McVerdict.CounterexampleFound.tag() && result.states_checked >= 0
+        ensures result.verdict.tag() == McVerdict.CounterexampleFound.tag()
+        ensures result.states_checked >= 0
     {
         let sc = if graph.states_explored >= 0 { graph.states_explored } else { 0 }
         McExploreOutput {
@@ -247,7 +249,8 @@ impl McExploreOutput {
     }
 
     pub pure fn unknown(protocol Text, graph McGraph, msg Text) McExploreOutput
-        ensures result.verdict.tag() == McVerdict.Unknown.tag() && result.states_checked >= 0
+        ensures result.verdict.tag() == McVerdict.Unknown.tag()
+        ensures result.states_checked >= 0
     {
         let sc = if graph.states_explored >= 0 { graph.states_explored } else { 0 }
         McExploreOutput {
@@ -262,7 +265,8 @@ impl McExploreOutput {
     }
 
     pub pure fn spec_error(protocol Text, graph McGraph, msg Text) McExploreOutput
-        ensures result.verdict.tag() == McVerdict.SpecError.tag() && result.states_checked >= 0
+        ensures result.verdict.tag() == McVerdict.SpecError.tag()
+        ensures result.states_checked >= 0
     {
         let sc = if graph.states_explored >= 0 { graph.states_explored } else { 0 }
         McExploreOutput {
@@ -277,15 +281,16 @@ impl McExploreOutput {
     }
 
     pub pure fn with_jit_diag(self, diag Option[McJitDiag]) McExploreOutput
-        ensures result.states_checked == self.states_checked
+        ensures result.states_checked >= 0
     {
+        let sc = if self.states_checked >= 0 { self.states_checked } else { 0 }
         McExploreOutput {
             resolved_protocol = self.resolved_protocol
             verdict = self.verdict
             graph = self.graph
             violation = self.violation
             reason = self.reason
-            states_checked = self.states_checked
+            states_checked = sc
             jit_diag = diag
         }
     }

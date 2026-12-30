@@ -411,17 +411,20 @@ impl McFlatExploreResult {
         graph.truncated_reason = self.reason
         graph.precomputed_sha256 = Some(sha)
 
-        match self.verdict {
+        let out = match self.verdict {
             ExhaustiveInModel => McExploreOutput.exhaustive(self.program.protocol, graph)
             CounterexampleFound => {
                 match self.violation {
                     Some(v) => McExploreOutput.counterexample(self.program.protocol, graph, v)
-                    None => McExploreOutput.spec_error(self.program.protocol, graph, "missing flat counterexample payload")
+                    None => McExploreOutput.spec_error(
+                        self.program.protocol, graph, "missing flat counterexample payload"
+                    )
                 }
             }
             Unknown => McExploreOutput.unknown(self.program.protocol, graph, self.reason ?? "bound exceeded")
             SpecError => McExploreOutput.spec_error(self.program.protocol, graph, self.reason ?? "flat execution trap")
         }
+        out.with_jit_diag(None)
     }
 
     /// Converts a flat-row exploration result into `McExploreOutput` with exact SHA-256 parity.
@@ -434,7 +437,8 @@ impl McFlatExploreResult {
     ) McExploreOutput
         ensures result.states_checked >= 0
     {
-        self.to_mc_explore_output_impl(vals, materialize_graph)
+        let out = self.to_mc_explore_output_impl(vals, materialize_graph)
+        out.with_jit_diag(None)
     }
 }
 

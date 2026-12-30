@@ -708,7 +708,8 @@ pub pure fn eq_refl_law(x Int) Bool
     }
     assert ThreeSurfaceReceiptEmitter.verify_receipt(res_law.receipt_json, true).status() == taut_kernel.AuditStatus.Verified
 
-    // 5d: Vacuous `requires` Negative Control (`x > 10 && x < 5`) -> caught by `requires_non_vacuous`!
+    // 5d: Vacuous `requires` Negative Control (`x > 10 && x < 5`) -> caught upfront at Surface A by
+    //     D-90 Default-ON `E0415` AND flagged by Surface C `requires_non_vacuous` (`SpecIncomplete`)!
     let vac_src = """
 pub pure fn vacuous_fn(x Int) Int
     requires x > 10 && x < 5
@@ -726,14 +727,16 @@ pub pure fn vacuous_fn(x Int) Int
             return
         }
     }
-    assert res_vac.overall_adequacy_verdict == taut_kernel.SurfaceAdequacyVerdict.SpecIncomplete
+    assert !res_vac.surface_a_all_green
+    assert res_vac.overall_adequacy_verdict == taut_kernel.SurfaceAdequacyVerdict.VerifierRejected
     match res_vac.find_target("vacuous_fn") {
         Some(tvt) => {
             assert tvt.has_missing_property("requires_non_vacuous")
         }
         None => { assert false }
     }
-    assert ThreeSurfaceReceiptEmitter.verify_receipt(res_vac.receipt_json, true).status() == taut_kernel.AuditStatus.Verified
+    assert ThreeSurfaceReceiptEmitter.verify_receipt(res_vac.receipt_json, false).status() == taut_kernel.AuditStatus.Verified
+    assert ThreeSurfaceReceiptEmitter.verify_receipt(res_vac.receipt_json, true).status() != taut_kernel.AuditStatus.Verified
 
     // 5e: `--spec-receipt <out.json>` CLI convenience flag E2E round-trip!
     let tmp = match make_unique_temp_dir("tautc_spec_rec_cli") {

@@ -264,7 +264,8 @@ impl MathMachineBarrierChecker {
                     if is_builtin_math_ghost_name(d.name)
                         && (d.kind.tag() == syntax.DeclKind.DkRecord.tag()
                         || d.kind.tag() == syntax.DeclKind.DkEnum.tag()
-                        || d.kind.tag() == syntax.DeclKind.DkTypeAlias.tag()) {
+                        || d.kind.tag() == syntax.DeclKind.DkTypeAlias.tag())
+                        && !d.is_ghost && !d.is_proof && !attrs_has(d.attrs, "proof.inductive") {
                         if !list_has_text(out, d.name) {
                             out.push(d.name)
                         }

@@ -948,8 +948,8 @@ impl JitKbcModule {
         discard JitKbcFn.push_text_lp(out, self.mod_name)
 
         var fi = 0
-        while fi < nf
-            invariant 0 <= fi && fi <= nf
+        while fi < nf && fi < self.funcs.len()
+            invariant 0 <= fi && fi <= nf && fi <= self.funcs.len()
         {
             var f = self.funcs[fi]
             discard f.encode_into(out)?
@@ -960,8 +960,8 @@ impl JitKbcModule {
         out.push_u32_le(0)
         out.push_u32_le(0)
         fi = 0
-        while fi < nf
-            invariant 0 <= fi && fi <= nf
+        while fi < nf && fi < self.funcs.len()
+            invariant 0 <= fi && fi <= nf && fi <= self.funcs.len()
         {
             out.push_u32_le(self.funcs[fi].sym_flags)
             out.push_u32_le(-1)

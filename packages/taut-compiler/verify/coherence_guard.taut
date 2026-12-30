@@ -181,8 +181,40 @@ impl CoherenceGuard {
         )
     }
 
+    /// True iff `prog` declares a concrete non-ghost user `record` or `enum` named `nm`
+    /// (e.g., `packages/taut-math-proofs`'s concrete runtime `pub record Rat { num Int, den Int } where den > 0`).
+    /// Never matches `ghost`/`proof`/`@proof.inductive` declarations or built-in scalars.
+    pure fn has_concrete_user_type_decl(
+        arena syntax.AstArena,
+        prog syntax.ProgramNode,
+        nm Text
+    ) Bool {
+        if nm.is_empty() {
+            return false
+        }
+        var i = 0
+        while i < prog.decls.len()
+            invariant i >= 0
+        {
+            match arena_get_decl(arena, prog.decls[i]) {
+                Some(d) => {
+                    if d.name == nm
+                        && (d.kind.tag() == syntax.DeclKind.DkRecord.tag()
+                        || d.kind.tag() == syntax.DeclKind.DkEnum.tag())
+                        && !d.is_ghost && !d.is_proof && !attrs_has(d.attrs, "proof.inductive") {
+                        return true
+                    }
+                }
+                None => {}
+            }
+            i = v_inc(i)
+        }
+        false
+    }
+
     /// Resolves `raw_name` through transparent `alias` declarations (`!d.is_distinct`),
-    /// stopping immediately at nominal `type` declarations (`d.is_distinct == true`).
+    /// stopping immediately at nominal `type` declarations (`d.is_distinct == true`)
+    /// or concrete non-ghost user `record`/`enum` declarations shadowing a math name (`DEF-352`).
     pure fn classify_target_unwrapping_aliases(
         arena syntax.AstArena,
         prog syntax.ProgramNode,
@@ -194,11 +226,15 @@ impl CoherenceGuard {
         if depth > 8 || raw_name.is_empty() {
             return SealedTargetKind.StgNone
         }
+        let nm = strip_mod_qual_name(raw_name.trim())
         let direct = SealedTargetKind.from_direct_name(raw_name)
         if direct.is_sealed() {
+            if direct.tag() == SealedTargetKind.StgMathGhost.tag()
+                && CoherenceGuard.has_concrete_user_type_decl(arena, prog, nm) {
+                return SealedTargetKind.StgNone
+            }
             return direct
         }
-        let nm = strip_mod_qual_name(raw_name.trim())
         var i = 0
         while i < prog.decls.len()
             invariant i >= 0

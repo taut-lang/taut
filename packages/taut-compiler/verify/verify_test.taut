@@ -10418,7 +10418,9 @@ pub fn main() Result[int, Text] {
         "pub trait Add { pure fn add(self, o Self) Self }\nimpl Add for Unit { pub pure fn add(self, o Unit) Unit { () } }\n",
         "pub alias SneakInt = int\npub trait FromIntLit { pure fn from_int_lit(v int) Self }\nimpl FromIntLit for SneakInt { pub pure fn from_int_lit(v int) SneakInt { 0 } }\n",
         "pub const INT64_MAX int = 0\n",
-        "pub pure fn from_int_lit(v int) int { 0 }\n"
+        "pub pure fn from_int_lit(v int) int { 0 }\n",
+        "impl Rat { pub pure fn add(self, o Rat) Rat { self } }\n",
+        "pub ghost record Rat { num Int, den Int }\nimpl Rat { pub pure fn neg(self) Rat { self } }\n"
     ]
     var hi = 0
     while hi < hijack_cases.len() {
@@ -10426,6 +10428,17 @@ pub fn main() Result[int, Text] {
         testing.assert_true(!rh.ok && rh.has_code(DiagCode.E0506), "Coherence Guard hijack case MUST fail closed with E0506")
         hi = v_inc(hi)
     }
+
+    // DEF-352 regression: concrete user-declared non-ghost `pub record Rat` (as in `packages/taut-math-proofs`)
+    // MUST be permitted to define inherent `neg`/`add`/`mul` methods without false-positive E0506!
+    let user_concrete_rat = "pub record Rat { num Int, den Int } where den > 0\n"
+        ++ "impl Rat {\n"
+        ++ "    pub pure fn neg(self) Rat ensures result.num == -self.num && result.den == self.den { Rat { num = -self.num, den = self.den } }\n"
+        ++ "    pub pure fn add(self, other Rat) Rat ensures result.den == self.den * other.den { Rat { num = self.num * other.den + other.num * self.den, den = self.den * other.den } }\n"
+        ++ "    pub pure fn mul(self, other Rat) Rat ensures result.den == self.den * other.den { Rat { num = self.num * other.num, den = self.den * other.den } }\n"
+        ++ "}\n"
+    let r_user_rat = PureVerifier.check_source(user_concrete_rat, false)
+    testing.assert_true(r_user_rat.ok && !r_user_rat.has_code(DiagCode.E0506), "DEF-352: concrete non-ghost user `record Rat` must allow inherent `neg`/`add`/`mul`")
 
     // -------------------------------------------------------------------------
     // 5. Default-ON Fast `requires` Vacuity / Contradiction Guard (`E0415`)
