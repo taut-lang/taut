@@ -290,17 +290,12 @@ fn rc_free_object_iterative_core(cache VirtAddr, obj VirtAddr, allow_local_drain
             }
         }
         let cur_rc = cur.add_offset(TautObjHdr.type.offset_of(rc)).read_i64()
-        let cur_tag = cur.add_offset(TautObjHdr.type.offset_of(tag)).read_i64()
         cache_delta_add_relaxed(cache, TautMtCacheHdr.type.offset_of(live_delta), -1)
-        if rc_flat_needs_aligned64(cur_tag) {
-            pal_free_aligned64(cur.as_mut_cvoid())
-        } else if rc_is_slab_word(cur_rc) {
-            // O(1) 1-bit `RC_FLAG_SLAB_BIT` dispatch: ZERO global directory probe & ZERO 256 MiB ceiling!
-            slab_free_known_slab(cache, cur)
-        } else if !slab_dir_load().is_null() && slab_dir_contains_addr(cur) {
+        if rc_is_slab_word(cur_rc) {
+            // O(1) 1-bit `RC_FLAG_SLAB_BIT` dispatch: ZERO tag/cap loads & ZERO global directory probe!
             slab_free_known_slab(cache, cur)
         } else {
-            pal_heap_free(cur.as_mut_cvoid())
+            free_non_slab_obj(cache, cur)
         }
         if wl.add_offset(520).read_i64() == 0 {
             break

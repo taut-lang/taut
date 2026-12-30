@@ -49,7 +49,8 @@ pub record TautArenaMarkHdr {
     pub used UInt64
 }
 
-/// Thread-local Perceus MT cache header (`64` bytes, followed by `arena[1048]`, `slab_active[160]`, `drop_wl[544]`).
+/// Thread-local Perceus MT cache header (`64` bytes, followed by `arena[1048]`, `slab_active[160]`,
+/// `drop_wl[544]`, `large_cache[128]`).
 /// Offset `+32` holds 8-byte-aligned `(owner_tid: UInt32, tls_state: UInt32)` for lock-free atomic CAS teardown.
 @ffi.repr(C)
 pub record TautMtCacheHdr {
@@ -92,7 +93,8 @@ pub const ARENA_SLAB_HDR_BYTES Int = TautArenaSlabHdr.type.size
 const MT_CACHE_ARENA_OFF Int = 64
 const MT_CACHE_SLAB_OFF Int = 1120
 const MT_CACHE_WL_OFF Int = 1280
-const MT_CACHE_TOTAL_BYTES Int = 1856
+const MT_CACHE_LARGE_OFF Int = 1856
+const MT_CACHE_TOTAL_BYTES Int = 1984
 
 // Global synchronization & aggregate counters
 @static_global var g_zc_live Int = 0
@@ -114,6 +116,7 @@ const MT_CACHE_TOTAL_BYTES Int = 1856
 // 2. Formally Verified Layout, Alignment & Size-Class Math (`@verify.checkfree`)
 // =========================================================================
 
+@mem.no_heap
 @verify.checkfree
 pub pure fn rc_flat_pad_words(tag Int) Int
     ensures result >= 0 && result <= 3
@@ -122,6 +125,7 @@ pub pure fn rc_flat_pad_words(tag Int) Int
     if tag.match(17 | 18 | 21) { 3 } else { 0 }
 }
 
+@mem.no_heap
 @verify.checkfree
 pub pure fn rc_flat_needs_aligned64(tag Int) Bool
     ensures result == (tag == 17 || tag == 18)
@@ -130,6 +134,7 @@ pub pure fn rc_flat_needs_aligned64(tag Int) Bool
 }
 
 /// Exact total allocation bytes for `TautObj(tag, cap)` (`ZeroCSubwordAtomic.lean#thm_taut_obj_*`).
+@mem.no_heap
 @verify.checkfree
 @verify.lean("packages/taut-rt/proofs/ZeroCSubwordAtomic.lean#thm_taut_obj_hdr_40_mod8")
 pub pure fn rc_header_size_bytes(tag Int, cap Int) Int
@@ -141,6 +146,7 @@ pub pure fn rc_header_size_bytes(tag Int, cap Int) Int
     OBJ_HDR_BYTES + (cap + rc_flat_pad_words(tag)) * 8
 }
 
+@mem.no_heap
 @verify.checkfree
 @verify.lean("packages/taut-rt/proofs/ZeroCSubwordAtomic.lean#thm_taut_obj_flat_simd_64b_aligned")
 pub pure fn rc_align_up64(n Int) Int
@@ -193,8 +199,9 @@ fn mt_cache_flush_and_destroy(raw MutPtr[CVoid]) {
         return
     }
 
-    // 1. Drain and abandon/unmap EVERY L1 64 KiB slab page owned by this exiting thread (`ts_abandon_list`).
-    slab_abandon_cache_pages(base)
+    // 1. Drain and abandon/unmap EVERY L1 64 KiB slab page AND medium/large (4K..64K) cached chunk
+    //    owned by this exiting thread (`perceus_tls_lifecycle.taut#tls_drain_thread_caches`).
+    tls_drain_thread_caches(base)
 
     // 2. Free arena bump slabs attached to this thread's `TautArenaState` (+0 = arena_slab) via matching allocator.
     let arena = base.add_offset(MT_CACHE_ARENA_OFF)
@@ -596,7 +603,7 @@ fn cache_arena_state_ptr(cache VirtAddr) ArenaStatePtr {
     ArenaStatePtr.from(cache.add_offset(MT_CACHE_ARENA_OFF).as_mut_cvoid())
 }
 
-@lean_model("proofs/lean4/PerceusSlabBiasedRcSoundness.lean#thm_alloc_dispatch_sets_exact_slab_bit")
+@lean_model("proofs/lean4/PerceusLargeCacheUninitSoundness.lean#thm_alloc_free_three_tier_mutual_exclusion")
 fn cache_rc_alloc_raw(cache VirtAddr, tag Int, len Int, cap Int) ObjPtr {
     if cache.is_null() {
         return null_obj_ptr()
@@ -608,27 +615,27 @@ fn cache_rc_alloc_raw(cache VirtAddr, tag Int, len Int, cap Int) ObjPtr {
         return ObjPtr.from(aobj.as_mut_cvoid())
     }
     let nb = rc_header_size_bytes(tag, safe_cap)
-    let packed = if rc_flat_needs_aligned64(tag) {
-        slab_pack_alloc_result(pal_alloc_aligned64(nb.wrapping_as(USize)).as(USize), false)
-    } else {
-        slab_alloc_small_obj(cache, nb)
+    if nb <= SLAB_MAX_BYTES && !rc_tag_needs_aligned64(tag) {
+        let packed = slab_alloc_small_obj(cache, nb)
+        let obj = slab_unpack_alloc_addr(packed)
+        if obj.is_null() {
+            return null_obj_ptr()
+        }
+        return obj_init_header_uninit(cache, obj, slab_unpack_alloc_is_slab(packed), tag, len, safe_cap)
     }
-    let obj = slab_unpack_alloc_addr(packed)
-    if obj.is_null() {
+    let chunk = if large_cache_bin_for_bytes_raw(nb) >= 0 {
+        large_cache_alloc_chunk(cache, nb)
+    } else {
+        VirtAddr.from_mut_cvoid(pal_alloc_aligned64(nb.wrapping_as(USize)))
+    }
+    if chunk.is_null() {
         return null_obj_ptr()
     }
-    let tid = cache_owner_tid(cache).as(Int)
-    let safe_tid = if tid >= 1 && tid < RC_MAX_OWNER_TID { tid } else { 0 }
-    let rc_init = rc_biased_init_flagged(safe_tid, slab_unpack_alloc_is_slab(packed))
-    obj.add_offset(TautObjHdr.type.offset_of(rc)).write_i64(rc_init)
-    obj.add_offset(TautObjHdr.type.offset_of(tag)).write_i64(tag)
-    obj.add_offset(TautObjHdr.type.offset_of(len)).write_i64(len)
-    obj.add_offset(TautObjHdr.type.offset_of(cap)).write_i64(safe_cap)
-    obj.add_offset(TautObjHdr.type.offset_of(rc_mask)).write_u64(0u64)
-
-    cache_delta_add_relaxed(cache, TautMtCacheHdr.type.offset_of(live_delta), 1)
-    cache_delta_add_relaxed(cache, TautMtCacheHdr.type.offset_of(allocs_delta), 1)
-    ObjPtr.from(obj.as_mut_cvoid())
+    // Default safe `rc_alloc_raw` guarantees 100% zero-initialized payload `[40..nb)` (even on cached reuse!).
+    if nb > OBJ_HDR_BYTES {
+        pal_mem_zero(chunk.add_offset(OBJ_HDR_BYTES).as_mut_cvoid(), (nb - OBJ_HDR_BYTES).wrapping_as(USize))
+    }
+    obj_init_header_uninit(cache, chunk, false, tag, len, safe_cap)
 }
 
 // Conservative & owner-local Biased-RC operations (`cache_rc_{is_unique,inc,dec,mark_shared}`)
@@ -773,6 +780,61 @@ impl PerceusTlsBridge {
     @lean_model("proofs/lean4/TautRtRuntimeSoundness.lean#thm_zc_rc_biased_lifecycle")
     pub fn rc_alloc_raw(self, tag Int, len Int, cap Int) ObjPtr {
         cache_rc_alloc_raw(self.cache, tag, len, cap)
+    }
+
+    @lean_model("proofs/lean4/PerceusLargeCacheUninitSoundness.lean#thm_alloc_uninit_header_fully_initialized")
+    pub fn rc_alloc_uninit(self, tag Int, len Int, cap Int) ObjPtr {
+        cache_alloc_obj_uninit(self.cache, tag, len, cap)
+    }
+
+    @lean_model("proofs/lean4/PerceusLargeCacheUninitSoundness.lean#thm_alloc_uninit_requires_zero_rc_mask")
+    pub fn rc_alloc_uninit_checked(self, tag Int, len Int, cap Int, rc_mask UInt64) ObjPtr {
+        cache_alloc_obj_uninit_checked(self.cache, tag, len, cap, rc_mask)
+    }
+
+    @lean_model("proofs/lean4/PerceusLargeCacheUninitSoundness.lean#thm_large_align64_divides_simd_alignments")
+    pub fn rc_alloc_aligned_uninit(self, tag Int, len Int, cap Int, align Int) ObjPtr {
+        cache_alloc_aligned_uninit(self.cache, tag, len, cap, align)
+    }
+
+    @lean_model("proofs/lean4/PerceusLargeCacheUninitSoundness.lean#thm_large_cache_thread_exit_zero_leak")
+    pub fn large_cache_trim(self) Int {
+        large_cache_drain_all(self.cache)
+    }
+
+    @lean_model("proofs/lean4/PerceusLargeCacheUninitSoundness.lean#thm_large_cache_reach_conservation")
+    pub fn large_cached_bytes(self) Int {
+        large_cache_cached_bytes(self.cache)
+    }
+
+    @lean_model("proofs/lean4/PerceusLargeCacheUninitSoundness.lean#thm_large_cache_reach_conservation")
+    pub fn large_cached_chunks(self) Int {
+        large_cache_cached_chunks(self.cache)
+    }
+
+    @lean_model("proofs/lean4/PerceusLargeCacheUninitSoundness.lean#thm_large_cache_reach_conservation")
+    pub fn large_bin_count(self, bin LargeBinIdx) Int {
+        large_cache_bin_count(self.cache, bin)
+    }
+
+    @lean_model("proofs/lean4/PerceusLargeCacheUninitSoundness.lean#thm_large_cache_lifo_push_pop_roundtrip")
+    pub fn large_cache_hits(self) Int {
+        large_cache_hits(self.cache)
+    }
+
+    @lean_model("proofs/lean4/PerceusLargeCacheUninitSoundness.lean#thm_large_cache_alloc_preserves_inv")
+    pub fn large_cache_misses(self) Int {
+        large_cache_misses(self.cache)
+    }
+
+    @lean_model("proofs/lean4/PerceusLargeCacheUninitSoundness.lean#thm_large_cache_per_bin_cap_evicts_excess")
+    pub fn large_cache_evicts(self) Int {
+        large_cache_evicts(self.cache)
+    }
+
+    @lean_model("proofs/lean4/PerceusLargeCacheUninitSoundness.lean#thm_large_cache_thread_exit_zero_leak")
+    pub fn large_os_chunks_live() Int {
+        zc_global_slot_addr(9).atomic_load_i64()
     }
 
     @lean_model("proofs/lean4/TautRtRuntimeSoundness.lean#thm_zc_rc_biased_lifecycle")

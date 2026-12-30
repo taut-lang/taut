@@ -89,11 +89,17 @@ fn test_1bit_slab_header_flag_encoding_and_abi_preservation() {
     testing.assert_eq_int(rc_next_owner_tid(0), 1, "tid 0 wraps to 1")
     testing.assert_eq_int(rc_next_owner_tid(RC_MAX_OWNER_TID - 1), 1, "max tid wraps to 1 (never hits bit 62)")
 
-    // 4. Single-threaded mode starts active (`is_mt_mode() == false`) and ZERO global dir allocated!
+    // 4. Single-threaded mode starts active (`init_count <= 1 => mt_mode == 0`) or stays monotonically
+    //    latched (`init_count > 1 => mt_mode == 1`) if an earlier package test spawned worker threads.
     let br = PerceusTlsBridge.current()
     testing.assert_true(br.is_valid(), "TLS bridge valid")
-    testing.assert_false(PerceusTlsBridge.is_mt_mode(), "process starts in single-threaded fast mode")
-    testing.assert_eq_int(zc_rc_is_mt_mode_abi(), 0, "C-ABI mt_mode == 0 in single-threaded process")
+    if PerceusTlsBridge.init_count() <= 1 {
+        testing.assert_false(PerceusTlsBridge.is_mt_mode(), "process starts in single-threaded fast mode")
+        testing.assert_eq_int(zc_rc_is_mt_mode_abi(), 0, "C-ABI mt_mode == 0 in single-threaded process")
+    } else {
+        testing.assert_true(PerceusTlsBridge.is_mt_mode(), "MT latch stays monotonically 1 after prior threads")
+        testing.assert_eq_int(zc_rc_is_mt_mode_abi(), 1, "C-ABI mt_mode == 1 after prior threads")
+    }
 
     let obj_slab = br.rc_alloc_raw(PerceusTag.List.tag().as(Int), 3, 8)
     let obj_simd = br.rc_alloc_raw(PerceusTag.Flat16.tag().as(Int), 4, 4)
