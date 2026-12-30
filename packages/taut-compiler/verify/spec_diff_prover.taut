@@ -1,0 +1,1029 @@
+// packages/taut-compiler/verify/spec_diff_prover.taut
+// Normalized AST Clause Extractor & Algebraic/Interval/Farkas Implication + Vacuity Prover
+// for `SpecDiffGuard` (`proofs/lean4/SpecDiffGuardSoundness.lean`).
+// Zero closed-enum `_ =>` wildcards (`H22`), 100% pure & deterministic.
+
+import std.ffi
+import std.text
+import taut_compiler.syntax
+
+@ffi.repr(UInt8)
+@derive(Eq, EnumName)
+enum SpecAtomKind {
+    AtomTrue = 0
+    AtomFalse = 1
+    AtomLe = 2
+    AtomEq = 3
+    AtomNe = 4
+    AtomReflEq = 5
+    AtomReflNe = 6
+    AtomOr = 7
+    AtomImplies = 8
+    AtomOpaque = 9
+}
+
+// ============================================================================
+// 3. Normalized Linear Expressions & Clause Atoms
+// ============================================================================
+
+pub record SpecLinTerm {
+    pub name  Text
+    pub coeff Int
+}
+
+pub record SpecLin {
+    pub const_val Int
+    pub terms     List[SpecLinTerm]
+}
+
+impl SpecLin {
+    pure fn constant(c Int) SpecLin {
+        SpecLin { const_val = c, terms = [] }
+    }
+
+    pure fn single(name Text, coeff Int) SpecLin {
+        if coeff == 0 {
+            SpecLin.constant(0)
+        } else {
+            SpecLin { const_val = 0, terms = [SpecLinTerm { name = name, coeff = coeff }] }
+        }
+    }
+
+    pure fn text_lt(a Text, b Text) Bool {
+        let na = a.len()
+        let nb = b.len()
+        let m = if na < nb { na } else { nb }
+        var i = 0
+        while i < m {
+            let ca = a.byte_at(i)
+            let cb = b.byte_at(i)
+            if ca != cb { return ca < cb }
+            i = v_inc(i)
+        }
+        na < nb
+    }
+
+    pure fn is_const(self) Bool {
+        self.terms.len() == 0
+    }
+
+    pure fn scale(self, k Int) Option[SpecLin] {
+        if k == 0 { return Some(SpecLin.constant(0)) }
+        let nc = v_checked_mul(self.const_val, k) ?? return None
+        var out List[SpecLinTerm] = []
+        var i = 0
+        while i < self.terms.len() {
+            let c2 = v_checked_mul(self.terms[i].coeff, k) ?? return None
+            if c2 != 0 {
+                out.push(SpecLinTerm { name = self.terms[i].name, coeff = c2 })
+            }
+            i = v_inc(i)
+        }
+        Some(SpecLin { const_val = nc, terms = out })
+    }
+
+    pure fn negate(self) Option[SpecLin] {
+        self.scale(-1)
+    }
+
+    pure fn add(self, other SpecLin) Option[SpecLin] {
+        let nc = v_checked_add(self.const_val, other.const_val) ?? return None
+        let max_steps = v_checked_add(self.terms.len(), other.terms.len()) ?? return None
+        var out List[SpecLinTerm] = []
+        var i = 0
+        var j = 0
+        var step = 0
+        while step < max_steps && i < self.terms.len() && j < other.terms.len() {
+            let a = self.terms[i]
+            let b = other.terms[j]
+            if a.name == b.name {
+                let s = v_checked_add(a.coeff, b.coeff) ?? return None
+                if s != 0 { out.push(SpecLinTerm { name = a.name, coeff = s }) }
+                i = v_inc(i)
+                j = v_inc(j)
+            } else if SpecLin.text_lt(a.name, b.name) {
+                out.push(a)
+                i = v_inc(i)
+            } else {
+                out.push(b)
+                j = v_inc(j)
+            }
+            step = v_inc(step)
+        }
+        while i < self.terms.len() {
+            out.push(self.terms[i])
+            i = v_inc(i)
+        }
+        while j < other.terms.len() {
+            out.push(other.terms[j])
+            j = v_inc(j)
+        }
+        Some(SpecLin { const_val = nc, terms = out })
+    }
+
+    pure fn sub(self, other SpecLin) Option[SpecLin] {
+        let neg = other.negate() ?? return None
+        self.add(neg)
+    }
+
+    pure fn add_const(self, delta Int) Option[SpecLin] {
+        let nc = v_checked_add(self.const_val, delta) ?? return None
+        Some(SpecLin { const_val = nc, terms = self.terms })
+    }
+
+    pure fn same_terms(self, other SpecLin) Bool {
+        if self.terms.len() != other.terms.len() { return false }
+        var i = 0
+        while i < self.terms.len() {
+            if self.terms[i].name != other.terms[i].name || self.terms[i].coeff != other.terms[i].coeff {
+                return false
+            }
+            i = v_inc(i)
+        }
+        true
+    }
+
+    pure fn exact_eq(self, other SpecLin) Bool {
+        self.const_val == other.const_val && self.same_terms(other)
+    }
+
+    pure fn is_negation_of(self, other SpecLin) Bool {
+        match self.negate() {
+            Some(n) => n.exact_eq(other)
+            None => false
+        }
+    }
+
+    pure fn coeff_of(self, var_name Text) Int {
+        var i = 0
+        while i < self.terms.len() {
+            if self.terms[i].name == var_name { return self.terms[i].coeff }
+            i = v_inc(i)
+        }
+        0
+    }
+
+    /// Substitutes `var_name := repl` into `self` (for equality propagation).
+    pure fn substitute(self, var_name Text, repl SpecLin) Option[SpecLin] {
+        let c = self.coeff_of(var_name)
+        if c == 0 { return Some(self) }
+        var rest List[SpecLinTerm] = []
+        var i = 0
+        while i < self.terms.len() {
+            if self.terms[i].name != var_name { rest.push(self.terms[i]) }
+            i = v_inc(i)
+        }
+        let base = SpecLin { const_val = self.const_val, terms = rest }
+        let scaled = repl.scale(c) ?? return None
+        base.add(scaled)
+    }
+
+    pure fn canonical_text(self) Text {
+        let b = text.TextBuilder.new()
+        var i = 0
+        while i < self.terms.len() {
+            if i > 0 { b.push("+") }
+            b.push_int(self.terms[i].coeff)
+            b.push("*")
+            b.push(self.terms[i].name)
+            i = v_inc(i)
+        }
+        if self.terms.len() == 0 || self.const_val != 0 {
+            if self.terms.len() > 0 && self.const_val > 0 { b.push("+") }
+            b.push_int(self.const_val)
+        }
+        b.finish()
+    }
+}
+
+pub record NormClause {
+    pub raw_text Text
+    pub canon    Text
+    kind         SpecAtomKind
+    lin          SpecLin
+    left_text    Text
+    right_text   Text
+}
+
+impl NormClause {
+    pure fn make_simple(raw Text, canon Text, kind SpecAtomKind, lin SpecLin) NormClause {
+        NormClause {
+            raw_text = raw
+            canon = canon
+            kind = kind
+            lin = lin
+            left_text = ""
+            right_text = ""
+        }
+    }
+
+    pure fn is_trivial_ensures(self) Bool {
+        if self.kind.tag() == SpecAtomKind.AtomTrue.tag()
+            || self.kind.tag() == SpecAtomKind.AtomReflEq.tag() {
+            return true
+        }
+        if self.kind.tag() == SpecAtomKind.AtomLe.tag() && self.lin.is_const() && self.lin.const_val <= 0 {
+            return true
+        }
+        if self.kind.tag() == SpecAtomKind.AtomEq.tag() && self.lin.is_const() && self.lin.const_val == 0 {
+            return true
+        }
+        if self.kind.tag() == SpecAtomKind.AtomNe.tag() && self.lin.is_const() && self.lin.const_val != 0 {
+            return true
+        }
+        if self.kind.tag() == SpecAtomKind.AtomOr.tag() {
+            let l = self.left_text
+            let r = self.right_text
+            if l == "true" || r == "true" || l == "!" ++ r || r == "!" ++ l { return true }
+        }
+        false
+    }
+
+    pure fn is_vacuous_atom(self) Bool {
+        if self.kind.tag() == SpecAtomKind.AtomFalse.tag()
+            || self.kind.tag() == SpecAtomKind.AtomReflNe.tag() {
+            return true
+        }
+        if self.kind.tag() == SpecAtomKind.AtomLe.tag() && self.lin.is_const() && self.lin.const_val > 0 {
+            return true
+        }
+        if self.kind.tag() == SpecAtomKind.AtomEq.tag() && self.lin.is_const() && self.lin.const_val != 0 {
+            return true
+        }
+        if self.kind.tag() == SpecAtomKind.AtomNe.tag() && self.lin.is_const() && self.lin.const_val == 0 {
+            return true
+        }
+        false
+    }
+}
+
+// ============================================================================
+// 4. AST Clause Extractor & Normalizer (Zero Closed-Enum Wildcards)
+// ============================================================================
+
+record SpecClauseExtractor {}
+
+impl SpecClauseExtractor {
+    pure fn compact_ws(s Text) Text {
+        let b = text.TextBuilder.new()
+        var in_ws = false
+        var has_any = false
+        var i = 0
+        while i < s.len() {
+            let ch = s.byte_at(i)
+            let is_w = ch.match(32 | 9 | 10 | 13)
+            if is_w {
+                if !in_ws && has_any {
+                    b.push(" ")
+                    in_ws = true
+                }
+            } else {
+                b.push(s[i..v_inc(i)])
+                in_ws = false
+                has_any = true
+            }
+            i = v_inc(i)
+        }
+        b.finish().trim()
+    }
+
+    pure fn unwrap_block(a syntax.AstArena, eid syntax.ExprId, depth Int) syntax.ExprId {
+        if depth > 12 || !eid.is_some() { return eid }
+        let Some(en) = arena_get_expr(a, eid) else { return eid }
+        if en.kind.tag() == syntax.ExprKind.ExBlock.tag() && en.stmts.len() == 1 {
+            match arena_get_stmt(a, en.stmts[0]) {
+                Some(sn) => if sn.kind.tag() == syntax.StmtKind.StExpr.tag() && sn.expr.is_some() {
+                    return SpecClauseExtractor.unwrap_block(a, sn.expr, v_inc(depth))
+                }
+                None => {}
+            }
+        }
+        eid
+    }
+
+    pure fn expr_text(a syntax.AstArena, eid syntax.ExprId, self_repl Text) Text {
+        let raw = SpecClauseExtractor.compact_ws(syntax.SyntaxFmt.expr_to_text(a, eid))
+        if self_repl.is_empty() { raw } else { SpecClauseExtractor.replace_ident_word(raw, "self", self_repl) }
+    }
+
+    pure fn is_ident_byte(b Int) Bool {
+        (b >= 97 && b <= 122) || (b >= 65 && b <= 90) || (b >= 48 && b <= 57) || b == 95
+    }
+
+    pure fn replace_ident_word(src Text, from_w Text, to_w Text) Text {
+        if from_w.len() == 0 || src.len() < from_w.len() { return src }
+        let b = text.TextBuilder.new()
+        let fl = from_w.len()
+        var i = 0
+        var step = 0
+        while step < src.len() && i < src.len() {
+            let rem = src.len() - i
+            var matched = false
+            if rem >= fl {
+                let end_i = v_checked_add(i, fl) ?? src.len()
+                if end_i <= src.len() && src[i..end_i] == from_w {
+                    let prev_ok = i == 0 || !SpecClauseExtractor.is_ident_byte(src.byte_at(v_dec(i)))
+                    let next_ok = end_i == src.len() || !SpecClauseExtractor.is_ident_byte(src.byte_at(end_i))
+                    if prev_ok && next_ok {
+                        b.push(to_w)
+                        i = end_i
+                        matched = true
+                    }
+                }
+            }
+            if !matched {
+                b.push(src[i..v_inc(i)])
+                i = v_inc(i)
+            }
+            step = v_inc(step)
+        }
+        b.finish()
+    }
+
+    /// Parses an integer/linear AST expression into canonical `SpecLin` (fail-closed -> `None`).
+    @deny(wildcard_match)
+    pure fn extract_lin(a syntax.AstArena, eid syntax.ExprId, self_repl Text, depth Int) Option[SpecLin] {
+        if depth > 24 || !eid.is_some() { return None }
+        let uid = SpecClauseExtractor.unwrap_block(a, eid, 0)
+        let en = match arena_get_expr(a, uid) {
+            Some(n) => n
+            None => { return None }
+        }
+        let nd = v_inc(depth)
+        match en.kind {
+            syntax.ExprKind.ExInt => match eval_const_int_expr(a, uid, 0) {
+                Some(v) => Some(SpecLin.constant(v))
+                None => None
+            }
+            syntax.ExprKind.ExIdent => {
+                let nm = if !self_repl.is_empty() && en.text == "self" { self_repl } else { en.text }
+                if nm.is_empty() { None } else { Some(SpecLin.single(nm, 1)) }
+            }
+            syntax.ExprKind.ExField => {
+                let full = SpecClauseExtractor.expr_text(a, uid, self_repl)
+                if full.is_empty() { None } else { Some(SpecLin.single(full, 1)) }
+            }
+            syntax.ExprKind.ExCall => {
+                if en.args.len() == 1 {
+                    match arena_get_expr(a, en.lhs) {
+                        Some(cal) => if cal.kind.tag() == syntax.ExprKind.ExIdent.tag() && cal.text == "len" {
+                            let inner = SpecClauseExtractor.expr_text(a, en.args[0], self_repl)
+                            if !inner.is_empty() { return Some(SpecLin.single("#len:" ++ inner, 1)) }
+                        }
+                        None => {}
+                    }
+                }
+                let full = SpecClauseExtractor.expr_text(a, uid, self_repl)
+                if full.is_empty() { None } else { Some(SpecLin.single("#call:" ++ full, 1)) }
+            }
+            syntax.ExprKind.ExMethodCall => {
+                let recv = SpecClauseExtractor.expr_text(a, en.lhs, self_repl)
+                if en.args.len() == 0 && en.text == "len" && !recv.is_empty() {
+                    return Some(SpecLin.single("#len:" ++ recv, 1))
+                }
+                if en.args.len() == 0 && en.text == "raw" && !recv.is_empty() {
+                    return Some(SpecLin.single("#raw:" ++ recv, 1))
+                }
+                let full = SpecClauseExtractor.expr_text(a, uid, self_repl)
+                if full.is_empty() { None } else { Some(SpecLin.single("#mcall:" ++ full, 1)) }
+            }
+            syntax.ExprKind.ExOld => {
+                let inner = SpecClauseExtractor.expr_text(a, en.lhs, self_repl)
+                if inner.is_empty() { None } else { Some(SpecLin.single("#old:" ++ inner, 1)) }
+            }
+            syntax.ExprKind.ExCast => {
+                let full = SpecClauseExtractor.expr_text(a, uid, self_repl)
+                if full.is_empty() { None } else { Some(SpecLin.single("#cast:" ++ full, 1)) }
+            }
+            syntax.ExprKind.ExUnary => if en.un_op.tag() == syntax.UnOpKind.UnNeg.tag() {
+                match SpecClauseExtractor.extract_lin(a, en.lhs, self_repl, nd) {
+                    Some(l) => l.negate()
+                    None => None
+                }
+            } else {
+                None
+            }
+            syntax.ExprKind.ExBinary => {
+                let l = match SpecClauseExtractor.extract_lin(a, en.lhs, self_repl, nd) {
+                    Some(v) => v
+                    None => { return None }
+                }
+                let r = match SpecClauseExtractor.extract_lin(a, en.rhs, self_repl, nd) {
+                    Some(v) => v
+                    None => { return None }
+                }
+                if en.bin_op.tag() == syntax.BinOpKind.BinAdd.tag() {
+                    l.add(r)
+                } else if en.bin_op.tag() == syntax.BinOpKind.BinSub.tag() {
+                    l.sub(r)
+                } else if en.bin_op.tag() == syntax.BinOpKind.BinMul.tag() {
+                    if l.is_const() {
+                        r.scale(l.const_val)
+                    } else if r.is_const() {
+                        l.scale(r.const_val)
+                    } else {
+                        None
+                    }
+                } else {
+                    None
+                }
+            }
+            syntax.ExprKind.ExFloat | syntax.ExprKind.ExBool | syntax.ExprKind.ExStr | syntax.ExprKind.ExCStr
+                | syntax.ExprKind.ExByteStr | syntax.ExprKind.ExFStr | syntax.ExprKind.ExImplies
+                | syntax.ExprKind.ExRange | syntax.ExprKind.ExCoalesce | syntax.ExprKind.ExTupleIdx
+                | syntax.ExprKind.ExIndex | syntax.ExprKind.ExSlice | syntax.ExprKind.ExTry
+                | syntax.ExprKind.ExAwait | syntax.ExprKind.ExMacroCall | syntax.ExprKind.ExIf
+                | syntax.ExprKind.ExMatch | syntax.ExprKind.ExBlock | syntax.ExprKind.ExTuple
+                | syntax.ExprKind.ExList | syntax.ExprKind.ExArrayRepeat | syntax.ExprKind.ExRecordLit
+                | syntax.ExprKind.ExLambda | syntax.ExprKind.ExComptime | syntax.ExprKind.ExUnsafe
+                | syntax.ExprKind.ExWrapping | syntax.ExprKind.ExPackBits | syntax.ExprKind.ExQuote
+                | syntax.ExprKind.ExUnquote | syntax.ExprKind.ExForall | syntax.ExprKind.ExExists
+                | syntax.ExprKind.ExBreak | syntax.ExprKind.ExContinue => None
+        }
+    }
+
+    @deny(wildcard_match)
+    pure fn flip_cmp_op(op syntax.BinOpKind) syntax.BinOpKind {
+        match op {
+            syntax.BinOpKind.BinEq => syntax.BinOpKind.BinNe
+            syntax.BinOpKind.BinNe => syntax.BinOpKind.BinEq
+            syntax.BinOpKind.BinLt => syntax.BinOpKind.BinGe
+            syntax.BinOpKind.BinLe => syntax.BinOpKind.BinGt
+            syntax.BinOpKind.BinGt => syntax.BinOpKind.BinLe
+            syntax.BinOpKind.BinGe => syntax.BinOpKind.BinLt
+            syntax.BinOpKind.BinNone | syntax.BinOpKind.BinOr | syntax.BinOpKind.BinAnd
+                | syntax.BinOpKind.BinBitOr | syntax.BinOpKind.BinBitXor | syntax.BinOpKind.BinBitAnd
+                | syntax.BinOpKind.BinShl | syntax.BinOpKind.BinShr | syntax.BinOpKind.BinAdd
+                | syntax.BinOpKind.BinSub | syntax.BinOpKind.BinConcat | syntax.BinOpKind.BinMul
+                | syntax.BinOpKind.BinDiv | syntax.BinOpKind.BinRem | syntax.BinOpKind.BinMatMul => op
+        }
+    }
+
+    pure fn build_cmp_clause(
+        a syntax.AstArena,
+        lhs_id syntax.ExprId,
+        rhs_id syntax.ExprId,
+        op syntax.BinOpKind,
+        raw Text,
+        self_repl Text
+    ) NormClause {
+        let lt = SpecClauseExtractor.expr_text(a, lhs_id, self_repl)
+        let rt = SpecClauseExtractor.expr_text(a, rhs_id, self_repl)
+        if !lt.is_empty() && lt == rt {
+            if op.match(syntax.BinOpKind.BinEq | syntax.BinOpKind.BinLe | syntax.BinOpKind.BinGe) {
+                return NormClause.make_simple(raw, "refl_eq:" ++ lt, SpecAtomKind.AtomReflEq, SpecLin.constant(0))
+            }
+            if op.match(syntax.BinOpKind.BinNe | syntax.BinOpKind.BinLt | syntax.BinOpKind.BinGt) {
+                return NormClause.make_simple(raw, "refl_ne:" ++ lt, SpecAtomKind.AtomReflNe, SpecLin.constant(1))
+            }
+        }
+        match SpecClauseExtractor.extract_lin(a, lhs_id, self_repl, 0) {
+            Some(ll) => match SpecClauseExtractor.extract_lin(a, rhs_id, self_repl, 0) {
+                Some(rl) => {
+                    if op.tag() == syntax.BinOpKind.BinEq.tag() {
+                        match ll.sub(rl) {
+                            Some(d) => {
+                                if d.is_const() {
+                                    if d.const_val == 0 {
+                                        return NormClause.make_simple(raw, "refl_eq:0", SpecAtomKind.AtomReflEq, d)
+                                    }
+                                    return NormClause.make_simple(raw, "false", SpecAtomKind.AtomFalse, d)
+                                }
+                                let nd = match d.negate() {
+                                    Some(ng) => if SpecLin.text_lt(ng.canonical_text(), d.canonical_text()) { ng } else { d }
+                                    None => d
+                                }
+                                return NormClause.make_simple(
+                                    raw,
+                                    "eq:" ++ nd.canonical_text(),
+                                    SpecAtomKind.AtomEq,
+                                    nd
+                                )
+                            }
+                            None => {}
+                        }
+                    } else if op.tag() == syntax.BinOpKind.BinNe.tag() {
+                        match ll.sub(rl) {
+                            Some(d) => {
+                                if d.is_const() {
+                                    if d.const_val == 0 {
+                                        return NormClause.make_simple(raw, "refl_ne:0", SpecAtomKind.AtomReflNe, d)
+                                    }
+                                    return NormClause.make_simple(raw, "true", SpecAtomKind.AtomTrue, d)
+                                }
+                                let nd = match d.negate() {
+                                    Some(ng) => if SpecLin.text_lt(ng.canonical_text(), d.canonical_text()) { ng } else { d }
+                                    None => d
+                                }
+                                return NormClause.make_simple(
+                                    raw,
+                                    "ne:" ++ nd.canonical_text(),
+                                    SpecAtomKind.AtomNe,
+                                    nd
+                                )
+                            }
+                            None => {}
+                        }
+                    } else {
+                        let diff_opt = if op.tag() == syntax.BinOpKind.BinLe.tag() {
+                            ll.sub(rl)
+                        } else if op.tag() == syntax.BinOpKind.BinLt.tag() {
+                            match ll.sub(rl) { Some(d) => d.add_const(1), None => None }
+                        } else if op.tag() == syntax.BinOpKind.BinGe.tag() {
+                            rl.sub(ll)
+                        } else if op.tag() == syntax.BinOpKind.BinGt.tag() {
+                            match rl.sub(ll) { Some(d) => d.add_const(1), None => None }
+                        } else {
+                            None
+                        }
+                        match diff_opt {
+                            Some(d) => {
+                                if d.is_const() {
+                                    if d.const_val <= 0 {
+                                        return NormClause.make_simple(raw, "true", SpecAtomKind.AtomTrue, d)
+                                    }
+                                    return NormClause.make_simple(raw, "false", SpecAtomKind.AtomFalse, d)
+                                }
+                                return NormClause.make_simple(raw, "le:" ++ d.canonical_text(), SpecAtomKind.AtomLe, d)
+                            }
+                            None => {}
+                        }
+                    }
+                }
+                None => {}
+            }
+            None => {}
+        }
+        // Fallback opaque comparison normalized canonically for symmetric ops
+        let c_txt = if op.match(syntax.BinOpKind.BinEq | syntax.BinOpKind.BinNe) && SpecLin.text_lt(rt, lt) {
+            rt ++ (if op.tag() == syntax.BinOpKind.BinEq.tag() { "==" } else { "!=" }) ++ lt
+        } else {
+            raw
+        }
+        NormClause.make_simple(raw, c_txt, SpecAtomKind.AtomOpaque, SpecLin.constant(0))
+    }
+
+    pure fn collect_clauses(
+        a syntax.AstArena,
+        eid syntax.ExprId,
+        negated Bool,
+        self_repl Text,
+        inout out List[NormClause],
+        depth Int
+    ) {
+        if depth > 24 || !eid.is_some() { return }
+        let uid = SpecClauseExtractor.unwrap_block(a, eid, 0)
+        let Some(en) = arena_get_expr(a, uid) else { return }
+        let nd = v_inc(depth)
+        let raw0 = SpecClauseExtractor.expr_text(a, uid, self_repl)
+        let raw = if negated { "!(" ++ raw0 ++ ")" } else { raw0 }
+        if en.kind.tag() == syntax.ExprKind.ExBool.tag() {
+            let is_t = (en.text == "true") != negated
+            if is_t {
+                out.push(NormClause.make_simple(raw, "true", SpecAtomKind.AtomTrue, SpecLin.constant(0)))
+            } else {
+                out.push(NormClause.make_simple(raw, "false", SpecAtomKind.AtomFalse, SpecLin.constant(1)))
+            }
+            return
+        }
+        if en.kind.tag() == syntax.ExprKind.ExUnary.tag() && en.un_op.tag() == syntax.UnOpKind.UnNot.tag() {
+            SpecClauseExtractor.collect_clauses(a, en.lhs, !negated, self_repl, out, nd)
+            return
+        }
+        if en.kind.tag() == syntax.ExprKind.ExBinary.tag() {
+            if (!negated && en.bin_op.tag() == syntax.BinOpKind.BinAnd.tag())
+                || (negated && en.bin_op.tag() == syntax.BinOpKind.BinOr.tag()) {
+                SpecClauseExtractor.collect_clauses(a, en.lhs, negated, self_repl, out, nd)
+                SpecClauseExtractor.collect_clauses(a, en.rhs, negated, self_repl, out, nd)
+                return
+            }
+            if (!negated && en.bin_op.tag() == syntax.BinOpKind.BinOr.tag())
+                || (negated && en.bin_op.tag() == syntax.BinOpKind.BinAnd.tag()) {
+                let lt0 = SpecClauseExtractor.expr_text(a, en.lhs, self_repl)
+                let rt0 = SpecClauseExtractor.expr_text(a, en.rhs, self_repl)
+                let lt = if negated { "!" ++ lt0 } else { lt0 }
+                let rt = if negated { "!" ++ rt0 } else { rt0 }
+                let c_or = if SpecLin.text_lt(rt, lt) { "or:" ++ rt ++ "|" ++ lt } else { "or:" ++ lt ++ "|" ++ rt }
+                out.push(NormClause {
+                        raw_text = raw
+                        canon = c_or
+                        kind = SpecAtomKind.AtomOr
+                        lin = SpecLin.constant(0)
+                        left_text = lt
+                        right_text = rt
+                })
+                return
+            }
+            if en.bin_op.is_comparison() {
+                let eff_op = if negated { SpecClauseExtractor.flip_cmp_op(en.bin_op) } else { en.bin_op }
+                out.push(SpecClauseExtractor.build_cmp_clause(a, en.lhs, en.rhs, eff_op, raw, self_repl))
+                return
+            }
+        }
+        if en.kind.tag() == syntax.ExprKind.ExImplies.tag() {
+            let lt = SpecClauseExtractor.expr_text(a, en.lhs, self_repl)
+            let rt = SpecClauseExtractor.expr_text(a, en.rhs, self_repl)
+            if !negated {
+                out.push(NormClause {
+                        raw_text = raw
+                        canon = "imp:" ++ lt ++ "=>" ++ rt
+                        kind = SpecAtomKind.AtomImplies
+                        lin = SpecLin.constant(0)
+                        left_text = lt
+                        right_text = rt
+                })
+                return
+            }
+        }
+        let canon = if negated { "!" ++ raw0 } else { raw0 }
+        out.push(NormClause.make_simple(raw, canon, SpecAtomKind.AtomOpaque, SpecLin.constant(0)))
+    }
+}
+
+// ============================================================================
+// 5. Algebraic / Interval / Farkas Implication & Vacuity Prover
+// ============================================================================
+
+record VarBound {
+    name   Text
+    has_lo Bool
+    lo     Int
+    has_hi Bool
+    hi     Int
+}
+
+record SpecProver {}
+
+impl SpecProver {
+    /// Expands `AtomLe(L)` and `AtomEq(L)` premises into linear inequalities `L <= 0`.
+    pure fn extract_premise_lins(premises List[NormClause]) List[SpecLin] {
+        var out List[SpecLin] = []
+        var i = 0
+        while i < premises.len() {
+            let c = premises[i]
+            if c.kind.tag() == SpecAtomKind.AtomLe.tag() {
+                out.push(c.lin)
+            } else if c.kind.tag() == SpecAtomKind.AtomEq.tag() {
+                out.push(c.lin)
+                match c.lin.negate() {
+                    Some(ng) => out.push(ng)
+                    None => {}
+                }
+            }
+            i = v_inc(i)
+        }
+        out
+    }
+
+    /// Checks single-premise entailment: `L <= 0 ⟹ G <= 0` via exact match or positive integer scaling `k >= 1`.
+    pure fn lin_entails_single(prem SpecLin, goal SpecLin) Bool {
+        if prem.terms.len() != goal.terms.len() { return false }
+        if prem.terms.len() == 0 {
+            return prem.const_val > 0 || goal.const_val <= prem.const_val
+        }
+        if prem.same_terms(goal) {
+            return goal.const_val <= prem.const_val
+        }
+        let pc = prem.terms[0].coeff
+        let gc = goal.terms[0].coeff
+        if pc == 0 || prem.terms[0].name != goal.terms[0].name { return false }
+        if safe_i64_rem(gc, pc) != 0 { return false }
+        let k = safe_i64_div(gc, pc)
+        if k < 1 { return false }
+        match prem.scale(k) {
+            Some(sp) => sp.same_terms(goal) && goal.const_val <= sp.const_val
+            None => false
+        }
+    }
+
+    /// Computes 2-premise Farkas / Fourier-Motzkin combination eliminating shared opposite-sign variable `v`.
+    pure fn farkas_eliminate_pair(l1 SpecLin, l2 SpecLin) Option[SpecLin] {
+        var i = 0
+        while i < l1.terms.len() {
+            let t1 = l1.terms[i]
+            let c2 = l2.coeff_of(t1.name)
+            if (t1.coeff > 0 && c2 < 0) || (t1.coeff < 0 && c2 > 0) {
+                let a1 = if t1.coeff < 0 { 0 - t1.coeff } else { t1.coeff }
+                let a2 = if c2 < 0 { 0 - c2 } else { c2 }
+                if a1 >= 1 && a1 <= 1024 && a2 >= 1 && a2 <= 1024 {
+                    match l1.scale(a2) {
+                        Some(s1) => match l2.scale(a1) {
+                            Some(s2) => match s1.add(s2) {
+                                Some(comb) => { return Some(comb) }
+                                None => {}
+                            }
+                            None => {}
+                        }
+                        None => {}
+                    }
+                }
+            }
+            i = v_inc(i)
+        }
+        None
+    }
+
+    /// Augments `lins` with 1-step Farkas variable-eliminated linear inequalities (bounded for speed).
+    pure fn derive_farkas_lins(lins List[SpecLin]) List[SpecLin] {
+        var out List[SpecLin] = []
+        var i = 0
+        while i < lins.len() {
+            out.push(lins[i])
+            i = v_inc(i)
+        }
+        var a = 0
+        while a < lins.len() && a < 32 {
+            var b = v_inc(a)
+            while b < lins.len() && b < 32 {
+                match SpecProver.farkas_eliminate_pair(lins[a], lins[b]) {
+                    Some(comb) => if out.len() < 192 { out.push(comb) }
+                    None => {}
+                }
+                b = v_inc(b)
+            }
+            a = v_inc(a)
+        }
+        out
+    }
+
+    pure fn add_unary_bound(inout bs List[VarBound], name Text, is_hi Bool, val Int) {
+        var i = 0
+        while i < bs.len() {
+            if bs[i].name == name {
+                if is_hi {
+                    if !bs[i].has_hi || val < bs[i].hi {
+                        bs[i].has_hi = true
+                        bs[i].hi = val
+                    }
+                } else {
+                    if !bs[i].has_lo || val > bs[i].lo {
+                        bs[i].has_lo = true
+                        bs[i].lo = val
+                    }
+                }
+                return
+            }
+            i = v_inc(i)
+        }
+        bs.push(VarBound {
+                name = name
+                has_lo = !is_hi
+                lo = if !is_hi { val } else { 0 }
+                has_hi = is_hi
+                hi = if is_hi { val } else { 0 }
+        })
+    }
+
+    pure fn collect_var_bounds(lins List[SpecLin]) List[VarBound] {
+        var bs List[VarBound] = []
+        var i = 0
+        while i < lins.len() {
+            let l = lins[i]
+            if l.terms.len() == 1 {
+                let t = l.terms[0]
+                if t.coeff == 1 {
+                    // v + c <= 0  <=>  v <= -c
+                    match v_checked_sub(0, l.const_val) {
+                        Some(hi_v) => SpecProver.add_unary_bound(bs, t.name, true, hi_v)
+                        None => {}
+                    }
+                } else if t.coeff == -1 {
+                    // -v + c <= 0  <=>  v >= c
+                    SpecProver.add_unary_bound(bs, t.name, false, l.const_val)
+                }
+            }
+            i = v_inc(i)
+        }
+        bs
+    }
+
+    pure fn eval_lin_upper_bound(goal SpecLin, bs List[VarBound]) Option[Int] {
+        var acc = goal.const_val
+        var i = 0
+        while i < goal.terms.len() {
+            let t = goal.terms[i]
+            var found = false
+            var term_ub = 0
+            var bi = 0
+            while bi < bs.len() {
+                if bs[bi].name == t.name {
+                    if t.coeff > 0 && bs[bi].has_hi {
+                        match v_checked_mul(t.coeff, bs[bi].hi) {
+                            Some(p) => {
+                                term_ub = p
+                                found = true
+                            }
+                            None => { return None }
+                        }
+                    } else if t.coeff < 0 && bs[bi].has_lo {
+                        match v_checked_mul(t.coeff, bs[bi].lo) {
+                            Some(p) => {
+                                term_ub = p
+                                found = true
+                            }
+                            None => { return None }
+                        }
+                    }
+                    break
+                }
+                bi = v_inc(bi)
+            }
+            if !found { return None }
+            acc = v_checked_add(acc, term_ub) ?? return None
+            i = v_inc(i)
+        }
+        Some(acc)
+    }
+
+    /// Rewrites `goal` using any unit-coefficient `AtomEq` premises (`v = expr`).
+    pure fn apply_eq_substs(goal SpecLin, premises List[NormClause]) SpecLin {
+        var cur = goal
+        var round = 0
+        while round < 3 {
+            var changed = false
+            var i = 0
+            while i < premises.len() {
+                let p = premises[i]
+                if p.kind.tag() == SpecAtomKind.AtomEq.tag() {
+                    var ti = 0
+                    while ti < p.lin.terms.len() {
+                        let t = p.lin.terms[ti]
+                        if (t.coeff == 1 || t.coeff == -1) && cur.coeff_of(t.name) != 0 {
+                            // p.lin = 0 => if coeff == 1: t = -(p.lin - t); if coeff == -1: t = p.lin + t
+                            let base_opt = if t.coeff == 1 {
+                                match p.lin.sub(SpecLin.single(t.name, 1)) {
+                                    Some(d) => d.negate()
+                                    None => None
+                                }
+                            } else {
+                                p.lin.add(SpecLin.single(t.name, 1))
+                            }
+                            match base_opt {
+                                Some(repl) => match cur.substitute(t.name, repl) {
+                                    Some(nxt) => {
+                                        cur = nxt
+                                        changed = true
+                                    }
+                                    None => {}
+                                }
+                                None => {}
+                            }
+                            break
+                        }
+                        ti = v_inc(ti)
+                    }
+                }
+                i = v_inc(i)
+            }
+            if !changed { break }
+            round = v_inc(round)
+        }
+        cur
+    }
+
+    /// Checks whether `premises` is vacuous or jointly contradictory (fail-closed Refuto/ScopeAudit guard).
+    pure fn is_vacuous_or_contradictory(premises List[NormClause]) Bool {
+        if premises.len() == 0 { return false }
+        var i = 0
+        while i < premises.len() {
+            if premises[i].is_vacuous_atom() { return true }
+            i = v_inc(i)
+        }
+        // Check `p` vs `!p` and `AtomEq(L)` vs `AtomNe(L)`
+        var a = 0
+        while a < premises.len() {
+            let ca = premises[a]
+            var b = v_inc(a)
+            while b < premises.len() {
+                let cb = premises[b]
+                if ca.canon == "!" ++ cb.canon || cb.canon == "!" ++ ca.canon { return true }
+                if ca.kind.tag() == SpecAtomKind.AtomEq.tag() && cb.kind.tag() == SpecAtomKind.AtomNe.tag() {
+                    if ca.lin.exact_eq(cb.lin) || ca.lin.is_negation_of(cb.lin) { return true }
+                }
+                if ca.kind.tag() == SpecAtomKind.AtomNe.tag() && cb.kind.tag() == SpecAtomKind.AtomEq.tag() {
+                    if ca.lin.exact_eq(cb.lin) || ca.lin.is_negation_of(cb.lin) { return true }
+                }
+                b = v_inc(b)
+            }
+            a = v_inc(a)
+        }
+        // Check Farkas derived contradictions (`c > 0` with empty terms) & empty intervals (`lo > hi`)
+        let raw_lins = SpecProver.extract_premise_lins(premises)
+        let all_lins = SpecProver.derive_farkas_lins(raw_lins)
+        var li = 0
+        while li < all_lins.len() {
+            if all_lins[li].is_const() && all_lins[li].const_val > 0 { return true }
+            li = v_inc(li)
+        }
+        let bs = SpecProver.collect_var_bounds(all_lins)
+        var bi = 0
+        while bi < bs.len() {
+            if bs[bi].has_lo && bs[bi].has_hi && bs[bi].lo > bs[bi].hi { return true }
+            bi = v_inc(bi)
+        }
+        false
+    }
+
+    pure fn implies_lin_le(premises List[NormClause], all_lins List[SpecLin], bs List[VarBound], goal SpecLin) Bool {
+        if goal.is_const() { return goal.const_val <= 0 }
+        var i = 0
+        while i < all_lins.len() {
+            if !all_lins[i].is_const() && SpecProver.lin_entails_single(all_lins[i], goal) {
+                return true
+            }
+            i = v_inc(i)
+        }
+        match SpecProver.eval_lin_upper_bound(goal, bs) {
+            Some(ub) => if ub <= 0 { return true }
+            None => {}
+        }
+        let subst = SpecProver.apply_eq_substs(goal, premises)
+        if !subst.exact_eq(goal) {
+            if subst.is_const() { return subst.const_val <= 0 }
+            var si = 0
+            while si < all_lins.len() {
+                if !all_lins[si].is_const() && SpecProver.lin_entails_single(all_lins[si], subst) {
+                    return true
+                }
+                si = v_inc(si)
+            }
+            match SpecProver.eval_lin_upper_bound(subst, bs) {
+                Some(ub2) => if ub2 <= 0 { return true }
+                None => {}
+            }
+        }
+        false
+    }
+
+    pure fn implies_goal(premises List[NormClause], all_lins List[SpecLin], bs List[VarBound], goal NormClause) Bool {
+        if goal.kind.tag() == SpecAtomKind.AtomTrue.tag() || goal.kind.tag() == SpecAtomKind.AtomReflEq.tag() {
+            return true
+        }
+        var pi = 0
+        while pi < premises.len() {
+            if premises[pi].canon == goal.canon { return true }
+            pi = v_inc(pi)
+        }
+        if goal.kind.tag() == SpecAtomKind.AtomLe.tag() {
+            return SpecProver.implies_lin_le(premises, all_lins, bs, goal.lin)
+        }
+        if goal.kind.tag() == SpecAtomKind.AtomEq.tag() {
+            let neg_opt = goal.lin.negate()
+            return match neg_opt {
+                Some(ng) => SpecProver.implies_lin_le(premises, all_lins, bs, goal.lin)
+                    && SpecProver.implies_lin_le(premises, all_lins, bs, ng)
+                None => false
+            }
+        }
+        if goal.kind.tag() == SpecAtomKind.AtomNe.tag() {
+            var ni = 0
+            while ni < premises.len() {
+                if premises[ni].kind.tag() == SpecAtomKind.AtomNe.tag()
+                    && (premises[ni].lin.exact_eq(goal.lin) || premises[ni].lin.is_negation_of(goal.lin)) {
+                    return true
+                }
+                ni = v_inc(ni)
+            }
+            match goal.lin.add_const(1) {
+                Some(lt0) => if SpecProver.implies_lin_le(premises, all_lins, bs, lt0) { return true }
+                None => {}
+            }
+            match goal.lin.negate() {
+                Some(ng) => match ng.add_const(1) {
+                    Some(gt0) => if SpecProver.implies_lin_le(premises, all_lins, bs, gt0) { return true }
+                    None => {}
+                }
+                None => {}
+            }
+            return false
+        }
+        if goal.kind.tag() == SpecAtomKind.AtomOr.tag() {
+            var oi = 0
+            while oi < premises.len() {
+                if premises[oi].raw_text == goal.left_text || premises[oi].raw_text == goal.right_text
+                    || premises[oi].canon == goal.left_text || premises[oi].canon == goal.right_text {
+                    return true
+                }
+                oi = v_inc(oi)
+            }
+            return false
+        }
+        false
+    }
+
+    /// Returns the first goal clause NOT implied by `premises` (fail-closed -> `Some(clause)`), or `None` if all proved.
+    pure fn first_unproved_goal(premises List[NormClause], goals List[NormClause]) Option[NormClause] {
+        if goals.len() == 0 { return None }
+        let raw_lins = SpecProver.extract_premise_lins(premises)
+        let all_lins = SpecProver.derive_farkas_lins(raw_lins)
+        let bs = SpecProver.collect_var_bounds(all_lins)
+        var i = 0
+        while i < goals.len() {
+            if !SpecProver.implies_goal(premises, all_lins, bs, goals[i]) {
+                return Some(goals[i])
+            }
+            i = v_inc(i)
+        }
+        None
+    }
+}

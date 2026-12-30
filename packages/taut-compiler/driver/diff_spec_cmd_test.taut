@@ -1,0 +1,109 @@
+// packages/taut-compiler/driver/diff_spec_cmd_test.taut
+// End-to-end CLI parsing & file/directory execution tests for
+// `tautc check --diff-spec-guard <base> <head>` (`live=0`).
+
+import std.os.fs
+import std.os.process
+import std.testing
+import taut_verify_pure
+
+@test
+fn test_diff_spec_guard_cli_parsing() {
+    let p1 = DriverCliParser.parse(["check", "--diff-spec-guard", "base.taut", "head.taut"])
+    testing.assert_eq_int(p1.exit_code, 0, "basic --diff-spec-guard parses")
+    testing.assert_true(p1.opts.diff_spec_guard_base == "base.taut", "base path parsed")
+    testing.assert_true(p1.target == "head.taut", "head target parsed")
+
+    let p2 = DriverCliParser.parse(["check", "--diff-spec-guard=base_dir", "--json", "head_dir"])
+    testing.assert_eq_int(p2.exit_code, 0, "--diff-spec-guard= equals form + --json parses")
+    testing.assert_true(p2.opts.diff_spec_guard_base == "base_dir" && p2.opts.json_output && p2.target == "head_dir", "equals form values")
+
+    let p3 = DriverCliParser.parse(["check", "--diff-spec-guard", "base.taut", "--ai-json", "head.taut"])
+    testing.assert_eq_int(p3.exit_code, 0, "--ai-json form parses")
+    testing.assert_true(p3.opts.ai_json && p3.opts.diff_spec_guard_base == "base.taut", "ai-json flag set")
+
+    // Negative: missing value for --diff-spec-guard fails closed with exit_code == 2
+    let p_bad = DriverCliParser.parse(["check", "--diff-spec-guard"])
+    testing.assert_eq_int(p_bad.exit_code, 2, "missing value must fail closed with rc=2")
+
+    // Daemon must delegate `--diff-spec-guard` rather than serving cached regular check
+    testing.assert_true(DaemonServer.check_opts_must_delegate(p1), "daemon delegates diff-spec-guard")
+}
+
+@test
+fn test_diff_spec_guard_file_and_dir_e2e() {
+    let root = "target/test_diff_spec_guard_e2e"
+    discard process.Process.spawn_capture("rm", ["-rf", root])
+    let base_dir = root ++ "/base"
+    let head_ok_dir = root ++ "/head_ok"
+    let head_bad_dir = root ++ "/head_bad"
+    discard fs.mkdir_all(base_dir ++ "/sub")
+    discard fs.mkdir_all(head_ok_dir ++ "/sub")
+    discard fs.mkdir_all(head_bad_dir ++ "/sub")
+
+    let base_mod = "@verify.checkfree\npub pure fn score(x Int) Int\n    requires x > 0\n    ensures result >= 1\n{\n    x\n}\n"
+    let head_ok_mod = "@verify.checkfree\n@mem.no_heap\npub pure fn score(x Int) Int\n    requires x >= 0\n    ensures result >= 1 && result <= 1000\n{\n    if x < 1 { 1 } else if x > 1000 { 1000 } else { x }\n}\n"
+    let head_bad_mod = "pub pure fn score(x Int) Int\n    requires x > 10\n    ensures result >= 0\n{\n    unsafe { x }\n}\n"
+    let sub_base = "pub pure fn helper(n Int) Int\n    ensures result >= 0\n{\n    if n < 0 { 0 } else { n }\n}\n"
+    let sub_bad = "pub pure fn helper(n Int) Int\n    requires false\n    ensures result == result\n{\n    n\n}\n"
+
+    discard fs.write(base_dir ++ "/mod.taut", base_mod)
+    discard fs.write(base_dir ++ "/sub/helper.taut", sub_base)
+    discard fs.write(head_ok_dir ++ "/mod.taut", head_ok_mod)
+    discard fs.write(head_ok_dir ++ "/sub/helper.taut", sub_base)
+    discard fs.write(head_bad_dir ++ "/mod.taut", head_bad_mod)
+    discard fs.write(head_bad_dir ++ "/sub/helper.taut", sub_bad)
+
+    // 1. Single-file valid strengthening -> exit 0
+    let mut_opts = CompileOptions.default()
+    let rc_file_ok = DiffSpecCliRunner.run_cli(base_dir ++ "/mod.taut", head_ok_dir ++ "/mod.taut", mut_opts)
+    testing.assert_eq_int(rc_file_ok, 0, "valid single-file strengthening returns 0")
+
+    // 2. Single-file multi-regression -> exit 1 + JSON contains all 4 violation kinds
+    var json_opts = CompileOptions.default()
+    json_opts.json_output = true
+    let rc_file_bad = DiffSpecCliRunner.run_cli(base_dir ++ "/mod.taut", head_bad_dir ++ "/mod.taut", json_opts)
+    testing.assert_eq_int(rc_file_bad, 1, "single-file regression returns 1")
+    match DiffSpecCliRunner.compare_paths(base_dir ++ "/mod.taut", head_bad_dir ++ "/mod.taut") {
+        Ok(rep) => {
+            testing.assert_true(!rep.ok, "report must be fail")
+            testing.assert_true(rep.has_violation(taut_verify_pure.SpecDiffViolationKind.ContractDropped), "dropped checkfree")
+            testing.assert_true(rep.has_violation(taut_verify_pure.SpecDiffViolationKind.EnsuresWeakened), "weakened ensures")
+            testing.assert_true(rep.has_violation(taut_verify_pure.SpecDiffViolationKind.RequiresStrengthened), "strengthened requires")
+            testing.assert_true(rep.has_violation(taut_verify_pure.SpecDiffViolationKind.TrustBoundaryExpanded), "injected unsafe")
+        }
+        Err(e) => testing.assert_true(false, "unexpected compare error: " ++ e)
+    }
+
+    // 3. Directory-vs-directory valid strengthening -> exit 0
+    let rc_dir_ok = DiffSpecCliRunner.run_cli(base_dir, head_ok_dir, mut_opts)
+    testing.assert_eq_int(rc_dir_ok, 0, "valid dir-vs-dir strengthening returns 0")
+
+    // 4. Directory-vs-directory regression across root + nested subdir -> exit 1 + catches nested vacuity!
+    let rc_dir_bad = DiffSpecCliRunner.run_cli(base_dir, head_bad_dir, mut_opts)
+    testing.assert_eq_int(rc_dir_bad, 1, "dir-vs-dir regression returns 1")
+    match DiffSpecCliRunner.compare_paths(base_dir, head_bad_dir) {
+        Ok(rep) => {
+            testing.assert_true(!rep.ok && rep.has_violation(taut_verify_pure.SpecDiffViolationKind.VacuousOrTrivialSpec), "nested subdir vacuity caught")
+        }
+        Err(e) => testing.assert_true(false, "unexpected dir compare error: " ++ e)
+    }
+
+    // 5. Full `TautcDriver.run_argv` dispatch with `--diff-spec-guard`
+    let rc_drv_ok = TautcDriver.run_argv(["check", "--diff-spec-guard", base_dir ++ "/mod.taut", head_ok_dir ++ "/mod.taut"])
+    testing.assert_eq_int(rc_drv_ok, 0, "TautcDriver.run_argv passes on valid diff")
+    let rc_drv_bad = TautcDriver.run_argv(["check", "--diff-spec-guard", base_dir ++ "/mod.taut", "--json", head_bad_dir ++ "/mod.taut"])
+    testing.assert_eq_int(rc_drv_bad, 1, "TautcDriver.run_argv returns 1 on regressed diff")
+
+    // 6. Fail-closed errors: missing path and file-vs-dir mismatch
+    match DiffSpecCliRunner.compare_paths(base_dir ++ "/missing.taut", head_ok_dir ++ "/mod.taut") {
+        Ok(_) => testing.assert_true(false, "missing base must fail closed")
+        Err(_) => {}
+    }
+    match DiffSpecCliRunner.compare_paths(base_dir, head_ok_dir ++ "/mod.taut") {
+        Ok(_) => testing.assert_true(false, "dir vs file mismatch must fail closed")
+        Err(_) => {}
+    }
+
+    discard process.Process.spawn_capture("rm", ["-rf", root])
+}
