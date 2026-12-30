@@ -184,6 +184,8 @@ pub enum DiagCode {
     E0796 = 28
     E0751 = 29
     E0750 = 30
+    E0506 = 31
+    E0415 = 32
 }
 
 impl DiagCode {
@@ -220,6 +222,8 @@ impl DiagCode {
             E0796 => "E0796"
             E0751 => "E0751"
             E0750 => "E0750"
+            E0506 => "E0506"
+            E0415 => "E0415"
         }
     }
 }
@@ -543,6 +547,7 @@ impl TypeTable {
         discard tbl.intern_prim(TyKind.TyFloat32, "Float16")
         discard tbl.intern_prim(TyKind.TyFloat32, "BFloat16")
         tbl.init_builtin_simd_types()
+        discard tbl.intern_prim(TyKind.TyUInt32, "Char")
         tbl
     }
 
@@ -631,6 +636,7 @@ impl TypeTable {
                 self.lookup_named_type(tn.name)
             }
             TyTuple => {
+                if tn.args.len() == 0 { return self.ty_unit() }
                 let e0 = if tn.args.len() >= 1 { self.lookup_ast_type(arena, tn.args[0], v_inc(depth)) } else { self.ty_unknown() }
                 let e1 = if tn.args.len() >= 2 { self.lookup_ast_type(arena, tn.args[1], v_inc(depth)) } else { self.ty_unknown() }
                 self.find_compound(TyKind.TyTuple, e0, e1)
@@ -757,18 +763,20 @@ impl TypeTable {
     }
 
     pure fn is_known_type_name(self, name Text) Bool {
-        if name.match(
+        let cname = canonical_prim_type_name(name)
+        if cname.match(
             "Int" | "Int8" | "Int16" | "Int32" | "Int64" | "UInt8" | "Byte" | "UInt16" | "UInt32" | "UInt64"
-            | "ISize" | "USize" | "Float" | "Float32" | "Float64" | "Float16" | "BFloat16" | "Bool"
+            | "ISize" | "USize" | "Float" | "Float32" | "Float64" | "Float16" | "BFloat16" | "Bool" | "Char"
             | "Text" | "Bytes" | "Unit" | "List" | "Map" | "Set" | "Option" | "Result" | "Ptr" | "MutPtr" | "CStr" | "CVoid"
             | "AtomicInt" | "Mutex" | "Channel" | "Float32x4" | "Float32x8" | "Float64x2" | "Float64x4" | "Int32x4" | "Int64x2" | "Int64x4" | "UInt8x16" | "V128"
             | "GhostSeq" | "GhostMap" | "GhostSet" | "GhostMultiset" | "Wrapping" | "Saturating" | "ModInt"
+            | "Nat" | "MathInt" | "Rat" | "Real" | "Prop"
         ) {
             return true
         }
-        if self.find_record(name).is_some() { return true }
-        if self.find_enum(name).is_some() { return true }
-        if self.find_distinct(name).is_some() { return true }
+        if self.find_record(cname).is_some() { return true }
+        if self.find_enum(cname).is_some() { return true }
+        if self.find_distinct(cname).is_some() { return true }
         false
     }
 
@@ -787,45 +795,30 @@ impl TypeTable {
                 None => {}
             }
         }
+        if t.kind.tag() == TyKind.TyEnum.tag() { return self.is_math_ghost_enum(t.name) }
         false
     }
 
     pure fn lookup_named_type(self, name Text) SemTypeId {
-        if name == "Unit" { return SemTypeId.from(1) }
-        if name == "Bool" { return SemTypeId.from(2) }
-        if name == "Int" { return SemTypeId.from(3) }
-        if name == "Int8" { return SemTypeId.from(4) }
-        if name == "Int16" { return SemTypeId.from(5) }
-        if name == "Int32" { return SemTypeId.from(6) }
-        if name == "Int64" { return SemTypeId.from(7) }
-        if name == "ISize" { return SemTypeId.from(17) }
-        if name == "UInt8" || name == "Byte" { return SemTypeId.from(8) }
-        if name == "UInt16" { return SemTypeId.from(9) }
-        if name == "UInt32" { return SemTypeId.from(10) }
-        if name == "UInt64" { return SemTypeId.from(11) }
-        if name == "USize" { return SemTypeId.from(18) }
-        if name == "Float" || name == "Float64" { return SemTypeId.from(12) }
-        if name == "Float32" { return SemTypeId.from(13) }
-        if name == "Float16" { return SemTypeId.from(19) }
-        if name == "BFloat16" { return SemTypeId.from(20) }
-        if name == "Text" { return SemTypeId.from(14) }
-        if name == "Bytes" { return SemTypeId.from(15) }
+        let cname = canonical_prim_type_name(name)
+        let p_id = self.lookup_d90_builtin_prim_id(cname)
+        if p_id.raw() > 0 { return p_id }
         var si = 21
         while si < 31 && si < self.types.len()
             invariant si >= 21
         {
-            if self.types[si].name == name { return self.types[si].id }
+            if self.types[si].name == cname { return self.types[si].id }
             si = v_inc(si)
         }
-        match self.find_record(name) {
+        match self.find_record(cname) {
             Some(r) => { return r.ty_id }
             None => {}
         }
-        match self.find_enum(name) {
+        match self.find_enum(cname) {
             Some(e) => { return e.ty_id }
             None => {}
         }
-        match self.find_distinct(name) {
+        match self.find_distinct(cname) {
             Some(d) => { return d.ty_id }
             None => {}
         }

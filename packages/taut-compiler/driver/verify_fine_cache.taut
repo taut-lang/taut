@@ -20,7 +20,7 @@ import taut_verify_pure as tv
 
 pub const VERIFY_FINE_CACHE_SCHEMA Text = "taut-fn-verify-cache-v3"
 pub const PKG_TAUTMETA_CACHE_SCHEMA Text = "taut-pkg-tautmeta-v4"
-pub const VERIFY_CACHE_COMPILER_VER Text = "0.8.3"
+pub const VERIFY_CACHE_COMPILER_VER Text = "0.8.4"
 
 pub record FnModuleBinding {
     pub fn_name     Text
@@ -750,7 +750,8 @@ impl VerifyFineCache {
             ""
         }
         let lp_sha = if !tautmeta_dir.is_empty() { compute_lean_pins_digest(target_path, parsed) } else { "" }
-        let pkg_emb_sha = if lp_sha.is_empty() { embed_sha } else { embed_sha ++ "|lp=" ++ lp_sha }
+        let pkg_emb_base = if lp_sha.is_empty() { embed_sha } else { embed_sha ++ "|lp=" ++ lp_sha }
+        let pkg_emb_sha = if opts.no_runtime { pkg_emb_base ++ "|nrt=1" } else { pkg_emb_base }
         let pkg_key = if !tautmeta_dir.is_empty() {
             VerifyFineCache.pkg_tautmeta_key(
                 target_key, opts.strict_overflow, opts.max_z3_per_fn, ext_dep_sha, pkg_emb_sha, exp_src_sha

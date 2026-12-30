@@ -858,9 +858,7 @@ pub proof fn thm_simp_id(x Int)
 }
 
 pub proof fn thm_contradiction(x Int)
-    requires x > 10
-    requires x < 5
-    ensures x == 999
+    ensures x > 10 ==> (x < 5 ==> x == 999)
 {
     proof {
         intros(x, h1, h2)

@@ -169,7 +169,10 @@ impl CHeaderEmitter {
         while i < len(attrs) {
             if attrs[i].path.match("ffi.repr" | "std.ffi.repr" | "repr") {
                 let arg = CHeaderEmitter.attr_first_arg_text(arena, attrs[i])
-                if arg.match("Int8" | "Int16" | "Int32" | "Int64" | "Int" | "UInt8" | "UInt16" | "UInt32" | "UInt64") {
+                if arg.match(
+                    "Int8" | "Int16" | "Int32" | "Int64" | "Int" | "UInt8" | "UInt16" | "UInt32" | "UInt64"
+                    | "i8" | "i16" | "i32" | "i64" | "int" | "u8" | "byte" | "u16" | "u32" | "u64"
+                ) {
                     return arg
                 }
             }
@@ -217,8 +220,30 @@ impl CHeaderEmitter {
         tid
     }
 
+    pure fn canonical_prim_name(name Text) Text {
+        if name == "int" { return "Int" }
+        if name == "i8" { return "Int8" }
+        if name == "i16" { return "Int16" }
+        if name == "i32" { return "Int32" }
+        if name == "i64" { return "Int64" }
+        if name == "isize" { return "ISize" }
+        if name == "u8" || name == "byte" { return "UInt8" }
+        if name == "u16" { return "UInt16" }
+        if name == "u32" { return "UInt32" }
+        if name == "u64" { return "UInt64" }
+        if name == "usize" { return "USize" }
+        if name == "float" { return "Float" }
+        if name == "f16" { return "Float16" }
+        if name == "bf16" { return "BFloat16" }
+        if name == "f32" { return "Float32" }
+        if name == "f64" { return "Float64" }
+        if name == "bool" { return "Bool" }
+        if name == "char" { return "Char" }
+        name
+    }
+
     pure fn scalar_c_type(raw_name Text) Text {
-        let name = CHeaderEmitter.strip_mod_qual(raw_name)
+        let name = CHeaderEmitter.canonical_prim_name(CHeaderEmitter.strip_mod_qual(raw_name))
         if name == "Int8" || name == "CChar" {
             "int8_t"
         } else if name == "Int16" {
@@ -231,11 +256,11 @@ impl CHeaderEmitter {
             "uint8_t"
         } else if name == "UInt16" {
             "uint16_t"
-        } else if name == "UInt32" || name == "CUInt" {
+        } else if name.match("UInt32" | "CUInt" | "Char") {
             "uint32_t"
         } else if name.match("UInt64" | "USize" | "CSize") {
             "uint64_t"
-        } else if name == "Float32" {
+        } else if name.match("Float32" | "Float16" | "BFloat16") {
             "float"
         } else if name == "Float64" || name == "Float" {
             "double"

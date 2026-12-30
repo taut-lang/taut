@@ -1,0 +1,622 @@
+// packages/taut-compiler/mir/main_return.taut
+// Unified 4-Signature Hosted `main()` Return Contract (`D-89`) in Pure-Taut MIR:
+//   - Closed `@ffi.repr(UInt8)` `MirMainReturnKind` classifier (0 `_ =>` wildcards, `H22`)
+//   - Hosted `Result[Unit, E]` / `Result[Int, E]` `main` -> `__taut_user_main` wrapper synthesis
+//   - Zero-leak Perceus RC & `stderr` diagnostic formatting (`Text` / `to_text` / `Display` / `message` / `name` / opaque)
+//   - Fail-closed KBC & freestanding `--no-runtime` `main()` signature gate
+// Certified by `proofs/lean4/MainReturnContractSoundness.lean` (`0 sorry`).
+
+import std.ffi
+import std.text
+import taut_compiler.syntax
+
+/// Canonicalizes D-90 lowercase machine primitive spellings to MIR's canonical internal names.
+/// Zero new lexer hard keywords (`D-01` locked at 35).
+pub pure fn mir_canonical_prim_name(name Text) Text {
+    if name == "int" { return "Int" }
+    if name == "i64" { return "Int64" }
+    if name == "i8" { return "Int8" }
+    if name == "i16" { return "Int16" }
+    if name == "i32" { return "Int32" }
+    if name == "isize" { return "ISize" }
+    if name == "u8" || name == "byte" { return "UInt8" }
+    if name == "u16" { return "UInt16" }
+    if name == "u32" { return "UInt32" }
+    if name == "u64" { return "UInt64" }
+    if name == "usize" { return "USize" }
+    if name == "float" { return "Float" }
+    if name == "f64" { return "Float64" }
+    if name == "f32" { return "Float32" }
+    if name == "f16" { return "Float16" }
+    if name == "bf16" { return "BFloat16" }
+    if name == "bool" { return "Bool" }
+    if name == "char" { return "Char" }
+    name
+}
+
+pure fn mir_float_lit_is_f32(t Text) Bool {
+    t.ends_with("f32") || t.ends_with("f16") || t.ends_with("bf16")
+}
+
+pure fn mir_alg_scalar_ty_d90(raw_name Text, ptr_bits Int) Option[MirType] {
+    let name = mir_canonical_prim_name(raw_name)
+    if name == "Int" || name == "Int64" { return Some(MirType.int64()) }
+    if name == "UInt64" { return Some(MirType.uint64()) }
+    if name == "ISize" { return Some(MirType.isize_ty(ptr_bits)) }
+    if name == "USize" { return Some(MirType.usize_ty(ptr_bits)) }
+    if name == "Int8" { return Some(MirType.int8()) }
+    if name == "UInt8" || name == "Byte" { return Some(MirType.uint8()) }
+    if name == "Int16" { return Some(MirType.int16()) }
+    if name == "UInt16" { return Some(MirType.uint16()) }
+    if name == "Int32" { return Some(MirType.int32()) }
+    if name == "UInt32" { return Some(MirType.uint32()) }
+    None
+}
+
+@ffi.repr(UInt8)
+pub enum MirProvedFlag {
+    MpfNsw = 1
+    MpfNuw = 2
+    MpfDivNz = 4
+    MpfDivNoOvf = 8
+    MpfBounds = 16
+    MpfShift = 32
+    MpfCast = 64
+}
+
+impl MirProvedFlag {
+    pub pure fn bit(self) Int
+        ensures result >= 0 && result <= 255
+    {
+        self.tag().as(Int)
+    }
+}
+
+@ffi.repr(UInt8)
+pub enum MirCallHintKind {
+    MchNone = 0
+    MchDirect = 1
+    MchStatic = 2
+    MchInstance = 3
+    MchEnumCtor = 4
+    MchBuiltin = 5
+}
+
+impl MirCallHintKind {
+    pub pure fn code(self) Int
+        ensures result >= 0 && result <= 255
+    {
+        self.tag().as(Int)
+    }
+}
+
+pub record MirExprTypeHint {
+    pub expr_id syntax.ExprId
+    pub ty      MirType
+}
+
+pub record MirProvedSiteHint {
+    pub expr_id syntax.ExprId
+    pub flags   Int
+}
+
+pub record MirResolvedCallHint {
+    pub expr_id    syntax.ExprId
+    pub kind_tag   Int
+    pub target     Text
+    pub owner_type Text
+}
+
+pub record MirLowerConfig {
+    pub ptr_bits        Int
+    pub has_hir         Bool
+    pub record_prov     Bool
+    pub expr_hints      List[MirExprTypeHint]
+    pub proved_sites    List[MirProvedSiteHint]
+    pub resolved_calls  List[MirResolvedCallHint]
+    pub call_bindings   List[MirCallBindingHint]
+    pub embed_blobs     List[MirEmbedBlob]
+    pub prune_roots     List[Text]
+    pub extern_fn_names List[Text]
+    pub fn_escape_hints List[MirFnEscapeHint]
+    pub hosted_c_main   Bool
+}
+
+// ============================================================================
+// Unified 4-Signature `main()` Return Contract (`D-89`)
+// ============================================================================
+
+/// Closed MIR classification of top-level executable `fn main()` return types (0 `_ =>`).
+@ffi.repr(UInt8)
+@derive(Eq)
+pub enum MirMainReturnKind {
+    MainUnit       = 0
+    MainInt        = 1
+    MainResultUnit = 2
+    MainResultInt  = 3
+    MainInvalid    = 4
+}
+
+impl MirMainReturnKind {
+    pub pure fn is_valid_hosted(self) Bool
+        ensures result == (self.tag() <= 3u8)
+    {
+        match self {
+            MirMainReturnKind.MainUnit | MirMainReturnKind.MainInt | MirMainReturnKind.MainResultUnit
+                | MirMainReturnKind.MainResultInt => true
+            MirMainReturnKind.MainInvalid => false
+        }
+    }
+
+    pub pure fn is_valid_direct_c_main(self) Bool
+        ensures result == (self.tag() <= 1u8)
+    {
+        match self {
+            MirMainReturnKind.MainUnit | MirMainReturnKind.MainInt => true
+            MirMainReturnKind.MainResultUnit | MirMainReturnKind.MainResultInt | MirMainReturnKind.MainInvalid => false
+        }
+    }
+
+    pub pure fn is_result_mode(self) Bool
+        ensures result == (self.tag() == 2u8 || self.tag() == 3u8)
+    {
+        match self {
+            MirMainReturnKind.MainResultUnit | MirMainReturnKind.MainResultInt => true
+            MirMainReturnKind.MainUnit | MirMainReturnKind.MainInt | MirMainReturnKind.MainInvalid => false
+        }
+    }
+}
+
+impl MirType {
+    /// Exhaustive MIR `main()` return-type classifier over all 20 `MirTypeKind` variants (0 `_ =>`).
+    pub pure fn main_return_kind(self) MirMainReturnKind
+        ensures result.tag() <= 4u8
+    {
+        match self.kind {
+            MirTypeKind.MtUnit => MirMainReturnKind.MainUnit
+            MirTypeKind.MtInt | MirTypeKind.MtInt32 => {
+                if self.name == "ISize" { MirMainReturnKind.MainInvalid } else { MirMainReturnKind.MainInt }
+            }
+            MirTypeKind.MtEnum => {
+                if self.name != "Result" {
+                    MirMainReturnKind.MainInvalid
+                } else if self.elem_name.match("Unit" | "()" | "") {
+                    MirMainReturnKind.MainResultUnit
+                } else if mir_canonical_prim_name(self.elem_name).match(
+                    "Int" | "Int64" | "Int32" | "NonNegative" | "Positive" | "NonZero"
+                ) {
+                    MirMainReturnKind.MainResultInt
+                } else {
+                    MirMainReturnKind.MainInvalid
+                }
+            }
+            MirTypeKind.MtTuple => {
+                if self.elem_name.is_empty() && self.word_len <= 1 {
+                    MirMainReturnKind.MainUnit
+                } else {
+                    MirMainReturnKind.MainInvalid
+                }
+            }
+            MirTypeKind.MtBool | MirTypeKind.MtFloat | MirTypeKind.MtPtr | MirTypeKind.MtRecord
+                | MirTypeKind.MtList | MirTypeKind.MtText | MirTypeKind.MtBytes | MirTypeKind.MtInt8
+                | MirTypeKind.MtUInt8 | MirTypeKind.MtInt16 | MirTypeKind.MtUInt16 | MirTypeKind.MtUInt32
+                | MirTypeKind.MtUInt64 | MirTypeKind.MtDyn | MirTypeKind.MtClosure => MirMainReturnKind.MainInvalid
+        }
+    }
+}
+
+impl MirModule {
+    /// Fail-closed gate invoked by both hosted and freestanding KBC emitters before emitting C `main`.
+    pub pure fn validate_main_for_kbc_emit(self, target_c_main Bool, freestanding Bool) Result[Bool, Text]
+        ensures match result { Ok(_) => true, Err(_) => target_c_main }
+    {
+        if !target_c_main {
+            return Ok(true)
+        }
+        let midx = self.find_func("main")
+        if midx < 0 || midx >= self.funcs.len() {
+            return Ok(true)
+        }
+        let mf = self.funcs[midx]
+        if mf.is_extern || mf.params.len() != 0 {
+            return Ok(true)
+        }
+        let kind = mf.ret_ty.main_return_kind()
+        if kind.is_valid_direct_c_main() {
+            return Ok(true)
+        }
+        if freestanding && kind.is_result_mode() {
+            return Err(
+                "freestanding KBC emit fail-closed: `main()` returning `Result[...]` requires hosted `stderr` runtime (use `fn main()` or `fn main() Int`)"
+            )
+        }
+        if kind.is_result_mode() {
+            return Err(
+                "KBC emit fail-closed: unwrapped `Result[...]` `main()` reached KBC emission without hosted wrapper synthesis"
+            )
+        }
+        Err(
+            "KBC emit fail-closed: invalid return type `" ++ mf.ret_ty.name
+            ++ "` for top-level `main()` (expected Unit, Int/Int32, Result[Unit, E], or Result[Int, E])"
+        )
+    }
+
+    pure fn resolve_main_err_mir_ty(self, raw_name Text, depth Int) MirType {
+        if depth > 16 || raw_name.is_empty() {
+            return MirType.int64()
+        }
+        let nm = mir_canonical_prim_name(raw_name.trim())
+        if nm == "Text" || nm == "CStr" { return MirType.text_ty() }
+        if nm == "Int" || nm == "Int64" { return MirType.int64() }
+        if nm == "Int32" || nm == "CInt" { return MirType.int32() }
+        if nm == "Int16" { return MirType.int16() }
+        if nm == "Int8" { return MirType.int8() }
+        if nm == "UInt64" { return MirType.uint64() }
+        if nm == "UInt32" || nm == "Char" { return MirType.uint32() }
+        if nm == "UInt16" { return MirType.uint16() }
+        if nm == "UInt8" || nm == "Byte" { return MirType.uint8() }
+        if nm == "ISize" { return MirType.isize_ty(self.ptr_bits) }
+        if nm == "USize" { return MirType.usize_ty(self.ptr_bits) }
+        if nm == "Bool" { return MirType.bool_ty() }
+        if nm == "Float" || nm == "Float64" { return MirType.float64() }
+        if nm.match("Float32" | "Float16" | "BFloat16") { return MirType.float32() }
+        let didx = self.find_distinct(nm)
+        if didx >= 0 && didx < self.distincts.len() {
+            let dd = self.distincts[didx]
+            return MirType {
+                kind = dd.base_ty.kind
+                name = dd.name
+                word_len = dd.base_ty.word_len
+                elem_name = dd.base_ty.elem_name
+                err_name = dd.base_ty.err_name
+            }
+        }
+        let ridx = self.find_record(nm)
+        if ridx >= 0 && ridx < self.records.len() {
+            let nf = self.records[ridx].field_names.len()
+            return MirType.record_ty(nm, if nf < 1 { 1 } else { nf })
+        }
+        let eidx = self.find_enum(nm)
+        if eidx >= 0 {
+            return MirType.enum_ty(nm, 2)
+        }
+        var last_dot = -1
+        var di = 0
+        while di < nm.len()
+            invariant di >= 0
+        {
+            if nm.byte_at(di) == b'.' { last_dot = di }
+            di = mir_inc(di)
+        }
+        if last_dot >= 0 && mir_inc(last_dot) < nm.len() {
+            return self.resolve_main_err_mir_ty(nm[mir_inc(last_dot)..nm.len()], mir_inc(depth))
+        }
+        if nm.contains("[") {
+            let base = mir_strip_generic_args(nm)
+            if base != nm {
+                return self.resolve_main_err_mir_ty(base, mir_inc(depth))
+            }
+        }
+        MirType.int64()
+    }
+
+    pure fn find_main_err_formatter_for_method(self, ty_name Text, method Text) Int {
+        if ty_name.is_empty() || method.is_empty() {
+            return -1
+        }
+        let direct = ty_name ++ "__" ++ method
+        let d_idx = self.find_func(direct)
+        if d_idx >= 0 && d_idx < self.funcs.len() {
+            let df = self.funcs[d_idx]
+            if df.params.len() == 1 && !df.params[0].is_inout
+                && df.ret_ty.kind.tag() == MirTypeKind.MtText.tag() {
+                return d_idx
+            }
+        }
+        let disp = ty_name ++ "__Display__" ++ method
+        let disp_idx = self.find_func(disp)
+        if disp_idx >= 0 && disp_idx < self.funcs.len() {
+            let df2 = self.funcs[disp_idx]
+            if df2.params.len() == 1 && !df2.params[0].is_inout
+                && df2.ret_ty.kind.tag() == MirTypeKind.MtText.tag() {
+                return disp_idx
+            }
+        }
+        let pfx = ty_name ++ "__"
+        let sfx = "__" ++ method
+        var found = -1
+        var hits = 0
+        var fi = 0
+        while fi < self.funcs.len()
+            invariant fi >= 0
+        {
+            let f = self.funcs[fi]
+            if f.name.starts_with(pfx) && f.name.ends_with(sfx)
+                && f.name.len() > pfx.len() + sfx.len()
+                && f.params.len() == 1 && !f.params[0].is_inout
+                && f.ret_ty.kind.tag() == MirTypeKind.MtText.tag() {
+                found = fi
+                hits = mir_inc(hits)
+            }
+            fi = mir_inc(fi)
+        }
+        if hits == 1 { found } else { -1 }
+    }
+
+    pure fn find_main_err_formatter_idx(self, err_ty MirType) Int {
+        let tn = err_ty.name
+        if tn.is_empty() { return -1 }
+        let m0 = self.find_main_err_formatter_for_method(tn, "to_text")
+        if m0 >= 0 { return m0 }
+        let m1 = self.find_main_err_formatter_for_method(tn, "display")
+        if m1 >= 0 { return m1 }
+        let m2 = self.find_main_err_formatter_for_method(tn, "message")
+        if m2 >= 0 { return m2 }
+        self.find_main_err_formatter_for_method(tn, "name")
+    }
+
+    pure fn ensure_os_write_fd_extern(inout self) Int
+        ensures result >= 0 && result < self.funcs.len()
+    {
+        let existing = self.find_func("__mir_os_write_fd")
+        if existing >= 0 && existing < self.funcs.len() {
+            return existing
+        }
+        let idx = self.funcs.len()
+        var wf = MirFunc.new(MirFuncId.from(idx), "__mir_os_write_fd", MirType.int64(), true)
+        let p0 = wf.alloc_val()
+        let p1 = wf.alloc_val()
+        wf.params.push(MirParam { name = "fd", ty = MirType.int64(), val = p0, is_inout = false })
+        wf.params.push(MirParam { name = "s", ty = MirType.text_ty(), val = p1, is_inout = false })
+        self.funcs.push(wf)
+        self.rebuild_indexes()
+        idx
+    }
+
+    pure fn emit_main_stderr_const(
+        inout self,
+        inout wf MirFunc,
+        bb MirBlockId,
+        fd2 MirValId,
+        write_fd_idx Int,
+        lit Text
+    ) {
+        let sidx = self.intern_string(lit)
+        let sv = wf.alloc_val()
+        var si = MirInst.make(sv, MirOpKind.OpConstStr, MirType.text_ty())
+        si.imm_int = sidx
+        si.imm_str = lit
+        wf.push_inst(bb, si)
+        let cv = wf.alloc_val()
+        var ci = MirInst.make(cv, MirOpKind.OpCall, MirType.int64())
+        ci.imm_int = write_fd_idx
+        ci.imm_str = "__mir_os_write_fd"
+        ci.args = [fd2, sv]
+        wf.push_inst(bb, ci)
+    }
+
+    pure fn emit_main_stderr_val(
+        inout wf MirFunc,
+        bb MirBlockId,
+        fd2 MirValId,
+        write_fd_idx Int,
+        txt_val MirValId
+    ) {
+        let cv = wf.alloc_val()
+        var ci = MirInst.make(cv, MirOpKind.OpCall, MirType.int64())
+        ci.imm_int = write_fd_idx
+        ci.imm_str = "__mir_os_write_fd"
+        ci.args = [fd2, txt_val]
+        wf.push_inst(bb, ci)
+    }
+
+    /// Synthesizes the hosted C `main() -> Int32` wrapper around `__taut_user_main()` when
+    /// top-level `fn main()` returns `Result[Unit, E]` or `Result[Int|Int32, E]`.
+    /// Must run BEFORE `PerceusPlanner` so both `__taut_user_main` and synthesized `main`
+    /// receive full Perceus RC epilogue drops (`live_objects == 0` on both `Ok` and `Err` paths).
+    pure fn wrap_hosted_result_main(inout self) Result[Bool, Text] {
+        let midx = self.find_func("main")
+        if midx < 0 || midx >= self.funcs.len() {
+            return Ok(false)
+        }
+        let user_fn = self.funcs[midx]
+        if user_fn.is_extern || user_fn.params.len() != 0 {
+            return Ok(false)
+        }
+        let kind = user_fn.ret_ty.main_return_kind()
+        match kind {
+            MirMainReturnKind.MainUnit | MirMainReturnKind.MainInt => { return Ok(false) }
+            MirMainReturnKind.MainInvalid => {
+                return Err(
+                    "MIR lower fail-closed: invalid return type `" ++ user_fn.ret_ty.name
+                    ++ "` for top-level `main()` (valid: Unit, Int/Int32, Result[Unit, E], Result[Int, E])"
+                )
+            }
+            MirMainReturnKind.MainResultUnit | MirMainReturnKind.MainResultInt => {}
+        }
+        if self.find_func("__taut_user_main") >= 0 {
+            return Err("MIR lower fail-closed: reserved internal symbol `__taut_user_main` already defined")
+        }
+
+        let user_ret_ty = user_fn.ret_ty
+        let err_ty = self.resolve_main_err_mir_ty(user_ret_ty.err_name, 0)
+        let fmt_idx = self.find_main_err_formatter_idx(err_ty)
+        let fmt_name = if fmt_idx >= 0 && fmt_idx < self.funcs.len() { self.funcs[fmt_idx].name } else { "" }
+
+        // 1. Rename user `main` -> `__taut_user_main` (`is_noinline = true` preserves crisp Perceus boundary)
+        var renamed = self.funcs[midx]
+        renamed.name = "__taut_user_main"
+        renamed.is_noinline = true
+        self.funcs[midx] = renamed
+        self.rebuild_indexes()
+
+        // 2. Ensure hosted `stderr` writer `__mir_os_write_fd(fd Int, s Text) Int` is registered
+        let write_fd_idx = self.ensure_os_write_fd_extern()
+
+        // 3. Synthesize hosted C `main() -> Int32` calling `__taut_user_main()`
+        let wrap_fid = MirFuncId.from(self.funcs.len())
+        var wf = MirFunc.new(wrap_fid, "main", MirType.int32(), false)
+        let entry_bb = MirBlockId.entry()
+        let ok_bb = wf.new_block("main_ok")
+        let err_bb = wf.new_block("main_err")
+
+        let res_v = wf.alloc_val()
+        var call_u = MirInst.make(res_v, MirOpKind.OpCall, user_ret_ty)
+        call_u.imm_int = midx
+        call_u.imm_str = "__taut_user_main"
+        wf.push_inst(entry_bb, call_u)
+
+        let tag_v = wf.alloc_val()
+        var tag_i = MirInst.make(tag_v, MirOpKind.OpEnumTag, MirType.int64())
+        tag_i.a0 = res_v
+        wf.push_inst(entry_bb, tag_i)
+
+        let zero_i64 = wf.alloc_val()
+        var z_ins = MirInst.make(zero_i64, MirOpKind.OpConstInt, MirType.int64())
+        z_ins.imm_int = 0
+        wf.push_inst(entry_bb, z_ins)
+
+        let is_ok_v = wf.alloc_val()
+        var eq_i = MirInst.make_int_cmp(is_ok_v, MirOpKind.OpEq, MirType.int64())
+        eq_i.a0 = tag_v
+        eq_i.a1 = zero_i64
+        wf.push_inst(entry_bb, eq_i)
+        wf.set_term(entry_bb, MirTerm.branch(is_ok_v, ok_bb, [], err_bb, []))
+
+        // `main_ok`: return `0i32` for `Result[Unit, E]`, or `code.as(Int32)` for `Result[Int|Int32, E]`
+        if kind.tag() == MirMainReturnKind.MainResultUnit.tag() {
+            let z32 = wf.alloc_val()
+            var z32_i = MirInst.make(z32, MirOpKind.OpConstInt, MirType.int32())
+            z32_i.imm_int = 0
+            wf.push_inst(ok_bb, z32_i)
+            wf.set_term(ok_bb, MirTerm.ret(z32))
+        } else {
+            let ok_is_i32 = mir_canonical_prim_name(user_ret_ty.elem_name) == "Int32"
+            let ok_ty = if ok_is_i32 { MirType.int32() } else { MirType.int64() }
+            let code_v = wf.alloc_val()
+            var pl_ok = MirInst.make(code_v, MirOpKind.OpEnumPayload, ok_ty)
+            pl_ok.a0 = res_v
+            pl_ok.imm_int = 0
+            wf.push_inst(ok_bb, pl_ok)
+            if ok_is_i32 {
+                wf.set_term(ok_bb, MirTerm.ret(code_v))
+            } else {
+                let code32 = wf.alloc_val()
+                var cast_i = MirInst.make(code32, MirOpKind.OpIntCast, MirType.int32())
+                cast_i.a0 = code_v
+                wf.push_inst(ok_bb, cast_i)
+                wf.set_term(ok_bb, MirTerm.ret(code32))
+            }
+        }
+
+        // `main_err`: format error to `stderr` (`fd = 2`) and return `1i32` (Perceus drops `res_v` & temp `Text`!)
+        let fd2 = wf.alloc_val()
+        var fd2_i = MirInst.make(fd2, MirOpKind.OpConstInt, MirType.int64())
+        fd2_i.imm_int = 2
+        wf.push_inst(err_bb, fd2_i)
+
+        let err_is_text = err_ty.kind.tag() == MirTypeKind.MtText.tag()
+        let err_has_fmt = fmt_idx >= 0 && !fmt_name.is_empty()
+        let err_is_int_lit = err_ty.kind.is_int() && !user_ret_ty.err_name.is_empty()
+            && mir_canonical_prim_name(user_ret_ty.err_name).match("Int" | "Int64" | "Int32" | "Int16" | "Int8"
+            | "UInt64" | "UInt32" | "UInt16" | "UInt8" | "Byte" | "ISize" | "USize" | "Char")
+        let err_is_float = err_ty.kind.tag() == MirTypeKind.MtFloat.tag()
+        let err_is_bool = err_ty.kind.tag() == MirTypeKind.MtBool.tag()
+
+        if err_is_text {
+            let err_v = wf.alloc_val()
+            var pl_e = MirInst.make(err_v, MirOpKind.OpEnumPayload, MirType.text_ty())
+            pl_e.a0 = res_v
+            pl_e.imm_int = 0
+            wf.push_inst(err_bb, pl_e)
+            self.emit_main_stderr_const(wf, err_bb, fd2, write_fd_idx, "error: ")
+            MirModule.emit_main_stderr_val(wf, err_bb, fd2, write_fd_idx, err_v)
+            self.emit_main_stderr_const(wf, err_bb, fd2, write_fd_idx, "\n")
+        } else if err_has_fmt {
+            let err_v = wf.alloc_val()
+            var pl_e = MirInst.make(err_v, MirOpKind.OpEnumPayload, err_ty)
+            pl_e.a0 = res_v
+            pl_e.imm_int = 0
+            wf.push_inst(err_bb, pl_e)
+            let txt_v = wf.alloc_val()
+            var fmt_c = MirInst.make(txt_v, MirOpKind.OpCall, MirType.text_ty())
+            fmt_c.imm_int = fmt_idx
+            fmt_c.imm_str = fmt_name
+            fmt_c.args = [err_v]
+            wf.push_inst(err_bb, fmt_c)
+            self.emit_main_stderr_const(wf, err_bb, fd2, write_fd_idx, "error: ")
+            MirModule.emit_main_stderr_val(wf, err_bb, fd2, write_fd_idx, txt_v)
+            self.emit_main_stderr_const(wf, err_bb, fd2, write_fd_idx, "\n")
+        } else if err_is_int_lit {
+            let err_v = wf.alloc_val()
+            var pl_e = MirInst.make(err_v, MirOpKind.OpEnumPayload, err_ty)
+            pl_e.a0 = res_v
+            pl_e.imm_int = 0
+            wf.push_inst(err_bb, pl_e)
+            let e64 = if err_ty.kind.tag() == MirTypeKind.MtInt.tag() {
+                err_v
+            } else {
+                let c64 = wf.alloc_val()
+                var ci64 = MirInst.make(c64, MirOpKind.OpIntCast, MirType.int64())
+                ci64.a0 = err_v
+                wf.push_inst(err_bb, ci64)
+                c64
+            }
+            let txt_v = wf.alloc_val()
+            var fi_ins = MirInst.make(txt_v, MirOpKind.OpTextFromInt, MirType.text_ty())
+            fi_ins.a0 = e64
+            wf.push_inst(err_bb, fi_ins)
+            self.emit_main_stderr_const(wf, err_bb, fd2, write_fd_idx, "error: ")
+            MirModule.emit_main_stderr_val(wf, err_bb, fd2, write_fd_idx, txt_v)
+            self.emit_main_stderr_const(wf, err_bb, fd2, write_fd_idx, "\n")
+        } else if err_is_float {
+            let err_v = wf.alloc_val()
+            var pl_e = MirInst.make(err_v, MirOpKind.OpEnumPayload, err_ty)
+            pl_e.a0 = res_v
+            pl_e.imm_int = 0
+            wf.push_inst(err_bb, pl_e)
+            let txt_v = wf.alloc_val()
+            var ff_ins = MirInst.make(txt_v, MirOpKind.OpTextFromFloat, MirType.text_ty())
+            ff_ins.a0 = err_v
+            wf.push_inst(err_bb, ff_ins)
+            self.emit_main_stderr_const(wf, err_bb, fd2, write_fd_idx, "error: ")
+            MirModule.emit_main_stderr_val(wf, err_bb, fd2, write_fd_idx, txt_v)
+            self.emit_main_stderr_const(wf, err_bb, fd2, write_fd_idx, "\n")
+        } else if err_is_bool {
+            let err_v = wf.alloc_val()
+            var pl_e = MirInst.make(err_v, MirOpKind.OpEnumPayload, MirType.bool_ty())
+            pl_e.a0 = res_v
+            pl_e.imm_int = 0
+            wf.push_inst(err_bb, pl_e)
+            let bt_bb = wf.new_block("main_err_true")
+            let bf_bb = wf.new_block("main_err_false")
+            wf.set_term(err_bb, MirTerm.branch(err_v, bt_bb, [], bf_bb, []))
+            self.emit_main_stderr_const(wf, bt_bb, fd2, write_fd_idx, "error: true\n")
+            let o_t = wf.alloc_val()
+            var ot_i = MirInst.make(o_t, MirOpKind.OpConstInt, MirType.int32())
+            ot_i.imm_int = 1
+            wf.push_inst(bt_bb, ot_i)
+            wf.set_term(bt_bb, MirTerm.ret(o_t))
+            self.emit_main_stderr_const(wf, bf_bb, fd2, write_fd_idx, "error: false\n")
+            let o_f = wf.alloc_val()
+            var of_i = MirInst.make(o_f, MirOpKind.OpConstInt, MirType.int32())
+            of_i.imm_int = 1
+            wf.push_inst(bf_bb, of_i)
+            wf.set_term(bf_bb, MirTerm.ret(o_f))
+        } else {
+            self.emit_main_stderr_const(wf, err_bb, fd2, write_fd_idx, "error: main returned Err\n")
+        }
+
+        if !err_is_bool {
+            let one32 = wf.alloc_val()
+            var o_ins = MirInst.make(one32, MirOpKind.OpConstInt, MirType.int32())
+            o_ins.imm_int = 1
+            wf.push_inst(err_bb, o_ins)
+            wf.set_term(err_bb, MirTerm.ret(one32))
+        }
+
+        self.funcs.push(wf)
+        self.rebuild_indexes()
+        Ok(true)
+    }
+}

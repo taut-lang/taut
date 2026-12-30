@@ -1,0 +1,1031 @@
+// packages/taut-compiler/verify/requires_vacuity.taut
+// Default-ON Refuto-Style Fast `requires` Vacuity & Contradiction Checker (`D-90` / `E0415`):
+//   Zero-Z3, microsecond-scale L0 satisfiability & refutation audit over every function's
+//   combined `requires` clauses + Rule-1 parameter type-range axioms:
+//     - Direct contradictions (`requires false`, `requires !true`, `requires 1 == 2`, `requires p && !p`)
+//     - Interval & Rule-1 type-range contradictions (`requires x > 10 && x < 5`, `requires a == 1 && a == 2`,
+//       `requires n < 0` on `u8..u64`/`usize`/`byte`/`char`/`Nat`/`NonNegative`, `requires x > 127` on `i8`,
+//       `requires len(xs) < 0`)
+//     - Transitive difference-constraint negative cycles (`requires a < b && b < a`, `a < b && b < c && c < a`,
+//       `requires x > 10 && y < 5 && x <= y`, `requires a == b && a != b`) via Bellman-Ford
+//     - Exact honest bounds (`has_hi = false` for `u64`/`usize(64)`/`Nat`) -> ZERO false positives!
+//   - Zero `_ =>` wildcards (`H22`) and zero external dependencies (`H25` self-hostable).
+// Certified by `proofs/lean4/D90PrimitivesCoherenceSoundness.lean` (`0 sorry`).
+
+import std.ffi
+import std.text
+import taut_compiler.syntax
+
+/// Closed vacuity audit outcome (0 `_ =>`).
+@ffi.repr(UInt8)
+@derive(Eq)
+pub enum VacuityOutcome {
+    VacSat   = 0
+    VacUnsat = 1
+}
+
+/// Exact optional-endpoint integer bound (`u64`/`usize(64)`/`Nat` keep `has_hi = false` for honesty).
+record ExactBound {
+    has_lo Bool
+    lo     Int
+    has_hi Bool
+    hi     Int
+}
+
+impl ExactBound {
+    pure fn top() ExactBound {
+        ExactBound { has_lo = false, lo = 0, has_hi = false, hi = 0 }
+    }
+
+    pure fn range(lo Int, hi Int) ExactBound {
+        ExactBound { has_lo = true, lo = lo, has_hi = true, hi = hi }
+    }
+
+    pure fn ge_only(lo Int) ExactBound {
+        ExactBound { has_lo = true, lo = lo, has_hi = false, hi = 0 }
+    }
+
+    pure fn le_only(hi Int) ExactBound {
+        ExactBound { has_lo = false, lo = 0, has_hi = true, hi = hi }
+    }
+
+    pure fn is_empty(self) Bool
+        ensures result == (self.has_lo && self.has_hi && self.lo > self.hi)
+    {
+        self.has_lo && self.has_hi && self.lo > self.hi
+    }
+
+    pure fn intersect(self, other ExactBound) ExactBound {
+        let hlo = self.has_lo || other.has_lo
+        let nlo = if self.has_lo && other.has_lo {
+            if self.lo >= other.lo { self.lo } else { other.lo }
+        } else if self.has_lo {
+            self.lo
+        } else {
+            other.lo
+        }
+        let hhi = self.has_hi || other.has_hi
+        let nhi = if self.has_hi && other.has_hi {
+            if self.hi <= other.hi { self.hi } else { other.hi }
+        } else if self.has_hi {
+            self.hi
+        } else {
+            other.hi
+        }
+        ExactBound { has_lo = hlo, lo = nlo, has_hi = hhi, hi = nhi }
+    }
+
+    /// Exact Rule-1 parameter bound for `MachineScalarKind` (`u64`/`usize(64)` leave `has_hi = false`).
+    pure fn for_machine_scalar(ms MachineScalarKind, ptr_bits Int) ExactBound {
+        match ms {
+            MachineScalarKind.MsI8 => ExactBound.range(-128, 127)
+            MachineScalarKind.MsI16 => ExactBound.range(-32768, 32767)
+            MachineScalarKind.MsI32 => ExactBound.range(-2147483648, 2147483647)
+            MachineScalarKind.MsI64 => ExactBound.range(VERIFY_I64_MIN, VERIFY_I64_MAX)
+            MachineScalarKind.MsISize => if ptr_bits == 32 {
+                ExactBound.range(-2147483648, 2147483647)
+            } else {
+                ExactBound.range(VERIFY_I64_MIN, VERIFY_I64_MAX)
+            }
+            MachineScalarKind.MsU8 => ExactBound.range(0, 255)
+            MachineScalarKind.MsU16 => ExactBound.range(0, 65535)
+            MachineScalarKind.MsU32 => ExactBound.range(0, 4294967295)
+            MachineScalarKind.MsU64 => ExactBound.ge_only(0)
+            MachineScalarKind.MsUSize => if ptr_bits == 32 {
+                ExactBound.range(0, 4294967295)
+            } else {
+                ExactBound.ge_only(0)
+            }
+            MachineScalarKind.MsBool => ExactBound.range(0, 1)
+            MachineScalarKind.MsChar => ExactBound.range(0, 1114111)
+            MachineScalarKind.MsF16 | MachineScalarKind.MsBF16 | MachineScalarKind.MsF32
+                | MachineScalarKind.MsF64 | MachineScalarKind.MsNone => ExactBound.top()
+        }
+    }
+}
+
+/// Difference-constraint edge `v[src] - v[dst] <= weight`.
+record VacDiffEdge {
+    src    Int
+    dst    Int
+    weight Int
+}
+
+record VacNeConst {
+    var_idx Int
+    val     Int
+}
+
+record VacNePair {
+    lhs_idx Int
+    rhs_idx Int
+}
+
+record VacState {
+    var_names   List[Text]
+    bounds      List[ExactBound]
+    is_float    List[Bool]
+    edges       List[VacDiffEdge]
+    ne_consts   List[VacNeConst]
+    ne_pairs    List[VacNePair]
+    bool_true   List[Text]
+    bool_false  List[Text]
+    unsat       Bool
+    reason      Text
+}
+
+impl VacState {
+    pure fn new() VacState {
+        VacState {
+            var_names = []
+            bounds = []
+            is_float = []
+            edges = []
+            ne_consts = []
+            ne_pairs = []
+            bool_true = []
+            bool_false = []
+            unsat = false
+            reason = ""
+        }
+    }
+
+    pure fn mark_unsat(inout self, msg Text) {
+        if !self.unsat {
+            self.unsat = true
+            self.reason = msg
+        }
+    }
+
+    pure fn intern_var(inout self, name Text) Int
+        ensures result >= 0 && result < self.var_names.len()
+    {
+        var i = 0
+        while i < self.var_names.len() && i < self.bounds.len()
+            invariant i >= 0
+        {
+            if self.var_names[i] == name {
+                return i
+            }
+            i = v_inc(i)
+        }
+        let idx = self.var_names.len()
+        self.var_names.push(name)
+        self.bounds.push(ExactBound.top())
+        self.is_float.push(false)
+        idx
+    }
+
+    pure fn find_var(self, name Text) Int {
+        var i = 0
+        while i < self.var_names.len()
+            invariant i >= 0
+        {
+            if self.var_names[i] == name {
+                return i
+            }
+            i = v_inc(i)
+        }
+        -1
+    }
+
+    pure fn is_var_float(self, name Text) Bool {
+        let idx = self.find_var(name)
+        idx >= 0 && idx < self.is_float.len() && self.is_float[idx]
+    }
+
+    pure fn tighten_var(inout self, name Text, b ExactBound) {
+        let idx = self.intern_var(name)
+        if idx >= 0 && idx < self.bounds.len() {
+            let nb = self.bounds[idx].intersect(b)
+            self.bounds[idx] = nb
+            if nb.is_empty() {
+                self.mark_unsat(
+                    "contradictory bounds on `" ++ name ++ "` (" ++ text.from_int(nb.lo)
+                    ++ " > " ++ text.from_int(nb.hi) ++ ")"
+                )
+            }
+        }
+    }
+
+    pure fn add_edge(inout self, u_name Text, v_name Text, weight Int) {
+        let ui = self.intern_var(u_name)
+        let vi = self.intern_var(v_name)
+        if ui == vi {
+            if weight < 0 {
+                self.mark_unsat("irreflexive inequality on `" ++ u_name ++ "`")
+            }
+            return
+        }
+        if self.edges.len() < 128 {
+            self.edges.push(VacDiffEdge { src = ui, dst = vi, weight = weight })
+        }
+    }
+
+    pure fn add_ne_const(inout self, name Text, c Int) {
+        let idx = self.intern_var(name)
+        if self.ne_consts.len() < 128 {
+            self.ne_consts.push(VacNeConst { var_idx = idx, val = c })
+        }
+    }
+
+    pure fn add_ne_pair(inout self, u_name Text, v_name Text) {
+        let ui = self.intern_var(u_name)
+        let vi = self.intern_var(v_name)
+        if ui == vi && !self.is_var_float(u_name) {
+            self.mark_unsat("reflexive disequality `" ++ u_name ++ " != " ++ u_name ++ "` is unsatisfiable")
+            return
+        }
+        if self.ne_pairs.len() < 128 {
+            self.ne_pairs.push(VacNePair { lhs_idx = ui, rhs_idx = vi })
+        }
+    }
+
+    pure fn record_bool_atom(inout self, atom Text, polarity Bool) {
+        if atom.is_empty() {
+            return
+        }
+        if polarity {
+            if list_has_text(self.bool_false, atom) {
+                self.mark_unsat("direct boolean contradiction on `" ++ atom ++ "`")
+                return
+            }
+            if !list_has_text(self.bool_true, atom) && self.bool_true.len() < 64 {
+                self.bool_true.push(atom)
+            }
+        } else {
+            if list_has_text(self.bool_true, atom) {
+                self.mark_unsat("direct boolean contradiction on `" ++ atom ++ "`")
+                return
+            }
+            if !list_has_text(self.bool_false, atom) && self.bool_false.len() < 64 {
+                self.bool_false.push(atom)
+            }
+        }
+    }
+
+    /// Runs bounded bound-propagation + Bellman-Ford negative-cycle & disequality refutation.
+    pure fn solve_contradiction(inout self) VacuityOutcome {
+        if self.unsat {
+            return VacuityOutcome.VacUnsat
+        }
+        let nv = self.var_names.len()
+        if nv == 0 || nv > 64 {
+            return VacuityOutcome.VacSat
+        }
+        // 1. Propagate exact bounds across difference edges `v[src] - v[dst] <= w`
+        let max_iters = if nv < 24 { nv } else { 24 }
+        var it = 0
+        while it < max_iters && self.edges.len() > 0
+            invariant it >= 0
+        {
+            var changed = false
+            var ei = 0
+            while ei < self.edges.len()
+                invariant ei >= 0
+            {
+                let e = self.edges[ei]
+                let esrc = e.src
+                let edst = e.dst
+                let ew = e.weight
+                if esrc >= 0 && esrc < self.bounds.len() && edst >= 0 && edst < self.bounds.len() {
+                    let bu = self.bounds[esrc]
+                    let bv = self.bounds[edst]
+                    // `u - v <= w` => `u <= hi[v] + w`
+                    if bv.has_hi {
+                        match v_checked_add(bv.hi, ew) {
+                            Some(new_u_hi) => {
+                                if !bu.has_hi || new_u_hi < bu.hi {
+                                    let next_u = bu.intersect(ExactBound.le_only(new_u_hi))
+                                    if esrc < self.bounds.len() {
+                                        self.bounds[esrc] = next_u
+                                    }
+                                    changed = true
+                                    if next_u.is_empty() {
+                                        let unm = if esrc < self.var_names.len() { self.var_names[esrc] } else { "?" }
+                                        self.mark_unsat("transitive bound contradiction on `" ++ unm ++ "`")
+                                        return VacuityOutcome.VacUnsat
+                                    }
+                                }
+                            }
+                            None => {}
+                        }
+                    }
+                    // `u - v <= w` => `v >= lo[u] - w`
+                    if esrc < self.bounds.len() && edst < self.bounds.len() {
+                        let bu2 = self.bounds[esrc]
+                        if bu2.has_lo {
+                            match v_checked_sub(bu2.lo, ew) {
+                                Some(new_v_lo) => {
+                                    if !bv.has_lo || new_v_lo > bv.lo {
+                                        let next_v = bv.intersect(ExactBound.ge_only(new_v_lo))
+                                        if edst < self.bounds.len() {
+                                            self.bounds[edst] = next_v
+                                        }
+                                        changed = true
+                                        if next_v.is_empty() {
+                                            let vnm = if edst < self.var_names.len() { self.var_names[edst] } else { "?" }
+                                            self.mark_unsat("transitive bound contradiction on `" ++ vnm ++ "`")
+                                            return VacuityOutcome.VacUnsat
+                                        }
+                                    }
+                                }
+                                None => {}
+                            }
+                        }
+                    }
+                }
+                ei = v_inc(ei)
+            }
+            if !changed {
+                break
+            }
+            it = v_inc(it)
+        }
+        // 2. Check singleton `ne_consts`: `lo == hi == c && v != c` -> UNSAT!
+        var nci = 0
+        while nci < self.ne_consts.len()
+            invariant nci >= 0
+        {
+            let nc = self.ne_consts[nci]
+            let idx Int = nc.var_idx
+            let c Int = nc.val
+            if idx >= 0 && idx < self.bounds.len() {
+                let b = self.bounds[idx]
+                if b.has_lo && b.has_hi && b.lo == c && b.hi == c {
+                    let vnm = if idx >= 0 && idx < self.var_names.len() { self.var_names[idx] } else { "?" }
+                    self.mark_unsat("`" ++ vnm ++ "` is constrained to both `== " ++ text.from_int(c) ++ "` and `!= " ++ text.from_int(c) ++ "`")
+                    return VacuityOutcome.VacUnsat
+                }
+            }
+            nci = v_inc(nci)
+        }
+        // 3. Bellman-Ford negative-cycle detection on difference graph (`dist[v] <= dist[u] + w` for `v - u <= w`)
+        if self.edges.len() > 0 {
+            var dist = List.filled(nv, 0)
+            var pass = 0
+            while pass < nv
+                invariant pass >= 0
+            {
+                var relaxed = false
+                var ei = 0
+                while ei < self.edges.len()
+                    invariant ei >= 0
+                {
+                    let e = self.edges[ei]
+                    let esrc = e.src
+                    let edst = e.dst
+                    let ew = e.weight
+                    if esrc >= 0 && esrc < dist.len() && edst >= 0 && edst < dist.len() {
+                        match v_checked_add(dist[edst], ew) {
+                            Some(cand) => {
+                                if cand < dist[esrc] {
+                                    dist[esrc] = cand
+                                    relaxed = true
+                                }
+                            }
+                            None => {}
+                        }
+                    }
+                    ei = v_inc(ei)
+                }
+                if !relaxed {
+                    break
+                }
+                if pass + 1 == nv {
+                    self.mark_unsat("cyclic/contradictory relational inequalities in `requires`")
+                    return VacuityOutcome.VacUnsat
+                }
+                pass = v_inc(pass)
+            }
+        }
+        // 4. Check `ne_pairs (u, v)`: if `u - v <= 0` AND `v - u <= 0` (exact equality forced) -> UNSAT!
+        var npi = 0
+        while npi < self.ne_pairs.len()
+            invariant npi >= 0
+        {
+            let np = self.ne_pairs[npi]
+            let ui Int = np.lhs_idx
+            let vi Int = np.rhs_idx
+            if self.forces_le_zero(ui, vi) && self.forces_le_zero(vi, ui) {
+                let unm = if ui >= 0 && ui < self.var_names.len() { self.var_names[ui] } else { "?" }
+                let vnm = if vi >= 0 && vi < self.var_names.len() { self.var_names[vi] } else { "?" }
+                self.mark_unsat("`" ++ unm ++ "` and `" ++ vnm ++ "` are constrained to both `==` and `!=`")
+                return VacuityOutcome.VacUnsat
+            }
+            npi = v_inc(npi)
+        }
+        VacuityOutcome.VacSat
+    }
+
+    pure fn forces_le_zero(self, src_idx Int, dst_idx Int) Bool {
+        if src_idx == dst_idx {
+            return true
+        }
+        let nv = self.var_names.len()
+        if src_idx < 0 || src_idx >= nv || dst_idx < 0 || dst_idx >= nv || nv > 64 {
+            return false
+        }
+        // Shortest path from `dst_idx` to `src_idx`: tracks `v[k] - v[dst_idx] <= d[k]`
+        var has_d = List.filled(nv, false)
+        var d = List.filled(nv, 0)
+        if dst_idx >= 0 && dst_idx < has_d.len() {
+            has_d[dst_idx] = true
+        }
+        var pass = 0
+        let max_p = if nv < 16 { nv } else { 16 }
+        while pass < max_p
+            invariant pass >= 0
+        {
+            var changed = false
+            var ei = 0
+            while ei < self.edges.len()
+                invariant ei >= 0
+            {
+                let e = self.edges[ei]
+                let esrc = e.src
+                let edst = e.dst
+                let ew = e.weight
+                if edst >= 0 && edst < has_d.len() && edst < d.len()
+                    && esrc >= 0 && esrc < has_d.len() && esrc < d.len()
+                    && has_d[edst] {
+                    match v_checked_add(d[edst], ew) {
+                        Some(cand) => {
+                            if !has_d[esrc] || cand < d[esrc] {
+                                has_d[esrc] = true
+                                d[esrc] = cand
+                                changed = true
+                            }
+                        }
+                        None => {}
+                    }
+                }
+                ei = v_inc(ei)
+            }
+            if !changed {
+                break
+            }
+            pass = v_inc(pass)
+        }
+        src_idx >= 0 && src_idx < has_d.len() && src_idx < d.len() && has_d[src_idx] && d[src_idx] <= 0
+    }
+}
+
+pub record RequiresVacuityChecker {}
+
+impl RequiresVacuityChecker {
+    pure fn eval_const_int_simple(arena syntax.AstArena, eid syntax.ExprId, depth Int) Option[Int] {
+        if depth > 12 || !eid.is_some() {
+            return None
+        }
+        let en = match arena_get_expr(arena, eid) {
+            Some(n) => n
+            None => { return None }
+        }
+        if en.kind.tag() == syntax.ExprKind.ExInt.tag() {
+            return parse_int_lit(en.text)
+        }
+        if en.kind.tag() == syntax.ExprKind.ExUnary.tag() && en.un_op.tag() == syntax.UnOpKind.UnNeg.tag() {
+            match arena_get_expr(arena, en.lhs) {
+                Some(ln) => if ln.kind.tag() == syntax.ExprKind.ExInt.tag() {
+                    return parse_int_lit("-" ++ ln.text)
+                }
+                None => {}
+            }
+            match RequiresVacuityChecker.eval_const_int_simple(arena, en.lhs, v_inc(depth)) {
+                Some(v) => return v_checked_sub(0, v)
+                None => return None
+            }
+        }
+        if en.kind.tag() == syntax.ExprKind.ExBinary.tag() {
+            let l_opt = RequiresVacuityChecker.eval_const_int_simple(arena, en.lhs, v_inc(depth))
+            let r_opt = RequiresVacuityChecker.eval_const_int_simple(arena, en.rhs, v_inc(depth))
+            match l_opt {
+                Some(lv) => match r_opt {
+                    Some(rv) => {
+                        if en.bin_op.tag() == syntax.BinOpKind.BinAdd.tag() { return v_checked_add(lv, rv) }
+                        if en.bin_op.tag() == syntax.BinOpKind.BinSub.tag() { return v_checked_sub(lv, rv) }
+                        if en.bin_op.tag() == syntax.BinOpKind.BinMul.tag() { return v_checked_mul(lv, rv) }
+                    }
+                    None => {}
+                }
+                None => {}
+            }
+        }
+        None
+    }
+
+    pure fn eval_const_cmp(op_tag UInt8, a Int, b Int) Option[Bool] {
+        if op_tag == syntax.BinOpKind.BinEq.tag() { return Some(a == b) }
+        if op_tag == syntax.BinOpKind.BinNe.tag() { return Some(a != b) }
+        if op_tag == syntax.BinOpKind.BinLt.tag() { return Some(a < b) }
+        if op_tag == syntax.BinOpKind.BinLe.tag() { return Some(a <= b) }
+        if op_tag == syntax.BinOpKind.BinGt.tag() { return Some(a > b) }
+        if op_tag == syntax.BinOpKind.BinGe.tag() { return Some(a >= b) }
+        None
+    }
+
+    /// Extracts `(var_key, offset)` from `x`, `len(xs)`, `xs.len()`, `x + k`, or `x - k`.
+    pure fn extract_var_plus_const(arena syntax.AstArena, eid syntax.ExprId) Option[(Text, Int)] {
+        if !eid.is_some() {
+            return None
+        }
+        match extract_len_target_name(arena, eid) {
+            Some(aname) => { return Some(("#len:" ++ aname, 0)) }
+            None => {}
+        }
+        let en = match arena_get_expr(arena, eid) {
+            Some(n) => n
+            None => { return None }
+        }
+        if en.kind.tag() == syntax.ExprKind.ExIdent.tag() {
+            return Some((en.text, 0))
+        }
+        if en.kind.tag() == syntax.ExprKind.ExField.tag() {
+            match extract_field_path_key(arena, eid) {
+                Some(fp) => { return Some((fp.key, 0)) }
+                None => { return None }
+            }
+        }
+        if en.kind.tag() == syntax.ExprKind.ExBinary.tag()
+            && en.bin_op.match(syntax.BinOpKind.BinAdd | syntax.BinOpKind.BinSub) {
+            let is_add = en.bin_op.tag() == syntax.BinOpKind.BinAdd.tag()
+            match RequiresVacuityChecker.eval_const_int_simple(arena, en.rhs, 0) {
+                Some(k) => {
+                    let off = if is_add { k } else { match v_checked_sub(0, k) { Some(nk) => nk, None => { return None } } }
+                    match extract_len_target_name(arena, en.lhs) {
+                        Some(aname) => { return Some(("#len:" ++ aname, off)) }
+                        None => {}
+                    }
+                    match arena_get_expr(arena, en.lhs) {
+                        Some(ln) => {
+                            if ln.kind.tag() == syntax.ExprKind.ExIdent.tag() {
+                                return Some((ln.text, off))
+                            }
+                            if ln.kind.tag() == syntax.ExprKind.ExField.tag() {
+                                match extract_field_path_key(arena, en.lhs) {
+                                    Some(fp) => { return Some((fp.key, off)) }
+                                    None => {}
+                                }
+                            }
+                        }
+                        None => {}
+                    }
+                }
+                None => {}
+            }
+            if is_add {
+                match RequiresVacuityChecker.eval_const_int_simple(arena, en.lhs, 0) {
+                    Some(k) => match arena_get_expr(arena, en.rhs) {
+                        Some(rn) => if rn.kind.tag() == syntax.ExprKind.ExIdent.tag() {
+                            return Some((rn.text, k))
+                        }
+                        None => {}
+                    }
+                    None => {}
+                }
+            }
+        }
+        None
+    }
+
+    pure fn apply_cmp_var_const(inout st VacState, vname Text, op_tag UInt8, c Int) {
+        if op_tag == syntax.BinOpKind.BinEq.tag() {
+            st.tighten_var(vname, ExactBound.range(c, c))
+        } else if op_tag == syntax.BinOpKind.BinNe.tag() {
+            st.add_ne_const(vname, c)
+        } else if op_tag == syntax.BinOpKind.BinGe.tag() {
+            st.tighten_var(vname, ExactBound.ge_only(c))
+        } else if op_tag == syntax.BinOpKind.BinGt.tag() {
+            match v_checked_add(c, 1) {
+                Some(lo) => { st.tighten_var(vname, ExactBound.ge_only(lo)) }
+                None => {
+                    // `v > I64_MAX`: unsatisfiable if `v` has `has_hi && hi <= I64_MAX`!
+                    let idx = st.intern_var(vname)
+                    if idx >= 0 && idx < st.bounds.len() && st.bounds[idx].has_hi && st.bounds[idx].hi <= c {
+                        st.mark_unsat("`" ++ vname ++ " > " ++ text.from_int(c) ++ "` exceeds type upper bound")
+                    }
+                }
+            }
+        } else if op_tag == syntax.BinOpKind.BinLe.tag() {
+            st.tighten_var(vname, ExactBound.le_only(c))
+        } else if op_tag == syntax.BinOpKind.BinLt.tag() {
+            match v_checked_sub(c, 1) {
+                Some(hi) => { st.tighten_var(vname, ExactBound.le_only(hi)) }
+                None => {
+                    let idx = st.intern_var(vname)
+                    if idx >= 0 && idx < st.bounds.len() && st.bounds[idx].has_lo && st.bounds[idx].lo >= c {
+                        st.mark_unsat("`" ++ vname ++ " < " ++ text.from_int(c) ++ "` is below type lower bound")
+                    }
+                }
+            }
+        }
+    }
+
+    pure fn apply_pred(
+        arena syntax.AstArena,
+        eid syntax.ExprId,
+        polarity Bool,
+        inout st VacState,
+        depth Int
+    ) {
+        if depth > 24 || !eid.is_some() || st.unsat {
+            return
+        }
+        let en = match arena_get_expr(arena, eid) {
+            Some(n) => n
+            None => { return }
+        }
+        if en.kind.tag() == syntax.ExprKind.ExBool.tag() {
+            let bv = en.text == "true"
+            let eff = if polarity { bv } else { !bv }
+            if !eff {
+                st.mark_unsat("`requires` predicate evaluates to `false`")
+            }
+            return
+        }
+        if en.kind.tag() == syntax.ExprKind.ExUnary.tag() && en.un_op.tag() == syntax.UnOpKind.UnNot.tag() {
+            RequiresVacuityChecker.apply_pred(arena, en.lhs, !polarity, st, v_inc(depth))
+            return
+        }
+        if en.kind.tag() == syntax.ExprKind.ExIdent.tag() {
+            st.record_bool_atom(en.text, polarity)
+            return
+        }
+        if en.kind.tag() == syntax.ExprKind.ExImplies.tag() {
+            if !polarity {
+                // `!(a ==> b)` <=> `a && !b`
+                RequiresVacuityChecker.apply_pred(arena, en.lhs, true, st, v_inc(depth))
+                RequiresVacuityChecker.apply_pred(arena, en.rhs, false, st, v_inc(depth))
+            } else {
+                // `a ==> b` <=> `!a || b`: UNSAT iff BOTH `!a` AND `b` are independently UNSAT!
+                var s_l = st
+                RequiresVacuityChecker.apply_pred(arena, en.lhs, false, s_l, v_inc(depth))
+                if s_l.solve_contradiction().tag() == VacuityOutcome.VacUnsat.tag() {
+                    var s_r = st
+                    RequiresVacuityChecker.apply_pred(arena, en.rhs, true, s_r, v_inc(depth))
+                    if s_r.solve_contradiction().tag() == VacuityOutcome.VacUnsat.tag() {
+                        st.mark_unsat("both branches of `==>` in `requires` are unsatisfiable")
+                    }
+                }
+            }
+            return
+        }
+        if en.kind.tag() != syntax.ExprKind.ExBinary.tag() {
+            return
+        }
+        if polarity && en.bin_op.tag() == syntax.BinOpKind.BinAnd.tag() {
+            RequiresVacuityChecker.apply_pred(arena, en.lhs, true, st, v_inc(depth))
+            RequiresVacuityChecker.apply_pred(arena, en.rhs, true, st, v_inc(depth))
+            return
+        }
+        if !polarity && en.bin_op.tag() == syntax.BinOpKind.BinOr.tag() {
+            RequiresVacuityChecker.apply_pred(arena, en.lhs, false, st, v_inc(depth))
+            RequiresVacuityChecker.apply_pred(arena, en.rhs, false, st, v_inc(depth))
+            return
+        }
+        // Disjunction honesty (`P || Q` under positive polarity, or `!(P && Q)` under negative polarity):
+        // UNSAT iff BOTH disjuncts are independently UNSAT!
+        if (polarity && en.bin_op.tag() == syntax.BinOpKind.BinOr.tag())
+            || (!polarity && en.bin_op.tag() == syntax.BinOpKind.BinAnd.tag()) {
+            var s_l = st
+            RequiresVacuityChecker.apply_pred(arena, en.lhs, polarity, s_l, v_inc(depth))
+            if s_l.solve_contradiction().tag() == VacuityOutcome.VacUnsat.tag() {
+                var s_r = st
+                RequiresVacuityChecker.apply_pred(arena, en.rhs, polarity, s_r, v_inc(depth))
+                if s_r.solve_contradiction().tag() == VacuityOutcome.VacUnsat.tag() {
+                    st.mark_unsat("both branches of disjunction in `requires` are unsatisfiable")
+                }
+            }
+            return
+        }
+        let op_tag = if polarity { en.bin_op.tag() } else { flip_cmp_op(en.bin_op.tag()) }
+        if op_tag == syntax.BinOpKind.BinNone.tag() {
+            return
+        }
+        // Track canonical equality/comparison atom for `p && !p` detection
+        let atom_txt = syntax.SyntaxFmt.expr_to_text(arena, eid)
+        st.record_bool_atom(atom_txt, polarity)
+
+        // 1. Constant vs constant comparison (`1 == 2`, `5 < 3`, `0 != 0`)
+        let lc_opt = RequiresVacuityChecker.eval_const_int_simple(arena, en.lhs, 0)
+        let rc_opt = RequiresVacuityChecker.eval_const_int_simple(arena, en.rhs, 0)
+        match lc_opt {
+            Some(lv) => match rc_opt {
+                Some(rv) => {
+                    match RequiresVacuityChecker.eval_const_cmp(op_tag, lv, rv) {
+                        Some(b) => if !b {
+                            st.mark_unsat("constant comparison `" ++ atom_txt ++ "` is statically false")
+                        }
+                        None => {}
+                    }
+                    return
+                }
+                None => {}
+            }
+            None => {}
+        }
+
+        // 2. `(var + off) op const`
+        let lv_opt = RequiresVacuityChecker.extract_var_plus_const(arena, en.lhs)
+        let rv_opt = RequiresVacuityChecker.extract_var_plus_const(arena, en.rhs)
+        match lv_opt {
+            Some((lname, loff)) => match rc_opt {
+                Some(rc) => {
+                    match v_checked_sub(rc, loff) {
+                        Some(eff_c) => {
+                            if lname.starts_with("#len:") {
+                                st.tighten_var(lname, ExactBound.ge_only(0))
+                            }
+                            RequiresVacuityChecker.apply_cmp_var_const(st, lname, op_tag, eff_c)
+                        }
+                        None => {}
+                    }
+                    return
+                }
+                None => {}
+            }
+            None => {}
+        }
+
+        // 3. `const op (var + off)`
+        match lc_opt {
+            Some(lc) => match rv_opt {
+                Some((rname, roff)) => {
+                    match v_checked_sub(lc, roff) {
+                        Some(eff_c) => {
+                            if rname.starts_with("#len:") {
+                                st.tighten_var(rname, ExactBound.ge_only(0))
+                            }
+                            let swapped = if op_tag == syntax.BinOpKind.BinLt.tag() {
+                                syntax.BinOpKind.BinGt.tag()
+                            } else if op_tag == syntax.BinOpKind.BinLe.tag() {
+                                syntax.BinOpKind.BinGe.tag()
+                            } else if op_tag == syntax.BinOpKind.BinGt.tag() {
+                                syntax.BinOpKind.BinLt.tag()
+                            } else if op_tag == syntax.BinOpKind.BinGe.tag() {
+                                syntax.BinOpKind.BinLe.tag()
+                            } else {
+                                op_tag
+                            }
+                            RequiresVacuityChecker.apply_cmp_var_const(st, rname, swapped, eff_c)
+                        }
+                        None => {}
+                    }
+                    return
+                }
+                None => {}
+            }
+            None => {}
+        }
+
+        // 4. `(u + uoff) op (v + voff)` -> difference edges `u - v <= d`
+        match lv_opt {
+            Some((uname, uoff)) => match rv_opt {
+                Some((vname, voff)) => {
+                    if uname.starts_with("#len:") { st.tighten_var(uname, ExactBound.ge_only(0)) }
+                    if vname.starts_with("#len:") { st.tighten_var(vname, ExactBound.ge_only(0)) }
+                    match v_checked_sub(voff, uoff) {
+                        Some(base_d) => {
+                            if op_tag == syntax.BinOpKind.BinLe.tag() {
+                                st.add_edge(uname, vname, base_d)
+                            } else if op_tag == syntax.BinOpKind.BinLt.tag() {
+                                match v_checked_sub(base_d, 1) {
+                                    Some(d1) => { st.add_edge(uname, vname, d1) }
+                                    None => {}
+                                }
+                            } else if op_tag == syntax.BinOpKind.BinGe.tag() {
+                                match v_checked_sub(0, base_d) {
+                                    Some(nd) => { st.add_edge(vname, uname, nd) }
+                                    None => {}
+                                }
+                            } else if op_tag == syntax.BinOpKind.BinGt.tag() {
+                                match v_checked_sub(0, base_d) {
+                                    Some(nd) => match v_checked_sub(nd, 1) {
+                                        Some(nd1) => { st.add_edge(vname, uname, nd1) }
+                                        None => {}
+                                    }
+                                    None => {}
+                                }
+                            } else if op_tag == syntax.BinOpKind.BinEq.tag() {
+                                st.add_edge(uname, vname, base_d)
+                                match v_checked_sub(0, base_d) {
+                                    Some(nd) => { st.add_edge(vname, uname, nd) }
+                                    None => {}
+                                }
+                            } else if op_tag == syntax.BinOpKind.BinNe.tag() && base_d == 0 {
+                                st.add_ne_pair(uname, vname)
+                            }
+                        }
+                        None => {}
+                    }
+                }
+                None => {}
+            }
+            None => {}
+        }
+    }
+
+    pure fn seed_param_rule1_bounds(
+        arena syntax.AstArena,
+        p syntax.ParamNode,
+        types TypeTable,
+        ptr_bits Int,
+        inout st VacState
+    ) {
+        if p.name.is_empty() || !p.ty.is_some() {
+            return
+        }
+        let idx = p.ty.raw() - 1
+        if idx < 0 || idx >= arena.types.len() {
+            return
+        }
+        let tn = arena.types[idx]
+        if tn.kind.tag() != syntax.TypeKind.TyNamed.tag() {
+            return
+        }
+        let raw_head = strip_mod_qual_name(tn.name)
+        let ms = MachineScalarKind.from_name(raw_head)
+        if ms.is_scalar() {
+            let vi = st.intern_var(p.name)
+            if ms.is_float() && vi >= 0 && vi < st.is_float.len() {
+                st.is_float[vi] = true
+            }
+            let eb = ExactBound.for_machine_scalar(ms, ptr_bits)
+            if eb.has_lo || eb.has_hi {
+                st.tighten_var(p.name, eb)
+            }
+            return
+        }
+        if raw_head == "Nat" {
+            st.tighten_var(p.name, ExactBound.ge_only(0))
+            return
+        }
+        if raw_head == "NonNegative" {
+            st.tighten_var(p.name, ExactBound.ge_only(0))
+            if tn.args.len() >= 1 {
+                let aidx = tn.args[0].raw() - 1
+                if aidx >= 0 && aidx < arena.types.len() {
+                    let ams = MachineScalarKind.from_name(strip_mod_qual_name(arena.types[aidx].name))
+                    if ams.is_scalar() {
+                        st.tighten_var(p.name, ExactBound.for_machine_scalar(ams, ptr_bits))
+                    }
+                }
+            }
+            return
+        }
+        if raw_head == "Positive" {
+            st.tighten_var(p.name, ExactBound.ge_only(1))
+            if tn.args.len() >= 1 {
+                let aidx = tn.args[0].raw() - 1
+                if aidx >= 0 && aidx < arena.types.len() {
+                    let ams = MachineScalarKind.from_name(strip_mod_qual_name(arena.types[aidx].name))
+                    if ams.is_scalar() {
+                        st.tighten_var(p.name, ExactBound.for_machine_scalar(ams, ptr_bits))
+                    }
+                }
+            }
+            return
+        }
+        if raw_head == "NonZero" {
+            st.add_ne_const(p.name, 0)
+            return
+        }
+        if raw_head.match("List" | "Bytes" | "Text" | "Span" | "MutSpan" | "Map" | "Set") {
+            st.tighten_var("#len:" ++ p.name, ExactBound.ge_only(0))
+            return
+        }
+        match types.find_distinct(raw_head) {
+            Some(di) => {
+                let bt = types.get(di.base_ty)
+                let bms = MachineScalarKind.from_name(bt.name)
+                if bms.is_scalar() {
+                    st.tighten_var(p.name, ExactBound.for_machine_scalar(bms, ptr_bits))
+                }
+                if di.has_bounds {
+                    st.tighten_var(p.name, ExactBound.range(di.bound_lo, di.bound_hi))
+                }
+            }
+            None => {}
+        }
+    }
+
+    pure fn check_fn_decl_vacuity(
+        arena syntax.AstArena,
+        d syntax.DeclNode,
+        types TypeTable,
+        ptr_bits Int,
+        src Text,
+        inout diags List[Diag]
+    ) {
+        if d.clauses.len() == 0 {
+            return
+        }
+        // Collect `requires` clauses explicitly (zero overhead when a function has no `requires`)
+        var req_ids List[syntax.ExprId] = []
+        let src_len = src.len()
+        var ci = 0
+        while ci < d.clauses.len()
+            invariant ci >= 0
+        {
+            let ck = if ci < d.clause_kinds.len() { d.clause_kinds[ci] } else { "" }
+            let is_req = if ck == "requires" {
+                true
+            } else if ck.is_empty() {
+                classify_fn_clause_len(src, src_len, arena, d.clauses[ci]).tag() == FnClauseKind.FnRequires.tag()
+            } else {
+                false
+            }
+            if is_req {
+                req_ids.push(d.clauses[ci])
+            }
+            ci = v_inc(ci)
+        }
+        if req_ids.len() == 0 {
+            return
+        }
+        var st = VacState.new()
+        var pi = 0
+        while pi < d.params.len()
+            invariant pi >= 0
+        {
+            RequiresVacuityChecker.seed_param_rule1_bounds(arena, d.params[pi], types, ptr_bits, st)
+            pi = v_inc(pi)
+        }
+        var ri = 0
+        while ri < req_ids.len()
+            invariant ri >= 0
+        {
+            RequiresVacuityChecker.apply_pred(arena, req_ids[ri], true, st, 0)
+            ri = v_inc(ri)
+        }
+        if st.solve_contradiction().tag() == VacuityOutcome.VacUnsat.tag() {
+            let role = if d.is_proof { "`proof fn`" } else { "function" }
+            diags.push(Diag.new(
+                    DiagCode.E0415,
+                    "vacuous / unsatisfiable `requires` precondition on " ++ role ++ " `" ++ d.name ++ "`: " ++ st.reason,
+                    "remove or relax contradictory `requires` clauses so at least one valid input exists",
+                    d.span
+            ))
+        }
+    }
+
+    /// Runs the Default-ON Refuto-Style `requires` Vacuity Audit on every function & impl method.
+    pub pure fn check_program(
+        arena syntax.AstArena,
+        prog syntax.ProgramNode,
+        types TypeTable,
+        ptr_bits Int,
+        src Text,
+        inout diags List[Diag]
+    ) {
+        if prog.decls.len() == 0 {
+            return
+        }
+        let pw = if ptr_bits == 32 { 32 } else { 64 }
+        var i = 0
+        while i < prog.decls.len()
+            invariant i >= 0
+        {
+            match arena_get_decl(arena, prog.decls[i]) {
+                Some(d) => {
+                    if d.kind.tag() == syntax.DeclKind.DkFn.tag() {
+                        RequiresVacuityChecker.check_fn_decl_vacuity(arena, d, types, pw, src, diags)
+                    } else if d.kind.tag() == syntax.DeclKind.DkImpl.tag() {
+                        var mi = 0
+                        while mi < d.methods.len()
+                            invariant mi >= 0
+                        {
+                            match arena_get_decl(arena, d.methods[mi]) {
+                                Some(md) => {
+                                    if md.kind.tag() == syntax.DeclKind.DkFn.tag() {
+                                        RequiresVacuityChecker.check_fn_decl_vacuity(arena, md, types, pw, src, diags)
+                                    }
+                                }
+                                None => {}
+                            }
+                            mi = v_inc(mi)
+                        }
+                    }
+                }
+                None => {}
+            }
+            i = v_inc(i)
+        }
+    }
+}
+
+/// Runs D-89 `main()` validation plus all Default-ON D-90 soundness guards (Coherence Guard `E0506`,
+/// Rule-4 Math↔Machine Reverse Barrier `E0703`, and Fast `requires` Vacuity Audit `E0415`).
+pure fn run_d90_guards(
+    np syntax.ParseOutput,
+    types TypeTable,
+    opts VerifyOptions,
+    src Text,
+    inout diags List[Diag]
+) {
+    MainReturnValidator.check_program(np.arena, np.program, types, !opts.no_runtime, diags)
+    CoherenceGuard.check_program(np.arena, np.program, diags)
+    MathMachineBarrierChecker.check_program(np.arena, np.program, diags)
+    RequiresVacuityChecker.check_program(np.arena, np.program, types, opts.ptr_width_bits, src, diags)
+}

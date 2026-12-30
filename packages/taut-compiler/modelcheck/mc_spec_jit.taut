@@ -1,0 +1,977 @@
+// packages/taut-compiler/modelcheck/mc_spec_jit.taut
+// Default-ON `sTLA+`-Style Native Kova `MAP_JIT` Spec-JIT Runtime Engine (`McSpecJitEngine`),
+// `KJIT` v1 Validator (`KjitV1MetaParser`), Portable `libkova` Discovery (`McLibKovaDiscovery`),
+// and 3-Way Differential Parity Oracle (`McSpecJitOracle`: Spec-JIT vs Flat Bytecode vs Interpreter).
+//
+// Lean 4 soundness proofs: `proofs/lean4/ModelCheckKovaSpecJitSoundness.lean` (62 theorems, 0 sorry).
+// Zero `unsafe` / zero `extern "C"` inside `modelcheck/` (delegates safely to `std.os.vmem` W^X PAL).
+
+import std.os.env
+import std.os.fs
+import std.os.vmem
+import std.text
+import std.time
+import taut_compiler.syntax
+
+const KJIT_MAGIC_VAL Int = 1414089291 // 0x54494A4B "KJIT" LE
+const MAX_JIT_SLAB_STATES Int = 262144
+const MAX_JIT_EDGE_CAP Int = 262144
+
+// ============================================================================
+// Fail-Closed `KJIT` v1 Metadata Validator (`KjitV1MetaParser`)
+// ============================================================================
+
+pub record KjitV1EntryInfo {
+    pub fn_count    Int
+    pub reloc_count Int
+    pub fn0_offset  Int
+    pub fn0_size    Int
+}
+
+pub record KjitV1MetaParser {
+    pub version Int
+}
+
+impl KjitV1MetaParser {
+    pure fn read_u32_le(buf Bytes, off Int) Int
+        ensures result >= 0
+    {
+        if off < 0 || off + 4 > buf.len() {
+            return 0
+        }
+        let b0 = buf[off].as(Int)
+        let b1 = buf[off + 1].as(Int)
+        let b2 = buf[off + 2].as(Int)
+        let b3 = buf[off + 3].as(Int)
+        let v = b0 | (b1 << 8) | (b2 << 16) | (b3 << 24)
+        if v >= 0 { v } else { 0 }
+    }
+
+    /// Fail-closed validator matching Lean 4 `kjitHeaderValid` (`thm_kjit_v1_header_sound`,
+    /// `thm_kjit_v1_rejects_relocs`, `thm_kjit_v1_rejects_oob_entry`).
+    pub pure fn parse_fn0(meta Bytes, code_len Int) Result[KjitV1EntryInfo, Text]
+        ensures match result {
+        Ok(info) => info.fn_count >= 1 && info.reloc_count == 0 && info.fn0_offset >= 0 && info.fn0_offset < code_len
+        Err(_) => true
+    }
+    {
+        if code_len <= 0 || code_len > 1073741824 || meta.len() < 36 {
+            return Err("KJIT v1 metadata buffer truncated or empty code blob")
+        }
+        let magic = KjitV1MetaParser.read_u32_le(meta, 0)
+        let ver = KjitV1MetaParser.read_u32_le(meta, 4)
+        let n_fn = KjitV1MetaParser.read_u32_le(meta, 8)
+        let n_rel = KjitV1MetaParser.read_u32_le(meta, 12)
+        let str_sz = KjitV1MetaParser.read_u32_le(meta, 16)
+        if magic != KJIT_MAGIC_VAL {
+            return Err("invalid KJIT v1 magic header")
+        }
+        if ver != 1 {
+            return Err("unsupported KJIT metadata version " ++ text.from_int(ver))
+        }
+        if n_fn < 1 || n_fn > 65535 {
+            return Err("invalid KJIT v1 function count " ++ text.from_int(n_fn))
+        }
+        if n_rel != 0 {
+            return Err("KJIT v1 blob has unsupported unresolved relocations (" ++ text.from_int(n_rel) ++ ")")
+        }
+        let strtab_base = 20 + n_fn * 16
+        if strtab_base > meta.len() || str_sz > meta.len() - strtab_base {
+            return Err("corrupt KJIT v1 metadata string table bounds")
+        }
+        let fn0_off = KjitV1MetaParser.read_u32_le(meta, 28)
+        let fn0_sz = KjitV1MetaParser.read_u32_le(meta, 32)
+        if fn0_off < 0 || fn0_off >= code_len {
+            return Err("KJIT v1 entry offset out of code buffer bounds")
+        }
+        Ok(KjitV1EntryInfo {
+                fn_count = n_fn
+                reloc_count = n_rel
+                fn0_offset = fn0_off
+                fn0_size = fn0_sz
+        })
+    }
+}
+
+// ============================================================================
+// Portable Zero-Hardcode `libkova` Discovery (`McLibKovaDiscovery`)
+// ============================================================================
+
+pub record McLibKovaDiscovery {
+    pub version Int
+}
+
+impl McLibKovaDiscovery {
+    pure fn parent_dir_of(p Text) Text {
+        match p.rfind("/") {
+            Some(slash) => if slash > 0 { p[0..slash] } else { "" }
+            None => ""
+        }
+    }
+
+    pure fn push_unique_nonempty(inout out List[Text], p Text) {
+        let t = p.trim()
+        if t.is_empty() {
+            return
+        }
+        var i = 0
+        while i < out.len()
+            invariant 0 <= i && i <= out.len()
+        {
+            if out[i] == t {
+                return
+            }
+            i = i + 1
+        }
+        out.push(t)
+    }
+
+    /// Discovers candidate `libkova.{dylib,so,dll}` paths purely from explicit options,
+    /// standard env vars (`TAUT_LIBKOVA_PATH`, `KOVA_LIB`, sibling of `KOVA_BIN`), `$HOME/.local/lib`,
+    /// and standard OS library search directories (ZERO hardcoded machine paths).
+    pub fn candidate_paths(explicit_path Text) List[Text]
+        ensures result.len() >= 0
+    {
+        let ext = vmem.host_libkova_ext()
+        let lib_name = "libkova." ++ ext
+        var raw List[Text] = []
+        if !explicit_path.is_empty() {
+            McLibKovaDiscovery.push_unique_nonempty(raw, explicit_path)
+        }
+        McLibKovaDiscovery.push_unique_nonempty(raw, env.Env.get("TAUT_LIBKOVA_PATH") ?? "")
+        McLibKovaDiscovery.push_unique_nonempty(raw, env.Env.get("TAUT_LIBKOVA") ?? "")
+        McLibKovaDiscovery.push_unique_nonempty(raw, env.Env.get("KOVA_LIBKOVA") ?? "")
+        McLibKovaDiscovery.push_unique_nonempty(raw, env.Env.get("KOVA_LIB") ?? "")
+        let kbin = env.Env.get("KOVA_BIN") ?? ""
+        if !kbin.is_empty() {
+            let bdir = McLibKovaDiscovery.parent_dir_of(kbin)
+            if !bdir.is_empty() {
+                let pdir = McLibKovaDiscovery.parent_dir_of(bdir)
+                if !pdir.is_empty() {
+                    McLibKovaDiscovery.push_unique_nonempty(raw, pdir ++ "/lib/" ++ lib_name)
+                }
+                McLibKovaDiscovery.push_unique_nonempty(raw, bdir ++ "/" ++ lib_name)
+            }
+        }
+        let home = env.Env.get("HOME") ?? ""
+        if !home.is_empty() {
+            McLibKovaDiscovery.push_unique_nonempty(raw, home ++ "/.local/lib/" ++ lib_name)
+        }
+        if ext != "dll" {
+            McLibKovaDiscovery.push_unique_nonempty(raw, "/usr/local/lib/" ++ lib_name)
+            McLibKovaDiscovery.push_unique_nonempty(raw, "/opt/homebrew/lib/" ++ lib_name)
+        }
+
+        var existing List[Text] = []
+        var i = 0
+        while i < raw.len()
+            invariant 0 <= i && i <= raw.len()
+        {
+            if fs.exists(raw[i]) {
+                existing.push(raw[i])
+            }
+            i = i + 1
+        }
+        // Final OS dynamic-linker fallback (resolves via DYLD_LIBRARY_PATH / LD_LIBRARY_PATH / PATH)
+        existing.push(lib_name)
+        existing
+    }
+}
+
+// ============================================================================
+// Native Kova `MAP_JIT` Spec-JIT Executor (`McSpecJitEngine`)
+// ============================================================================
+
+pub record McSpecJitExecOutput {
+    pub flat_res McFlatExploreResult
+    pub diag     McJitDiag
+}
+
+pub record McSlabHashCap {
+    pub cap  Int
+    pub mask Int
+}
+
+pub record McJitRunTimes {
+    pub compile_us Int
+    pub exec_us    Int
+}
+
+pub record McSpecJitEngine {
+    pub version Int
+}
+
+impl McSpecJitEngine {
+    pure fn pack_flat_events(events List[FlatEvent]) List[Int]
+        ensures result.len() >= events.len()
+    {
+        var out List[Int] = []
+        var i = 0
+        while i < events.len()
+            invariant 0 <= i && i <= events.len() && out.len() >= i
+        {
+            let e = events[i]
+            out.push(e.variant_idx)
+            out.push(e.payload_count)
+            out.push(e.payload0)
+            out.push(e.payload1)
+            i = i + 1
+        }
+        out
+    }
+
+    pure fn next_pow2_jit(min_cap Int) Int
+        ensures result >= 16
+    {
+        var c = 16
+        let lim = if min_cap > 4194304 { 4194304 } else { min_cap }
+        while c < lim
+            invariant c >= 16
+        {
+            c = c * 2
+        }
+        c
+    }
+
+    pure fn grow_and_rehash_slabs(
+        inout data List[UInt64],
+        inout buckets List[Int],
+        inout depths List[Int],
+        inout parent_s List[Int],
+        inout parent_e List[Int],
+        state_count Int,
+        stride Int,
+        new_slab Int
+    ) McSlabHashCap
+        requires state_count >= 0 && stride >= 1 && new_slab >= state_count
+        ensures result.cap >= 16 && result.mask == result.cap - 1
+    {
+        let new_words = new_slab * stride
+        var ndata = List.filled(new_words, 0u64)
+        let copy_w = state_count * stride
+        var wi = 0
+        while wi < copy_w && wi < data.len() && wi < ndata.len()
+            invariant 0 <= wi && wi <= copy_w
+        {
+            ndata[wi] = data[wi]
+            wi = wi + 1
+        }
+        var ndepths = List.filled(new_slab, 0)
+        var nparent_s = List.filled(new_slab, 0)
+        var nparent_e = List.filled(new_slab, 0)
+        var si = 0
+        while si < state_count && si < depths.len() && si < parent_s.len() && si < parent_e.len()
+            invariant 0 <= si && si <= state_count
+        {
+            ndepths[si] = depths[si]
+            nparent_s[si] = parent_s[si]
+            nparent_e[si] = parent_e[si]
+            si = si + 1
+        }
+        let new_cap = McSpecJitEngine.next_pow2_jit(new_slab * 2)
+        let new_mask = new_cap - 1
+        var nbuckets = List.filled(new_cap, 0)
+        var ri = 0
+        while ri < state_count
+            invariant 0 <= ri && ri <= state_count
+        {
+            let h = FlatStateTable.hash_row_words(ndata, ri * stride, stride).wrapping_as(Int)
+            var b = h & new_mask
+            var step = 0
+            while step < new_cap
+                invariant 0 <= step && step <= new_cap
+            {
+                if b >= 0 && b < nbuckets.len() && nbuckets[b] == 0 {
+                    nbuckets[b] = ri + 1
+                    break
+                }
+                b = (b + 1) & new_mask
+                step = step + 1
+            }
+            ri = ri + 1
+        }
+        data = ndata
+        buckets = nbuckets
+        depths = ndepths
+        parent_s = nparent_s
+        parent_e = nparent_e
+        McSlabHashCap { cap = new_cap, mask = new_mask }
+    }
+
+    pure fn build_result_from_jit(
+        prog CompiledMcProgram,
+        spec McSpec,
+        data List[UInt64],
+        buckets List[Int],
+        depths List[Int],
+        parent_s List[Int],
+        parent_e List[Int],
+        next_row List[UInt64],
+        edge_buf List[Int],
+        ctrl List[Int],
+        record_edges Bool
+    ) McFlatExploreResult {
+        let st = prog.layout.stride
+        let outcome = if ctrl.len() > 11 { ctrl[11] } else { JIT_BFS_OUTCOME_TRAP_STEP }
+        let sc_raw = if ctrl.len() > 12 { ctrl[12] } else { 0 }
+        let sc = if sc_raw >= 0 { sc_raw } else { 0 }
+        let trans = if ctrl.len() > 13 && ctrl[13] >= 0 { ctrl[13] } else { 0 }
+        let max_dp = if ctrl.len() > 14 && ctrl[14] >= 0 { ctrl[14] } else { 0 }
+        let dedup = if ctrl.len() > 15 && ctrl[15] >= 0 { ctrl[15] } else { 0 }
+        let viol_idx = if ctrl.len() > 16 && ctrl[16] >= 0 { ctrl[16] } else { 0 }
+        let viol_sid = if ctrl.len() > 17 && ctrl[17] >= 0 { ctrl[17] } else { 0 }
+        let viol_ev = if ctrl.len() > 18 && ctrl[18] >= 0 { ctrl[18] } else { 0 }
+        let deadlocks = if ctrl.len() > 19 && ctrl[19] >= 0 { ctrl[19] } else { 0 }
+        let probes = if ctrl.len() > 20 && ctrl[20] >= 0 { ctrl[20] } else { 0 }
+        let cols = if ctrl.len() > 21 && ctrl[21] >= 0 { ctrl[21] } else { 0 }
+        let ec = if ctrl.len() > 22 && ctrl[22] >= 0 { ctrl[22] } else { 0 }
+        let cap_v = if ctrl.len() > 2 && ctrl[2] >= 16 { ctrl[2] } else { 16 }
+        let mask_v = cap_v - 1
+
+        // Trim slab vectors cleanly to exact `state_count` entries for `FlatStateTable` parity.
+        let need_words = if sc >= 0 && sc <= 1048576 && st >= 1 && st <= 64 { sc * st } else { 0 }
+        var trim_data List[UInt64] = []
+        var wi = 0
+        while wi < need_words && wi < data.len()
+            invariant 0 <= wi && wi <= need_words
+        {
+            trim_data.push(data[wi])
+            wi = wi + 1
+        }
+        var trim_depths List[Int] = []
+        var trim_ps List[Int] = []
+        var trim_pe List[Int] = []
+        var si = 0
+        while si < sc && si < depths.len() && si < parent_s.len() && si < parent_e.len()
+            invariant 0 <= si && si <= sc
+        {
+            trim_depths.push(depths[si])
+            trim_ps.push(parent_s[si])
+            trim_pe.push(parent_e[si])
+            si = si + 1
+        }
+
+        let table = FlatStateTable {
+            stride = if st >= 1 { st } else { 1 }
+            data = trim_data
+            depths = trim_depths
+            parent_state_p1 = trim_ps
+            parent_event_p1 = trim_pe
+            state_count = sc
+            max_depth = max_dp
+            buckets = buckets
+            cap = cap_v
+            mask = mask_v
+            dedup_hits = dedup
+            probe_steps = probes
+            hash_collisions = cols
+            rehash_count = 0
+        }
+
+        var edge_src List[Int] = []
+        var edge_dst List[Int] = []
+        var edge_ev_idx List[Int] = []
+        if record_edges {
+            var ei = 0
+            while ei < ec && ei * 3 + 2 < edge_buf.len()
+                invariant 0 <= ei && ei <= ec
+            {
+                edge_src.push(edge_buf[ei * 3])
+                edge_dst.push(edge_buf[ei * 3 + 1])
+                edge_ev_idx.push(edge_buf[ei * 3 + 2])
+                ei = ei + 1
+            }
+        }
+
+        if outcome == JIT_BFS_OUTCOME_EXHAUSTIVE {
+            return McFlatExploreResult {
+                program = prog
+                verdict = McVerdict.ExhaustiveInModel
+                table = table
+                edge_src = edge_src
+                edge_dst = edge_dst
+                edge_ev_idx = edge_ev_idx
+                transitions_explored = trans
+                deadlock_states = deadlocks
+                violation = None
+                reason = None
+            }
+        }
+        if outcome == JIT_BFS_OUTCOME_VIOL_INIT_INV {
+            let nm = if viol_idx < prog.state_inv_chunks.len() { prog.state_inv_chunks[viol_idx].name } else { "invariant" }
+            let (tr, evs, stf) = McCompiledEngine.build_flat_trace(prog, table, FlatRowId.init(), None, None)
+            let v = McExploreViolation.new(
+                McViolationKind.SafetyInvariant,
+                nm,
+                "safety invariant `" ++ nm ++ "` violated in initial state",
+                tr,
+                evs,
+                [],
+                stf
+            )
+            return McFlatExploreResult {
+                program = prog
+                verdict = McVerdict.CounterexampleFound
+                table = table
+                edge_src = edge_src
+                edge_dst = edge_dst
+                edge_ev_idx = edge_ev_idx
+                transitions_explored = trans
+                deadlock_states = deadlocks
+                violation = Some(v)
+                reason = None
+            }
+        }
+        if outcome == JIT_BFS_OUTCOME_VIOL_TRANS_INV {
+            let nm = if viol_idx < prog.trans_inv_chunks.len() { prog.trans_inv_chunks[viol_idx].name } else { "invariant" }
+            let ev_disp = if viol_ev < prog.static_events.len() { prog.static_events[viol_ev].event_display } else { "?" }
+            let (tr, evs, stf) = McCompiledEngine.build_flat_trace(
+                prog,
+                table,
+                FlatRowId.at(viol_sid),
+                Some(ev_disp),
+                Some(next_row)
+            )
+            let v = McExploreViolation.new(
+                McViolationKind.TransitionInvariant,
+                nm,
+                "transition invariant `" ++ nm ++ "` violated",
+                tr,
+                evs,
+                [],
+                stf
+            )
+            return McFlatExploreResult {
+                program = prog
+                verdict = McVerdict.CounterexampleFound
+                table = table
+                edge_src = edge_src
+                edge_dst = edge_dst
+                edge_ev_idx = edge_ev_idx
+                transitions_explored = trans
+                deadlock_states = deadlocks
+                violation = Some(v)
+                reason = None
+            }
+        }
+        if outcome == JIT_BFS_OUTCOME_VIOL_STATE_INV {
+            let nm = if viol_idx < prog.state_inv_chunks.len() { prog.state_inv_chunks[viol_idx].name } else { "invariant" }
+            let (tr, evs, stf) = McCompiledEngine.build_flat_trace(prog, table, FlatRowId.at(viol_sid), None, None)
+            let v = McExploreViolation.new(
+                McViolationKind.SafetyInvariant,
+                nm,
+                "safety invariant `" ++ nm ++ "` violated",
+                tr,
+                evs,
+                [],
+                stf
+            )
+            return McFlatExploreResult {
+                program = prog
+                verdict = McVerdict.CounterexampleFound
+                table = table
+                edge_src = edge_src
+                edge_dst = edge_dst
+                edge_ev_idx = edge_ev_idx
+                transitions_explored = trans
+                deadlock_states = deadlocks
+                violation = Some(v)
+                reason = None
+            }
+        }
+        if outcome == JIT_BFS_OUTCOME_VIOL_DEADLOCK {
+            let (tr, evs, stf) = McCompiledEngine.build_flat_trace(prog, table, FlatRowId.at(viol_sid), None, None)
+            let v = McExploreViolation.new(
+                McViolationKind.Deadlock,
+                "deadlock",
+                "deadlock state reached with 0 enabled transitions (`deadlock_free = true`)",
+                tr,
+                evs,
+                [],
+                stf
+            )
+            return McFlatExploreResult {
+                program = prog
+                verdict = McVerdict.CounterexampleFound
+                table = table
+                edge_src = edge_src
+                edge_dst = edge_dst
+                edge_ev_idx = edge_ev_idx
+                transitions_explored = trans
+                deadlock_states = deadlocks
+                violation = Some(v)
+                reason = None
+            }
+        }
+        if outcome == JIT_BFS_OUTCOME_VIOL_WITNESS {
+            let wn = if viol_idx < prog.witness_chunks.len() { prog.witness_chunks[viol_idx].name } else { "witness" }
+            let init_fmt = if table.state_count > 0 { [prog.layout.format_from_words(table.data, 0)] } else { [] }
+            let v = McExploreViolation.new(
+                McViolationKind.WitnessUnreachable,
+                "witness::" ++ wn,
+                "reachability witness `" ++ wn ++ "` was never satisfied in any reachable state",
+                ["Init"],
+                [],
+                [],
+                init_fmt
+            )
+            return McFlatExploreResult {
+                program = prog
+                verdict = McVerdict.CounterexampleFound
+                table = table
+                edge_src = edge_src
+                edge_dst = edge_dst
+                edge_ev_idx = edge_ev_idx
+                transitions_explored = trans
+                deadlock_states = deadlocks
+                violation = Some(v)
+                reason = None
+            }
+        }
+        if outcome == JIT_BFS_OUTCOME_UNKNOWN_MAX_DEPTH {
+            let dlim = spec.max_depth ?? 0
+            return McFlatExploreResult {
+                program = prog
+                verdict = McVerdict.Unknown
+                table = table
+                edge_src = edge_src
+                edge_dst = edge_dst
+                edge_ev_idx = edge_ev_idx
+                transitions_explored = trans
+                deadlock_states = deadlocks
+                violation = None
+                reason = Some(
+                    "max_depth limit (" ++ text.from_int(dlim)
+                    ++ ") exceeded before exhausting reachable state space"
+                )
+            }
+        }
+        if outcome == JIT_BFS_OUTCOME_UNKNOWN_MAX_STATES {
+            return McFlatExploreResult {
+                program = prog
+                verdict = McVerdict.Unknown
+                table = table
+                edge_src = edge_src
+                edge_dst = edge_dst
+                edge_ev_idx = edge_ev_idx
+                transitions_explored = trans
+                deadlock_states = deadlocks
+                violation = None
+                reason = Some(
+                    "max_states limit (" ++ text.from_int(spec.max_states)
+                    ++ ") reached before exhausting reachable state space"
+                )
+            }
+        }
+        let trap_msg = if outcome == JIT_BFS_OUTCOME_TRAP_INIT_INV && viol_idx < prog.state_inv_chunks.len() {
+            "evaluation trap in initial invariant `" ++ prog.state_inv_chunks[viol_idx].name ++ "`"
+        } else if outcome == JIT_BFS_OUTCOME_TRAP_STATE_INV && viol_idx < prog.state_inv_chunks.len() {
+            "evaluation error in `" ++ prog.state_inv_chunks[viol_idx].name ++ "`"
+        } else if outcome == JIT_BFS_OUTCOME_TRAP_TRANS_INV && viol_idx < prog.trans_inv_chunks.len() {
+            "evaluation error in `" ++ prog.trans_inv_chunks[viol_idx].name ++ "`"
+        } else if outcome == JIT_BFS_OUTCOME_TRAP_WITNESS && viol_idx < prog.witness_chunks.len() {
+            "evaluation error in witness `" ++ prog.witness_chunks[viol_idx].name ++ "`"
+        } else {
+            "evaluation error in `" ++ prog.step_chunk.name ++ "`"
+        }
+        McFlatExploreResult {
+            program = prog
+            verdict = McVerdict.SpecError
+            table = table
+            edge_src = edge_src
+            edge_dst = edge_dst
+            edge_ev_idx = edge_ev_idx
+            transitions_explored = trans
+            deadlock_states = deadlocks
+            violation = None
+            reason = Some(trap_msg)
+        }
+    }
+
+    /// Publishes `code` via `std.os.vmem.run_mc_bfs_wx` (scoped compile-time linear W^X
+    /// `WritableCodeMem -> ExecCodeMem -> release`) and runs the compiled BFS kernel, growing
+    /// contiguous slabs on demand up to `min(max_states, MAX_JIT_SLAB_STATES)`.
+    fn publish_and_run_wx(
+        code Bytes,
+        entry_off Int,
+        t0_ns Int,
+        st Int,
+        max_states Int,
+        init_slab Int,
+        inout data List[UInt64],
+        inout buckets List[Int],
+        inout depths List[Int],
+        inout parent_s List[Int],
+        inout parent_e List[Int],
+        inout next_row List[UInt64],
+        events_flat List[Int],
+        inout edge_buf List[Int],
+        inout ctrl List[Int]
+    ) Result[McJitRunTimes, (McDeoptReason, Text)]
+        requires entry_off >= 0 && st > 0 && max_states > 0 && init_slab > 0 && ctrl.len() >= JIT_BFS_CTRL_LEN
+        ensures match result {
+        Ok(times) => times.compile_us >= 0 && times.exec_us >= 0
+        Err(_) => true
+    }
+    {
+        let clen = code.len()
+        if clen <= 0 || entry_off >= clen {
+            return Err((McDeoptReason.WxPublishFailed, "empty or invalid machine-code blob"))
+        }
+        let t_compiled_ns = time.monotonic_ns()
+        let compile_us = if t_compiled_ns >= t0_ns { (t_compiled_ns - t0_ns) / 1000 } else { 0 }
+        var slab_states = init_slab
+        var deopt_err Option[(McDeoptReason, Text)] = None
+        var round = 0
+        while round < 16
+            invariant 0 <= round && round <= 16
+        {
+            match vmem.run_mc_bfs_wx(
+                code,
+                entry_off,
+                data,
+                buckets,
+                depths,
+                parent_s,
+                parent_e,
+                next_row,
+                events_flat,
+                edge_buf,
+                ctrl
+            ) {
+                Ok(rc) => {
+                    if rc == JIT_BFS_OUTCOME_NEED_GROW_SLAB {
+                        let cur_sc = if ctrl[12] >= 0 { ctrl[12] } else { 0 }
+                        var next_slab = if slab_states <= MAX_JIT_SLAB_STATES / 2 {
+                            slab_states * 2
+                        } else {
+                            MAX_JIT_SLAB_STATES
+                        }
+                        if next_slab > max_states {
+                            next_slab = max_states
+                        }
+                        if next_slab <= slab_states || next_slab < cur_sc {
+                            deopt_err = Some((
+                                    McDeoptReason.SlabBoundExceeded,
+                                    "state count exceeded native Spec-JIT slab cap (" ++ text.from_int(MAX_JIT_SLAB_STATES) ++ ")"
+                            ))
+                            break
+                        }
+                        let hcap = McSpecJitEngine.grow_and_rehash_slabs(
+                            data,
+                            buckets,
+                            depths,
+                            parent_s,
+                            parent_e,
+                            cur_sc,
+                            st,
+                            next_slab
+                        )
+                        slab_states = next_slab
+                        ctrl[1] = slab_states
+                        ctrl[2] = hcap.cap
+                        ctrl[3] = hcap.mask
+                        ctrl[10] = data.len()
+                        round = round + 1
+                        continue
+                    }
+                    if rc == JIT_BFS_OUTCOME_DEOPT_EDGE_CAP {
+                        deopt_err = Some((
+                                McDeoptReason.LivenessRequiresEdges,
+                                "edge capture buffer cap reached during liveness exploration"
+                        ))
+                    }
+                    break
+                }
+                Err(rc) => {
+                    deopt_err = Some((
+                            McDeoptReason.WxPublishFailed,
+                            "vmem.run_mc_bfs_wx failed (rc=" ++ text.from_int(rc) ++ ")"
+                    ))
+                    break
+                }
+            }
+        }
+        let t_done_ns = time.monotonic_ns()
+        let raw_exec_us = if t_done_ns >= t_compiled_ns { (t_done_ns - t_compiled_ns) / 1000 } else { 0 }
+        let c_us = if compile_us >= 0 { compile_us } else { 0 }
+        let e_us = if raw_exec_us >= 0 { raw_exec_us } else { 0 }
+        match deopt_err {
+            Some(err_pair) => { return Err(err_pair) }
+            None => {}
+        }
+        Ok(McJitRunTimes { compile_us = c_us, exec_us = e_us })
+    }
+
+    /// Compiles `prog` to native machine code via in-process `libkova` (`kova_jit_compile_kbc_buf`),
+    /// publishes into compile-time linear W^X `MAP_JIT` (`std.os.vmem.ExecCodeMem`), and executes
+    /// the entire BFS state-space exploration natively with zero inner-loop heap allocations.
+    /// Fails closed with a structured `(McDeoptReason, detail)` on any error so callers fall back
+    /// seamlessly to `McCompiledEngine.execute_compiled` with ZERO soundness loss.
+    pub fn try_execute_compiled(
+        prog CompiledMcProgram,
+        spec McSpec,
+        record_edges Bool,
+        jit_opts McJitOptions
+    ) Result[McSpecJitExecOutput, (McDeoptReason, Text)]
+        ensures match result {
+        Ok(_) => jit_opts.mc_jit
+        Err(_) => true
+    }
+    {
+        if !jit_opts.mc_jit {
+            return Err((McDeoptReason.DisabledByFlag, "Spec-JIT disabled via `--mc-jit=false`"))
+        }
+        if (env.Env.get("TAUT_NO_MC_JIT") ?? "") == "1" {
+            return Err((McDeoptReason.DisabledByFlag, "Spec-JIT disabled via `TAUT_NO_MC_JIT=1`"))
+        }
+        let st = prog.layout.stride
+        let ev_n = prog.static_events.len()
+        if st <= 0 || st > MAX_FLAT_STATE_SLOTS || ev_n <= 0 || spec.max_states <= 0 {
+            return Err((McDeoptReason.IneligibleStateLayout, "invalid stride, events, or max_states bound"))
+        }
+
+        let t0_ns = time.monotonic_ns()
+        let kbc = match McSpecJitEmitter.emit_program_kbc(prog) {
+            Ok(bs) => bs
+            Err(e) => { return Err((McDeoptReason.KbcEmitFailed, e)) }
+        }
+        let kbc_len = kbc.len()
+        let cands = McLibKovaDiscovery.candidate_paths(jit_opts.libkova_path)
+        let opt_lvl = if jit_opts.opt_level >= 0 && jit_opts.opt_level <= 5 { jit_opts.opt_level } else { 2 }
+        let compiled = match vmem.kova_jit_compile_kbc_candidates(kbc, cands, opt_lvl) {
+            Ok(c) => c
+            Err(rc) => {
+                if rc == vmem.ERR_OPEN_FAILED {
+                    return Err((McDeoptReason.LibKovaUnavailable, "libkova shared library not found or missing JIT symbols"))
+                }
+                if rc == -6 {
+                    return Err((McDeoptReason.KovaCompileFailed, "loaded libkova ABI version < 710"))
+                }
+                return Err((McDeoptReason.KovaCompileFailed, "kova_jit_compile_kbc_buf failed (rc=" ++ text.from_int(rc) ++ ")"))
+            }
+        }
+        let kjit_info = match KjitV1MetaParser.parse_fn0(compiled.meta, compiled.code.len()) {
+            Ok(inf) => inf
+            Err(e) => { return Err((McDeoptReason.KovaCompileFailed, e)) }
+        }
+        let code_len = compiled.code.len()
+        if code_len <= 0 {
+            return Err((McDeoptReason.WxPublishFailed, "empty machine-code blob"))
+        }
+        let entry_off = kjit_info.fn0_offset
+        if entry_off < 0 {
+            return Err((McDeoptReason.KovaCompileFailed, "negative KJIT v1 entry offset"))
+        }
+
+        // Allocate pre-sized contiguous slabs (grow on demand if spec.max_states > 4096).
+        let min_slab = if ev_n + 2 > 16 { ev_n + 2 } else { 16 }
+        let base_slab = if spec.max_states <= 8192 { spec.max_states } else { 4096 }
+        var slab_states = if base_slab >= min_slab { base_slab } else { min_slab }
+        if slab_states > spec.max_states {
+            slab_states = spec.max_states
+        }
+        if slab_states > MAX_JIT_SLAB_STATES {
+            slab_states = MAX_JIT_SLAB_STATES
+        }
+        let cap_v = McSpecJitEngine.next_pow2_jit(slab_states * 2)
+        let mask_v = cap_v - 1
+        var data = List.filled(slab_states * st, 0u64)
+        var ri = 0
+        while ri < st && ri < prog.init_row.len() && ri < data.len()
+            invariant 0 <= ri && ri <= st
+        {
+            data[ri] = prog.init_row[ri]
+            ri = ri + 1
+        }
+        var buckets = List.filled(cap_v, 0)
+        var depths = List.filled(slab_states, 0)
+        var parent_s = List.filled(slab_states, 0)
+        var parent_e = List.filled(slab_states, 0)
+        var next_row = List.filled(st, 0u64)
+        let events_flat = McSpecJitEngine.pack_flat_events(prog.static_events)
+        let edge_cap = if record_edges {
+            let est = if slab_states <= 65536 && ev_n <= 64 { slab_states * ev_n } else { MAX_JIT_EDGE_CAP }
+            let clamped = if est > MAX_JIT_EDGE_CAP { MAX_JIT_EDGE_CAP } else if est < 64 { 64 } else { est }
+            clamped
+        } else {
+            1
+        }
+        var edge_buf = List.filled(edge_cap * 3, 0)
+        var ctrl = List.filled(JIT_BFS_CTRL_LEN, 0)
+        ctrl[0] = st
+        ctrl[1] = slab_states
+        ctrl[2] = cap_v
+        ctrl[3] = mask_v
+        ctrl[4] = ev_n
+        match spec.max_depth {
+            Some(dlim) => {
+                ctrl[5] = 1
+                ctrl[6] = dlim
+            }
+            None => {
+                ctrl[5] = 0
+                ctrl[6] = 0
+            }
+        }
+        ctrl[7] = if spec.deadlock_free { 1 } else { 0 }
+        ctrl[8] = if record_edges { 1 } else { 0 }
+        ctrl[9] = edge_cap
+        ctrl[10] = data.len()
+        ctrl[23] = spec.max_states
+        ctrl[24] = 0
+
+        let run_times = match McSpecJitEngine.publish_and_run_wx(
+            compiled.code,
+            entry_off,
+            t0_ns,
+            st,
+            spec.max_states,
+            slab_states,
+            data,
+            buckets,
+            depths,
+            parent_s,
+            parent_e,
+            next_row,
+            events_flat,
+            edge_buf,
+            ctrl
+        ) {
+            Ok(times) => times
+            Err(err_pair) => { return Err(err_pair) }
+        }
+        let compile_us = run_times.compile_us
+        let exec_us = run_times.exec_us
+        let fres = McSpecJitEngine.build_result_from_jit(
+            prog,
+            spec,
+            data,
+            buckets,
+            depths,
+            parent_s,
+            parent_e,
+            next_row,
+            edge_buf,
+            ctrl,
+            record_edges
+        )
+        let diag = McJitDiag.jit_active(
+            kbc_len,
+            code_len,
+            compile_us,
+            exec_us,
+            fres.table.state_count,
+            compiled.lib_path
+        )
+        Ok(McSpecJitExecOutput { flat_res = fres, diag = diag })
+    }
+}
+
+// ============================================================================
+// 3-Way Differential Parity Oracle (`SpecJit` == `FlatBytecode` == `RefInterp`)
+// ============================================================================
+
+pub record McSpecJitParityReport {
+    pub protocol             Text
+    pub case_name            Text
+    pub jit_active           Bool
+    pub deopt_reason         McDeoptReason
+    pub parity_jit_vs_bc     Bool
+    pub parity_jit_vs_interp Bool
+    pub mismatch_detail      Option[Text]
+    pub verdict              McVerdict
+    pub states_explored      Int
+    pub transitions_explored Int
+    pub state_space_sha256   Text
+    pub jit_compile_us       Int
+    pub jit_exec_us          Int
+    pub bc_exec_us           Int
+    pub interp_exec_us       Int
+}
+
+pub record McSpecJitOracle {
+    pub version Int
+}
+
+impl McSpecJitOracle {
+    /// Verifies 100% bit-exact 3-way parity across Spec-JIT (`--mc-jit=true`), Flat Bytecode
+    /// (`--mc-jit=false`), and the ground-truth Reference `McVal` Interpreter!
+    pub fn verify_3way_source_case(
+        src Text,
+        case_idx Int,
+        jit_opts McJitOptions
+    ) Result[McSpecJitParityReport, Text]
+        ensures match result {
+        Ok(r) => r.states_explored >= 0 && r.transitions_explored >= 0
+        Err(_) => true
+    }
+    {
+        let parsed = match syntax.Parser.parse_source(src) {
+            Ok(p) => p
+            Err(e) => { return Err(e.message) }
+        }
+        let specs = McSpecExtractor.new(parsed.arena).extract_specs(parsed.program)?
+        if case_idx < 0 || case_idx >= specs.len() {
+            return Err("case index out of range")
+        }
+        let spec = specs[case_idx]
+
+        var rt_jit = McRuntime.from_parsed("<spec-jit-oracle>", parsed)?
+        var rt_bc = McRuntime.from_parsed("<bc-oracle>", parsed)?
+        var rt_ref = McRuntime.from_parsed("<ref-oracle>", parsed)?
+
+        let t0 = time.monotonic_ns()
+        let jit_out = rt_jit.explore_bfs_with_jit_opts(spec, true, jit_opts)
+        let t1 = time.monotonic_ns()
+        let bc_out = rt_bc.explore_bfs_with_jit_opts(spec, true, McJitOptions.disabled())
+        let t2 = time.monotonic_ns()
+        let ref_out = rt_ref.explore_bfs_interp(spec)
+        let t3 = time.monotonic_ns()
+
+        let m_bc = McDiffEquivOracle.check_outputs_bit_exact(jit_out, bc_out)
+        let m_ref = McDiffEquivOracle.check_outputs_bit_exact(jit_out, ref_out)
+        let mismatch = match m_bc {
+            Some(s) => Some("jit_vs_bc: " ++ s)
+            None => match m_ref {
+                Some(s2) => Some("jit_vs_interp: " ++ s2)
+                None => None
+            }
+        }
+        let diag = jit_out.jit_diag ?? McJitDiag.deopted(
+            McExecEngineKind.EngineRefInterp,
+            McDeoptReason.IneligibleStateLayout,
+            "missing diag",
+            0,
+            jit_out.graph.states_explored
+        )
+        let jit_exec_us = if diag.deopt_reason.is_jit_active() {
+            diag.exec_us
+        } else if t1 >= t0 {
+            (t1 - t0) / 1000
+        } else {
+            0
+        }
+        let bc_us = if t2 >= t1 { (t2 - t1) / 1000 } else { 0 }
+        let ref_us = if t3 >= t2 { (t3 - t2) / 1000 } else { 0 }
+        let se = if jit_out.graph.states_explored >= 0 { jit_out.graph.states_explored } else { 0 }
+        let te = if jit_out.graph.transitions_explored >= 0 { jit_out.graph.transitions_explored } else { 0 }
+        Ok(McSpecJitParityReport {
+                protocol = jit_out.resolved_protocol
+                case_name = spec.case_name
+                jit_active = diag.deopt_reason.is_jit_active()
+                deopt_reason = diag.deopt_reason
+                parity_jit_vs_bc = m_bc.is_none()
+                parity_jit_vs_interp = m_ref.is_none()
+                mismatch_detail = mismatch
+                verdict = jit_out.verdict
+                states_explored = se
+                transitions_explored = te
+                state_space_sha256 = jit_out.graph.compute_state_space_sha256()
+                jit_compile_us = diag.compile_us
+                jit_exec_us = jit_exec_us
+                bc_exec_us = bc_us
+                interp_exec_us = ref_us
+        })
+    }
+}

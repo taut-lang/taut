@@ -351,6 +351,7 @@ impl VerifyOptions {
             embed_lens = self.embed_lens
             lean_pkgs = pkgs
             is_defining_std_proof_pkg = self.is_defining_std_proof_pkg
+            no_runtime = self.no_runtime
         }
     }
 }
@@ -720,7 +721,7 @@ impl LeanImportGate {
 // ============================================================================
 
 pure fn lean_ty_compatible(expected_name Text, actual_ty Ty) Bool {
-    let exp = expected_name.trim()
+    let exp = canonical_prim_type_name(expected_name.trim())
     if exp.is_empty() {
         return true
     }
@@ -728,8 +729,8 @@ pure fn lean_ty_compatible(expected_name Text, actual_ty Ty) Bool {
         return true
     }
     if exp.match("Int" | "Int8" | "Int16" | "Int32" | "Int64" | "UInt8" | "UInt16" | "UInt32" | "UInt64" | "Nat" |
-        "USize" | "ISize") {
-        return actual_ty.is_int_scalar()
+        "USize" | "ISize" | "Char" | "MathInt") {
+        return actual_ty.is_int_scalar() || actual_ty.name.match("Nat" | "MathInt")
     }
     if exp == "Bool" {
         return actual_ty.kind.tag() == TyKind.TyBool.tag()
@@ -737,7 +738,7 @@ pure fn lean_ty_compatible(expected_name Text, actual_ty Ty) Bool {
     if exp == "Text" || exp == "String" {
         return actual_ty.kind.tag() == TyKind.TyText.tag()
     }
-    if exp.match("Float" | "Float32" | "Float64") {
+    if exp.match("Float" | "Float32" | "Float64" | "Float16" | "BFloat16") {
         return actual_ty.kind.is_float_scalar()
     }
     if exp == "Unit" {

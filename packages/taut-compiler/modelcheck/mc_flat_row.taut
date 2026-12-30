@@ -462,41 +462,43 @@ impl FlatStateLayout {
                     return Err(FlatIneligibleReason.IrDynamicHeapField)
                 }
                 let leaf = McSpecExtractor.leaf_name(tn.name)
-                if leaf == "Bool" {
+                if leaf == "Bool" || leaf == "bool" {
                     return Ok(FlatSlotDesc.bool_slot(fname))
                 }
-                if leaf == "Int" || leaf == "Int64" {
+                if leaf.match("Int" | "Int64" | "int" | "i64") {
                     return Ok(FlatSlotDesc.int64_slot(fname))
                 }
-                if leaf == "UInt64" {
+                if leaf == "UInt64" || leaf == "u64" {
                     return Ok(FlatSlotDesc.uint64_slot(fname))
                 }
-                if leaf == "Int8" {
+                if leaf == "Int8" || leaf == "i8" {
                     return Ok(FlatSlotDesc.int_width_slot(fname, "Int8", 8, false, false))
                 }
-                if leaf == "Int16" {
+                if leaf == "Int16" || leaf == "i16" {
                     return Ok(FlatSlotDesc.int_width_slot(fname, "Int16", 16, false, false))
                 }
-                if leaf == "Int32" {
+                if leaf == "Int32" || leaf == "i32" {
                     return Ok(FlatSlotDesc.int_width_slot(fname, "Int32", 32, false, false))
                 }
-                if leaf == "ISize" {
+                if leaf == "ISize" || leaf == "isize" {
                     return Ok(FlatSlotDesc.int_width_slot(fname, "ISize", 64, false, true))
                 }
-                if leaf == "UInt8" || leaf == "Byte" {
-                    return Ok(FlatSlotDesc.int_width_slot(fname, leaf, 8, true, false))
+                if leaf.match("UInt8" | "Byte" | "u8" | "byte") {
+                    return Ok(FlatSlotDesc.int_width_slot(fname, "UInt8", 8, true, false))
                 }
-                if leaf == "UInt16" {
+                if leaf == "UInt16" || leaf == "u16" {
                     return Ok(FlatSlotDesc.int_width_slot(fname, "UInt16", 16, true, false))
                 }
-                if leaf == "UInt32" {
+                if leaf.match("UInt32" | "u32" | "Char" | "char") {
                     return Ok(FlatSlotDesc.int_width_slot(fname, "UInt32", 32, true, false))
                 }
-                if leaf == "USize" {
+                if leaf == "USize" || leaf == "usize" {
                     return Ok(FlatSlotDesc.int_width_slot(fname, "USize", 64, true, true))
                 }
-                if leaf.match("Text" | "Bytes" | "Float" | "Float32" | "Float64" | "List" | "Map" | "Set" | "Option" |
-                    "Result") {
+                if leaf.match(
+                    "Text" | "Bytes" | "Float" | "Float32" | "Float64" | "Float16" | "BFloat16"
+                    | "float" | "f32" | "f64" | "f16" | "bf16" | "List" | "Map" | "Set" | "Option" | "Result"
+                ) {
                     return Err(FlatIneligibleReason.IrDynamicHeapField)
                 }
                 // Check whether `leaf` is a declared all-unit enum in `ctx.enum_decls`

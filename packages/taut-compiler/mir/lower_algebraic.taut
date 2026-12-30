@@ -47,18 +47,8 @@ impl MirAlgInfo {
     }
 }
 
-pure fn mir_alg_scalar_ty(name Text, ptr_bits Int) Option[MirType] {
-    if name == "Int" || name == "Int64" { return Some(MirType.int64()) }
-    if name == "UInt64" { return Some(MirType.uint64()) }
-    if name == "ISize" { return Some(MirType.isize_ty(ptr_bits)) }
-    if name == "USize" { return Some(MirType.usize_ty(ptr_bits)) }
-    if name == "Int8" { return Some(MirType.int8()) }
-    if name == "UInt8" || name == "Byte" { return Some(MirType.uint8()) }
-    if name == "Int16" { return Some(MirType.int16()) }
-    if name == "UInt16" { return Some(MirType.uint16()) }
-    if name == "Int32" { return Some(MirType.int32()) }
-    if name == "UInt32" { return Some(MirType.uint32()) }
-    None
+pure fn mir_alg_scalar_ty(raw_name Text, ptr_bits Int) Option[MirType] {
+    mir_alg_scalar_ty_d90(raw_name, ptr_bits)
 }
 
 pure fn mir_alg_unsigned_ty_for_bits(bits Int) MirType {
@@ -78,7 +68,7 @@ pub pure fn mir_parse_alg_type_name(name Text, ptr_bits Int) MirAlgInfo
         return MirAlgInfo.none()
     }
     if name.starts_with("Wrapping[") && n > 10 {
-        let raw_in = name[9..n - 1].trim()
+        let raw_in = mir_canonical_prim_name(name[9..n - 1].trim())
         let inner = if raw_in == "Byte" { "UInt8" } else { raw_in }
         match mir_alg_scalar_ty(inner, ptr_bits) {
             Some(ity) => {
@@ -107,7 +97,7 @@ pub pure fn mir_parse_alg_type_name(name Text, ptr_bits Int) MirAlgInfo
         }
     }
     if name.starts_with("Saturating[") && n > 12 {
-        let raw_in = name[11..n - 1].trim()
+        let raw_in = mir_canonical_prim_name(name[11..n - 1].trim())
         let inner = if raw_in == "Byte" { "UInt8" } else { raw_in }
         match mir_alg_scalar_ty(inner, ptr_bits) {
             Some(ity) => {

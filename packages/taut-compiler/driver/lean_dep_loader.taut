@@ -305,6 +305,7 @@ impl LeanDepDiskLoader {
                 embed_lens = vo.embed_lens
                 lean_pkgs = vo.lean_pkgs
                 is_defining_std_proof_pkg = vo.is_defining_std_proof_pkg
+                no_runtime = vo.no_runtime
             }
         }
         let pkgs = match LeanDepDiskLoader.load_for_source_path(target_path, src) {
@@ -318,6 +319,7 @@ impl LeanDepDiskLoader {
             embed_lens = vo.embed_lens
             lean_pkgs = pkgs
             is_defining_std_proof_pkg = vo.is_defining_std_proof_pkg
+            no_runtime = vo.no_runtime
         }
     }
 
@@ -337,6 +339,7 @@ impl LeanDepDiskLoader {
         .with_ptr_width_bits(eff_ptr_bits)
         .with_embed_lens(EmbedAssetResolver.to_verify_lens(embeds))
         .with_defining_std_proof_pkg(is_std_proof)
+        .with_no_runtime(opts.no_runtime)
         let out_vo = LeanDepDiskLoader.attach_lean_pkgs(vo, target_path, exp_src)
         let m_raw = out_vo.max_z3_per_fn
         let safe_m = if m_raw >= 0 { m_raw } else { 0 }
@@ -347,6 +350,7 @@ impl LeanDepDiskLoader {
             embed_lens = out_vo.embed_lens
             lean_pkgs = out_vo.lean_pkgs
             is_defining_std_proof_pkg = out_vo.is_defining_std_proof_pkg
+            no_runtime = out_vo.no_runtime
         }
     }
 

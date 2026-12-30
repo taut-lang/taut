@@ -24,73 +24,8 @@ pub record LocalScopeEntry {
     pub lid  MirLocalId
 }
 
-@ffi.repr(UInt8)
-pub enum MirProvedFlag {
-    MpfNsw = 1
-    MpfNuw = 2
-    MpfDivNz = 4
-    MpfDivNoOvf = 8
-    MpfBounds = 16
-    MpfShift = 32
-    MpfCast = 64
-}
-
-impl MirProvedFlag {
-    pub pure fn bit(self) Int
-        ensures result >= 0 && result <= 255
-    {
-        self.tag().as(Int)
-    }
-}
-
-@ffi.repr(UInt8)
-pub enum MirCallHintKind {
-    MchNone = 0
-    MchDirect = 1
-    MchStatic = 2
-    MchInstance = 3
-    MchEnumCtor = 4
-    MchBuiltin = 5
-}
-
-impl MirCallHintKind {
-    pub pure fn code(self) Int
-        ensures result >= 0 && result <= 255
-    {
-        self.tag().as(Int)
-    }
-}
-
-pub record MirExprTypeHint {
-    pub expr_id syntax.ExprId
-    pub ty      MirType
-}
-
-pub record MirProvedSiteHint {
-    pub expr_id syntax.ExprId
-    pub flags   Int
-}
-
-pub record MirResolvedCallHint {
-    pub expr_id    syntax.ExprId
-    pub kind_tag   Int
-    pub target     Text
-    pub owner_type Text
-}
-
-pub record MirLowerConfig {
-    pub ptr_bits        Int
-    pub has_hir         Bool
-    pub record_prov     Bool
-    pub expr_hints      List[MirExprTypeHint]
-    pub proved_sites    List[MirProvedSiteHint]
-    pub resolved_calls  List[MirResolvedCallHint]
-    pub call_bindings   List[MirCallBindingHint]
-    pub embed_blobs     List[MirEmbedBlob]
-    pub prune_roots     List[Text]
-    pub extern_fn_names List[Text]
-    pub fn_escape_hints List[MirFnEscapeHint]
-}
+// `MirProvedFlag`, `MirCallHintKind`, `MirExprTypeHint`, `MirProvedSiteHint`,
+// `MirResolvedCallHint`, and `MirLowerConfig` live in `main_return.taut`.
 
 pub record AstLowerer {
     pub arena           syntax.AstArena
@@ -111,6 +46,7 @@ pub record AstLowerer {
     pub ptr_bits        Int
     pub has_hir         Bool
     pub record_prov     Bool
+    pub hosted_c_main   Bool
     pub expr_hints      List[MirType]
     pub proved_masks    List[Int]
     pub call_kinds      List[Int]
@@ -208,6 +144,7 @@ impl AstLowerer {
             ptr_bits = pbits
             has_hir = cfg.has_hir
             record_prov = cfg.record_prov
+            hosted_c_main = cfg.hosted_c_main
             expr_hints = dense_hints
             proved_masks = dense_proved
             call_kinds = dense_ckinds
@@ -428,56 +365,26 @@ impl AstLowerer {
         }
     }
 
-    pure fn resolve_type_name(self, tname Text, depth Int) MirType {
+    pure fn resolve_type_name(self, raw_tname Text, depth Int) MirType {
         if depth > 32 {
             return MirType.int64()
         }
+        let tname = mir_canonical_prim_name(raw_tname)
         match self.lookup_type_param_default(tname) { Some(dt) => { return dt }, None => {} }
-        if tname == "Int" || tname == "Int64" {
-            return MirType.int64()
-        }
-        if tname == "UInt64" {
-            return MirType.uint64()
-        }
-        if tname == "ISize" || tname == "CSSize" {
-            return MirType.isize_ty(self.ptr_bits)
-        }
-        if tname == "USize" || tname == "CSize" {
-            return MirType.usize_ty(self.ptr_bits)
-        }
-        if tname.match("Int8" | "CChar" | "CSChar") {
-            return MirType.int8()
-        }
-        if tname.match("UInt8" | "Byte" | "CUChar") {
-            return MirType.uint8()
-        }
-        if tname == "Int16" || tname == "CShort" {
-            return MirType.int16()
-        }
-        if tname == "UInt16" || tname == "CUShort" {
-            return MirType.uint16()
-        }
-        if tname == "Int32" || tname == "CInt" {
-            return MirType.int32()
-        }
-        if tname == "UInt32" || tname == "CUInt" {
-            return MirType.uint32()
-        }
-        if tname == "Bool" {
-            return MirType.bool_ty()
-        }
-        if tname == "Float32" {
-            return MirType.float32()
-        }
-        if tname == "Float" || tname == "Float64" {
-            return MirType.float64()
-        }
-        if tname == "Float16" || tname == "BFloat16" {
-            return MirType.float32()
-        }
-        if tname == "Text" || tname == "CStr" {
-            return MirType.text_ty()
-        }
+        if tname == "Int" || tname == "Int64" { return MirType.int64() }
+        if tname == "UInt64" { return MirType.uint64() }
+        if tname == "ISize" || tname == "CSSize" { return MirType.isize_ty(self.ptr_bits) }
+        if tname == "USize" || tname == "CSize" { return MirType.usize_ty(self.ptr_bits) }
+        if tname.match("Int8" | "CChar" | "CSChar") { return MirType.int8() }
+        if tname.match("UInt8" | "Byte" | "CUChar") { return MirType.uint8() }
+        if tname == "Int16" || tname == "CShort" { return MirType.int16() }
+        if tname == "UInt16" || tname == "CUShort" { return MirType.uint16() }
+        if tname == "Int32" || tname == "CInt" { return MirType.int32() }
+        if tname.match("UInt32" | "CUInt" | "Char") { return MirType.uint32() }
+        if tname == "Bool" { return MirType.bool_ty() }
+        if tname.match("Float32" | "Float16" | "BFloat16") { return MirType.float32() }
+        if tname == "Float" || tname == "Float64" { return MirType.float64() }
+        if tname == "Text" || tname == "CStr" { return MirType.text_ty() }
         if tname == "V128" { return MirType.v128() }
         if tname == "Float32x4" { return MirType.f32x4() }
         if tname == "Float64x2" { return MirType.f64x2() }
@@ -569,6 +476,7 @@ impl AstLowerer {
         if eidx >= 0 {
             return MirType.enum_ty(tname, 2)
         }
+        if tname.match("Nat" | "MathInt" | "Rat" | "Real" | "Prop") { return MirType.unit() }
         // Strip module qualifier (e.g. `syntax.Span` -> `Span`)
         var last_dot = -1
         var di = 0

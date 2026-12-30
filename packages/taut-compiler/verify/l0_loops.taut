@@ -5,59 +5,7 @@
 import std.text
 import taut_compiler.syntax
 
-/// Exhaustive fail-closed identifier mention check (0 `_ =>`) for local-shadowing protection in `infer_l0_ty_id`.
-pure fn expr_mentions_any_ident(
-    arena syntax.AstArena,
-    eid syntax.ExprId,
-    names List[Text],
-    depth Int
-) Bool {
-    if depth > 12 || !eid.is_some() || names.len() == 0 {
-        return depth > 12
-    }
-    match arena_get_expr(arena, eid) {
-        Some(en) => match en.kind {
-            syntax.ExprKind.ExIdent => list_has_text(names, en.text)
-            syntax.ExprKind.ExInt | syntax.ExprKind.ExFloat | syntax.ExprKind.ExBool | syntax.ExprKind.ExStr
-                | syntax.ExprKind.ExCStr | syntax.ExprKind.ExByteStr | syntax.ExprKind.ExBreak
-                | syntax.ExprKind.ExContinue => false
-            syntax.ExprKind.ExUnary | syntax.ExprKind.ExCast | syntax.ExprKind.ExField | syntax.ExprKind.ExTupleIdx
-                | syntax.ExprKind.ExTry | syntax.ExprKind.ExAwait | syntax.ExprKind.ExOld => {
-                expr_mentions_any_ident(arena, en.lhs, names, v_inc(depth))
-            }
-            syntax.ExprKind.ExBinary | syntax.ExprKind.ExIndex | syntax.ExprKind.ExRange | syntax.ExprKind.ExImplies
-                | syntax.ExprKind.ExCoalesce | syntax.ExprKind.ExArrayRepeat => {
-                expr_mentions_any_ident(arena, en.lhs, names, v_inc(depth))
-                    || expr_mentions_any_ident(arena, en.rhs, names, v_inc(depth))
-            }
-            syntax.ExprKind.ExSlice => {
-                expr_mentions_any_ident(arena, en.lhs, names, v_inc(depth))
-                    || expr_mentions_any_ident(arena, en.rhs, names, v_inc(depth))
-                    || expr_mentions_any_ident(arena, en.cond, names, v_inc(depth))
-            }
-            syntax.ExprKind.ExCall | syntax.ExprKind.ExMethodCall | syntax.ExprKind.ExList | syntax.ExprKind.ExTuple
-                | syntax.ExprKind.ExRecordLit | syntax.ExprKind.ExFStr | syntax.ExprKind.ExPackBits => {
-                if expr_mentions_any_ident(arena, en.lhs, names, v_inc(depth))
-                    || expr_mentions_any_ident(arena, en.rhs, names, v_inc(depth)) {
-                    return true
-                }
-                var ai = 0
-                while ai < en.args.len() {
-                    if expr_mentions_any_ident(arena, en.args[ai], names, v_inc(depth)) {
-                        return true
-                    }
-                    ai = v_inc(ai)
-                }
-                false
-            }
-            syntax.ExprKind.ExIf | syntax.ExprKind.ExMatch | syntax.ExprKind.ExBlock | syntax.ExprKind.ExLambda
-                | syntax.ExprKind.ExUnsafe | syntax.ExprKind.ExWrapping | syntax.ExprKind.ExMacroCall
-                | syntax.ExprKind.ExComptime | syntax.ExprKind.ExQuote | syntax.ExprKind.ExUnquote
-                | syntax.ExprKind.ExForall | syntax.ExprKind.ExExists => true
-        }
-        None => true
-    }
-}
+// `expr_mentions_any_ident` lives in `l0_for_hoist.taut`.
 
 impl L0Verifier {
     pure fn set_active_var_ty(inout self, name Text, ty_name Text) {
@@ -707,6 +655,7 @@ impl L0Verifier {
         var idx_iv = Interval.alloc_len()
         var idx_lt_arr = ""
         var iter_arr = ""
+        var hoist_plan = ForRangeHoistPlan.empty()
 
         match arena_get_expr(arena, st.expr) {
             Some(iter_e) => {
@@ -716,10 +665,20 @@ impl L0Verifier {
                     } else {
                         Interval.point(0)
                     }
-                    let hi_iv = if iter_e.rhs.is_some() {
+                    let pre_hi_env = env.clone_env()
+                    var hi_iv = if iter_e.rhs.is_some() {
                         self.eval_expr(arena, iter_e.rhs, env, types, v_inc(depth))
                     } else {
                         Interval.top()
+                    }
+                    if !st.name.is_empty() {
+                        idx_name = st.name
+                    }
+                    hoist_plan = self.collect_for_range_hoist_plan(
+                        arena, iter_e, idx_name, pre_hi_env, env, types
+                    )
+                    if hoist_plan.has_tight_hi {
+                        hi_iv = hi_iv.intersect(hoist_plan.tight_hi)
                     }
                     let hi_b = if iter_e.flag {
                         hi_iv.hi
@@ -729,9 +688,6 @@ impl L0Verifier {
                         VERIFY_I64_MIN
                     }
                     idx_iv = if lo_iv.lo <= hi_b { Interval.range(lo_iv.lo, hi_b) } else { Interval.range(lo_iv.lo, VERIFY_I64_MAX) }
-                    if !st.name.is_empty() {
-                        idx_name = st.name
-                    }
                     if !iter_e.flag && iter_e.rhs.is_some() {
                         match extract_len_target_name_in_env(arena, iter_e.rhs, env) {
                             Some(aname) => { idx_lt_arr = aname }
@@ -748,6 +704,9 @@ impl L0Verifier {
                                 }
                                 None => {}
                             }
+                        }
+                        if idx_lt_arr.is_empty() && !hoist_plan.lt_arr.is_empty() {
+                            idx_lt_arr = hoist_plan.lt_arr
                         }
                     }
                 } else {
@@ -884,6 +843,7 @@ impl L0Verifier {
                 body_env.set(idx_name, idx_iv)
                 body_env.record_var_type_tags(idx_name, true, true, false, false)
                 if !safe_lt_arr.is_empty() { body_env.add_lt_len(idx_name, safe_lt_arr) }
+                L0Verifier.apply_for_range_hoist_plan(hoist_plan, idx_name, elem_name, for_writes, body_env)
             }
             if !elem_name.is_empty() {
                 body_env.reset_local_binding(elem_name)
@@ -926,6 +886,7 @@ impl L0Verifier {
             verify_env.set(idx_name, idx_iv)
             verify_env.record_var_type_tags(idx_name, true, true, false, false)
             if !safe_lt_arr.is_empty() { verify_env.add_lt_len(idx_name, safe_lt_arr) }
+            L0Verifier.apply_for_range_hoist_plan(hoist_plan, idx_name, elem_name, for_writes, verify_env)
         }
         if !elem_name.is_empty() {
             verify_env.reset_local_binding(elem_name)
@@ -1305,120 +1266,5 @@ impl L0Verifier {
             env = joined_env
         }
         if joined.empty { Interval.top() } else { joined }
-    }
-
-    /// Returns `true` iff `eid` is provably an IEEE-754 floating-point expression
-    /// (`Float` / `Float32` / `Float64` / `Float16` / `BFloat16`), where `/` never traps on zero.
-    /// Seeds tracked dotted field intervals and linear bindings from an `ExRecordLit` initializer.
-    pure fn seed_record_lit_fields_inner(
-        inout self,
-        arena syntax.AstArena,
-        var_name Text,
-        rhs_eid syntax.ExprId,
-        pre_env L0Env,
-        inout env L0Env,
-        types TypeTable,
-        depth Int
-    ) {
-        if depth > 4 || var_name.is_empty() || !rhs_eid.is_some() {
-            return
-        }
-        let en = match arena_get_expr(arena, rhs_eid) {
-            Some(n) => n
-            None => { return }
-        }
-        if en.kind.tag() != syntax.ExprKind.ExRecordLit.tag() {
-            return
-        }
-        if depth == 0 {
-            env.invalidate_dotted_under(var_name)
-        }
-        var fi = 0
-        while fi < en.args.len() && fi < en.arg_names.len() {
-            let fnm = en.arg_names[fi]
-            if !fnm.is_empty() {
-                let fkey = var_name ++ "." ++ fnm
-                let fiv = self.eval_expr_silent(arena, en.args[fi], pre_env, types)
-                env.set(fkey, fiv)
-                match expr_arr_key_in_env(arena, en.args[fi], pre_env) {
-                    Some(src_fk) => { seed_record_field_len_alias(fkey, src_fk, pre_env, env) }
-                    None => {
-                        let fliv = eval_expr_len_iv(arena, en.args[fi], pre_env, 0)
-                        if fliv.lo > 0 || fliv.hi < MAX_ALLOC_LEN { env.set_len(fkey, fliv) }
-                    }
-                }
-                match arena_get_expr(arena, en.args[fi]) {
-                    Some(fe) => if fe.kind.tag() == syntax.ExprKind.ExBool.tag() { env.set_bool_fact(fkey, fe.text == "true") }
-                    None => {}
-                }
-                env.record_var_type_tags(
-                    fkey,
-                    expr_is_proven_int_in_env(arena, en.args[fi], pre_env, 0),
-                    expr_is_proven_i64_in_env(arena, en.args[fi], pre_env, 0),
-                    false,
-                    self.is_float_expr(arena, en.args[fi], types, 0)
-                )
-                if !self.in_wrapping {
-                    match expr_to_lin_or_with_len(arena, en.args[fi], pre_env) {
-                        Some(flin) => { env.set_sym_lin(fkey, flin) }
-                        None => {}
-                    }
-                }
-                self.seed_record_lit_fields(arena, fkey, en.args[fi], pre_env, env, types, v_inc(depth))
-            }
-            fi = v_inc(fi)
-        }
-    }
-
-    pure fn is_float_expr(self, arena syntax.AstArena, eid syntax.ExprId, types TypeTable, depth Int) Bool {
-        if depth > 8 || !eid.is_some() {
-            return false
-        }
-        let en = match arena_get_expr(arena, eid) {
-            Some(n) => n
-            None => { return false }
-        }
-        if en.kind.tag() == syntax.ExprKind.ExFloat.tag() {
-            return true
-        }
-        if en.kind.tag() == syntax.ExprKind.ExCast.tag() && en.ty.is_some()
-            && !en.flag && en.text != ".as?" {
-            return float_ag_oblig_for_ast_type(arena, en.ty, types, 0).active
-        }
-        if en.kind.tag() == syntax.ExprKind.ExUnary.tag() && en.un_op.tag() == syntax.UnOpKind.UnNeg.tag() {
-            return self.is_float_expr(arena, en.lhs, types, v_inc(depth))
-        }
-        if en.kind.tag() == syntax.ExprKind.ExMethodCall.tag()
-            && en.text == "abs" && en.args.len() == 0 {
-            return self.is_float_expr(arena, en.lhs, types, v_inc(depth))
-        }
-        if en.kind.tag() == syntax.ExprKind.ExIndex.tag() {
-            match arena_get_expr(arena, en.lhs) {
-                Some(ln) => if ln.kind.tag() == syntax.ExprKind.ExIdent.tag() {
-                    let el = self.lookup_active_var_elem(ln.text)
-                    if !el.is_empty() && float_ag_oblig_for_name_elem(arena, el, "", types, 0).active {
-                        return true
-                    }
-                }
-                None => {}
-            }
-        }
-        if en.kind.tag() == syntax.ExprKind.ExBinary.tag()
-            && en.bin_op.match(
-            syntax.BinOpKind.BinAdd
-            | syntax.BinOpKind.BinSub
-            | syntax.BinOpKind.BinMul
-            | syntax.BinOpKind.BinDiv
-            | syntax.BinOpKind.BinRem
-        ) {
-            return self.is_float_expr(arena, en.lhs, types, v_inc(depth))
-                || self.is_float_expr(arena, en.rhs, types, v_inc(depth))
-        }
-        let tn = self.infer_l0_ty_name(arena, eid, types, 0)
-        if !tn.is_empty() && float_ag_oblig_for_name_elem(arena, tn, "", types, 0).active {
-            return true
-        }
-        let tid = self.infer_l0_ty_id(arena, eid, types, 0)
-        types.get(tid).kind.is_float_scalar()
     }
 }

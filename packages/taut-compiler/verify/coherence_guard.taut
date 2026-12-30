@@ -1,0 +1,469 @@
+// packages/taut-compiler/verify/coherence_guard.taut
+// Default-ON Anti-Hijacking Coherence Guard (`D-90` / `E0506`):
+//   Blocks `@superalesha` / Lean `0 = 1` `OfNat` local-instance hijacking by construction!
+//   - Rejects ANY user/local/orphan `impl` redefining core arithmetic, equality, ordering,
+//     or numeric-literal traits (`FromIntLit`, `FromFloatLit`, `Eq`, `PartialEq`, `Ord`,
+//     `PartialOrd`, `Add`, `Sub`, `Mul`, `Div`, `Rem`, `Neg`, `BitAnd`, `BitOr`, `BitXor`,
+//     `Bitwise`, `Zero`, `One`) on ANY built-in scalar primitive (both lowercase `int`/`i8..i64`/
+//     `u8..u64`/`isize`/`usize`/`f16`/`bf16`/`f32`/`f64`/`float`/`bool`/`byte`/`char` and
+//     legacy PascalCase aliases), `Text`, `Unit`, or mathematical type (`Nat`/`MathInt`/`Rat`/
+//     `Real`/`Prop`), including through transparent `alias` indirection!
+//   - Rejects inherent overrides of literal/operator hooks on sealed types, top-level/local
+//     `from_int_lit` / `from_float_lit` / `of_nat` hijacking hooks, and shadowing of built-in
+//     mathematical/width constants (`INT64_MAX`, `UINT8_MAX`, etc.) in module or `proof fn` scope.
+//   - Zero `_ =>` wildcards (`H22`) and zero external dependencies (`H25` self-hostable).
+// Certified by `proofs/lean4/D90PrimitivesCoherenceSoundness.lean` (`0 sorry`).
+
+import std.ffi
+import std.text
+import taut_compiler.syntax
+
+/// Closed core trait classification sealed against user/local/orphan overrides on built-in types.
+@ffi.repr(UInt8)
+@derive(Eq)
+pub enum SealedCoreTraitKind {
+    SctNone         = 0
+    SctFromIntLit   = 1
+    SctFromFloatLit = 2
+    SctEq           = 3
+    SctPartialEq    = 4
+    SctOrd          = 5
+    SctPartialOrd   = 6
+    SctAdd          = 7
+    SctSub          = 8
+    SctMul          = 9
+    SctDiv          = 10
+    SctRem          = 11
+    SctNeg          = 12
+    SctBitAnd       = 13
+    SctBitOr        = 14
+    SctBitXor       = 15
+    SctBitwise      = 16
+    SctZero         = 17
+    SctOne          = 18
+}
+
+/// Closed sealed target classification for Default-ON Anti-Hijacking Coherence Guard.
+@ffi.repr(UInt8)
+@derive(Eq)
+pub enum SealedTargetKind {
+    StgNone          = 0
+    StgMachineScalar = 1
+    StgText          = 2
+    StgUnit          = 3
+    StgMathGhost     = 4
+}
+
+impl SealedCoreTraitKind {
+    pub pure fn from_name(raw Text) SealedCoreTraitKind
+        ensures result.tag() <= 18u8
+    {
+        let nm = normalize_trait_ref_name(raw)
+        if nm == "FromIntLit" || nm == "OfNat" { return SealedCoreTraitKind.SctFromIntLit }
+        if nm == "FromFloatLit" { return SealedCoreTraitKind.SctFromFloatLit }
+        if nm == "Eq" { return SealedCoreTraitKind.SctEq }
+        if nm == "PartialEq" { return SealedCoreTraitKind.SctPartialEq }
+        if nm == "Ord" { return SealedCoreTraitKind.SctOrd }
+        if nm == "PartialOrd" { return SealedCoreTraitKind.SctPartialOrd }
+        if nm == "Add" { return SealedCoreTraitKind.SctAdd }
+        if nm == "Sub" { return SealedCoreTraitKind.SctSub }
+        if nm == "Mul" { return SealedCoreTraitKind.SctMul }
+        if nm == "Div" { return SealedCoreTraitKind.SctDiv }
+        if nm == "Rem" { return SealedCoreTraitKind.SctRem }
+        if nm == "Neg" { return SealedCoreTraitKind.SctNeg }
+        if nm == "BitAnd" { return SealedCoreTraitKind.SctBitAnd }
+        if nm == "BitOr" { return SealedCoreTraitKind.SctBitOr }
+        if nm == "BitXor" { return SealedCoreTraitKind.SctBitXor }
+        if nm == "Bitwise" { return SealedCoreTraitKind.SctBitwise }
+        if nm == "Zero" { return SealedCoreTraitKind.SctZero }
+        if nm == "One" { return SealedCoreTraitKind.SctOne }
+        SealedCoreTraitKind.SctNone
+    }
+
+    pub pure fn is_sealed(self) Bool
+        ensures result == (self.tag() >= 1u8)
+    {
+        self.tag() >= 1u8
+    }
+
+    pub pure fn label(self) Text {
+        match self {
+            SealedCoreTraitKind.SctNone => ""
+            SealedCoreTraitKind.SctFromIntLit => "FromIntLit"
+            SealedCoreTraitKind.SctFromFloatLit => "FromFloatLit"
+            SealedCoreTraitKind.SctEq => "Eq"
+            SealedCoreTraitKind.SctPartialEq => "PartialEq"
+            SealedCoreTraitKind.SctOrd => "Ord"
+            SealedCoreTraitKind.SctPartialOrd => "PartialOrd"
+            SealedCoreTraitKind.SctAdd => "Add"
+            SealedCoreTraitKind.SctSub => "Sub"
+            SealedCoreTraitKind.SctMul => "Mul"
+            SealedCoreTraitKind.SctDiv => "Div"
+            SealedCoreTraitKind.SctRem => "Rem"
+            SealedCoreTraitKind.SctNeg => "Neg"
+            SealedCoreTraitKind.SctBitAnd => "BitAnd"
+            SealedCoreTraitKind.SctBitOr => "BitOr"
+            SealedCoreTraitKind.SctBitXor => "BitXor"
+            SealedCoreTraitKind.SctBitwise => "Bitwise"
+            SealedCoreTraitKind.SctZero => "Zero"
+            SealedCoreTraitKind.SctOne => "One"
+        }
+    }
+
+    /// Pure decision kernel mirroring `coherenceAllowsImpl` in `D90PrimitivesCoherenceSoundness.lean`.
+    pub pure fn allows_impl_on(self, tgt SealedTargetKind) Bool
+        ensures result == (self.tag() == 0u8 || tgt.tag() == 0u8)
+    {
+        if self.tag() == 0u8 || tgt.tag() == 0u8 { true } else { false }
+    }
+}
+
+impl SealedTargetKind {
+    pub pure fn from_direct_name(raw Text) SealedTargetKind
+        ensures result.tag() <= 4u8
+    {
+        let nm = strip_mod_qual_name(raw.trim())
+        if MachineScalarKind.from_name(nm).is_scalar() {
+            return SealedTargetKind.StgMachineScalar
+        }
+        if nm == "Text" {
+            return SealedTargetKind.StgText
+        }
+        if nm == "Unit" || nm == "()" {
+            return SealedTargetKind.StgUnit
+        }
+        if MathGhostKind.from_name(nm).is_math_ghost() {
+            return SealedTargetKind.StgMathGhost
+        }
+        SealedTargetKind.StgNone
+    }
+
+    pub pure fn is_sealed(self) Bool
+        ensures result == (self.tag() >= 1u8)
+    {
+        self.tag() >= 1u8
+    }
+
+    pub pure fn category_label(self) Text {
+        match self {
+            SealedTargetKind.StgNone => "user type"
+            SealedTargetKind.StgMachineScalar => "built-in scalar primitive"
+            SealedTargetKind.StgText => "built-in Text"
+            SealedTargetKind.StgUnit => "built-in Unit"
+            SealedTargetKind.StgMathGhost => "built-in mathematical type"
+        }
+    }
+}
+
+pub record CoherenceGuard {}
+
+impl CoherenceGuard {
+    pure fn is_sealed_hook_fn_name(name Text) Bool {
+        name.match("from_int_lit" | "from_float_lit" | "of_nat" | "OfNat")
+    }
+
+    pure fn is_sealed_inherent_method_name(name Text) Bool {
+        name.match(
+            "from_int_lit" | "from_float_lit" | "of_nat"
+            | "eq" | "ne" | "cmp" | "partial_cmp"
+            | "add" | "sub" | "mul" | "div" | "rem" | "neg"
+            | "bit_and" | "bit_or" | "bit_xor"
+        )
+    }
+
+    pure fn is_sealed_math_const_name(name Text) Bool {
+        name.match(
+            "INT8_MIN" | "INT8_MAX" | "INT16_MIN" | "INT16_MAX"
+            | "INT32_MIN" | "INT32_MAX" | "INT64_MIN" | "INT64_MAX"
+            | "I64_MIN" | "I64_MAX"
+            | "UINT8_MAX" | "UINT16_MAX" | "UINT32_MAX" | "UINT64_MAX" | "U64_MAX"
+            | "ISIZE_MIN" | "ISIZE_MAX" | "USIZE_MAX"
+        )
+    }
+
+    /// True iff `prog` declares a concrete non-ghost user `record` or `enum` named `nm`
+    /// (e.g., `packages/taut-math-proofs`'s concrete runtime `pub record Rat { num Int, den Int } where den > 0`).
+    /// Never matches `ghost`/`proof`/`@proof.inductive` declarations or built-in scalars.
+    pure fn has_concrete_user_type_decl(
+        arena syntax.AstArena,
+        prog syntax.ProgramNode,
+        nm Text
+    ) Bool {
+        if nm.is_empty() {
+            return false
+        }
+        var i = 0
+        while i < prog.decls.len()
+            invariant i >= 0
+        {
+            match arena_get_decl(arena, prog.decls[i]) {
+                Some(d) => {
+                    if d.name == nm
+                        && (d.kind.tag() == syntax.DeclKind.DkRecord.tag()
+                        || d.kind.tag() == syntax.DeclKind.DkEnum.tag())
+                        && !d.is_ghost && !d.is_proof && !attrs_has(d.attrs, "proof.inductive") {
+                        return true
+                    }
+                }
+                None => {}
+            }
+            i = v_inc(i)
+        }
+        false
+    }
+
+    /// Resolves `raw_name` through transparent `alias` declarations (`!d.is_distinct`),
+    /// stopping immediately at nominal `type` declarations (`d.is_distinct == true`)
+    /// or concrete non-ghost user `record`/`enum` declarations shadowing a math name (`DEF-352`).
+    pure fn classify_target_unwrapping_aliases(
+        arena syntax.AstArena,
+        prog syntax.ProgramNode,
+        raw_name Text,
+        depth Int
+    ) SealedTargetKind
+        ensures result.tag() <= 4u8
+    {
+        if depth > 8 || raw_name.is_empty() {
+            return SealedTargetKind.StgNone
+        }
+        let nm = strip_mod_qual_name(raw_name.trim())
+        let direct = SealedTargetKind.from_direct_name(raw_name)
+        if direct.is_sealed() {
+            if direct.tag() == SealedTargetKind.StgMathGhost.tag()
+                && CoherenceGuard.has_concrete_user_type_decl(arena, prog, nm) {
+                return SealedTargetKind.StgNone
+            }
+            return direct
+        }
+        var i = 0
+        while i < prog.decls.len()
+            invariant i >= 0
+        {
+            match arena_get_decl(arena, prog.decls[i]) {
+                Some(d) => {
+                    if d.kind.tag() == syntax.DeclKind.DkTypeAlias.tag() && d.name == nm {
+                        if d.is_distinct {
+                            // Nominal `type Foo = int` is a distinct user type -> allowed!
+                            return SealedTargetKind.StgNone
+                        }
+                        if d.ret_ty.is_some() {
+                            let tidx = d.ret_ty.raw() - 1
+                            if tidx >= 0 && tidx < arena.types.len() {
+                                let tn = arena.types[tidx]
+                                if tn.kind.tag() == syntax.TypeKind.TyNamed.tag() && tn.name != nm {
+                                    return CoherenceGuard.classify_target_unwrapping_aliases(
+                                        arena, prog, tn.name, v_inc(depth)
+                                    )
+                                }
+                                if tn.kind.tag() == syntax.TypeKind.TyTuple.tag() && tn.args.len() == 0 {
+                                    return SealedTargetKind.StgUnit
+                                }
+                            }
+                        }
+                        return SealedTargetKind.StgNone
+                    }
+                }
+                None => {}
+            }
+            i = v_inc(i)
+        }
+        SealedTargetKind.StgNone
+    }
+
+    pure fn check_impl_decl(
+        arena syntax.AstArena,
+        prog syntax.ProgramNode,
+        d syntax.DeclNode,
+        inout diags List[Diag],
+        depth Int
+    ) {
+        if depth > VERIFY_MAX_DEPTH {
+            return
+        }
+        let tgt_name = if !d.name.is_empty() {
+            d.name
+        } else if d.ret_ty.is_some() {
+            syntax.SyntaxFmt.type_to_text(arena, d.ret_ty)
+        } else {
+            ""
+        }
+        let tgt_kind = CoherenceGuard.classify_target_unwrapping_aliases(arena, prog, tgt_name, 0)
+        if !d.target_name.is_empty() {
+            let tr_kind = SealedCoreTraitKind.from_name(d.target_name)
+            if !tr_kind.allows_impl_on(tgt_kind) {
+                diags.push(Diag.new(
+                        DiagCode.E0506,
+                        "anti-hijacking coherence guard (D-90): forbidden `impl " ++ tr_kind.label()
+                        ++ " for " ++ tgt_name ++ "` (" ++ tgt_kind.category_label()
+                        ++ " core arithmetic/equality/ordering/literal traits are globally sealed)",
+                        "wrap `" ++ tgt_name ++ "` in a nominal `type MyNum = " ++ tgt_name
+                        ++ "` or `record` before implementing `" ++ tr_kind.label() ++ "`",
+                        d.span
+                ))
+            }
+        } else if tgt_kind.is_sealed() {
+            var mi = 0
+            while mi < d.methods.len()
+                invariant mi >= 0
+            {
+                match arena_get_decl(arena, d.methods[mi]) {
+                    Some(md) => {
+                        if md.kind.tag() == syntax.DeclKind.DkFn.tag()
+                            && CoherenceGuard.is_sealed_inherent_method_name(md.name) {
+                            diags.push(Diag.new(
+                                    DiagCode.E0506,
+                                    "anti-hijacking coherence guard (D-90): forbidden inherent override `"
+                                    ++ tgt_name ++ "." ++ md.name ++ "` on " ++ tgt_kind.category_label(),
+                                    "built-in literal and arithmetic hooks cannot be redefined on `" ++ tgt_name ++ "`",
+                                    md.span
+                            ))
+                        }
+                    }
+                    None => {}
+                }
+                mi = v_inc(mi)
+            }
+        }
+        // Also scan all method bodies inside `impl` for nested local hijacking declarations!
+        var bi = 0
+        while bi < d.methods.len()
+            invariant bi >= 0
+        {
+            match arena_get_decl(arena, d.methods[bi]) {
+                Some(md) => {
+                    if md.kind.tag() == syntax.DeclKind.DkFn.tag() && md.body.len() > 0 {
+                        CoherenceGuard.check_stmts_nested(arena, prog, md.body, md.is_proof, diags, v_inc(depth))
+                    }
+                }
+                None => {}
+            }
+            bi = v_inc(bi)
+        }
+    }
+
+    pure fn check_stmts_nested(
+        arena syntax.AstArena,
+        prog syntax.ProgramNode,
+        stmts List[syntax.StmtId],
+        in_proof_fn Bool,
+        inout diags List[Diag],
+        depth Int
+    ) {
+        if depth > VERIFY_MAX_DEPTH {
+            return
+        }
+        var i = 0
+        while i < stmts.len()
+            invariant i >= 0
+        {
+            match arena_get_stmt(arena, stmts[i]) {
+                Some(st) => {
+                    match st.kind {
+                        syntax.StmtKind.StDecl => {
+                            match arena_get_decl(arena, st.decl_id) {
+                                Some(nd) => {
+                                    CoherenceGuard.check_single_decl(arena, prog, nd, diags, v_inc(depth))
+                                }
+                                None => {}
+                            }
+                        }
+                        syntax.StmtKind.StLet | syntax.StmtKind.StVar => {
+                            if in_proof_fn && CoherenceGuard.is_sealed_math_const_name(st.name) {
+                                diags.push(Diag.new(
+                                        DiagCode.E0506,
+                                        "anti-hijacking coherence guard (D-90): cannot shadow built-in mathematical constant `"
+                                        ++ st.name ++ "` inside `proof fn`",
+                                        "choose a distinct local proof binding name",
+                                        st.span
+                                ))
+                            }
+                            if st.else_body.len() > 0 {
+                                CoherenceGuard.check_stmts_nested(
+                                    arena, prog, st.else_body, in_proof_fn, diags, v_inc(depth)
+                                )
+                            }
+                        }
+                        syntax.StmtKind.StWhile | syntax.StmtKind.StFor | syntax.StmtKind.StGhost
+                            | syntax.StmtKind.StProof | syntax.StmtKind.StDefer | syntax.StmtKind.StPhase
+                            | syntax.StmtKind.StAssert => {
+                            CoherenceGuard.check_stmts_nested(arena, prog, st.body, in_proof_fn, diags, v_inc(depth))
+                            CoherenceGuard.check_stmts_nested(
+                                arena, prog, st.else_body, in_proof_fn, diags, v_inc(depth)
+                            )
+                        }
+                        syntax.StmtKind.StAssign | syntax.StmtKind.StExpr | syntax.StmtKind.StReturn
+                            | syntax.StmtKind.StBreak | syntax.StmtKind.StContinue
+                            | syntax.StmtKind.StDiscard => {}
+                    }
+                }
+                None => {}
+            }
+            i = v_inc(i)
+        }
+    }
+
+    pure fn check_single_decl(
+        arena syntax.AstArena,
+        prog syntax.ProgramNode,
+        d syntax.DeclNode,
+        inout diags List[Diag],
+        depth Int
+    ) {
+        if depth > VERIFY_MAX_DEPTH {
+            return
+        }
+        if d.kind.tag() == syntax.DeclKind.DkImpl.tag() {
+            CoherenceGuard.check_impl_decl(arena, prog, d, diags, v_inc(depth))
+            return
+        }
+        if d.kind.tag() == syntax.DeclKind.DkFn.tag() {
+            if CoherenceGuard.is_sealed_hook_fn_name(d.name) {
+                diags.push(Diag.new(
+                        DiagCode.E0506,
+                        "anti-hijacking coherence guard (D-90): forbidden definition/shadowing of built-in literal coercion hook `"
+                        ++ d.name ++ "`",
+                        "`from_int_lit` / `from_float_lit` may only be implemented inside `impl FromIntLit for UserRecord`",
+                        d.span
+                ))
+            }
+            if d.body.len() > 0 {
+                CoherenceGuard.check_stmts_nested(arena, prog, d.body, d.is_proof, diags, v_inc(depth))
+            }
+            return
+        }
+        if d.kind.tag() == syntax.DeclKind.DkConst.tag() || d.kind.tag() == syntax.DeclKind.DkStaticVar.tag() {
+            if CoherenceGuard.is_sealed_math_const_name(d.name) {
+                diags.push(Diag.new(
+                        DiagCode.E0506,
+                        "anti-hijacking coherence guard (D-90): forbidden shadowing of built-in mathematical limit constant `"
+                        ++ d.name ++ "`",
+                        "built-in integer limit constants are sealed to prevent proof-context hijacking",
+                        d.span
+                ))
+            }
+        }
+    }
+
+    /// Runs the Default-ON Anti-Hijacking Coherence Guard across all top-level and nested declarations.
+    pub pure fn check_program(
+        arena syntax.AstArena,
+        prog syntax.ProgramNode,
+        inout diags List[Diag]
+    ) {
+        if prog.decls.len() == 0 {
+            return
+        }
+        var i = 0
+        while i < prog.decls.len()
+            invariant i >= 0
+        {
+            match arena_get_decl(arena, prog.decls[i]) {
+                Some(d) => {
+                    CoherenceGuard.check_single_decl(arena, prog, d, diags, 0)
+                }
+                None => {}
+            }
+            i = v_inc(i)
+        }
+    }
+}

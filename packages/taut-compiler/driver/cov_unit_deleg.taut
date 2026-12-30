@@ -250,8 +250,9 @@ pure fn cov_unit_is_total_builtin_method(
     if rty.match("Ptr" | "MutPtr" | "CStr") && mname.match("addr" | "as_int" | "is_null" | "as_ptr") && argc == 0 {
         return true
     }
-    if rty.match("Int" | "Int8" | "Int16" | "Int32" | "Int64" | "ISize" | "UInt8" | "Byte" | "UInt16"
-        | "UInt32" | "UInt64" | "USize")
+    if tv.canonical_prim_type_name(rty).match("Int" | "Int8" | "Int16" | "Int32" | "Int64" | "ISize" | "UInt8" |
+        "Byte" | "UInt16"
+        | "UInt32" | "UInt64" | "USize" | "Char")
         && ((mname.match("wrapping_add" | "wrapping_sub" | "wrapping_mul" | "saturating_add" | "saturating_sub"
                 | "saturating_mul") && argc == 1) || (mname == "wrapping_neg" && argc == 0)) {
         return true

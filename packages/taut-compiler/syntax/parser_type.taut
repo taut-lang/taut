@@ -706,7 +706,10 @@ impl Parser {
         name.match(
             "Int" | "Int8" | "Int16" | "Int32" | "Int64" | "ISize"
             | "UInt8" | "Byte" | "UInt16" | "UInt32" | "UInt64" | "USize"
-            | "Bool" | "Text"
+            | "Bool" | "Char" | "Text"
+            | "int" | "i8" | "i16" | "i32" | "i64" | "isize"
+            | "u8" | "byte" | "u16" | "u32" | "u64" | "usize"
+            | "bool" | "char"
         )
     }
 

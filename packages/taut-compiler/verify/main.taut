@@ -121,12 +121,10 @@ impl PureVerifier {
             diags.push(resolver.diagnostics[ri])
             ri = v_inc(ri)
         }
+        run_d90_guards(np, hir.types, opts, src, diags)
         LeanImportChecker.check_program_calls(np.arena, np.program, hir, lean_env, diags)
-
         // Pass 2b: Unified Interprocedural `Reads/Writes` Field-Level Frame Inference (`D-82` Slice 4)
-        let frames = FrameAnalyzer.compute_program_frames(np.arena, np.program)
-        hir.frames = frames
-
+        hir.frames = FrameAnalyzer.compute_program_frames(np.arena, np.program)
         // Pass 3: L0 Interval Abstract Interpretation + Fail-Closed Contract Verification + `taut_kernel` Farkas/BV
         var l0 = L0Verifier.with_source(strict_overflow, src)
         if opts.is_defining_std_proof_pkg { l0.proof_state.has_std_proof = true }
@@ -138,7 +136,7 @@ impl PureVerifier {
         if opts.embed_lens.len() > 0 {
             l0.with_embed_lens(opts.embed_lens)
         }
-        l0.with_frames(frames)
+        l0.with_frames(hir.frames)
         l0.with_trait_laws(hir.trait_laws)
         l0.with_sig_verified_impls(sig_verified_impls)
         l0.with_hir_expr_types(hir.expr_types, np.arena.exprs.len())
@@ -583,6 +581,7 @@ impl PureVerifier {
         if opts.is_defining_std_proof_pkg { resolver.has_std_proof = true }
         if lean_env.active { resolver.with_lean_unqual_syms(lean_env.unqual_names()) }
         var hir = resolver.resolve_program(np.arena, np.program)
+        run_d90_guards(np, hir.types, opts, src, lean_diags)
         LeanImportChecker.check_program_calls(np.arena, np.program, hir, lean_env, lean_diags)
         if parsed.errors.len() > 0 {
             var fai1 = 0
@@ -656,7 +655,7 @@ impl PureVerifier {
         if opts.embed_lens.len() > 0 {
             l0.with_embed_lens(opts.embed_lens)
         }
-        l0.with_frames(frames)
+        l0.with_frames(hir.frames)
         l0.with_trait_laws(hir.trait_laws)
         l0.with_sig_verified_impls(sig_verified_impls)
         l0.with_hir_expr_types(hir.expr_types, np.arena.exprs.len())

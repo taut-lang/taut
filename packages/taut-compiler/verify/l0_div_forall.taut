@@ -1163,19 +1163,15 @@ impl L0Verifier {
     }
 
     pure fn exact_int_bits_for_proof(head Text) Int {
-        if head.match("Int8" | "UInt8" | "Byte") { return 8 }
-        if head.match("Int16" | "UInt16") { return 16 }
-        if head.match("Int32" | "UInt32") { return 32 }
-        if head.match("Int" | "Int64" | "UInt64") { return 64 }
-        0
+        d90_exact_int_bits_for_proof(head)
     }
 
     pure fn exact_int_is_unsigned_for_proof(head Text) Bool {
-        head.match("UInt8" | "Byte" | "UInt16" | "UInt32" | "UInt64")
+        canonical_prim_type_name(head).match("UInt8" | "Byte" | "UInt16" | "UInt32" | "UInt64" | "Char")
     }
 
     pure fn exact_int_is_signed_for_proof(head Text) Bool {
-        head.match("Int" | "Int64" | "Int8" | "Int16" | "Int32")
+        canonical_prim_type_name(head).match("Int" | "Int64" | "Int8" | "Int16" | "Int32")
     }
 
     pure fn record_or_taint(inout self, eid syntax.ExprId, k ProvedSiteKind, ok Bool) {

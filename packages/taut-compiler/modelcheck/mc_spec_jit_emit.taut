@@ -1,0 +1,806 @@
+// packages/taut-compiler/modelcheck/mc_spec_jit_emit.taut
+// Fail-Closed Flat-Row Bytecode Stack-Depth Verifier (`McChunkStackPlan`),
+// Checked `Int64` Chunk SSA Lowerer (`emit_chunk_fn`), and SplitMix64 Hash Emitter (`emit_hash_fn`).
+//
+// Lean 4 soundness proofs: `proofs/lean4/ModelCheckKovaSpecJitSoundness.lean` (Sections 2, 3 & 4).
+
+import std.text
+
+// ============================================================================
+// Static Stack-Depth & Forward-DAG Verifier + Kova SSA Spec-JIT Emitter
+// ============================================================================
+
+pub record McChunkStackPlan {
+    pub sp_in      List[Int]
+    pub is_leader  List[Bool]
+    pub max_sp     Int
+    pub local_cnt  Int
+}
+
+pub record McSpecJitEmitter {
+    pub version Int
+}
+
+impl McSpecJitEmitter {
+    pure fn slot_at(slots List[Int], idx Int) Result[Int, Text] {
+        if idx < 0 || idx >= slots.len() {
+            return Err("JIT emitter slot index out of range")
+        }
+        Ok(slots[idx])
+    }
+
+    pure fn record_target(
+        inout sp_in List[Int],
+        inout is_leader List[Bool],
+        target Int,
+        sp_val Int,
+        cur_pc Int,
+        n_ops Int
+    ) Result[Bool, Text] {
+        if target <= 0 || target <= cur_pc || target >= n_ops || target >= sp_in.len() || target >= is_leader.len() {
+            return Err("non-forward or out-of-bounds bytecode jump target")
+        }
+        if sp_val < 0 || sp_val > MAX_VM_STACK {
+            return Err("bytecode operand stack depth out of bounds")
+        }
+        is_leader[target] = true
+        if sp_in[target] < 0 {
+            sp_in[target] = sp_val
+        } else if sp_in[target] != sp_val {
+            return Err("mismatched stack depth at bytecode merge point")
+        }
+        Ok(true)
+    }
+
+    /// Statically verifies forward-only DAG structure, slot/local bounds, and exact stack depth
+    /// at every reachable bytecode `pc`. Fails closed on any unsupported shape.
+    @deny(wildcard_match)
+    pub pure fn analyze_chunk(chunk McBytecodeChunk, stride Int) Result[McChunkStackPlan, Text]
+        ensures match result {
+        Ok(p) => p.max_sp >= 0 && p.local_cnt >= 0
+        Err(_) => true
+    }
+    {
+        let n = chunk.ops.len()
+        if n <= 0 || n > 4096 || chunk.imms.len() < n || chunk.auxs.len() < n || stride <= 0 {
+            return Err("bytecode chunk empty or exceeds JIT limit (4096 ops)")
+        }
+        if chunk.local_count < 0 || chunk.local_count > MAX_VM_LOCALS {
+            return Err("bytecode local count out of bounds")
+        }
+        var sp_in = List.filled(n, -1)
+        var is_leader = List.filled(n, false)
+        sp_in[0] = 0
+        is_leader[0] = true
+        var max_sp = 0
+
+        var pc = 0
+        while pc < n
+            invariant 0 <= pc && pc <= n && max_sp >= 0
+        {
+            let sp = sp_in[pc]
+            if sp < 0 {
+                pc = pc + 1
+                continue
+            }
+            let op = chunk.ops[pc]
+            let imm = chunk.imms[pc]
+            let aux = chunk.auxs[pc]
+            var next_sp = sp
+            var falls_through = true
+            match op {
+                OpNop => {}
+                OpPushConst | OpLoadEvTag => {
+                    next_sp = mc_step_inc(sp)
+                }
+                OpLoadCurSlot | OpLoadNextSlot => {
+                    if imm < 0 || imm >= stride { return Err("slot index out of range") }
+                    next_sp = mc_step_inc(sp)
+                }
+                OpLoadLocal => {
+                    if imm < 0 || imm >= chunk.local_count { return Err("local load index out of range") }
+                    next_sp = mc_step_inc(sp)
+                }
+                OpStoreLocal => {
+                    if sp < 1 || imm < 0 || imm >= chunk.local_count { return Err("local store stack/index invalid") }
+                    next_sp = sp - 1
+                }
+                OpLoadEvPayload => {
+                    if imm < 0 || imm > 1 { return Err("event payload index out of range") }
+                    next_sp = mc_step_inc(sp)
+                }
+                OpAdd | OpSub | OpMul | OpDiv | OpRem | OpBitAnd | OpBitOr | OpBitXor | OpShl | OpShr
+                    | OpEq | OpNe | OpLt | OpLe | OpGt | OpGe => {
+                    if sp < 2 { return Err("binary op stack underflow") }
+                    next_sp = sp - 1
+                }
+                OpNeg | OpBitNot | OpBoolNot => {
+                    if sp < 1 { return Err("unary op stack underflow") }
+                }
+                OpPop => {
+                    if sp < 1 { return Err("pop stack underflow") }
+                    next_sp = sp - 1
+                }
+                OpJmp => {
+                    discard McSpecJitEmitter.record_target(sp_in, is_leader, imm, sp, pc, n)?
+                    falls_through = false
+                }
+                OpJmpIfFalse | OpJmpIfTrue => {
+                    if sp < 1 { return Err("conditional jump stack underflow") }
+                    next_sp = sp - 1
+                    discard McSpecJitEmitter.record_target(sp_in, is_leader, imm, next_sp, pc, n)?
+                }
+                OpJmpIfEvTagNe => {
+                    discard McSpecJitEmitter.record_target(sp_in, is_leader, aux, sp, pc, n)?
+                }
+                OpCopyCurToNext => {}
+                OpStoreNextSlot => {
+                    if sp < 1 || imm < 0 || imm >= stride { return Err("store next slot invalid") }
+                    next_sp = sp - 1
+                }
+                OpRetAccept | OpRetReject | OpTrap => {
+                    falls_through = false
+                }
+                OpRetBool => {
+                    if sp < 1 { return Err("ret_bool stack underflow") }
+                    falls_through = false
+                }
+            }
+            if next_sp > MAX_VM_STACK {
+                return Err("operand stack overflow in JIT chunk analysis")
+            }
+            if next_sp > max_sp {
+                max_sp = next_sp
+            }
+            if falls_through {
+                let nxt = pc + 1
+                if nxt >= n {
+                    return Err("bytecode falls off end without terminator")
+                }
+                if sp_in[nxt] < 0 {
+                    sp_in[nxt] = next_sp
+                } else if sp_in[nxt] != next_sp {
+                    return Err("mismatched fallthrough stack depth")
+                }
+            }
+            pc = pc + 1
+        }
+        Ok(McChunkStackPlan {
+                sp_in = sp_in
+                is_leader = is_leader
+                max_sp = max_sp
+                local_cnt = chunk.local_count
+        })
+    }
+
+    pure fn emit_checked_add(inout f JitKbcFn, a Int, b Int, c_zero Int, c_max Int, c_min Int, bb_trap Int) Int {
+        let bb_pos = f.new_block()
+        let bb_chk_neg = f.new_block()
+        let bb_neg = f.new_block()
+        let bb_ok = f.new_block()
+        let is_pos = f.icmp(JIT_K_ICMP_SGT, b, c_zero)
+        f.br(is_pos, bb_pos, bb_chk_neg)
+
+        f.switch_to(bb_pos)
+        let lim_hi = f.binop(JIT_K_OP_SUB, c_max, b)
+        let ovf_hi = f.icmp(JIT_K_ICMP_SGT, a, lim_hi)
+        f.br(ovf_hi, bb_trap, bb_ok)
+
+        f.switch_to(bb_chk_neg)
+        let is_neg = f.icmp(JIT_K_ICMP_SLT, b, c_zero)
+        f.br(is_neg, bb_neg, bb_ok)
+
+        f.switch_to(bb_neg)
+        let lim_lo = f.binop(JIT_K_OP_SUB, c_min, b)
+        let ovf_lo = f.icmp(JIT_K_ICMP_SLT, a, lim_lo)
+        f.br(ovf_lo, bb_trap, bb_ok)
+
+        f.switch_to(bb_ok)
+        f.binop(JIT_K_OP_ADD, a, b)
+    }
+
+    pure fn emit_checked_sub(inout f JitKbcFn, a Int, b Int, c_zero Int, c_max Int, c_min Int, bb_trap Int) Int {
+        let bb_neg = f.new_block()
+        let bb_chk_pos = f.new_block()
+        let bb_pos = f.new_block()
+        let bb_ok = f.new_block()
+        let is_neg = f.icmp(JIT_K_ICMP_SLT, b, c_zero)
+        f.br(is_neg, bb_neg, bb_chk_pos)
+
+        f.switch_to(bb_neg)
+        let lim_hi = f.binop(JIT_K_OP_ADD, c_max, b)
+        let ovf_hi = f.icmp(JIT_K_ICMP_SGT, a, lim_hi)
+        f.br(ovf_hi, bb_trap, bb_ok)
+
+        f.switch_to(bb_chk_pos)
+        let is_pos = f.icmp(JIT_K_ICMP_SGT, b, c_zero)
+        f.br(is_pos, bb_pos, bb_ok)
+
+        f.switch_to(bb_pos)
+        let lim_lo = f.binop(JIT_K_OP_ADD, c_min, b)
+        let ovf_lo = f.icmp(JIT_K_ICMP_SLT, a, lim_lo)
+        f.br(ovf_lo, bb_trap, bb_ok)
+
+        f.switch_to(bb_ok)
+        f.binop(JIT_K_OP_SUB, a, b)
+    }
+
+    pure fn emit_checked_mul(
+        inout f JitKbcFn,
+        a Int,
+        b Int,
+        res_slot Int,
+        c_zero Int,
+        c_neg1 Int,
+        c_min Int,
+        bb_trap Int
+    ) Int {
+        let bb_zero = f.new_block()
+        let bb_nz_a = f.new_block()
+        let bb_nz_both = f.new_block()
+        let bb_chk_ba = f.new_block()
+        let bb_do_mul = f.new_block()
+        let bb_done = f.new_block()
+
+        let az = f.icmp(JIT_K_ICMP_EQ, a, c_zero)
+        f.br(az, bb_zero, bb_nz_a)
+
+        f.switch_to(bb_nz_a)
+        let bz = f.icmp(JIT_K_ICMP_EQ, b, c_zero)
+        f.br(bz, bb_zero, bb_nz_both)
+
+        f.switch_to(bb_zero)
+        f.store_i64(res_slot, c_zero)
+        f.jmp(bb_done)
+
+        f.switch_to(bb_nz_both)
+        let a_min = f.icmp(JIT_K_ICMP_EQ, a, c_min)
+        let b_m1 = f.icmp(JIT_K_ICMP_EQ, b, c_neg1)
+        let bb_chk_ab_trap = f.new_block()
+        f.br(a_min, bb_chk_ab_trap, bb_chk_ba)
+
+        f.switch_to(bb_chk_ab_trap)
+        f.br(b_m1, bb_trap, bb_chk_ba)
+
+        f.switch_to(bb_chk_ba)
+        let b_min = f.icmp(JIT_K_ICMP_EQ, b, c_min)
+        let a_m1 = f.icmp(JIT_K_ICMP_EQ, a, c_neg1)
+        let bb_chk_ba_trap = f.new_block()
+        f.br(b_min, bb_chk_ba_trap, bb_do_mul)
+
+        f.switch_to(bb_chk_ba_trap)
+        f.br(a_m1, bb_trap, bb_do_mul)
+
+        f.switch_to(bb_do_mul)
+        let prod = f.binop(JIT_K_OP_MUL, a, b)
+        let quot = f.binop(JIT_K_OP_SDIV, prod, a)
+        let bad = f.icmp(JIT_K_ICMP_NE, quot, b)
+        f.store_i64(res_slot, prod)
+        f.br(bad, bb_trap, bb_done)
+
+        f.switch_to(bb_done)
+        f.load_i64(res_slot)
+    }
+
+    pure fn emit_checked_div_rem(
+        inout f JitKbcFn,
+        is_rem Bool,
+        a Int,
+        b Int,
+        c_zero Int,
+        c_neg1 Int,
+        c_min Int,
+        bb_trap Int
+    ) Int {
+        let bb_nz = f.new_block()
+        let bb_chk_m1 = f.new_block()
+        let bb_ok = f.new_block()
+        let bz = f.icmp(JIT_K_ICMP_EQ, b, c_zero)
+        f.br(bz, bb_trap, bb_nz)
+
+        f.switch_to(bb_nz)
+        let a_min = f.icmp(JIT_K_ICMP_EQ, a, c_min)
+        f.br(a_min, bb_chk_m1, bb_ok)
+
+        f.switch_to(bb_chk_m1)
+        let b_m1 = f.icmp(JIT_K_ICMP_EQ, b, c_neg1)
+        f.br(b_m1, bb_trap, bb_ok)
+
+        f.switch_to(bb_ok)
+        let op = if is_rem { JIT_K_OP_SREM } else { JIT_K_OP_SDIV }
+        f.binop(op, a, b)
+    }
+
+    /// Lowers a single `McBytecodeChunk` into a verified Kova `.kbc` v1 SSA function:
+    ///   `fn(cur_data: ptr, cur_base: i64, cur_len: i64, next_row: ptr, ev_ptr: ptr) -> i64`
+    /// with entry flat-row bounds guards (`thm_row_bounds_guard_implies_all_slots_safe`) and
+    /// exact checked `Int64` overflow/div0/shift traps (`thm_jit_chunk_bisim_bytecode`).
+    @deny(wildcard_match)
+    pub pure fn emit_chunk_fn(
+        fn_name Text,
+        chunk McBytecodeChunk,
+        stride Int,
+        sym_flags Int
+    ) Result[JitKbcFn, Text]
+        ensures match result {
+        Ok(_) => stride >= 1 && chunk.ops.len() >= 1
+        Err(_) => true
+    }
+    {
+        let plan = McSpecJitEmitter.analyze_chunk(chunk, stride)?
+        let n = chunk.ops.len()
+        if n <= 0 || chunk.imms.len() < n || chunk.auxs.len() < n
+            || plan.sp_in.len() < n || plan.is_leader.len() < n {
+            return Err("bytecode chunk metadata length mismatch")
+        }
+        // Params: 0=cur_data(ptr), 1=cur_base(i64), 2=cur_len(i64), 3=next_row(ptr), 4=ev_ptr(ptr)
+        var f = JitKbcFn.new(
+            fn_name,
+            [JIT_K_TY_PTR, JIT_K_TY_I64, JIT_K_TY_I64, JIT_K_TY_PTR, JIT_K_TY_PTR],
+            [JIT_K_TY_I64],
+            sym_flags
+        )
+        let c_zero = f.const_i64(0)
+        let c_one = f.const_i64(1)
+        let c_neg1 = f.const_i64(-1)
+        let c_two = f.const_i64(2)
+        let c_three = f.const_i64(3)
+        let c_four = f.const_i64(4)
+        let c_64 = f.const_i64(64)
+        let c_max = f.const_i64(MAX_MC_INT)
+        let c_min = f.const_i64(MIN_MC_INT)
+        let c_stride = f.const_i64(stride)
+
+        if plan.max_sp < 0 || plan.local_cnt < 0 || stride <= 0 {
+            return Err("invalid chunk stack plan or stride")
+        }
+        // Allocate scalar NOESCAPE stack slots in bb0 (promoted to registers by Kova -O2 mem2reg!).
+        var stk_slots List[Int] = []
+        var si = 0
+        while si < plan.max_sp
+            invariant 0 <= si && si <= plan.max_sp
+        {
+            stk_slots.push(f.stack_slot8())
+            si = si + 1
+        }
+        var loc_slots List[Int] = []
+        var li = 0
+        while li < plan.local_cnt
+            invariant 0 <= li && li <= plan.local_cnt
+        {
+            let ls = f.stack_slot8()
+            f.store_i64(ls, c_zero)
+            loc_slots.push(ls)
+            li = li + 1
+        }
+        let mul_tmp = f.stack_slot8()
+
+        // Entry row-bounds guard (`cur_base >= 0 && cur_len >= stride && cur_base <= cur_len - stride`).
+        let bb_trap = f.new_block()
+        let bb_chk_len = f.new_block()
+        let bb_chk_hi = f.new_block()
+        let bb_entry_ok = f.new_block()
+
+        let base_ge0 = f.icmp(JIT_K_ICMP_SGE, 1, c_zero)
+        f.br(base_ge0, bb_chk_len, bb_trap)
+
+        f.switch_to(bb_chk_len)
+        let len_ge_st = f.icmp(JIT_K_ICMP_SGE, 2, c_stride)
+        f.br(len_ge_st, bb_chk_hi, bb_trap)
+
+        f.switch_to(bb_chk_hi)
+        let max_base = f.binop(JIT_K_OP_SUB, 2, c_stride)
+        let base_le_max = f.icmp(JIT_K_ICMP_SLE, 1, max_base)
+        f.br(base_le_max, bb_entry_ok, bb_trap)
+
+        f.switch_to(bb_trap)
+        f.ret1(c_four)
+
+        f.switch_to(bb_entry_ok)
+        let cur_byte_off = f.binop(JIT_K_OP_SHL, 1, c_three)
+        let cur_row_ptr = f.ptr_add_v(0, cur_byte_off)
+        let ev_tag_v = f.load_i64(4)
+        let ev_pcnt_ptr = f.ptr_add_const(4, 8)
+        let ev_pcnt_v = f.load_i64(ev_pcnt_ptr)
+
+        // Pre-allocate KBC basic blocks for all bytecode leader PCs.
+        var pc_bb = List.filled(n, -1)
+        var pi = 0
+        while pi < n
+            invariant 0 <= pi && pi <= n
+        {
+            if plan.sp_in[pi] >= 0 && plan.is_leader[pi] {
+                pc_bb[pi] = f.new_block()
+            }
+            pi = pi + 1
+        }
+        if pc_bb.len() == 0 || pc_bb[0] < 0 {
+            return Err("missing entry block pc 0")
+        }
+        f.jmp(pc_bb[0])
+
+        var pc = 0
+        while pc < n
+            invariant 0 <= pc && pc <= n
+        {
+            let sp = plan.sp_in[pc]
+            if sp < 0 {
+                pc = pc + 1
+                continue
+            }
+            if pc_bb[pc] >= 0 {
+                if !f.cur_sealed() {
+                    f.jmp(pc_bb[pc])
+                }
+                f.switch_to(pc_bb[pc])
+            }
+            if f.cur_sealed() {
+                pc = pc + 1
+                continue
+            }
+            let op = chunk.ops[pc]
+            let imm = chunk.imms[pc]
+            let aux = chunk.auxs[pc]
+            match op {
+                OpNop => {}
+                OpPushConst => {
+                    let s0 = McSpecJitEmitter.slot_at(stk_slots, sp)?
+                    let cv = f.const_i64(imm)
+                    f.store_i64(s0, cv)
+                }
+                OpLoadCurSlot => {
+                    let s0 = McSpecJitEmitter.slot_at(stk_slots, sp)?
+                    let p = f.ptr_add_const(cur_row_ptr, imm * 8)
+                    let v = f.load_i64(p)
+                    f.store_i64(s0, v)
+                }
+                OpLoadNextSlot => {
+                    let s0 = McSpecJitEmitter.slot_at(stk_slots, sp)?
+                    let p = f.ptr_add_const(3, imm * 8)
+                    let v = f.load_i64(p)
+                    f.store_i64(s0, v)
+                }
+                OpLoadLocal => {
+                    let s0 = McSpecJitEmitter.slot_at(stk_slots, sp)?
+                    let ls = McSpecJitEmitter.slot_at(loc_slots, imm)?
+                    let v = f.load_i64(ls)
+                    f.store_i64(s0, v)
+                }
+                OpStoreLocal => {
+                    let s1 = McSpecJitEmitter.slot_at(stk_slots, sp - 1)?
+                    let ls = McSpecJitEmitter.slot_at(loc_slots, imm)?
+                    let v = f.load_i64(s1)
+                    f.store_i64(ls, v)
+                }
+                OpLoadEvTag => {
+                    let s0 = McSpecJitEmitter.slot_at(stk_slots, sp)?
+                    f.store_i64(s0, ev_tag_v)
+                }
+                OpLoadEvPayload => {
+                    let s0 = McSpecJitEmitter.slot_at(stk_slots, sp)?
+                    let idx_v = f.const_i64(imm)
+                    let ok_p = f.icmp(JIT_K_ICMP_SLT, idx_v, ev_pcnt_v)
+                    let bb_ok = f.new_block()
+                    f.br(ok_p, bb_ok, bb_trap)
+                    f.switch_to(bb_ok)
+                    let pp = f.ptr_add_const(4, (2 + imm) * 8)
+                    let pv = f.load_i64(pp)
+                    f.store_i64(s0, pv)
+                }
+                OpAdd => {
+                    let s2 = McSpecJitEmitter.slot_at(stk_slots, sp - 2)?
+                    let s1 = McSpecJitEmitter.slot_at(stk_slots, sp - 1)?
+                    let a = f.load_i64(s2)
+                    let b = f.load_i64(s1)
+                    let r = McSpecJitEmitter.emit_checked_add(f, a, b, c_zero, c_max, c_min, bb_trap)
+                    f.store_i64(s2, r)
+                }
+                OpSub => {
+                    let s2 = McSpecJitEmitter.slot_at(stk_slots, sp - 2)?
+                    let s1 = McSpecJitEmitter.slot_at(stk_slots, sp - 1)?
+                    let a = f.load_i64(s2)
+                    let b = f.load_i64(s1)
+                    let r = McSpecJitEmitter.emit_checked_sub(f, a, b, c_zero, c_max, c_min, bb_trap)
+                    f.store_i64(s2, r)
+                }
+                OpMul => {
+                    let s2 = McSpecJitEmitter.slot_at(stk_slots, sp - 2)?
+                    let s1 = McSpecJitEmitter.slot_at(stk_slots, sp - 1)?
+                    let a = f.load_i64(s2)
+                    let b = f.load_i64(s1)
+                    let r = McSpecJitEmitter.emit_checked_mul(f, a, b, mul_tmp, c_zero, c_neg1, c_min, bb_trap)
+                    f.store_i64(s2, r)
+                }
+                OpDiv => {
+                    let s2 = McSpecJitEmitter.slot_at(stk_slots, sp - 2)?
+                    let s1 = McSpecJitEmitter.slot_at(stk_slots, sp - 1)?
+                    let a = f.load_i64(s2)
+                    let b = f.load_i64(s1)
+                    let r = McSpecJitEmitter.emit_checked_div_rem(f, false, a, b, c_zero, c_neg1, c_min, bb_trap)
+                    f.store_i64(s2, r)
+                }
+                OpRem => {
+                    let s2 = McSpecJitEmitter.slot_at(stk_slots, sp - 2)?
+                    let s1 = McSpecJitEmitter.slot_at(stk_slots, sp - 1)?
+                    let a = f.load_i64(s2)
+                    let b = f.load_i64(s1)
+                    let r = McSpecJitEmitter.emit_checked_div_rem(f, true, a, b, c_zero, c_neg1, c_min, bb_trap)
+                    f.store_i64(s2, r)
+                }
+                OpNeg => {
+                    let s1 = McSpecJitEmitter.slot_at(stk_slots, sp - 1)?
+                    let a = f.load_i64(s1)
+                    let is_min = f.icmp(JIT_K_ICMP_EQ, a, c_min)
+                    let bb_ok = f.new_block()
+                    f.br(is_min, bb_trap, bb_ok)
+                    f.switch_to(bb_ok)
+                    let r = f.neg_i64(a)
+                    f.store_i64(s1, r)
+                }
+                OpBitAnd => {
+                    let s2 = McSpecJitEmitter.slot_at(stk_slots, sp - 2)?
+                    let s1 = McSpecJitEmitter.slot_at(stk_slots, sp - 1)?
+                    let a = f.load_i64(s2)
+                    let b = f.load_i64(s1)
+                    let r = f.binop(JIT_K_OP_AND, a, b)
+                    f.store_i64(s2, r)
+                }
+                OpBitOr => {
+                    let s2 = McSpecJitEmitter.slot_at(stk_slots, sp - 2)?
+                    let s1 = McSpecJitEmitter.slot_at(stk_slots, sp - 1)?
+                    let a = f.load_i64(s2)
+                    let b = f.load_i64(s1)
+                    let r = f.binop(JIT_K_OP_OR, a, b)
+                    f.store_i64(s2, r)
+                }
+                OpBitXor => {
+                    let s2 = McSpecJitEmitter.slot_at(stk_slots, sp - 2)?
+                    let s1 = McSpecJitEmitter.slot_at(stk_slots, sp - 1)?
+                    let a = f.load_i64(s2)
+                    let b = f.load_i64(s1)
+                    let r = f.binop(JIT_K_OP_XOR, a, b)
+                    f.store_i64(s2, r)
+                }
+                OpBitNot => {
+                    let s1 = McSpecJitEmitter.slot_at(stk_slots, sp - 1)?
+                    let a = f.load_i64(s1)
+                    let r = f.binop(JIT_K_OP_XOR, a, c_neg1)
+                    f.store_i64(s1, r)
+                }
+                OpShl => {
+                    let s2 = McSpecJitEmitter.slot_at(stk_slots, sp - 2)?
+                    let s1 = McSpecJitEmitter.slot_at(stk_slots, sp - 1)?
+                    let a = f.load_i64(s2)
+                    let sh = f.load_i64(s1)
+                    let bad_sh = f.icmp(JIT_K_ICMP_UGE, sh, c_64)
+                    let bb_ok = f.new_block()
+                    f.br(bad_sh, bb_trap, bb_ok)
+                    f.switch_to(bb_ok)
+                    let r = f.binop(JIT_K_OP_SHL, a, sh)
+                    f.store_i64(s2, r)
+                }
+                OpShr => {
+                    let s2 = McSpecJitEmitter.slot_at(stk_slots, sp - 2)?
+                    let s1 = McSpecJitEmitter.slot_at(stk_slots, sp - 1)?
+                    let a = f.load_i64(s2)
+                    let sh = f.load_i64(s1)
+                    let bad_sh = f.icmp(JIT_K_ICMP_UGE, sh, c_64)
+                    let bb_ok = f.new_block()
+                    f.br(bad_sh, bb_trap, bb_ok)
+                    f.switch_to(bb_ok)
+                    let r = f.binop(JIT_K_OP_ASHR, a, sh)
+                    f.store_i64(s2, r)
+                }
+                OpEq => {
+                    let s2 = McSpecJitEmitter.slot_at(stk_slots, sp - 2)?
+                    let s1 = McSpecJitEmitter.slot_at(stk_slots, sp - 1)?
+                    let a = f.load_i64(s2)
+                    let b = f.load_i64(s1)
+                    let cmp = f.icmp(JIT_K_ICMP_EQ, a, b)
+                    let sel = f.select_i64(cmp, c_one, c_zero)
+                    f.store_i64(s2, sel)
+                }
+                OpNe => {
+                    let s2 = McSpecJitEmitter.slot_at(stk_slots, sp - 2)?
+                    let s1 = McSpecJitEmitter.slot_at(stk_slots, sp - 1)?
+                    let a = f.load_i64(s2)
+                    let b = f.load_i64(s1)
+                    let cmp = f.icmp(JIT_K_ICMP_NE, a, b)
+                    let sel = f.select_i64(cmp, c_one, c_zero)
+                    f.store_i64(s2, sel)
+                }
+                OpLt => {
+                    let s2 = McSpecJitEmitter.slot_at(stk_slots, sp - 2)?
+                    let s1 = McSpecJitEmitter.slot_at(stk_slots, sp - 1)?
+                    let a = f.load_i64(s2)
+                    let b = f.load_i64(s1)
+                    let cmp = f.icmp(JIT_K_ICMP_SLT, a, b)
+                    let sel = f.select_i64(cmp, c_one, c_zero)
+                    f.store_i64(s2, sel)
+                }
+                OpLe => {
+                    let s2 = McSpecJitEmitter.slot_at(stk_slots, sp - 2)?
+                    let s1 = McSpecJitEmitter.slot_at(stk_slots, sp - 1)?
+                    let a = f.load_i64(s2)
+                    let b = f.load_i64(s1)
+                    let cmp = f.icmp(JIT_K_ICMP_SLE, a, b)
+                    let sel = f.select_i64(cmp, c_one, c_zero)
+                    f.store_i64(s2, sel)
+                }
+                OpGt => {
+                    let s2 = McSpecJitEmitter.slot_at(stk_slots, sp - 2)?
+                    let s1 = McSpecJitEmitter.slot_at(stk_slots, sp - 1)?
+                    let a = f.load_i64(s2)
+                    let b = f.load_i64(s1)
+                    let cmp = f.icmp(JIT_K_ICMP_SGT, a, b)
+                    let sel = f.select_i64(cmp, c_one, c_zero)
+                    f.store_i64(s2, sel)
+                }
+                OpGe => {
+                    let s2 = McSpecJitEmitter.slot_at(stk_slots, sp - 2)?
+                    let s1 = McSpecJitEmitter.slot_at(stk_slots, sp - 1)?
+                    let a = f.load_i64(s2)
+                    let b = f.load_i64(s1)
+                    let cmp = f.icmp(JIT_K_ICMP_SGE, a, b)
+                    let sel = f.select_i64(cmp, c_one, c_zero)
+                    f.store_i64(s2, sel)
+                }
+                OpBoolNot => {
+                    let s1 = McSpecJitEmitter.slot_at(stk_slots, sp - 1)?
+                    let a = f.load_i64(s1)
+                    let cmp = f.icmp(JIT_K_ICMP_EQ, a, c_zero)
+                    let sel = f.select_i64(cmp, c_one, c_zero)
+                    f.store_i64(s1, sel)
+                }
+                OpPop => {}
+                OpJmp => {
+                    if imm < 0 || imm >= pc_bb.len() || pc_bb[imm] < 0 {
+                        return Err("missing jmp target block")
+                    }
+                    f.jmp(pc_bb[imm])
+                }
+                OpJmpIfFalse => {
+                    if imm < 0 || imm >= pc_bb.len() || pc_bb[imm] < 0 {
+                        return Err("missing jz target block")
+                    }
+                    let s1 = McSpecJitEmitter.slot_at(stk_slots, sp - 1)?
+                    let v = f.load_i64(s1)
+                    let is_z = f.icmp(JIT_K_ICMP_EQ, v, c_zero)
+                    let bb_fall = f.new_block()
+                    f.br(is_z, pc_bb[imm], bb_fall)
+                    f.switch_to(bb_fall)
+                }
+                OpJmpIfTrue => {
+                    if imm < 0 || imm >= pc_bb.len() || pc_bb[imm] < 0 {
+                        return Err("missing jnz target block")
+                    }
+                    let s1 = McSpecJitEmitter.slot_at(stk_slots, sp - 1)?
+                    let v = f.load_i64(s1)
+                    let is_nz = f.icmp(JIT_K_ICMP_NE, v, c_zero)
+                    let bb_fall = f.new_block()
+                    f.br(is_nz, pc_bb[imm], bb_fall)
+                    f.switch_to(bb_fall)
+                }
+                OpJmpIfEvTagNe => {
+                    if aux < 0 || aux >= pc_bb.len() || pc_bb[aux] < 0 {
+                        return Err("missing ev-tag-ne target block")
+                    }
+                    let tag_c = f.const_i64(imm)
+                    let ne_tag = f.icmp(JIT_K_ICMP_NE, ev_tag_v, tag_c)
+                    let bb_fall = f.new_block()
+                    f.br(ne_tag, pc_bb[aux], bb_fall)
+                    f.switch_to(bb_fall)
+                }
+                OpCopyCurToNext => {
+                    var ck = 0
+                    while ck < stride
+                        invariant 0 <= ck && ck <= stride
+                    {
+                        let sp_p = f.ptr_add_const(cur_row_ptr, ck * 8)
+                        let dp_p = f.ptr_add_const(3, ck * 8)
+                        let wv = f.load_i64(sp_p)
+                        f.store_i64(dp_p, wv)
+                        ck = ck + 1
+                    }
+                }
+                OpStoreNextSlot => {
+                    let s1 = McSpecJitEmitter.slot_at(stk_slots, sp - 1)?
+                    let v = f.load_i64(s1)
+                    let dp = f.ptr_add_const(3, imm * 8)
+                    f.store_i64(dp, v)
+                }
+                OpRetAccept => { f.ret1(c_zero) }
+                OpRetReject => { f.ret1(c_one) }
+                OpRetBool => {
+                    let s1 = McSpecJitEmitter.slot_at(stk_slots, sp - 1)?
+                    let v = f.load_i64(s1)
+                    let nz = f.icmp(JIT_K_ICMP_NE, v, c_zero)
+                    let rv = f.select_i64(nz, c_two, c_three)
+                    f.ret1(rv)
+                }
+                OpTrap => { f.ret1(c_four) }
+            }
+            pc = pc + 1
+        }
+        if f.blk_insts.len() == 0 {
+            return Err("empty JIT chunk function")
+        }
+        Ok(f)
+    }
+
+    /// Emits `mc_jit_hash_row(buf: ptr, base: i64) -> i64` implementing exact SplitMix64
+    /// matching `FlatStateTable.hash_row_words` & Lean 4 `thm_jit_hash_eq_flat_row_hash`.
+    pub pure fn emit_hash_fn(stride Int) JitKbcFn
+        ensures result.blk_insts.len() >= 1
+    {
+        var f = JitKbcFn.new("mc_jit_hash_row", [JIT_K_TY_PTR, JIT_K_TY_I64], [JIT_K_TY_I64], JIT_K_SYM_ALWAYS_INLINE)
+        let c_seed = f.const_u64(FLAT_HASH_SEED)
+        let c_mul1 = f.const_u64(FLAT_HASH_MUL1)
+        let c_mul2 = f.const_u64(FLAT_HASH_MUL2)
+        let c_step = f.const_u64(FLAT_HASH_STEP)
+        let c_30 = f.const_i64(30)
+        let c_27 = f.const_i64(27)
+        let c_31 = f.const_i64(31)
+        let c_33 = f.const_i64(33)
+        let c_three = f.const_i64(3)
+        let c_one = f.const_i64(1)
+        let c_zero = f.const_i64(0)
+        let c_stride = f.const_i64(stride)
+
+        let init_h = f.const_u64(FLAT_HASH_SEED.wrapping_add(stride.wrapping_as(UInt64).wrapping_mul(FLAT_HASH_STEP)))
+        let s_h = f.stack_slot8()
+        let s_k = f.stack_slot8()
+        f.store_i64(s_h, init_h)
+        f.store_i64(s_k, c_zero)
+        let base_bytes = f.binop(JIT_K_OP_SHL, 1, c_three)
+        let row_ptr = f.ptr_add_v(0, base_bytes)
+
+        let bb_loop = f.new_block()
+        let bb_body = f.new_block()
+        let bb_done = f.new_block()
+        f.jmp(bb_loop)
+
+        f.switch_to(bb_loop)
+        let k_cur = f.load_i64(s_k)
+        let k_lt = f.icmp(JIT_K_ICMP_SLT, k_cur, c_stride)
+        f.br(k_lt, bb_body, bb_done)
+
+        f.switch_to(bb_body)
+        let k_bytes = f.binop(JIT_K_OP_SHL, k_cur, c_three)
+        let w_ptr = f.ptr_add_v(row_ptr, k_bytes)
+        let w = f.load_i64(w_ptr)
+        let x0 = f.binop(JIT_K_OP_ADD, w, c_seed)
+        let x0_s = f.binop(JIT_K_OP_LSHR, x0, c_30)
+        let x0_x = f.binop(JIT_K_OP_XOR, x0, x0_s)
+        let x1 = f.binop(JIT_K_OP_MUL, x0_x, c_mul1)
+        let x1_s = f.binop(JIT_K_OP_LSHR, x1, c_27)
+        let x1_x = f.binop(JIT_K_OP_XOR, x1, x1_s)
+        let x2 = f.binop(JIT_K_OP_MUL, x1_x, c_mul2)
+        let x2_s = f.binop(JIT_K_OP_LSHR, x2, c_31)
+        let x3 = f.binop(JIT_K_OP_XOR, x2, x2_s)
+        let h_cur = f.load_i64(s_h)
+        let h_x = f.binop(JIT_K_OP_XOR, h_cur, x3)
+        let h_m = f.binop(JIT_K_OP_MUL, h_x, c_step)
+        let h_nxt = f.binop(JIT_K_OP_ADD, h_m, c_seed)
+        f.store_i64(s_h, h_nxt)
+        let k_nxt = f.binop(JIT_K_OP_ADD, k_cur, c_one)
+        f.store_i64(s_k, k_nxt)
+        f.jmp(bb_loop)
+
+        f.switch_to(bb_done)
+        let hf0 = f.load_i64(s_h)
+        let hf0_s = f.binop(JIT_K_OP_LSHR, hf0, c_33)
+        let hf0_x = f.binop(JIT_K_OP_XOR, hf0, hf0_s)
+        let hf1 = f.binop(JIT_K_OP_MUL, hf0_x, c_mul1)
+        let hf1_s = f.binop(JIT_K_OP_LSHR, hf1, c_33)
+        let hf1_x = f.binop(JIT_K_OP_XOR, hf1, hf1_s)
+        let hf2 = f.binop(JIT_K_OP_MUL, hf1_x, c_mul2)
+        let hf2_s = f.binop(JIT_K_OP_LSHR, hf2, c_33)
+        let hf3 = f.binop(JIT_K_OP_XOR, hf2, hf2_s)
+        f.ret1(hf3)
+        if f.blk_insts.len() == 0 {
+            f.blk_insts.push([])
+        }
+        f
+    }
+}

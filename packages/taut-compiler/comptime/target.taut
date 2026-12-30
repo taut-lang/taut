@@ -382,18 +382,42 @@ impl ComptimeTarget {
 }
 
 /// Computes target-width scalar/pointer `(size_bytes, align_bytes)` for `ty_name`
+/// Canonicalizes D-90 lowercase primitive names for comptime size/align/reflection queries.
+pub pure fn ct_canonical_prim_name(name Text) Text {
+    if name == "int" { return "Int" }
+    if name == "i64" { return "Int64" }
+    if name == "i8" { return "Int8" }
+    if name == "i16" { return "Int16" }
+    if name == "i32" { return "Int32" }
+    if name == "isize" { return "ISize" }
+    if name == "u8" || name == "byte" { return "UInt8" }
+    if name == "u16" { return "UInt16" }
+    if name == "u32" { return "UInt32" }
+    if name == "u64" { return "UInt64" }
+    if name == "usize" { return "USize" }
+    if name == "float" { return "Float" }
+    if name == "f64" { return "Float64" }
+    if name == "f32" { return "Float32" }
+    if name == "f16" { return "Float16" }
+    if name == "bf16" { return "BFloat16" }
+    if name == "bool" { return "Bool" }
+    if name == "char" { return "Char" }
+    name
+}
+
 /// (`ptr_bytes == 4` on 32-bit MCU/Wasm32 targets, `ptr_bytes == 8` on 64-bit targets).
 pure fn target_scalar_size_align(ty_name Text, ptr_bytes Int) (Int, Int)
     ensures result.0 >= 0 && result.1 >= 1
 {
     let pw = if ptr_bytes == 4 { 4 } else { 8 }
-    let (head, _) = split_generic_type_parts(ty_name)
+    let (raw_head, _) = split_generic_type_parts(ty_name)
+    let head = ct_canonical_prim_name(raw_head)
     match head {
         "Bool" | "Int8" | "UInt8" | "Byte" => (1, 1)
         "Int16" | "UInt16" | "Float16" | "BFloat16" => (2, 2)
-        "Int32" | "UInt32" | "Float32" | "CInt" | "CUInt" => (4, 4)
+        "Int32" | "UInt32" | "Float32" | "Char" | "CInt" | "CUInt" => (4, 4)
         "USize" | "ISize" | "Ptr" | "MutPtr" | "CStr" => (pw, pw)
-        "CVoid" => (0, 1)
+        "CVoid" | "Unit" => (0, 1)
         _ => (8, 8)
     }
 }

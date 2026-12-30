@@ -670,9 +670,7 @@ pure fn resolve_repr_enum_variant_discr_d(
     }
     if en.kind.tag() == syntax.ExprKind.ExCast.tag() && en.text.match(".as" | ".as!") && !en.flag {
         let tidx = en.ty.raw() - 1
-        if tidx >= 0 && tidx < arena.types.len()
-            && arena.types[tidx].name.match("Int" | "Int64" | "UInt64" | "Int32" | "UInt32" | "Int16" | "UInt16" |
-            "UInt8") {
+        if tidx >= 0 && tidx < arena.types.len() && is_d90_repr_discr_int_name(arena.types[tidx].name) {
             return resolve_repr_enum_variant_discr_d(arena, en.lhs, env, v_inc(depth))
         }
     }

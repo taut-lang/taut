@@ -26,7 +26,7 @@ impl AstLowerer {
                 Ok(self.emit_const_int_typed(iv, ity))
             }
             syntax.ExprKind.ExFloat => {
-                let want_f32 = self.has_hir && self.hint_expr_type(eid).is_float32()
+                let want_f32 = mir_float_lit_is_f32(e.text) || (self.has_hir && self.hint_expr_type(eid).is_float32())
                 Ok(self.emit_const_float_lit_typed(e.text, want_f32))
             }
             syntax.ExprKind.ExBool => {
@@ -1191,7 +1191,7 @@ impl AstLowerer {
         let is_cow_container_place = (place_ty.kind.tag() == MirTypeKind.MtList.tag()
             && e.text.match("push" | "pop" | "set" | "clear"))
             || (place_ty.kind.tag() == MirTypeKind.MtBytes.tag() && place_ty.name != "TextBuilder"
-            && e.text.match("push" | "set" | "set_byte" | "append" | "push_text" | "store_v128" | "store_u8x16"))
+            && (mir_is_mutating_bytes_method(e.text) || e.text.match("store_v128" | "store_u8x16")))
         if is_cow_container_place {
             let arg_vals = self.lower_expr_list(e.args, depth)?
             let u_recv = self.ensure_place_unique(e.lhs, mir_inc(depth))?
@@ -1240,7 +1240,7 @@ impl AstLowerer {
         }
         let is_cow_rval = (rty.kind.tag() == MirTypeKind.MtList.tag() && e.text.match("push" | "pop" | "set" | "clear"))
             || (rty.kind.tag() == MirTypeKind.MtBytes.tag() && rty.name != "TextBuilder"
-            && e.text.match("push" | "set" | "set_byte" | "append" | "push_text"))
+            && mir_is_mutating_bytes_method(e.text))
         if is_cow_rval {
             let arg_vals = self.lower_expr_list(e.args, depth)?
             let tmp_lid = self.cur_fn.add_local_ext("__cow_mval_" ++ text.from_int(recv.raw()), rty, true, false)

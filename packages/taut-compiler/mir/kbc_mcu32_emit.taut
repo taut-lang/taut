@@ -529,7 +529,7 @@ impl KbcFnBuf {
                     Ok((self.emit(K_OP_SYM_ADDR, K_FLAG_NONE, K_TY_PTR, ins.imm_int, 0, 0, MK_RAW), K_TY_PTR))
                 }
             }
-            MirOpKind.OpConstUnit => Ok((0, K_TY_I32))
+            MirOpKind.OpConstUnit => Ok((self.const_int(K_TY_I32, 0), K_TY_I32))
             MirOpKind.OpCopy => if ins.ty.is_float() || a0_ty == K_TY_F32 || a0_ty == K_TY_F64 {
                 Ok((self.coerce_val_mir_32(a0, a0_ty, a0_mty, def_kty), def_kty))
             } else {

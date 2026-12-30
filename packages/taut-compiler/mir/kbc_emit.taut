@@ -702,7 +702,7 @@ impl KbcEmitter {
                 let c16 = fb.const_int(K_TY_I64, 16)
                 fb.emit(K_OP_PTR_ADD, K_FLAG_NONE, K_TY_PTR, 0, raw_p, c16, MK_A0_A1_VID)
             }
-            MirOpKind.OpConstUnit => 0
+            MirOpKind.OpConstUnit => fb.const_int(K_TY_I64, 0)
             MirOpKind.OpCopy => if ins.ty.is_float() || a0_ty == K_TY_F32 || a0_ty == K_TY_F64 {
                 KbcEmitter.coerce_val_mir(fb, a0, a0_ty, a0_mty, kty)
             } else {

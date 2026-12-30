@@ -754,9 +754,9 @@ impl ComptimeEvaluator {
             Ok(c) => c
             Err(err) => { return CtFlow.fail(err) }
         }
-        let tname = chain.base_name
+        let tname = ct_canonical_prim_name(chain.base_name)
         let refine_clauses = chain.refinements
-        if tname.match("Float" | "Float32" | "Float64") {
+        if tname.match("Float" | "Float32" | "Float64" | "Float16" | "BFloat16") {
             let raw_f = if sn.kind.tag() == CtValKind.CvFloat.tag() { sn.float_val } else { sn.int_val.as(Float) }
             let out_v = if tname == "Float32" { self.heap.alloc_f32(raw_f) } else { self.heap.alloc_float(raw_f) }
             return self.finish_cast_with_refinements(out_v, refine_clauses, orig_tname, is_checked_opt, e.span, depth)

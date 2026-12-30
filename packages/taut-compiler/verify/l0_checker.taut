@@ -641,7 +641,7 @@ impl L0Verifier {
             if p.is_inout {
                 inout_params.push(p.name)
             }
-            let raw_ty_name = self.ast_type_head_name(arena, p.ty)
+            let raw_ty_name = canonical_prim_type_name(self.ast_type_head_name(arena, p.ty))
             var pty_id = types.lookup_ast_type(arena, p.ty, 0)
             if pty_id.raw() == 0 {
                 pty_id = self.resolve_param_ty(arena, p.ty, types)
@@ -844,7 +844,7 @@ impl L0Verifier {
                 arena, p, p_is_list, pty, raw_ty_name, effective_tn, p_resolved_elem,
                 self.ptr_width_bits, types, d.clauses, env
             )
-            if raw_ty_name == "Nat" && pty.kind.tag() == TyKind.TyEnum.tag() {
+            if raw_ty_name == "Nat" && pty.is_nat_ghost_kind() {
                 env.set(p.name, Interval.range(0, VERIFY_I64_MAX))
             }
             if pty.is_int_scalar() || pty.is_distinct() {

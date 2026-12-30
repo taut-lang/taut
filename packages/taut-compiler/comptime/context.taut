@@ -270,10 +270,10 @@ impl ComptimeContext {
     /// (excludes package/module aliases so `missing.type.size` and `x.as?(NotAType)` fail closed!).
     pure fn is_known_type_strict(self, name Text) Bool {
         let (head, _) = split_generic_type_parts(name)
-        if head.match(
+        if ct_canonical_prim_name(head).match(
             "Int" | "Int8" | "Int16" | "Int32" | "Int64" | "ISize" | "UInt8" | "UInt16" | "UInt32" | "UInt64"
             | "USize" | "Byte" | "CInt" | "CUInt" | "Float" | "Float32" | "Float64" | "Float16" | "BFloat16"
-            | "Bool" | "Text" | "Bytes" | "Unit" | "Ptr" | "MutPtr" | "CStr" | "CVoid" | "List"
+            | "Bool" | "Char" | "Text" | "Bytes" | "Unit" | "Ptr" | "MutPtr" | "CStr" | "CVoid" | "List"
             | "Option" | "Result" | "TextBuilder" | "Float32x4" | "Float32x8" | "Float64x4" | "Int32x4" | "Int64x4"
             | "UInt8x16" | "TypeInfo" | "FnInfo" | "FieldInfo" | "ParamInfo" | "VariantInfo" | "AttrInfo"
             | "TargetProfile"

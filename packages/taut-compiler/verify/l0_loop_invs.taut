@@ -1264,16 +1264,7 @@ impl AgTypeOblig {
 }
 
 pure fn ag_scalar_bounds_for_head(head Text, ptr_bits Int) Option[Interval] {
-    if head == "Int8" { return Some(Interval.range(-128, 127)) }
-    if head == "UInt8" || head == "Byte" { return Some(Interval.range(0, 255)) }
-    if head == "Int16" { return Some(Interval.range(-32768, 32767)) }
-    if head == "UInt16" { return Some(Interval.range(0, 65535)) }
-    if head == "Int32" { return Some(Interval.range(-2147483648, 2147483647)) }
-    if head == "UInt32" { return Some(Interval.range(0, 4294967295)) }
-    if head == "UInt64" { return Some(Interval.non_neg()) }
-    if head == "USize" { return Some(if ptr_bits == 32 { Interval.range(0, 4294967295) } else { Interval.non_neg() }) }
-    if head == "ISize" && ptr_bits == 32 { return Some(Interval.range(-2147483648, 2147483647)) }
-    None
+    d90_ag_scalar_bounds_for_head(head, ptr_bits)
 }
 
 pure fn ag_apply_refinement_head(head Text, base AgTypeOblig) AgTypeOblig {

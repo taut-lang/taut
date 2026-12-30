@@ -89,8 +89,8 @@ pub pure fn mir_mangle_canonical_sym(mod_path Text, sym_name Text) Text
 /// Returns `true` for implicit built-in `std` shim qualifiers accepted in standalone MIR unit tests.
 pub pure fn mir_is_builtin_std_qual(qual Text) Bool {
     qual.match(
-        "text" | "math" | "io" | "fs" | "env" | "process" | "json" | "crypto" | "os" | "testing" | "time" | "net"
-        | "bytes" | "ffi" | "verify" | "simd" | "types" | "alloc" | "mem" | "sync" | "atomic"
+        "text" | "math" | "io" | "fs" | "env" | "process" | "vmem" | "json" | "crypto" | "os" | "testing" | "time"
+        | "net" | "bytes" | "ffi" | "verify" | "simd" | "types" | "alloc" | "mem" | "sync" | "atomic"
     )
 }
 

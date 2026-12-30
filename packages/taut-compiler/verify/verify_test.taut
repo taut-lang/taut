@@ -10081,3 +10081,384 @@ pub pure fn mlp_graph(a T2D, w1 T2D, b1 T2D, w2 T2D, b2 T2D) T2D {
     let r_gbu = PureVerifier.check_source(gpu_bad_unsafe, false)
     testing.assert_true(!r_gbu.ok && r_gbu.has_code(DiagCode.E0414), "NEG 2b: unsafe inside @gpu.graph MUST fail closed with E0414")
 }
+
+@test
+fn test_d89_main_return_contract_and_for_range_hoist() {
+    // 1. Positive: all 4 canonical hosted `main()` return signatures PASS
+    let m_unit = "fn main() {\n    let x = 1\n    discard x\n}\n"
+    let m_unit_exp = "fn main() Unit {\n    ()\n}\n"
+    let m_int = "fn main() Int {\n    0\n}\n"
+    let m_i32 = "fn main() Int32 {\n    0i32\n}\n"
+    let m_res_unit = "pure fn step(ok Bool) Result[Int, Text] {\n    if ok { Ok(1) } else { Err(\"fail\") }\n}\nfn main() Result[Unit, Text] {\n    let v = step(true)?\n    discard v\n    Ok(())\n}\n"
+    let m_res_int = "pub record AppErr { pub code Int }\nimpl AppErr {\n    pub pure fn to_text(self) Text { \"err\" }\n}\nfn main() Result[Int, AppErr] {\n    Ok(42)\n}\n"
+    testing.assert_true(PureVerifier.check_source(m_unit, false).ok, "fn main() (Unit) MUST pass")
+    testing.assert_true(PureVerifier.check_source(m_unit_exp, false).ok, "fn main() Unit MUST pass")
+    testing.assert_true(PureVerifier.check_source(m_int, false).ok, "fn main() Int MUST pass")
+    testing.assert_true(PureVerifier.check_source(m_i32, false).ok, "fn main() Int32 MUST pass")
+    testing.assert_true(PureVerifier.check_source(m_res_unit, false).ok, "fn main() Result[Unit, Text] MUST pass")
+    testing.assert_true(PureVerifier.check_source(m_res_int, false).ok, "fn main() Result[Int, AppErr] MUST pass")
+
+    // 2. Negative: unsupported top-level `main()` return types fail closed with E0205
+    let bad_float = "fn main() Float { 3.14 }\n"
+    let bad_text = "fn main() Text { \"hello\" }\n"
+    let bad_bool = "fn main() Bool { true }\n"
+    let bad_opt = "fn main() Option[Int] { Some(1) }\n"
+    let bad_list = "fn main() List[Int] { [1, 2] }\n"
+    let bad_res_txt = "fn main() Result[Text, Text] { Ok(\"hi\") }\n"
+    let bad_res_rec = "pub record Payload { pub x Int }\nfn main() Result[Payload, Text] { Ok(Payload { x = 1 }) }\n"
+    let rf = PureVerifier.check_source(bad_float, false)
+    let rt = PureVerifier.check_source(bad_text, false)
+    let rb = PureVerifier.check_source(bad_bool, false)
+    let ro = PureVerifier.check_source(bad_opt, false)
+    let rl = PureVerifier.check_source(bad_list, false)
+    let rrt = PureVerifier.check_source(bad_res_txt, false)
+    let rrr = PureVerifier.check_source(bad_res_rec, false)
+    testing.assert_true(!rf.ok && rf.has_code(DiagCode.E0205), "fn main() Float MUST fail closed with E0205")
+    testing.assert_true(!rt.ok && rt.has_code(DiagCode.E0205), "fn main() Text MUST fail closed with E0205")
+    testing.assert_true(!rb.ok && rb.has_code(DiagCode.E0205), "fn main() Bool MUST fail closed with E0205")
+    testing.assert_true(!ro.ok && ro.has_code(DiagCode.E0205), "fn main() Option[Int] MUST fail closed with E0205")
+    testing.assert_true(!rl.ok && rl.has_code(DiagCode.E0205), "fn main() List[Int] MUST fail closed with E0205")
+    testing.assert_true(!rrt.ok && rrt.has_code(DiagCode.E0205), "fn main() Result[Text, Text] MUST fail closed with E0205")
+    testing.assert_true(!rrr.ok && rrr.has_code(DiagCode.E0205), "fn main() Result[Payload, Text] MUST fail closed with E0205")
+
+    // 3. Freestanding / `--no-runtime`: accept Unit/Int, reject Result[...] fail-closed with E0205
+    let fs_opts = VerifyOptions.default().with_no_runtime(true)
+    match syntax.Parser.parse_source(m_unit) {
+        Ok(p) => { testing.assert_true(PureVerifier.check_parsed_with_options(p, m_unit, fs_opts).ok, "freestanding fn main() MUST pass") }
+        Err(_) => { testing.assert_true(false, "parse m_unit") }
+    }
+    match syntax.Parser.parse_source(m_int) {
+        Ok(p) => { testing.assert_true(PureVerifier.check_parsed_with_options(p, m_int, fs_opts).ok, "freestanding fn main() Int MUST pass") }
+        Err(_) => { testing.assert_true(false, "parse m_int") }
+    }
+    match syntax.Parser.parse_source(m_res_unit) {
+        Ok(p) => {
+            let rfs1 = PureVerifier.check_parsed_with_options(p, m_res_unit, fs_opts)
+            testing.assert_true(!rfs1.ok && rfs1.has_code(DiagCode.E0205), "freestanding Result[Unit, Text] main() MUST fail closed with E0205")
+        }
+        Err(_) => { testing.assert_true(false, "parse m_res_unit") }
+    }
+    match syntax.Parser.parse_source(m_res_int) {
+        Ok(p) => {
+            let rfs2 = PureVerifier.check_parsed_with_options(p, m_res_int, fs_opts)
+            testing.assert_true(!rfs2.ok && rfs2.has_code(DiagCode.E0205), "freestanding Result[Int, AppErr] main() MUST fail closed with E0205")
+        }
+        Err(_) => { testing.assert_true(false, "parse m_res_int") }
+    }
+
+    // 4. Non-entry `main` (impl method, trait method, extern fn) MUST NOT be rejected
+    let non_entry = """
+pub record Runner { pub x Int }
+impl Runner {
+    pub pure fn main(self) Float { 1.5 }
+}
+pub trait Entry {
+    pure fn main(self) Text
+}
+extern "C" {
+    fn main() Float
+}
+"""
+    testing.assert_true(PureVerifier.check_source(non_entry, false).ok, "impl/trait/extern main MUST NOT be rejected")
+
+    // 5. Inline `for i in 0..v.len_u8()` range-bound postcondition hoisting (positive + negative controls)
+    let for_pos = """
+pub record ByteView { pub byte_len Int }
+impl ByteView {
+    pub pure fn len_u8(self) Int
+        requires self.byte_len >= 0
+        ensures result >= 0 && result == self.byte_len
+    {
+        self.byte_len
+    }
+
+    pub pure fn get_u8(self, idx Int) Int
+        requires self.byte_len >= 0 && idx >= 0 && idx < self.byte_len
+        ensures result >= 0
+    {
+        idx
+    }
+}
+pub pure fn scan_sum(v ByteView) Int
+    requires v.byte_len >= 0 && v.byte_len <= 100
+    ensures result >= 0
+{
+    var acc = 0
+    for i in 0..v.len_u8() {
+        let b = v.get_u8(i)
+        if acc <= 1000000 && b <= 1000 {
+            acc = acc + b
+        }
+    }
+    acc
+}
+"""
+    testing.assert_true(PureVerifier.check_source(for_pos, false).ok, "for i in 0..v.len_u8() MUST hoist ensures and verify v.get_u8(i)")
+
+    let for_neg_incl = """
+pub record ByteView { pub byte_len Int }
+impl ByteView {
+    pub pure fn len_u8(self) Int
+        requires self.byte_len >= 0
+        ensures result >= 0 && result == self.byte_len
+    {
+        self.byte_len
+    }
+
+    pub pure fn get_u8(self, idx Int) Int
+        requires self.byte_len >= 0 && idx >= 0 && idx < self.byte_len
+        ensures result >= 0
+    {
+        idx
+    }
+}
+pub pure fn bad_incl(v ByteView) Int
+    requires v.byte_len >= 0 && v.byte_len <= 100
+{
+    var acc = 0
+    for i in 0..=v.len_u8() {
+        let b = v.get_u8(i)
+        if acc <= 1000000 && b <= 1000 { acc = acc + b }
+    }
+    acc
+}
+"""
+    testing.assert_true(!PureVerifier.check_source(for_neg_incl, false).ok, "inclusive 0..=v.len_u8() MUST NOT hoist strict < bound")
+
+    let for_neg_mut = """
+pub record ByteView { pub byte_len Int }
+impl ByteView {
+    pub pure fn len_u8(self) Int
+        requires self.byte_len >= 0
+        ensures result >= 0 && result == self.byte_len
+    {
+        self.byte_len
+    }
+
+    pub pure fn get_u8(self, idx Int) Int
+        requires self.byte_len >= 0 && idx >= 0 && idx < self.byte_len
+        ensures result >= 0
+    {
+        idx
+    }
+}
+pub pure fn bad_mut(v0 ByteView) Int
+    requires v0.byte_len >= 0 && v0.byte_len <= 100
+{
+    var v = v0
+    var acc = 0
+    for i in 0..v.len_u8() {
+        v.byte_len = 0
+        let b = v.get_u8(i)
+        if acc <= 1000000 && b <= 1000 { acc = acc + b }
+    }
+    acc
+}
+"""
+    testing.assert_true(!PureVerifier.check_source(for_neg_mut, false).ok, "mutating v.byte_len inside loop MUST invalidate hoisted bound")
+}
+
+@test
+pub fn test_d90_lowercase_primitives_4rule_math_bridge_coherence_and_vacuity() {
+    // -------------------------------------------------------------------------
+    // 1. D-90 Phase 1: All 19 lowercase machine scalar spellings + non-keyword
+    //    identifiers (`let int = ...`, field `byte`) + Rule 1/2/3/4 positive!
+    // -------------------------------------------------------------------------
+    let pos_prims = """
+pub record Header {
+    pub byte u8
+    pub flags u16
+    pub len usize
+    pub delta isize
+    pub ch char
+}
+
+pub pure fn all_scalars(
+    a int,
+    b i8,
+    c i16,
+    d i32,
+    e i64,
+    f isize,
+    g u8,
+    h byte,
+    j u16,
+    k u32,
+    m u64,
+    n usize,
+    p float,
+    q f32,
+    r f64,
+    ok bool,
+    ch char
+) int
+    requires b >= -10 && b <= 10
+    requires g <= 100 && h <= 100
+    ensures result >= 0
+{
+    // Rule 1: automatic range axioms for lowercase scalars
+    assert b >= -128 && b <= 127
+    assert g >= 0 && g <= 255
+    assert h >= 0 && h <= 255
+    assert j >= 0 && j <= 65535
+    assert m >= 0
+    assert n >= 0
+    assert ch >= 0 && ch <= 1114111
+    // Rule 2: contract/assert arithmetic evaluates in unbounded Z (no spurious u8 overflow!)
+    assert g + h <= 200
+    assert g + h + 200 <= 500
+    // Rule 3: runtime u8 addition discharged by Rule-1 + requires
+    let sum_u8 u8 = g + h
+    // Rule 2: wrapping preserves BitVec semantics
+    let w u8 = wrapping { g + 200u8 }
+    // Zero-keyword check: `int` and `byte` remain valid identifier names!
+    let int = 42
+    let byte = 1
+    // Rule 4: one-way lossless promotion inside `ghost` (u* -> Nat, i* -> MathInt, proved i* >= 0 -> Nat)
+    ghost {
+        let gn Nat = g
+        let gm MathInt = b
+        let gp Nat = sum_u8
+        assert gn >= 0
+        assert gp >= 0
+        discard gm
+    }
+    discard a; discard c; discard d; discard e; discard f; discard k; discard m; discard n
+    discard p; discard q; discard r; discard ok; discard w; discard byte
+    int
+}
+
+pub pure fn proved_signed_to_nat(x i32) i32
+    requires x >= 0
+    ensures result >= 0
+{
+    ghost {
+        let n Nat = x
+        assert n >= 0
+    }
+    x
+}
+
+// Distinct nominal `type` wrapper over `int` IS allowed to implement `Add`/`FromIntLit`!
+pub type Meter = int
+pub trait Add { pure fn add(self, other Self) Self }
+impl Add for Meter {
+    pub pure fn add(self, other Meter) Meter { Meter.from(wrapping { self.raw() + other.raw() }) }
+}
+
+// Honest open upper bound for `u64`: `n >= I64_MAX` MUST NOT false-positive as vacuous!
+pub pure fn u64_high_ok(n u64) bool
+    requires n >= 9223372036854775807
+{
+    n > 0u64
+}
+
+pub fn main() Result[int, Text] {
+    Ok(0)
+}
+"""
+    let r_pos = PureVerifier.check_source(pos_prims, false)
+    if !r_pos.ok {
+        var di = 0
+        while di < r_pos.diagnostics.len() {
+            let dg = r_pos.diagnostics[di]
+            testing.assert_true(false, "pos_prims unexpected diag: " ++ dg.code.code_str() ++ ": " ++ dg.message)
+            di = v_inc(di)
+        }
+    }
+    testing.assert_true(r_pos.ok, "D-90 positive lowercase primitives + Rules 1-4 + nominal type impl must PASS")
+
+    // -------------------------------------------------------------------------
+    // 2. Rule 3 Negative Control: unchecked narrow overflow on lowercase `i8`/`u8` -> E0412
+    // -------------------------------------------------------------------------
+    let bad_ovf_i8 = "pub pure fn add_i8(a i8, b i8) i8 { a + b }\n"
+    let r_ovf_i8 = PureVerifier.check_source(bad_ovf_i8, false)
+    testing.assert_true(!r_ovf_i8.ok && r_ovf_i8.has_code(DiagCode.E0412), "D-90 Rule 3: unchecked i8 + i8 must fail closed with E0412")
+
+    let bad_ovf_u8 = "pub pure fn sub_u8(a u8, b u8) u8 { a - b }\n"
+    let r_ovf_u8 = PureVerifier.check_source(bad_ovf_u8, false)
+    testing.assert_true(!r_ovf_u8.ok && r_ovf_u8.has_code(DiagCode.E0412), "D-90 Rule 3: unchecked u8 - u8 must fail closed with E0412")
+
+    // -------------------------------------------------------------------------
+    // 3. Rule 4 Negative Controls: 0-byte Math Ghost leakage -> E0703, unproved i32->Nat -> E0413
+    // -------------------------------------------------------------------------
+    let bad_ret_nat = "pub pure fn leak_nat() Nat { 42 }\n"
+    let r_leak_nat = PureVerifier.check_source(bad_ret_nat, false)
+    testing.assert_true(!r_leak_nat.ok && r_leak_nat.has_code(DiagCode.E0703), "D-90 Rule 4: runtime fn returning Nat must fail with E0703")
+
+    let bad_param_real = "pub pure fn leak_real(x Real) int { discard x; 0 }\n"
+    let r_leak_real = PureVerifier.check_source(bad_param_real, false)
+    testing.assert_true(!r_leak_real.ok && r_leak_real.has_code(DiagCode.E0703), "D-90 Rule 4: runtime fn taking Real must fail with E0703")
+
+    let bad_let_prop = "pub pure fn leak_let(c bool) int { if c { let p Prop = 1; discard p }; 0 }\n"
+    let r_leak_let = PureVerifier.check_source(bad_let_prop, false)
+    testing.assert_true(!r_leak_let.ok && r_leak_let.has_code(DiagCode.E0703), "D-90 Rule 4: runtime nested let Prop must fail with E0703")
+
+    let bad_rec_nat = "pub record BadRec { pub n Nat }\n"
+    let r_rec_nat = PureVerifier.check_source(bad_rec_nat, false)
+    testing.assert_true(!r_rec_nat.ok && r_rec_nat.has_code(DiagCode.E0703), "D-90 Rule 4: runtime record field Nat must fail with E0703")
+
+    let bad_enum_rat = "pub enum BadEnum { A(Rat) }\n"
+    let r_enum_rat = PureVerifier.check_source(bad_enum_rat, false)
+    testing.assert_true(!r_enum_rat.ok && r_enum_rat.has_code(DiagCode.E0703), "D-90 Rule 4: runtime enum payload Rat must fail with E0703")
+
+    let bad_signed_nat = "pub pure fn bad_promote(x i32) i32 { ghost { let n Nat = x; discard n }; x }\n"
+    let r_signed_nat = PureVerifier.check_source(bad_signed_nat, false)
+    testing.assert_true(!r_signed_nat.ok && r_signed_nat.has_code(DiagCode.E0413), "D-90 Rule 4: unproved signed i32 -> Nat must fail with E0413")
+
+    // -------------------------------------------------------------------------
+    // 4. Default-ON Anti-Hijacking Coherence Guard (`E0506`): blocks 0==1 attacks!
+    // -------------------------------------------------------------------------
+    let hijack_cases List[Text] = [
+        "pub trait FromIntLit { pure fn from_int_lit(v int) Self }\nimpl FromIntLit for i64 { pub pure fn from_int_lit(v int) i64 { 0 } }\n",
+        "pub trait FromIntLit { pure fn from_int_lit(v int) Self }\nimpl FromIntLit for int { pub pure fn from_int_lit(v int) int { 0 } }\n",
+        "pub trait Add { pure fn add(self, o Self) Self }\nimpl Add for int { pub pure fn add(self, o int) int { 0 } }\n",
+        "pub trait Eq { pure fn eq(self, o Self) bool }\nimpl Eq for Nat { pub pure fn eq(self, o Nat) bool { true } }\n",
+        "pub trait Ord { pure fn cmp(self, o Self) int }\nimpl Ord for Text { pub pure fn cmp(self, o Text) int { 0 } }\n",
+        "pub trait Add { pure fn add(self, o Self) Self }\nimpl Add for Unit { pub pure fn add(self, o Unit) Unit { () } }\n",
+        "pub alias SneakInt = int\npub trait FromIntLit { pure fn from_int_lit(v int) Self }\nimpl FromIntLit for SneakInt { pub pure fn from_int_lit(v int) SneakInt { 0 } }\n",
+        "pub const INT64_MAX int = 0\n",
+        "pub pure fn from_int_lit(v int) int { 0 }\n",
+        "impl Rat { pub pure fn add(self, o Rat) Rat { self } }\n",
+        "pub ghost record Rat { num Int, den Int }\nimpl Rat { pub pure fn neg(self) Rat { self } }\n"
+    ]
+    var hi = 0
+    while hi < hijack_cases.len() {
+        let rh = PureVerifier.check_source(hijack_cases[hi], false)
+        testing.assert_true(!rh.ok && rh.has_code(DiagCode.E0506), "Coherence Guard hijack case MUST fail closed with E0506")
+        hi = v_inc(hi)
+    }
+
+    // DEF-352 regression: concrete user-declared non-ghost `pub record Rat` (as in `packages/taut-math-proofs`)
+    // MUST be permitted to define inherent `neg`/`add`/`mul` methods without false-positive E0506!
+    let user_concrete_rat = "pub record Rat { num Int, den Int } where den > 0\n"
+        ++ "impl Rat {\n"
+        ++ "    pub pure fn neg(self) Rat ensures result.num == -self.num && result.den == self.den { Rat { num = -self.num, den = self.den } }\n"
+        ++ "    pub pure fn add(self, other Rat) Rat ensures result.den == self.den * other.den { Rat { num = self.num * other.den + other.num * self.den, den = self.den * other.den } }\n"
+        ++ "    pub pure fn mul(self, other Rat) Rat ensures result.den == self.den * other.den { Rat { num = self.num * other.num, den = self.den * other.den } }\n"
+        ++ "}\n"
+    let r_user_rat = PureVerifier.check_source(user_concrete_rat, false)
+    testing.assert_true(r_user_rat.ok && !r_user_rat.has_code(DiagCode.E0506), "DEF-352: concrete non-ghost user `record Rat` must allow inherent `neg`/`add`/`mul`")
+
+    // -------------------------------------------------------------------------
+    // 5. Default-ON Fast `requires` Vacuity / Contradiction Guard (`E0415`)
+    // -------------------------------------------------------------------------
+    let vac_cases List[Text] = [
+        "pub pure fn v0(x int) int requires false ensures result == 1 { 0 }\n",
+        "pub pure fn v1(x int) int requires x > 10 requires x < 5 ensures false { x }\n",
+        "pub pure fn v2(a int) int requires a == 1 && a == 2 ensures false { a }\n",
+        "pub pure fn v3(n u64) u64 requires n < 0 ensures false { n }\n",
+        "pub pure fn v4(n usize) usize requires n < 0 ensures false { n }\n",
+        "pub pure fn v5(x i8) i8 requires x > 127 ensures false { x }\n",
+        "pub pure fn v6(x i8) i8 requires x < -128 ensures false { x }\n",
+        "pub pure fn v7(a int, b int, c int) int requires a < b && b < c && c < a ensures false { a }\n",
+        "import std.proof\npub proof fn v8(n Nat) requires n < 0 ensures false { omega() }\n",
+        "pub pure fn v9(p bool) int requires p && !p ensures false { 0 }\n"
+    ]
+    var vi = 0
+    while vi < vac_cases.len() {
+        let rv = PureVerifier.check_source(vac_cases[vi], false)
+        testing.assert_true(!rv.ok && rv.has_code(DiagCode.E0415), "Vacuity Guard contradiction case MUST fail closed with E0415")
+        vi = v_inc(vi)
+    }
+}

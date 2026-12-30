@@ -467,3 +467,63 @@ fn test_v08_cli_audit_ffi_boundary_positive_and_negative_controls() {
 
     remove_temp_dir_best_effort(work)
 }
+
+@test
+fn test_modelcheck_spec_jit_cli_flags_and_live_runner_parity() {
+    // 1. Default-ON policy & CLI flag matrix (pure parser checks)
+    let p_def = DriverCliParser.parse(["modelcheck", "proto.taut"])
+    assert p_def.exit_code == 0 && p_def.opts.mc_jit && !p_def.opts.mc_explain_deopt && !p_def.opts.mc_explain_slow
+
+    let p_off = DriverCliParser.parse(["modelcheck", "--mc-jit=false", "--explain-deopt", "--explain-slow", "proto.taut"])
+    assert p_off.exit_code == 0 && !p_off.opts.mc_jit && p_off.opts.mc_explain_deopt && p_off.opts.mc_explain_slow
+
+    let p_no = DriverCliParser.parse(["modelcheck", "--no-mc-jit", "proto.taut"])
+    assert p_no.exit_code == 0 && !p_no.opts.mc_jit
+
+    let p_on = DriverCliParser.parse(["modelcheck", "--mc-jit=true", "proto.taut"])
+    assert p_on.exit_code == 0 && p_on.opts.mc_jit
+
+    let p_off0 = DriverCliParser.parse(["modelcheck", "--mc-jit=0", "proto.taut"])
+    assert p_off0.exit_code == 0 && !p_off0.opts.mc_jit
+
+    let p_on1 = DriverCliParser.parse(["modelcheck", "--mc-jit=1", "proto.taut"])
+    assert p_on1.exit_code == 0 && p_on1.opts.mc_jit
+
+    // Fail-closed exit-2 negative control for invalid `--mc-jit=<value>`
+    let p_bad = DriverCliParser.parse(["modelcheck", "--mc-jit=bogus", "proto.taut"])
+    assert p_bad.exit_code == 2
+
+    // 2. Live end-to-end `TautcDriver.run_argv(["modelcheck", ...])` parity
+    let work = match make_unique_temp_dir("tautc_mc_jit_cli") {
+        Ok(d) => d
+        Err(_) => {
+            assert false
+            return
+        }
+    }
+    let proto_f = loader.PathUtil.join(work, "mc_cli_proto.taut")
+    assert parity_write_file(
+        proto_f,
+        "pub record Counter2 { pub a Int, pub b Int }\n"
+        ++ "pub enum CEv { IncA, IncB, Reset }\n"
+        ++ "pub pure fn c_init() Counter2 { Counter2 { a = 0, b = 0 } }\n"
+        ++ "pub pure fn c_evs(_s Counter2) List[CEv] { [CEv.IncA, CEv.IncB, CEv.Reset] }\n"
+        ++ "pub pure fn c_step(s Counter2, ev CEv) Result[Counter2, Text] {\n"
+        ++ "    match ev {\n"
+        ++ "        IncA => if s.a < 4 { Ok(Counter2 { a = s.a + 1, b = s.b }) } else { Err(\"cap\") }\n"
+        ++ "        IncB => if s.b < 4 { Ok(Counter2 { a = s.a, b = s.b + 1 }) } else { Err(\"cap\") }\n"
+        ++ "        Reset => if s.a > 0 || s.b > 0 { Ok(Counter2 { a = 0, b = 0 }) } else { Err(\"zero\") }\n"
+        ++ "    }\n"
+        ++ "}\n"
+        ++ "pub pure fn c_inv(s Counter2) Bool { s.a >= 0 && s.a <= 4 && s.b >= 0 && s.b <= 4 }\n"
+        ++ "@verify.model_check(machine = Counter2, name = \"counter2_ok\", init = c_init, events = c_evs, step = c_step, invariants = [c_inv], deadlock_free = true, max_states = 64)\n"
+        ++ "pub fn mc_counter2() {}\n"
+    )
+    assert TautcDriver.run_argv(["modelcheck", proto_f]) == 0
+    assert TautcDriver.run_argv(["modelcheck", "--explain-deopt", proto_f]) == 0
+    assert TautcDriver.run_argv(["modelcheck", "--mc-jit=false", "--explain-slow", proto_f]) == 0
+    assert TautcDriver.run_argv(["modelcheck", "--no-mc-jit", "--json", proto_f]) == 0
+    assert TautcDriver.run_argv(["modelcheck", "--mc-jit=bogus", proto_f]) == 2
+
+    remove_temp_dir_best_effort(work)
+}

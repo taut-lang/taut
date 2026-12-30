@@ -9,6 +9,7 @@ import std.os.env
 import std.os.fs
 import std.os.io
 import std.os.process
+import std.testing
 import std.text
 import taut_compiler.mir
 import taut_compiler.syntax
@@ -748,6 +749,7 @@ pub fn use_both() Int {
         prune_roots = []
         bitfields = []
         extern_fn_names = []
+        hosted_c_main = true
     }
 
     // Qualified `"E.V"` MUST resolve identically to unqualified `"V"` on `E` (tag 7)!
@@ -3022,4 +3024,206 @@ pub fn main() Int { bogus.Tensor2D.make() }
         Ok(_) => { assert false }
         Err(e) => { assert e.contains("unbound module qualifier") }
     }
+}
+
+@test
+fn test_d89_mir_main_return_wrapper_and_kbc_gate() {
+    let planner = mir.PerceusPlanner.new()
+    let emitter = mir.KbcEmitter.new()
+
+    // 1. `fn main() Result[Unit, Text]` synthesizes `__taut_user_main` + hosted `main() -> Int32` + `__mir_os_write_fd`
+    let s_ru = """
+pure fn step(ok Bool) Result[Int, Text] {
+    if ok { Ok(1) } else { Err("disk full") }
+}
+fn main() Result[Unit, Text] {
+    let v = step(false)?
+    discard v
+    Ok(())
+}
+"""
+    var m_ru = match mir.AstLowerer.lower_source("d89_ru", s_ru) {
+        Ok(m) => m
+        Err(e) => {
+            io.println("d89_ru err: " ++ e)
+            assert false
+            mir.MirModule.new("err")
+        }
+    }
+    testing.assert_true(m_ru.find_func("__taut_user_main") >= 0, "ru has __taut_user_main")
+    testing.assert_true(m_ru.find_func("main") >= 0, "ru has main")
+    testing.assert_true(m_ru.find_func("__mir_os_write_fd") >= 0, "ru has __mir_os_write_fd")
+    testing.assert_true(m_ru.funcs[m_ru.find_func("main")].ret_ty.kind.tag() == mir.MirTypeKind.MtInt32.tag(), "ru main ret Int32")
+    testing.assert_true(m_ru.validate_ssa().is_ok(), "ru validate_ssa")
+    testing.assert_true(planner.run_module_count(m_ru).is_ok(), "ru planner")
+    testing.assert_true(emitter.emit_module(m_ru).is_ok(), "ru emit")
+
+    // 2. `fn main() Result[Int, MyErr]` with `to_text()`, `impl Display`, and opaque `MyErr`
+    let s_ri_totext = """
+pub record MyErr { pub code Int }
+impl MyErr {
+    pub pure fn to_text(self) Text { "bad code" }
+}
+fn main() Result[Int, MyErr] {
+    Err(MyErr { code = 7 })
+}
+"""
+    var m_ri1 = match mir.AstLowerer.lower_source("d89_ri1", s_ri_totext) {
+        Ok(m) => m
+        Err(e) => {
+            io.println("d89_ri1 err: " ++ e)
+            assert false
+            mir.MirModule.new("err")
+        }
+    }
+    testing.assert_true(m_ri1.find_func("__taut_user_main") >= 0, "ri1 has __taut_user_main")
+    testing.assert_true(m_ri1.dump().contains("MyErr__to_text"), "ri1 calls MyErr__to_text")
+    testing.assert_true(planner.run_module_count(m_ri1).is_ok(), "ri1 planner")
+    testing.assert_true(emitter.emit_module(m_ri1).is_ok(), "ri1 emit")
+
+    let s_ri_disp = """
+pub record DispErr { pub msg Text }
+impl Display for DispErr {
+    pub pure fn display(self) Text { self.msg }
+}
+fn main() Result[Int, DispErr] {
+    Ok(42)
+}
+"""
+    var m_ri2 = match mir.AstLowerer.lower_source("d89_ri2", s_ri_disp) {
+        Ok(m) => m
+        Err(e) => {
+            io.println("d89_ri2 err: " ++ e)
+            assert false
+            mir.MirModule.new("err")
+        }
+    }
+    testing.assert_true(m_ri2.dump().contains("DispErr__Display__display"), "ri2 calls DispErr__Display__display")
+    testing.assert_true(planner.run_module_count(m_ri2).is_ok(), "ri2 planner")
+    testing.assert_true(emitter.emit_module(m_ri2).is_ok(), "ri2 emit")
+
+    let s_ri_opaque = """
+pub record OpaqueErr { pub x Int }
+fn main() Result[Int, OpaqueErr] {
+    Err(OpaqueErr { x = 9 })
+}
+"""
+    var m_ri3 = match mir.AstLowerer.lower_source("d89_ri3", s_ri_opaque) {
+        Ok(m) => m
+        Err(e) => {
+            io.println("d89_ri3 err: " ++ e)
+            assert false
+            mir.MirModule.new("err")
+        }
+    }
+    var has_fallback_msg = false
+    var si = 0
+    while si < m_ri3.strings.len() {
+        if m_ri3.strings[si].contains("error: main returned Err") {
+            has_fallback_msg = true
+        }
+        si = si + 1
+    }
+    testing.assert_true(has_fallback_msg, "ri3 fallback string")
+    testing.assert_true(planner.run_module_count(m_ri3).is_ok(), "ri3 planner")
+    testing.assert_true(emitter.emit_module(m_ri3).is_ok(), "ri3 emit")
+
+    // 3. Negative controls: unsupported `main()` return types fail closed in MIR lowering
+    testing.assert_true(mir.AstLowerer.lower_source("d89_bad_f", "fn main() Float { 3.14 }\n").is_err(), "bad float rejected")
+    testing.assert_true(mir.AstLowerer.lower_source("d89_bad_t", "fn main() Text { \"hi\" }\n").is_err(), "bad text rejected")
+    testing.assert_true(mir.AstLowerer.lower_source("d89_bad_rt", "fn main() Result[Text, Text] { Ok(\"x\") }\n").is_err(), "bad Result[Text,Text] rejected")
+
+    // 4. Freestanding `--no-runtime` KBC gate rejects `Result` `main()` fail-closed while accepting `Unit`/`Int`
+    match syntax.Parser.parse_source(s_ru) {
+        Ok(p) => {
+            var fs_cfg = mir.MirLowerConfig.for_target(64)
+            fs_cfg.hosted_c_main = false
+            let m_fs = match mir.AstLowerer.lower_program_with_config("d89_fs_bad", p.arena, p.program, fs_cfg) {
+                Ok(m) => m
+                Err(_) => {
+                    testing.assert_true(false, "lower m_fs")
+                    mir.MirModule.new("err")
+                }
+            }
+            testing.assert_true(m_fs.find_func("__taut_user_main") < 0, "m_fs unwrapped")
+            testing.assert_true(emitter.emit_module_with_options(m_fs, mir.KbcEmitOptions.freestanding_default()).is_err(), "freestanding rejects Result main")
+            testing.assert_true(emitter.emit_module(m_fs).is_err(), "hosted kbc rejects unwrapped Result main")
+            let lib_em = mir.KbcEmitter { target_c_main = false }
+            testing.assert_true(lib_em.emit_module(m_fs).is_ok(), "lib target_c_main=false accepts Result main")
+        }
+        Err(_) => { testing.assert_true(false, "parse s_ru") }
+    }
+}
+
+@test
+fn test_d90_lowercase_primitives_mir_kbc_and_live_kova_exec() {
+    let src = """
+pub pure fn mix_scalars(
+    a i8,
+    b i16,
+    c i32,
+    d i64,
+    e isize,
+    f u8,
+    g byte,
+    h u16,
+    k u32,
+    m u64,
+    n usize,
+    p f32,
+    q f64,
+    r float,
+    ok bool,
+    ch char
+) int {
+    let int = 10
+    let s1 = a.as(int) + b.as(int) + c.as(int) + d + e.as(int)
+    let s2 = f.as(int) + g.as(int) + h.as(int) + k.as(int) + m.as(int) + n.as(int) + ch.as(int)
+    let fp_ok = if p > 1.0f32 && q > 2.0 && r > 3.0 { 1 } else { 0 }
+    ghost {
+        let gn Nat = f
+        let gm MathInt = a
+        discard gn
+        discard gm
+    }
+    if ok && fp_ok == 1 { s1 + s2 + int } else { 0 }
+}
+
+pub fn main() Result[int, Text] {
+    let v = mix_scalars(1i8, 2i16, 3i32, 4, 5, 6u8, 7u8, 8u16, 9u32, 10u64, 11usize, 1.5f32, 2.5, 3.5, true, 65u32)
+    // 1+2+3+4+5 + 6+7+8+9+10+11+65 + 10 = 15 + 116 + 10 = 141
+    if v == 141 {
+        println("D90_MIR_LIVE_OK")
+        return Ok(42)
+    }
+    Err("unexpected sum")
+}
+"""
+    var m = match mir.AstLowerer.lower_source("d90_prims_live", src) {
+        Ok(mm) => mm
+        Err(e) => {
+            io.println("d90_prims MIR lower error: " ++ e)
+            assert false
+            return
+        }
+    }
+    assert m.validate_ssa().is_ok()
+    assert m.find_func("__taut_user_main") >= 0
+    // Verify 0-byte ghost erasure: no `Nat` or `MathInt` symbols in MIR!
+    let dumped = m.dump()
+    assert !dumped.contains("Nat") && !dumped.contains("MathInt")
+    let planner = mir.PerceusPlanner.new()
+    assert planner.run_module(m).is_ok()
+    assert m.validate_ssa().is_ok()
+    let emitter = mir.KbcEmitter.new()
+    let kbc = match emitter.emit_module(m) {
+        Ok(bs) => bs
+        Err(e) => {
+            io.println("d90_prims KBC emit error: " ++ e)
+            assert false
+            return
+        }
+    }
+    let (rc, out) = run_kbc_native_for_test("d90_prims_live", kbc)
+    assert rc == 42 && out.contains("D90_MIR_LIVE_OK")
 }

@@ -585,24 +585,10 @@ pure fn frame_path_conflicts(a Text, b Text) Bool {
 }
 
 pure fn frame_is_scalar_ty_name(tname Text) Bool {
-    tname.match(
-        "Int"
-        | "Int8"
-        | "Int16"
-        | "Int32"
-        | "Int64"
-        | "ISize"
-        | "UInt8"
-        | "UInt16"
-        | "UInt32"
-        | "UInt64"
-        | "USize"
-        | "Byte"
-        | "Bool"
-        | "Float"
-        | "Float32"
-        | "Float64"
-        | "Unit"
+    canonical_prim_type_name(tname).match(
+        "Int" | "Int8" | "Int16" | "Int32" | "Int64" | "ISize"
+        | "UInt8" | "UInt16" | "UInt32" | "UInt64" | "USize" | "Byte"
+        | "Bool" | "Char" | "Float" | "Float32" | "Float64" | "Float16" | "BFloat16" | "Unit"
     )
 }
 

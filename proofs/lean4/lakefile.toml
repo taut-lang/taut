@@ -1,6 +1,6 @@
 name = "taut_proofs"
 version = "0.1.0"
-defaultTargets = ["CoreTautSoundness", "SlabAllocatorSoundness", "RtCoreOptimality", "MvsCowRefinement", "AlgebraicNumsMetatheory", "TautRtRuntimeSoundness", "Tier2PackagesSoundness", "Tier2AiGpuNnSoundness", "TautAiDosaMuonSoundness", "StdWave2Soundness", "FfiBoundaryAuditSoundness", "StdWave3Soundness", "Stage3NicheGpuStoreSoundness", "Stage3VerifierVelocitySoundness", "ExtremeVelocitySimdGpuSoundness", "Stage3ProofTacticsSoundness", "Stage3ExtremeVelocityDaemonSoundness", "RtSchedVelocitySoundness", "PalFstatatPthreadTlsSoundness", "ModelCheckCompiledRowSoundness", "TextSsoRefinement", "PerceusSlabBiasedRcSoundness", "PerceusLargeCacheUninitSoundness", "PerceusCompactHdr16Soundness", "RtListCapGrowthSoundness", "SpecMutateFastFunnelSoundness", "TautGpuTensor100Soundness", "Stage3GpuImportLoweringSoundness", "FlatProofFnSoundness", "P0CutoverD85StrictSoundness", "DeriveO1LargeEnumSoundness", "FmtSemiFileAttrSoundness", "SpecDiffGuardSoundness", "ComptimeDeriveKitSoundness"]
+defaultTargets = ["CoreTautSoundness", "SlabAllocatorSoundness", "RtCoreOptimality", "MvsCowRefinement", "AlgebraicNumsMetatheory", "TautRtRuntimeSoundness", "Tier2PackagesSoundness", "Tier2AiGpuNnSoundness", "TautAiDosaMuonSoundness", "StdWave2Soundness", "FfiBoundaryAuditSoundness", "StdWave3Soundness", "Stage3NicheGpuStoreSoundness", "Stage3VerifierVelocitySoundness", "ExtremeVelocitySimdGpuSoundness", "Stage3ProofTacticsSoundness", "Stage3ExtremeVelocityDaemonSoundness", "RtSchedVelocitySoundness", "PalFstatatPthreadTlsSoundness", "ModelCheckCompiledRowSoundness", "ModelCheckKovaSpecJitSoundness", "TextSsoRefinement", "PerceusSlabBiasedRcSoundness", "PerceusLargeCacheUninitSoundness", "PerceusCompactHdr16Soundness", "RtListCapGrowthSoundness", "SpecMutateFastFunnelSoundness", "TautGpuTensor100Soundness", "Stage3GpuImportLoweringSoundness", "FlatProofFnSoundness", "P0CutoverD85StrictSoundness", "DeriveO1LargeEnumSoundness", "FmtSemiFileAttrSoundness", "SpecDiffGuardSoundness", "ComptimeDeriveKitSoundness", "MainReturnContractSoundness", "D90PrimitivesCoherenceSoundness"]
 
 [[lean_lib]]
 name = "CoreTautSoundness"
@@ -63,6 +63,9 @@ name = "PalFstatatPthreadTlsSoundness"
 name = "ModelCheckCompiledRowSoundness"
 
 [[lean_lib]]
+name = "ModelCheckKovaSpecJitSoundness"
+
+[[lean_lib]]
 name = "TextSsoRefinement"
 
 [[lean_lib]]
@@ -103,3 +106,9 @@ name = "SpecDiffGuardSoundness"
 
 [[lean_lib]]
 name = "ComptimeDeriveKitSoundness"
+
+[[lean_lib]]
+name = "MainReturnContractSoundness"
+
+[[lean_lib]]
+name = "D90PrimitivesCoherenceSoundness"

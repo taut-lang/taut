@@ -436,6 +436,7 @@ impl PkgKbcCache {
         cfg.record_prov = false
         cfg.embed_blobs = pkg.embeds
         cfg.extern_fn_names = upstream_externs
+        cfg.hosted_c_main = pkg.is_entry && !is_lib_mode
         let erased_prog = Layer3ReceiptHelper.erase_proof_decls_for_mir(parsed.arena, parsed.program)
         var m = match mir.AstLowerer.lower_program_with_config(pkg.mod_key, parsed.arena, erased_prog, cfg) {
             Ok(mm) => mm

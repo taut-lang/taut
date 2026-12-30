@@ -361,12 +361,13 @@ impl ComptimeContext {
             None => {}
         }
         let (head, _) = split_generic_type_parts(raw_ty)
-        if head.match(
-            "Bool" | "Int8" | "UInt8" | "Byte" | "Int16" | "UInt16" | "Float16" | "BFloat16" | "Int32" | "UInt32"
-            | "Float32" | "CInt" | "CUInt" | "Int" | "Int64" | "UInt64" | "Float" | "Float64" | "USize" | "ISize"
-            | "Ptr" | "MutPtr" | "CStr" | "CVoid"
+        let chead = ct_canonical_prim_name(head)
+        if chead.match(
+            "Bool" | "Char" | "Int8" | "UInt8" | "Byte" | "Int16" | "UInt16" | "Float16" | "BFloat16" | "Int32"
+            | "UInt32" | "Float32" | "CInt" | "CUInt" | "Int" | "Int64" | "UInt64" | "Float" | "Float64" | "USize"
+            | "ISize" | "Ptr" | "MutPtr" | "CStr" | "CVoid"
         ) {
-            return Ok(target_scalar_size_align(raw_ty, self.target.ptr_bytes))
+            return Ok(target_scalar_size_align(chead, self.target.ptr_bytes))
         }
         var target_pkg = owner_pkg
         var leaf = head
@@ -849,9 +850,10 @@ impl ComptimeContext {
                 }
             }
         }
-        let prim_kind = match prim_head {
+        let cprim_head = ct_canonical_prim_name(prim_head)
+        let prim_kind = match cprim_head {
             "Int" | "Int8" | "Int16" | "Int32" | "Int64" | "ISize" | "CInt" => "Int"
-            "UInt8" | "UInt16" | "UInt32" | "UInt64" | "USize" | "Byte" | "CUInt" => "UInt"
+            "UInt8" | "UInt16" | "UInt32" | "UInt64" | "USize" | "Byte" | "CUInt" | "Char" => "UInt"
             "Float" | "Float32" | "Float64" | "Float16" | "BFloat16" => "Float"
             "Bool" => "Bool"
             "Text" => "Text"
@@ -859,7 +861,8 @@ impl ComptimeContext {
             "CVoid" => "Void"
             _ => "Unknown"
         }
-        if prim_kind == "Unknown" && !prim_head.match("Bytes" | "Unit" | "List" | "Option" | "Result" | "TextBuilder") {
+        if prim_kind == "Unknown"
+            && !cprim_head.match("Bytes" | "Unit" | "List" | "Option" | "Result" | "TextBuilder") {
             return Err(ComptimeError.eval_err("unknown type `" ++ raw_name ++ "` in type reflection", sp))
         }
         Ok(TypeInfo {

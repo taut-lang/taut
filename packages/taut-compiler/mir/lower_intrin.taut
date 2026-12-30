@@ -47,7 +47,8 @@ impl AstLowerer {
         if arg_vals.len() != 1 {
             return MirValId.none()
         }
-        let fty = if type_name == "Float32" { MirType.float32() } else { MirType.float64() }
+        let cname = mir_canonical_prim_name(type_name)
+        let fty = if cname == "Float32" { MirType.float32() } else { MirType.float64() }
         if method_name == "from_int" {
             let dst = self.fresh_val(fty)
             var ins = MirInst.make(dst, MirOpKind.OpFloatFromInt, fty)
@@ -64,7 +65,7 @@ impl AstLowerer {
         }
         if method_name == "from_bits" {
             let dst = self.fresh_val(fty)
-            let op = if type_name == "Float32" { MirOpKind.OpFloatFromF32Bits } else { MirOpKind.OpCopy }
+            let op = if cname == "Float32" { MirOpKind.OpFloatFromF32Bits } else { MirOpKind.OpCopy }
             var ins = MirInst.make(dst, op, fty)
             ins.a0 = arg_vals[0]
             self.emit_inst(ins)
@@ -1063,4 +1064,81 @@ impl AstLowerer {
         self.cur_bb = done_bb
         res_p
     }
+
+    /// Lowers `Bytes.push_u{16,32,64}_{le,be}(val)` directly to unrolled `OpBytesPush` byte writes
+    /// matching `std/collections/bytes.taut` (zero new MIR opcodes).
+    pure fn try_lower_bytes_push_int(
+        inout self,
+        recv MirValId,
+        method_name Text,
+        arg_vals List[MirValId],
+        cow_guard MirCowGuard
+    ) MirValId {
+        if arg_vals.len() != 1 {
+            return MirValId.none()
+        }
+        var n_bytes = 0
+        var is_le = true
+        if method_name == "push_u16_le" {
+            n_bytes = 2
+            is_le = true
+        }
+        else if method_name == "push_u16_be" {
+            n_bytes = 2
+            is_le = false
+        }
+        else if method_name == "push_u32_le" {
+            n_bytes = 4
+            is_le = true
+        }
+        else if method_name == "push_u32_be" {
+            n_bytes = 4
+            is_le = false
+        }
+        else if method_name == "push_u64_le" {
+            n_bytes = 8
+            is_le = true
+        }
+        else if method_name == "push_u64_be" {
+            n_bytes = 8
+            is_le = false
+        }
+        else { return MirValId.none() }
+
+        let val_i64 = self.coerce_mir_int(arg_vals[0], MirType.int64())
+        let mask255 = self.emit_const_int(255)
+        var bi = 0
+        while bi >= 0 && bi < n_bytes
+            invariant bi >= 0 && bi <= n_bytes
+        {
+            let sh_amt = if is_le { bi * 8 } else { (n_bytes - 1 - bi) * 8 }
+            let shifted = if sh_amt == 0 {
+                val_i64
+            } else {
+                let sc = self.emit_const_int(sh_amt)
+                let sv = self.fresh_val(MirType.int64())
+                var si = MirInst.make(sv, MirOpKind.OpShr, MirType.int64())
+                si.a0 = val_i64
+                si.a1 = sc
+                si.proved_safe = true
+                self.emit_inst(si)
+                sv
+            }
+            let bv = self.emit_alg_wrap_binop(MirOpKind.OpBitAnd, shifted, mask255, MirType.int64())
+            var bp = MirInst.make_guarded(MirValId.none(), MirOpKind.OpBytesPush, MirType.unit(), cow_guard)
+            bp.a0 = recv
+            bp.a1 = bv
+            self.emit_inst(bp)
+            bi = mir_inc(bi)
+        }
+        self.emit_const_unit()
+    }
+}
+
+/// True iff `name` is an in-place mutating `Bytes` method requiring MVS CoW uniqueness enforcement.
+pure fn mir_is_mutating_bytes_method(name Text) Bool {
+    name.match(
+        "push" | "set" | "set_byte" | "append" | "push_text" | "append_text"
+        | "push_u16_le" | "push_u16_be" | "push_u32_le" | "push_u32_be" | "push_u64_le" | "push_u64_be"
+    )
 }

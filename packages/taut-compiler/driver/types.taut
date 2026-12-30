@@ -372,6 +372,9 @@ pub record CompileOptions {
     pub dep_cert_out_path          Text
     pub verify_parity              Bool
     pub use_daemon                 Bool
+    pub mc_jit                     Bool
+    pub mc_explain_deopt           Bool
+    pub mc_explain_slow            Bool
 }
 
 impl CompileOptions {
@@ -472,6 +475,9 @@ impl CompileOptions {
             dep_cert_out_path = ""
             verify_parity = false
             use_daemon = false
+            mc_jit = true
+            mc_explain_deopt = false
+            mc_explain_slow = false
         }
     }
 
@@ -580,6 +586,9 @@ impl CompileOptions {
             dep_cert_out_path = self.dep_cert_out_path
             verify_parity = self.verify_parity
             use_daemon = self.use_daemon
+            mc_jit = self.mc_jit
+            mc_explain_deopt = self.mc_explain_deopt
+            mc_explain_slow = self.mc_explain_slow
         }
     }
 }

@@ -648,14 +648,15 @@ pure fn unwrap_underlying_int_head_name(
     head Text,
     depth Int
 ) Text {
-    if depth > 8 || head.is_empty() {
-        return head
+    let ch = canonical_prim_type_name(head)
+    if depth > 8 || ch.is_empty() {
+        return ch
     }
-    if is_narrow_int_type_head(head) || head.match("Int" | "Int64" | "ISize") {
-        return head
+    if is_narrow_int_type_head(ch) || ch.match("Int" | "Int64" | "ISize") {
+        return ch
     }
     if types.alias_indexed {
-        let t_id = types.find_type_alias_target(head)
+        let t_id = types.find_type_alias_target(ch)
         if t_id.is_some() {
             return unwrap_underlying_int_head_tid(arena, types, t_id, v_inc(depth))
         }
@@ -663,22 +664,22 @@ pure fn unwrap_underlying_int_head_name(
         var i = 0
         while i < len(arena.decls) {
             let d = arena.decls[i]
-            if d.kind.tag() == syntax.DeclKind.DkTypeAlias.tag() && d.name == head && d.ret_ty.is_some() {
+            if d.kind.tag() == syntax.DeclKind.DkTypeAlias.tag() && d.name == ch && d.ret_ty.is_some() {
                 return unwrap_underlying_int_head_tid(arena, types, d.ret_ty, v_inc(depth))
             }
             i = v_inc(i)
         }
     }
-    match types.find_distinct(head) {
+    match types.find_distinct(ch) {
         Some(di) => {
             let bn = types.get(di.base_ty).name
-            if !bn.is_empty() && bn != head {
+            if !bn.is_empty() && bn != ch {
                 return unwrap_underlying_int_head_name(arena, types, bn, v_inc(depth))
             }
         }
         None => {}
     }
-    head
+    ch
 }
 
 /// Unwraps generic refinement wrappers (`Positive[Int8]`, `NonNegative[UInt8]`) and type aliases (`Tiny`)
@@ -844,31 +845,28 @@ pure fn collect_record_where_obligations(
 
 /// Returns `true` iff `head` is a narrow or unsigned integer primitive narrower/different from signed `Int`.
 pub pure fn is_narrow_int_type_head(head Text) Bool {
-    head.match("Int8" | "UInt8" | "Byte" | "Int16" | "UInt16" | "Int32" | "UInt32" | "UInt64" | "USize")
+    canonical_prim_type_name(head).match(
+        "Int8" | "UInt8" | "Byte" | "Int16" | "UInt16" | "Int32" | "UInt32" | "UInt64" | "USize"
+    )
 }
 
 /// Exact arithmetic overflow bounds for an integer type head.
 pub pure fn int_width_bounds_for_head(head Text) Interval {
-    if head == "Int8" { return Interval.range(-128, 127) }
-    if head == "UInt8" || head == "Byte" { return Interval.range(0, 255) }
-    if head == "Int16" { return Interval.range(-32768, 32767) }
-    if head == "UInt16" { return Interval.range(0, 65535) }
-    if head == "Int32" { return Interval.range(-2147483648, 2147483647) }
-    if head == "UInt32" { return Interval.range(0, 4294967295) }
-    if head == "UInt64" || head == "USize" { return Interval.non_neg() }
-    Interval.top()
+    let ms = MachineScalarKind.from_name(head)
+    if ms.tag() == MachineScalarKind.MsBool.tag() { Interval.top() } else { ms.rule1_interval(64) }
 }
 
 /// Returns `true` iff `head` is a scalar integer type (never a record/enum/container).
 pure fn is_scalar_int_type_head(head Text, types TypeTable) Bool {
-    if head.match(
+    let ch = canonical_prim_type_name(head)
+    if ch.match(
         "Int" | "Int64" | "ISize" | "Int8" | "Int16" | "Int32"
-        | "UInt8" | "Byte" | "UInt16" | "UInt32" | "UInt64" | "USize"
+        | "UInt8" | "Byte" | "UInt16" | "UInt32" | "UInt64" | "USize" | "Char"
         | "Positive" | "NonNegative" | "NonZero"
     ) {
         return true
     }
-    match types.find_distinct(head) {
+    match types.find_distinct(ch) {
         Some(di) => {
             let bt = types.get(di.base_ty)
             bt.kind.is_int_scalar()

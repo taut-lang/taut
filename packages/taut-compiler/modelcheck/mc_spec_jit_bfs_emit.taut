@@ -1,0 +1,757 @@
+// packages/taut-compiler/modelcheck/mc_spec_jit_bfs_emit.taut
+// Fused Native Kova `MAP_JIT` FIFO BFS Loop SSA Emitter (`emit_bfs_fn`) and
+// Whole-Protocol `.kbc` v1 Module Builder (`emit_program_kbc`).
+//
+// Lean 4 soundness proofs: `proofs/lean4/ModelCheckKovaSpecJitSoundness.lean` (Sections 3, 4 & 5).
+
+import std.text
+
+impl McSpecJitEmitter {
+    pure fn load_ptr_at(inout f JitKbcFn, base Int, byte_off Int) Int {
+        let p = f.ptr_add_const(base, byte_off)
+        f.load_ptr(p)
+    }
+
+    pure fn load_i64_at(inout f JitKbcFn, base Int, byte_off Int) Int {
+        let p = f.ptr_add_const(base, byte_off)
+        f.load_i64(p)
+    }
+
+    pure fn store_i64_at(inout f JitKbcFn, base Int, byte_off Int, val_v Int) {
+        let p = f.ptr_add_const(base, byte_off)
+        f.store_i64(p, val_v)
+    }
+
+    pure fn load_i64_idx(inout f JitKbcFn, base Int, idx_v Int, c3 Int) Int {
+        let bo = f.binop(JIT_K_OP_SHL, idx_v, c3)
+        let p = f.ptr_add_v(base, bo)
+        f.load_i64(p)
+    }
+
+    pure fn store_i64_idx(inout f JitKbcFn, base Int, idx_v Int, c3 Int, val_v Int) {
+        let bo = f.binop(JIT_K_OP_SHL, idx_v, c3)
+        let p = f.ptr_add_v(base, bo)
+        f.store_i64(p, val_v)
+    }
+
+    pure fn inc_slot(inout f JitKbcFn, slot Int, c1 Int) {
+        let v = f.load_i64(slot)
+        let nxt = f.binop(JIT_K_OP_ADD, v, c1)
+        f.store_i64(slot, nxt)
+    }
+
+    pure fn store_const_slot(inout f JitKbcFn, slot Int, val Int) {
+        let cv = f.const_i64(val)
+        f.store_i64(slot, cv)
+    }
+
+    /// Emits `mc_jit_bfs_run(ptrs: ptr, ctrl: ptr) -> i64` (Function #0) executing the complete
+    /// FIFO BFS state-space exploration, transition/state invariants, SplitMix64 open-addressing
+    /// dedup, deadlock checking, and witness checks natively inside `MAP_JIT` with 0 heap allocs.
+    pub pure fn emit_bfs_fn(
+        stride Int,
+        hash_fn_idx Int,
+        step_fn_idx Int,
+        state_inv_start Int,
+        state_inv_count Int,
+        trans_inv_start Int,
+        trans_inv_count Int,
+        witness_start Int,
+        witness_count Int
+    ) JitKbcFn
+        requires stride >= 1 && state_inv_count >= 0 && trans_inv_count >= 0 && witness_count >= 0
+        ensures result.blk_insts.len() >= 1
+    {
+        var f = JitKbcFn.new("mc_jit_bfs_run", [JIT_K_TY_PTR, JIT_K_TY_PTR], [JIT_K_TY_I64], JIT_K_SYM_NONE)
+        let c0 = f.const_i64(0)
+        let c1 = f.const_i64(1)
+        let c2 = f.const_i64(2)
+        let c3 = f.const_i64(3)
+        let c4 = f.const_i64(4)
+        let c5 = f.const_i64(5)
+        let c_stride = f.const_i64(stride)
+
+        // Load slab pointers from `ptrs[0..7]`
+        let p_data = McSpecJitEmitter.load_ptr_at(f, 0, 0)
+        let p_buckets = McSpecJitEmitter.load_ptr_at(f, 0, 8)
+        let p_depths = McSpecJitEmitter.load_ptr_at(f, 0, 16)
+        let p_parent_s = McSpecJitEmitter.load_ptr_at(f, 0, 24)
+        let p_parent_e = McSpecJitEmitter.load_ptr_at(f, 0, 32)
+        let p_next_row = McSpecJitEmitter.load_ptr_at(f, 0, 40)
+        let p_events = McSpecJitEmitter.load_ptr_at(f, 0, 48)
+        let p_edge_buf = McSpecJitEmitter.load_ptr_at(f, 0, 56)
+
+        // Load run config from `ctrl`
+        let slab_limit = McSpecJitEmitter.load_i64_at(f, 1, 1 * 8)
+        let cap_v = McSpecJitEmitter.load_i64_at(f, 1, 2 * 8)
+        let mask_v = McSpecJitEmitter.load_i64_at(f, 1, 3 * 8)
+        let ev_count = McSpecJitEmitter.load_i64_at(f, 1, 4 * 8)
+        let has_max_depth = McSpecJitEmitter.load_i64_at(f, 1, 5 * 8)
+        let max_depth_lim = McSpecJitEmitter.load_i64_at(f, 1, 6 * 8)
+        let deadlock_free = McSpecJitEmitter.load_i64_at(f, 1, 7 * 8)
+        let record_edges = McSpecJitEmitter.load_i64_at(f, 1, 8 * 8)
+        let edge_cap = McSpecJitEmitter.load_i64_at(f, 1, 9 * 8)
+        let data_len = McSpecJitEmitter.load_i64_at(f, 1, 10 * 8)
+        let spec_max_states = McSpecJitEmitter.load_i64_at(f, 1, 23 * 8)
+
+        // Mutable scalar loop registers (promoted by Kova -O2 mem2reg)
+        let s_outcome = f.stack_slot8()
+        let s_state_cnt = f.stack_slot8()
+        let s_trans = f.stack_slot8()
+        let s_max_depth = f.stack_slot8()
+        let s_dedup = f.stack_slot8()
+        let s_viol_idx = f.stack_slot8()
+        let s_viol_sid = f.stack_slot8()
+        let s_viol_ev = f.stack_slot8()
+        let s_deadlocks = f.stack_slot8()
+        let s_probes = f.stack_slot8()
+        let s_cols = f.stack_slot8()
+        let s_edges = f.stack_slot8()
+        let s_q_head = f.stack_slot8()
+        let s_cur_id = f.stack_slot8()
+        let s_cur_base = f.stack_slot8()
+        let s_cur_depth = f.stack_slot8()
+        let s_accepted = f.stack_slot8()
+        let s_ei = f.stack_slot8()
+        let s_bucket = f.stack_slot8()
+        let s_pstep = f.stack_slot8()
+        let s_found_sid = f.stack_slot8()
+        let s_k = f.stack_slot8()
+        let s_eq_ok = f.stack_slot8()
+        let s_new_id = f.stack_slot8()
+        let s_wit_sid = f.stack_slot8()
+
+        f.store_i64(s_outcome, c0)
+        let init_sc = McSpecJitEmitter.load_i64_at(f, 1, 12 * 8)
+        let init_tr = McSpecJitEmitter.load_i64_at(f, 1, 13 * 8)
+        let init_md = McSpecJitEmitter.load_i64_at(f, 1, 14 * 8)
+        let init_dd = McSpecJitEmitter.load_i64_at(f, 1, 15 * 8)
+        let init_dl = McSpecJitEmitter.load_i64_at(f, 1, 19 * 8)
+        let init_pr = McSpecJitEmitter.load_i64_at(f, 1, 20 * 8)
+        let init_cl = McSpecJitEmitter.load_i64_at(f, 1, 21 * 8)
+        let init_ec = McSpecJitEmitter.load_i64_at(f, 1, 22 * 8)
+        let init_qh = McSpecJitEmitter.load_i64_at(f, 1, 24 * 8)
+        f.store_i64(s_state_cnt, init_sc)
+        f.store_i64(s_trans, init_tr)
+        f.store_i64(s_max_depth, init_md)
+        f.store_i64(s_dedup, init_dd)
+        f.store_i64(s_viol_idx, c0)
+        f.store_i64(s_viol_sid, c0)
+        f.store_i64(s_viol_ev, c0)
+        f.store_i64(s_deadlocks, init_dl)
+        f.store_i64(s_probes, init_pr)
+        f.store_i64(s_cols, init_cl)
+        f.store_i64(s_edges, init_ec)
+        f.store_i64(s_q_head, init_qh)
+
+        let bb_finish = f.new_block()
+        let bb_init_setup = f.new_block()
+        let bb_bfs_head = f.new_block()
+
+        let is_fresh = f.icmp(JIT_K_ICMP_EQ, init_sc, c0)
+        f.br(is_fresh, bb_init_setup, bb_bfs_head)
+
+        // --- Init setup (state 0 already copied into data[0..stride] by host) ---
+        f.switch_to(bb_init_setup)
+        let h_init = f.call_i64(hash_fn_idx, [p_data, c0])
+        let b_init = f.binop(JIT_K_OP_AND, h_init, mask_v)
+        McSpecJitEmitter.store_i64_idx(f, p_buckets, b_init, c3, c1)
+        f.store_i64(p_depths, c0)
+        f.store_i64(p_parent_s, c0)
+        f.store_i64(p_parent_e, c0)
+        f.store_i64(s_state_cnt, c1)
+        f.store_i64(s_probes, c1)
+
+        var isi = 0
+        while isi < state_inv_count
+            invariant 0 <= isi && isi <= state_inv_count
+        {
+            let inv_rc = f.call_i64(state_inv_start + isi, [p_data, c0, data_len, p_next_row, p_events])
+            let bb_trap_i = f.new_block()
+            let bb_chk_f = f.new_block()
+            let bb_viol_i = f.new_block()
+            let bb_next_i = f.new_block()
+            let is_t = f.icmp(JIT_K_ICMP_EQ, inv_rc, c4)
+            f.br(is_t, bb_trap_i, bb_chk_f)
+
+            f.switch_to(bb_trap_i)
+            McSpecJitEmitter.store_const_slot(f, s_outcome, JIT_BFS_OUTCOME_TRAP_INIT_INV)
+            McSpecJitEmitter.store_const_slot(f, s_viol_idx, isi)
+            f.jmp(bb_finish)
+
+            f.switch_to(bb_chk_f)
+            let is_f = f.icmp(JIT_K_ICMP_EQ, inv_rc, c3)
+            f.br(is_f, bb_viol_i, bb_next_i)
+
+            f.switch_to(bb_viol_i)
+            McSpecJitEmitter.store_const_slot(f, s_outcome, JIT_BFS_OUTCOME_VIOL_INIT_INV)
+            McSpecJitEmitter.store_const_slot(f, s_viol_idx, isi)
+            f.store_i64(s_viol_sid, c0)
+            f.jmp(bb_finish)
+
+            f.switch_to(bb_next_i)
+            isi = isi + 1
+        }
+        f.jmp(bb_bfs_head)
+
+        // --- Outer BFS Loop (`while q_head < state_count`) ---
+        let bb_bfs_chk_grow = f.new_block()
+        let bb_bfs_need_grow = f.new_block()
+        let bb_bfs_pop = f.new_block()
+        let bb_witnesses = f.new_block()
+
+        f.switch_to(bb_bfs_head)
+        let qh_cur = f.load_i64(s_q_head)
+        let sc_cur = f.load_i64(s_state_cnt)
+        let has_more = f.icmp(JIT_K_ICMP_SLT, qh_cur, sc_cur)
+        f.br(has_more, bb_bfs_chk_grow, bb_witnesses)
+
+        f.switch_to(bb_bfs_chk_grow)
+        let can_grow = f.icmp(JIT_K_ICMP_SLT, slab_limit, spec_max_states)
+        let bb_chk_room = f.new_block()
+        f.br(can_grow, bb_chk_room, bb_bfs_pop)
+
+        f.switch_to(bb_chk_room)
+        let need_sc = f.binop(JIT_K_OP_ADD, sc_cur, ev_count)
+        let over_slab = f.icmp(JIT_K_ICMP_SGT, need_sc, slab_limit)
+        f.br(over_slab, bb_bfs_need_grow, bb_bfs_pop)
+
+        f.switch_to(bb_bfs_need_grow)
+        McSpecJitEmitter.store_const_slot(f, s_outcome, JIT_BFS_OUTCOME_NEED_GROW_SLAB)
+        f.jmp(bb_finish)
+
+        f.switch_to(bb_bfs_pop)
+        f.store_i64(s_cur_id, qh_cur)
+        let qh_nxt = f.binop(JIT_K_OP_ADD, qh_cur, c1)
+        f.store_i64(s_q_head, qh_nxt)
+        let cb_v = f.binop(JIT_K_OP_MUL, qh_cur, c_stride)
+        f.store_i64(s_cur_base, cb_v)
+        let cur_dp = McSpecJitEmitter.load_i64_idx(f, p_depths, qh_cur, c3)
+        f.store_i64(s_cur_depth, cur_dp)
+        f.store_i64(s_accepted, c0)
+        f.store_i64(s_ei, c0)
+
+        // --- Inner Event Loop (`for ei in 0..ev_count`) ---
+        let bb_ev_head = f.new_block()
+        let bb_ev_body = f.new_block()
+        let bb_ev_after = f.new_block()
+        let bb_ev_next = f.new_block()
+        f.jmp(bb_ev_head)
+
+        f.switch_to(bb_ev_head)
+        let ei_cur = f.load_i64(s_ei)
+        let ei_lt = f.icmp(JIT_K_ICMP_SLT, ei_cur, ev_count)
+        f.br(ei_lt, bb_ev_body, bb_ev_after)
+
+        f.switch_to(bb_ev_body)
+        // Event record stride = 4 i64s = 32 bytes (`shl ei, 5`)
+        let ev_bo = f.binop(JIT_K_OP_SHL, ei_cur, c5)
+        let ev_ptr_cur = f.ptr_add_v(p_events, ev_bo)
+        let cur_base_v = f.load_i64(s_cur_base)
+        let step_rc = f.call_i64(step_fn_idx, [p_data, cur_base_v, data_len, p_next_row, ev_ptr_cur])
+        let bb_step_trap = f.new_block()
+        let bb_step_chk_acc = f.new_block()
+        let bb_step_acc = f.new_block()
+        let is_st_trap = f.icmp(JIT_K_ICMP_EQ, step_rc, c4)
+        f.br(is_st_trap, bb_step_trap, bb_step_chk_acc)
+
+        f.switch_to(bb_step_trap)
+        McSpecJitEmitter.store_const_slot(f, s_outcome, JIT_BFS_OUTCOME_TRAP_STEP)
+        f.jmp(bb_finish)
+
+        f.switch_to(bb_step_chk_acc)
+        let is_st_acc = f.icmp(JIT_K_ICMP_EQ, step_rc, c0)
+        f.br(is_st_acc, bb_step_acc, bb_ev_next)
+
+        f.switch_to(bb_step_acc)
+        McSpecJitEmitter.inc_slot(f, s_accepted, c1)
+
+        // 1. Check 3-arg transition invariants BEFORE dedup (exact parity!)
+        var ti = 0
+        while ti < trans_inv_count
+            invariant 0 <= ti && ti <= trans_inv_count
+        {
+            let tr_rc = f.call_i64(trans_inv_start + ti, [p_data, cur_base_v, data_len, p_next_row, ev_ptr_cur])
+            let bb_tr_trap = f.new_block()
+            let bb_tr_chk_f = f.new_block()
+            let bb_tr_viol = f.new_block()
+            let bb_tr_next = f.new_block()
+            let is_trt = f.icmp(JIT_K_ICMP_EQ, tr_rc, c4)
+            f.br(is_trt, bb_tr_trap, bb_tr_chk_f)
+
+            f.switch_to(bb_tr_trap)
+            McSpecJitEmitter.store_const_slot(f, s_outcome, JIT_BFS_OUTCOME_TRAP_TRANS_INV)
+            McSpecJitEmitter.store_const_slot(f, s_viol_idx, ti)
+            f.jmp(bb_finish)
+
+            f.switch_to(bb_tr_chk_f)
+            let is_trf = f.icmp(JIT_K_ICMP_EQ, tr_rc, c3)
+            f.br(is_trf, bb_tr_viol, bb_tr_next)
+
+            f.switch_to(bb_tr_viol)
+            McSpecJitEmitter.store_const_slot(f, s_outcome, JIT_BFS_OUTCOME_VIOL_TRANS_INV)
+            McSpecJitEmitter.store_const_slot(f, s_viol_idx, ti)
+            let cur_id_v = f.load_i64(s_cur_id)
+            f.store_i64(s_viol_sid, cur_id_v)
+            f.store_i64(s_viol_ev, ei_cur)
+            f.jmp(bb_finish)
+
+            f.switch_to(bb_tr_next)
+            ti = ti + 1
+        }
+
+        // 2. SplitMix64 hash + open-addressing linear probe with exact word-by-word equality
+        let h_nxt = f.call_i64(hash_fn_idx, [p_next_row, c0])
+        let b0 = f.binop(JIT_K_OP_AND, h_nxt, mask_v)
+        f.store_i64(s_bucket, b0)
+        f.store_i64(s_pstep, c0)
+
+        let bb_probe_head = f.new_block()
+        let bb_probe_body = f.new_block()
+        let bb_probe_cmp = f.new_block()
+        let bb_cmp_loop = f.new_block()
+        let bb_cmp_body = f.new_block()
+        let bb_cmp_after = f.new_block()
+        let bb_probe_next = f.new_block()
+        let bb_hit_existing = f.new_block()
+        let bb_miss_insert = f.new_block()
+        f.jmp(bb_probe_head)
+
+        f.switch_to(bb_probe_head)
+        let ps_v = f.load_i64(s_pstep)
+        let ps_lt = f.icmp(JIT_K_ICMP_SLT, ps_v, cap_v)
+        f.br(ps_lt, bb_probe_body, bb_miss_insert)
+
+        f.switch_to(bb_probe_body)
+        McSpecJitEmitter.inc_slot(f, s_probes, c1)
+        let b_cur = f.load_i64(s_bucket)
+        let ent = McSpecJitEmitter.load_i64_idx(f, p_buckets, b_cur, c3)
+        let ent_empty = f.icmp(JIT_K_ICMP_SLE, ent, c0)
+        f.br(ent_empty, bb_miss_insert, bb_probe_cmp)
+
+        f.switch_to(bb_probe_cmp)
+        let cand_sid = f.binop(JIT_K_OP_SUB, ent, c1)
+        f.store_i64(s_found_sid, cand_sid)
+        f.store_i64(s_k, c0)
+        f.store_i64(s_eq_ok, c1)
+        let cand_words = f.binop(JIT_K_OP_MUL, cand_sid, c_stride)
+        let cand_bytes = f.binop(JIT_K_OP_SHL, cand_words, c3)
+        let cand_ptr = f.ptr_add_v(p_data, cand_bytes)
+        f.jmp(bb_cmp_loop)
+
+        f.switch_to(bb_cmp_loop)
+        let k_v = f.load_i64(s_k)
+        let k_lt = f.icmp(JIT_K_ICMP_SLT, k_v, c_stride)
+        f.br(k_lt, bb_cmp_body, bb_cmp_after)
+
+        f.switch_to(bb_cmp_body)
+        let k_off = f.binop(JIT_K_OP_SHL, k_v, c3)
+        let sp_stored = f.ptr_add_v(cand_ptr, k_off)
+        let w_stored = f.load_i64(sp_stored)
+        let sp_cand = f.ptr_add_v(p_next_row, k_off)
+        let w_cand = f.load_i64(sp_cand)
+        let bb_cmp_eq = f.new_block()
+        let bb_cmp_ne = f.new_block()
+        let w_eq = f.icmp(JIT_K_ICMP_EQ, w_stored, w_cand)
+        f.br(w_eq, bb_cmp_eq, bb_cmp_ne)
+
+        f.switch_to(bb_cmp_eq)
+        let k_p1 = f.binop(JIT_K_OP_ADD, k_v, c1)
+        f.store_i64(s_k, k_p1)
+        f.jmp(bb_cmp_loop)
+
+        f.switch_to(bb_cmp_ne)
+        f.store_i64(s_eq_ok, c0)
+        f.jmp(bb_cmp_after)
+
+        f.switch_to(bb_cmp_after)
+        let eq_flag = f.load_i64(s_eq_ok)
+        let is_match = f.icmp(JIT_K_ICMP_NE, eq_flag, c0)
+        f.br(is_match, bb_hit_existing, bb_probe_next)
+
+        f.switch_to(bb_probe_next)
+        McSpecJitEmitter.inc_slot(f, s_cols, c1)
+        let b_p1 = f.binop(JIT_K_OP_ADD, b_cur, c1)
+        let b_wrap = f.binop(JIT_K_OP_AND, b_p1, mask_v)
+        f.store_i64(s_bucket, b_wrap)
+        let ps_p1 = f.binop(JIT_K_OP_ADD, ps_v, c1)
+        f.store_i64(s_pstep, ps_p1)
+        f.jmp(bb_probe_head)
+
+        // --- Hit existing state ---
+        f.switch_to(bb_hit_existing)
+        McSpecJitEmitter.inc_slot(f, s_dedup, c1)
+        McSpecJitEmitter.inc_slot(f, s_trans, c1)
+        let bb_hit_edge = f.new_block()
+        let want_e1 = f.icmp(JIT_K_ICMP_NE, record_edges, c0)
+        f.br(want_e1, bb_hit_edge, bb_ev_next)
+
+        f.switch_to(bb_hit_edge)
+        let ec_h = f.load_i64(s_edges)
+        let bb_hit_ec_ok = f.new_block()
+        let bb_deopt_ec = f.new_block()
+        let ec_h_ok = f.icmp(JIT_K_ICMP_SLT, ec_h, edge_cap)
+        f.br(ec_h_ok, bb_hit_ec_ok, bb_deopt_ec)
+
+        f.switch_to(bb_hit_ec_ok)
+        let eh_i = f.binop(JIT_K_OP_MUL, ec_h, c3)
+        let eh_b = f.binop(JIT_K_OP_SHL, eh_i, c3)
+        let eb_h = f.ptr_add_v(p_edge_buf, eh_b)
+        let h_src = f.load_i64(s_cur_id)
+        let h_dst = f.load_i64(s_found_sid)
+        f.store_i64(eb_h, h_src)
+        McSpecJitEmitter.store_i64_at(f, eb_h, 8, h_dst)
+        McSpecJitEmitter.store_i64_at(f, eb_h, 16, ei_cur)
+        let ec_h_nxt = f.binop(JIT_K_OP_ADD, ec_h, c1)
+        f.store_i64(s_edges, ec_h_nxt)
+        f.jmp(bb_ev_next)
+
+        f.switch_to(bb_deopt_ec)
+        McSpecJitEmitter.store_const_slot(f, s_outcome, JIT_BFS_OUTCOME_DEOPT_EDGE_CAP)
+        f.jmp(bb_finish)
+
+        // --- Miss: enforce fail-closed max_depth & max_states, then insert row ---
+        f.switch_to(bb_miss_insert)
+        let cur_dp_m = f.load_i64(s_cur_depth)
+        let next_dp = f.binop(JIT_K_OP_ADD, cur_dp_m, c1)
+        let bb_chk_dp_lim = f.new_block()
+        let bb_unk_dp = f.new_block()
+        let bb_chk_ms = f.new_block()
+        let bb_unk_ms = f.new_block()
+        let bb_chk_slab = f.new_block()
+        let bb_do_insert = f.new_block()
+        let has_md = f.icmp(JIT_K_ICMP_NE, has_max_depth, c0)
+        f.br(has_md, bb_chk_dp_lim, bb_chk_ms)
+
+        f.switch_to(bb_chk_dp_lim)
+        let over_dp = f.icmp(JIT_K_ICMP_SGT, next_dp, max_depth_lim)
+        f.br(over_dp, bb_unk_dp, bb_chk_ms)
+
+        f.switch_to(bb_unk_dp)
+        McSpecJitEmitter.store_const_slot(f, s_outcome, JIT_BFS_OUTCOME_UNKNOWN_MAX_DEPTH)
+        f.jmp(bb_finish)
+
+        f.switch_to(bb_chk_ms)
+        let new_sid = f.load_i64(s_state_cnt)
+        let over_ms = f.icmp(JIT_K_ICMP_SGE, new_sid, spec_max_states)
+        f.br(over_ms, bb_unk_ms, bb_chk_slab)
+
+        f.switch_to(bb_unk_ms)
+        McSpecJitEmitter.store_const_slot(f, s_outcome, JIT_BFS_OUTCOME_UNKNOWN_MAX_STATES)
+        f.jmp(bb_finish)
+
+        f.switch_to(bb_chk_slab)
+        let over_sl = f.icmp(JIT_K_ICMP_SGE, new_sid, slab_limit)
+        f.br(over_sl, bb_bfs_need_grow, bb_do_insert)
+
+        f.switch_to(bb_do_insert)
+        f.store_i64(s_new_id, new_sid)
+        let new_base = f.binop(JIT_K_OP_MUL, new_sid, c_stride)
+        let new_base_b = f.binop(JIT_K_OP_SHL, new_base, c3)
+        let dst_row_ptr = f.ptr_add_v(p_data, new_base_b)
+        f.store_i64(s_k, c0)
+        let bb_cp_loop = f.new_block()
+        let bb_cp_body = f.new_block()
+        let bb_cp_done = f.new_block()
+        f.jmp(bb_cp_loop)
+
+        f.switch_to(bb_cp_loop)
+        let ck_v = f.load_i64(s_k)
+        let ck_lt = f.icmp(JIT_K_ICMP_SLT, ck_v, c_stride)
+        f.br(ck_lt, bb_cp_body, bb_cp_done)
+
+        f.switch_to(bb_cp_body)
+        let ck_off = f.binop(JIT_K_OP_SHL, ck_v, c3)
+        let src_wp = f.ptr_add_v(p_next_row, ck_off)
+        let src_wv = f.load_i64(src_wp)
+        let dst_wp = f.ptr_add_v(dst_row_ptr, ck_off)
+        f.store_i64(dst_wp, src_wv)
+        let ck_p1 = f.binop(JIT_K_OP_ADD, ck_v, c1)
+        f.store_i64(s_k, ck_p1)
+        f.jmp(bb_cp_loop)
+
+        f.switch_to(bb_cp_done)
+        let new_sid_off = f.binop(JIT_K_OP_SHL, new_sid, c3)
+        let dp_dst = f.ptr_add_v(p_depths, new_sid_off)
+        f.store_i64(dp_dst, next_dp)
+        let cid_ins = f.load_i64(s_cur_id)
+        let cid_p1 = f.binop(JIT_K_OP_ADD, cid_ins, c1)
+        let ps_dst = f.ptr_add_v(p_parent_s, new_sid_off)
+        f.store_i64(ps_dst, cid_p1)
+        let ei_p1_c = f.binop(JIT_K_OP_ADD, ei_cur, c1)
+        let pe_dst = f.ptr_add_v(p_parent_e, new_sid_off)
+        f.store_i64(pe_dst, ei_p1_c)
+        let ins_b = f.load_i64(s_bucket)
+        let new_sc = f.binop(JIT_K_OP_ADD, new_sid, c1)
+        McSpecJitEmitter.store_i64_idx(f, p_buckets, ins_b, c3, new_sc)
+        f.store_i64(s_state_cnt, new_sc)
+        let md_old = f.load_i64(s_max_depth)
+        let md_gt = f.icmp(JIT_K_ICMP_SGT, next_dp, md_old)
+        let md_new = f.select_i64(md_gt, next_dp, md_old)
+        f.store_i64(s_max_depth, md_new)
+        McSpecJitEmitter.inc_slot(f, s_trans, c1)
+
+        let bb_ins_edge = f.new_block()
+        let bb_ins_invs = f.new_block()
+        let want_e2 = f.icmp(JIT_K_ICMP_NE, record_edges, c0)
+        f.br(want_e2, bb_ins_edge, bb_ins_invs)
+
+        f.switch_to(bb_ins_edge)
+        let ec_n = f.load_i64(s_edges)
+        let bb_ins_ec_ok = f.new_block()
+        let ec_n_ok = f.icmp(JIT_K_ICMP_SLT, ec_n, edge_cap)
+        f.br(ec_n_ok, bb_ins_ec_ok, bb_deopt_ec)
+
+        f.switch_to(bb_ins_ec_ok)
+        let en_i = f.binop(JIT_K_OP_MUL, ec_n, c3)
+        let en_b = f.binop(JIT_K_OP_SHL, en_i, c3)
+        let eb_n = f.ptr_add_v(p_edge_buf, en_b)
+        let n_src = f.load_i64(s_cur_id)
+        f.store_i64(eb_n, n_src)
+        McSpecJitEmitter.store_i64_at(f, eb_n, 8, new_sid)
+        McSpecJitEmitter.store_i64_at(f, eb_n, 16, ei_cur)
+        let ec_n_nxt = f.binop(JIT_K_OP_ADD, ec_n, c1)
+        f.store_i64(s_edges, ec_n_nxt)
+        f.jmp(bb_ins_invs)
+
+        // 3. Check 1-arg state invariants on newly inserted row
+        f.switch_to(bb_ins_invs)
+        var iv = 0
+        while iv < state_inv_count
+            invariant 0 <= iv && iv <= state_inv_count
+        {
+            let inv_rc = f.call_i64(state_inv_start + iv, [p_data, new_base, data_len, p_next_row, ev_ptr_cur])
+            let bb_iv_trap = f.new_block()
+            let bb_iv_chk_f = f.new_block()
+            let bb_iv_viol = f.new_block()
+            let bb_iv_next = f.new_block()
+            let is_ivt = f.icmp(JIT_K_ICMP_EQ, inv_rc, c4)
+            f.br(is_ivt, bb_iv_trap, bb_iv_chk_f)
+
+            f.switch_to(bb_iv_trap)
+            McSpecJitEmitter.store_const_slot(f, s_outcome, JIT_BFS_OUTCOME_TRAP_STATE_INV)
+            McSpecJitEmitter.store_const_slot(f, s_viol_idx, iv)
+            f.jmp(bb_finish)
+
+            f.switch_to(bb_iv_chk_f)
+            let is_ivf = f.icmp(JIT_K_ICMP_EQ, inv_rc, c3)
+            f.br(is_ivf, bb_iv_viol, bb_iv_next)
+
+            f.switch_to(bb_iv_viol)
+            McSpecJitEmitter.store_const_slot(f, s_outcome, JIT_BFS_OUTCOME_VIOL_STATE_INV)
+            McSpecJitEmitter.store_const_slot(f, s_viol_idx, iv)
+            f.store_i64(s_viol_sid, new_sid)
+            f.jmp(bb_finish)
+
+            f.switch_to(bb_iv_next)
+            iv = iv + 1
+        }
+        f.jmp(bb_ev_next)
+
+        f.switch_to(bb_ev_next)
+        McSpecJitEmitter.inc_slot(f, s_ei, c1)
+        f.jmp(bb_ev_head)
+
+        // --- Deadlock check after all events for `cur_id` ---
+        f.switch_to(bb_ev_after)
+        let bb_is_dl = f.new_block()
+        let bb_dl_viol = f.new_block()
+        let acc_v = f.load_i64(s_accepted)
+        let is_zero_acc = f.icmp(JIT_K_ICMP_EQ, acc_v, c0)
+        f.br(is_zero_acc, bb_is_dl, bb_bfs_head)
+
+        f.switch_to(bb_is_dl)
+        McSpecJitEmitter.inc_slot(f, s_deadlocks, c1)
+        let want_dl = f.icmp(JIT_K_ICMP_NE, deadlock_free, c0)
+        f.br(want_dl, bb_dl_viol, bb_bfs_head)
+
+        f.switch_to(bb_dl_viol)
+        McSpecJitEmitter.store_const_slot(f, s_outcome, JIT_BFS_OUTCOME_VIOL_DEADLOCK)
+        let dl_sid = f.load_i64(s_cur_id)
+        f.store_i64(s_viol_sid, dl_sid)
+        f.jmp(bb_finish)
+
+        // --- Reachability witness checks after BFS exhaustion ---
+        f.switch_to(bb_witnesses)
+        let final_sc = f.load_i64(s_state_cnt)
+        var wj = 0
+        while wj < witness_count
+            invariant 0 <= wj && wj <= witness_count
+        {
+            f.store_i64(s_wit_sid, c0)
+            let bb_w_loop = f.new_block()
+            let bb_w_body = f.new_block()
+            let bb_w_trap = f.new_block()
+            let bb_w_chk_t = f.new_block()
+            let bb_w_step = f.new_block()
+            let bb_w_fail = f.new_block()
+            let bb_w_ok = f.new_block()
+            f.jmp(bb_w_loop)
+
+            f.switch_to(bb_w_loop)
+            let wsid = f.load_i64(s_wit_sid)
+            let w_lt = f.icmp(JIT_K_ICMP_SLT, wsid, final_sc)
+            f.br(w_lt, bb_w_body, bb_w_fail)
+
+            f.switch_to(bb_w_body)
+            let wbase = f.binop(JIT_K_OP_MUL, wsid, c_stride)
+            let w_rc = f.call_i64(witness_start + wj, [p_data, wbase, data_len, p_next_row, p_events])
+            let is_wt = f.icmp(JIT_K_ICMP_EQ, w_rc, c4)
+            f.br(is_wt, bb_w_trap, bb_w_chk_t)
+
+            f.switch_to(bb_w_trap)
+            McSpecJitEmitter.store_const_slot(f, s_outcome, JIT_BFS_OUTCOME_TRAP_WITNESS)
+            McSpecJitEmitter.store_const_slot(f, s_viol_idx, wj)
+            f.jmp(bb_finish)
+
+            f.switch_to(bb_w_chk_t)
+            let is_wtrue = f.icmp(JIT_K_ICMP_EQ, w_rc, c2)
+            f.br(is_wtrue, bb_w_ok, bb_w_step)
+
+            f.switch_to(bb_w_step)
+            let wsid_nxt = f.binop(JIT_K_OP_ADD, wsid, c1)
+            f.store_i64(s_wit_sid, wsid_nxt)
+            f.jmp(bb_w_loop)
+
+            f.switch_to(bb_w_fail)
+            McSpecJitEmitter.store_const_slot(f, s_outcome, JIT_BFS_OUTCOME_VIOL_WITNESS)
+            McSpecJitEmitter.store_const_slot(f, s_viol_idx, wj)
+            f.jmp(bb_finish)
+
+            f.switch_to(bb_w_ok)
+            wj = wj + 1
+        }
+        McSpecJitEmitter.store_const_slot(f, s_outcome, JIT_BFS_OUTCOME_EXHAUSTIVE)
+        f.jmp(bb_finish)
+
+        // --- Unified epilogue writing outputs into `ctrl[11..24]` ---
+        f.switch_to(bb_finish)
+        let out_v = f.load_i64(s_outcome)
+        let v_sc = f.load_i64(s_state_cnt)
+        let v_tr = f.load_i64(s_trans)
+        let v_md = f.load_i64(s_max_depth)
+        let v_dd = f.load_i64(s_dedup)
+        let v_vi = f.load_i64(s_viol_idx)
+        let v_vs = f.load_i64(s_viol_sid)
+        let v_ve = f.load_i64(s_viol_ev)
+        let v_dl = f.load_i64(s_deadlocks)
+        let v_pr = f.load_i64(s_probes)
+        let v_cl = f.load_i64(s_cols)
+        let v_ec = f.load_i64(s_edges)
+        let v_qh = f.load_i64(s_q_head)
+        McSpecJitEmitter.store_i64_at(f, 1, 11 * 8, out_v)
+        McSpecJitEmitter.store_i64_at(f, 1, 12 * 8, v_sc)
+        McSpecJitEmitter.store_i64_at(f, 1, 13 * 8, v_tr)
+        McSpecJitEmitter.store_i64_at(f, 1, 14 * 8, v_md)
+        McSpecJitEmitter.store_i64_at(f, 1, 15 * 8, v_dd)
+        McSpecJitEmitter.store_i64_at(f, 1, 16 * 8, v_vi)
+        McSpecJitEmitter.store_i64_at(f, 1, 17 * 8, v_vs)
+        McSpecJitEmitter.store_i64_at(f, 1, 18 * 8, v_ve)
+        McSpecJitEmitter.store_i64_at(f, 1, 19 * 8, v_dl)
+        McSpecJitEmitter.store_i64_at(f, 1, 20 * 8, v_pr)
+        McSpecJitEmitter.store_i64_at(f, 1, 21 * 8, v_cl)
+        McSpecJitEmitter.store_i64_at(f, 1, 22 * 8, v_ec)
+        McSpecJitEmitter.store_i64_at(f, 1, 24 * 8, v_qh)
+        f.ret1(out_v)
+        if f.blk_insts.len() == 0 {
+            f.blk_insts.push([])
+        }
+        f
+    }
+
+    /// Compiles an entire `CompiledMcProgram` into a zero-reloc `.kbc` v1 binary module whose
+    /// Function #0 is `mc_jit_bfs_run(ptrs: ptr, ctrl: ptr) -> i64`.
+    pub pure fn emit_program_kbc(prog CompiledMcProgram) Result[Bytes, Text]
+        ensures match result {
+        Ok(_) => prog.layout.stride >= 1 && prog.static_events.len() >= 1
+        Err(_) => true
+    }
+    {
+        if prog.layout.stride <= 0 || prog.layout.stride > MAX_FLAT_STATE_SLOTS || prog.static_events.len() <= 0 {
+            return Err("invalid flat stride or empty static events")
+        }
+        let st = prog.layout.stride
+        let step_inline = if prog.step_chunk.ops.len() <= 120 { JIT_K_SYM_ALWAYS_INLINE } else { JIT_K_SYM_NONE }
+        let hash_fn = McSpecJitEmitter.emit_hash_fn(st)
+        let step_fn = McSpecJitEmitter.emit_chunk_fn("mc_jit_step", prog.step_chunk, st, step_inline)?
+
+        var state_inv_fns List[JitKbcFn] = []
+        var ii = 0
+        while ii < prog.state_inv_chunks.len()
+            invariant 0 <= ii && ii <= prog.state_inv_chunks.len()
+        {
+            let ch = prog.state_inv_chunks[ii]
+            let fl = if ch.ops.len() <= 96 { JIT_K_SYM_ALWAYS_INLINE } else { JIT_K_SYM_NONE }
+            state_inv_fns.push(McSpecJitEmitter.emit_chunk_fn("mc_jit_sinv_" ++ text.from_int(ii), ch, st, fl)?)
+            ii = ii + 1
+        }
+        var trans_inv_fns List[JitKbcFn] = []
+        var ti = 0
+        while ti < prog.trans_inv_chunks.len()
+            invariant 0 <= ti && ti <= prog.trans_inv_chunks.len()
+        {
+            let ch = prog.trans_inv_chunks[ti]
+            let fl = if ch.ops.len() <= 96 { JIT_K_SYM_ALWAYS_INLINE } else { JIT_K_SYM_NONE }
+            trans_inv_fns.push(McSpecJitEmitter.emit_chunk_fn("mc_jit_tinv_" ++ text.from_int(ti), ch, st, fl)?)
+            ti = ti + 1
+        }
+        var witness_fns List[JitKbcFn] = []
+        var wi = 0
+        while wi < prog.witness_chunks.len()
+            invariant 0 <= wi && wi <= prog.witness_chunks.len()
+        {
+            let ch = prog.witness_chunks[wi]
+            let fl = if ch.ops.len() <= 96 { JIT_K_SYM_ALWAYS_INLINE } else { JIT_K_SYM_NONE }
+            witness_fns.push(McSpecJitEmitter.emit_chunk_fn("mc_jit_wit_" ++ text.from_int(wi), ch, st, fl)?)
+            wi = wi + 1
+        }
+
+        // Function table layout: [0]=bfs_run, [1]=hash_row, [2]=step, [3..]=state_invs, trans_invs, witnesses
+        let hash_idx = 1
+        let step_idx = 2
+        let sinv_start = 3
+        let tinv_start = sinv_start + state_inv_fns.len()
+        let wit_start = tinv_start + trans_inv_fns.len()
+        let bfs_fn = McSpecJitEmitter.emit_bfs_fn(
+            st,
+            hash_idx,
+            step_idx,
+            sinv_start,
+            state_inv_fns.len(),
+            tinv_start,
+            trans_inv_fns.len(),
+            wit_start,
+            witness_fns.len()
+        )
+
+        var kmod = JitKbcModule.new("mc_spec_jit_" ++ prog.protocol)
+        discard kmod.add_fn(bfs_fn)
+        discard kmod.add_fn(hash_fn)
+        discard kmod.add_fn(step_fn)
+        ii = 0
+        while ii < state_inv_fns.len()
+            invariant 0 <= ii && ii <= state_inv_fns.len()
+        {
+            discard kmod.add_fn(state_inv_fns[ii])
+            ii = ii + 1
+        }
+        ti = 0
+        while ti < trans_inv_fns.len()
+            invariant 0 <= ti && ti <= trans_inv_fns.len()
+        {
+            discard kmod.add_fn(trans_inv_fns[ti])
+            ti = ti + 1
+        }
+        wi = 0
+        while wi < witness_fns.len()
+            invariant 0 <= wi && wi <= witness_fns.len()
+        {
+            discard kmod.add_fn(witness_fns[wi])
+            wi = wi + 1
+        }
+        match kmod.encode() {
+            Ok(bs) => if bs.len() >= 20 { Ok(bs) } else { Err("encoded KBC buffer truncated") }
+            Err(e) => Err(e)
+        }
+    }
+}
