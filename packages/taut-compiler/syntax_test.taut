@@ -2528,3 +2528,65 @@ pub proof fn eq_sym_as(a Int, b Int)
         Err(e) => { assert e.code == "E0459" && e.message.contains("refl()") }
     }
 }
+
+@test
+fn test_syntax_fmt_semi_raw_fstr_block_comments_loops_and_coalesce() {
+    // 1. Top-level items, loops (`while`/`for`), nested blocks, comma-separated match arms,
+    //    `??` coalesce vs postfix `?`, and `[T; N]` / `[0; 64]` mixed with `;` statements.
+    let src = "pub const A Int = 1; pub const B [UInt8; 64] = [0; 64]\n"
+        ++ "pub pure fn loops_and_match(xs List[Int], opt Option[Int], ok Bool) Int {\n"
+        ++ "    var acc = 0; var i = 0\n"
+        ++ "    while i < xs.len() { acc = acc + xs[i]; i = i + 1 }\n"
+        ++ "    for x in xs { let y = x + 1; acc = acc + y }\n"
+        ++ "    let v = match opt { Some(n) => { let t = n + 1; t }, None => { let z = 0; z } }\n"
+        ++ "    let c = { let m = opt; m } ?? 0\n"
+        ++ "    let arr [Int; 4] = [0; 4]; let n = arr.len()\n"
+        ++ "    let rs = r\"C:\\\"; let after_raw = 1\n"
+        ++ "    let cs = c\"a; b\"; let bs = b\"c; d\"; let q = b'\"'; let semi_b = b';'\n"
+        ++ "    let fs = f\"val={v}; next={c}\"\n"
+        ++ "    let bc = 1 /* keep; /* nested; { */ semi */ ; let after_bc = 2\n"
+        ++ "    /* multi-line block comment;\n"
+        ++ "       still; inside; { comment\n"
+        ++ "    */\n"
+        ++ "    discard rs; discard cs; discard bs; discard q; discard semi_b; discard fs\n"
+        ++ "    if ok { return acc + v + c + n + after_raw + bc + after_bc }\n"
+        ++ "    acc\n"
+        ++ "}\n"
+    let f1 = match syntax.SyntaxFmt.format_source(src) {
+        Ok(s) => s
+        Err(e) => {
+            io.println("format_source complex failed: " ++ e)
+            assert false
+            ""
+        }
+    }
+    // Top-level & statement semicolons split cleanly
+    assert f1.contains("pub const A Int = 1\npub const B [UInt8; 64] = [0; 64]\n")
+    assert f1.contains("    var acc = 0\n    var i = 0\n")
+    assert f1.contains("    while i < xs.len() {\n        acc = acc + xs[i]\n        i = i + 1\n    }\n")
+    assert f1.contains("    for x in xs {\n        let y = x + 1\n        acc = acc + y\n    }\n")
+    // Comma-separated match arms split onto clean separate lines
+    assert f1.contains("        Some(n) => {\n            let t = n + 1\n            t\n        },\n        None => {\n            let z = 0\n            z\n        }\n")
+    // Binary coalesce `??` attaches spaced (`} ?? 0`), NEVER `}?? 0`
+    assert f1.contains("    } ?? 0\n")
+    assert !f1.contains("}??")
+    // Fixed array `[Int; 4] = [0; 4]` preserved verbatim while `; let n` splits
+    assert f1.contains("    let arr [Int; 4] = [0; 4]\n    let n = arr.len()\n")
+    // Raw string `r"C:\"` DOES NOT escape `"`, so `; let after_raw = 1` splits cleanly!
+    assert f1.contains("    let rs = r\"C:\\\"\n    let after_raw = 1\n")
+    // C-string, byte-string, byte-char, f-string `;` preserved verbatim
+    assert f1.contains("    let cs = c\"a; b\"\n    let bs = b\"c; d\"\n    let q = b'\"'\n    let semi_b = b';'\n")
+    assert f1.contains("    let fs = f\"val={v}; next={c}\"\n")
+    // Nested single-line & multi-line block comments preserve `;` and `{` without breaking code or indentation!
+    assert f1.contains("    let bc = 1 /* keep; /* nested; { */ semi */\n    let after_bc = 2\n")
+    assert f1.contains("still; inside; { comment")
+    // Strict parse validity and idempotence (`fmt(fmt(src)) == fmt(src)`)
+    assert syntax.Parser.parse_source(f1).is_ok()
+    match syntax.SyntaxFmt.format_source(f1) {
+        Ok(f2) => { assert f2 == f1 }
+        Err(e) => {
+            io.println("format_source pass 2 failed: " ++ e)
+            assert false
+        }
+    }
+}

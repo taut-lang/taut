@@ -20,7 +20,7 @@ import taut_verify_pure as tv
 
 pub const VERIFY_FINE_CACHE_SCHEMA Text = "taut-fn-verify-cache-v3"
 pub const PKG_TAUTMETA_CACHE_SCHEMA Text = "taut-pkg-tautmeta-v4"
-pub const VERIFY_CACHE_COMPILER_VER Text = "0.8.2"
+pub const VERIFY_CACHE_COMPILER_VER Text = "0.8.3"
 
 pub record FnModuleBinding {
     pub fn_name     Text
@@ -694,9 +694,11 @@ impl VerifyFineCache {
     {
         let want_profile = opts.profile_slow_fns_enabled || !opts.profile_json_path.is_empty()
         let cache_dir = VerifyFineCache.resolve_cache_dir(opts)
-        let sorry_taint = tv.SorryTaintAnalyzer.analyze_program(parsed.arena, parsed.program)
+        let is_def_std_proof = LeanDepDiskLoader.is_defining_std_proof_target(target_path, opts.std_override)
+        let sorry_taint = tv.SorryTaintAnalyzer.analyze_program_in_pkg(parsed.arena, parsed.program, is_def_std_proof)
         let has_sorry_taint = sorry_taint.has_any_taint()
-        let has_std_proof = syntax.CursorContextExtractor.program_imports_std_proof(parsed.arena, parsed.program)
+        let has_std_proof = is_def_std_proof
+            || syntax.CursorContextExtractor.program_imports_std_proof(parsed.arena, parsed.program)
         let has_lean_import = VerifyFineCache.program_imports_lean(parsed.arena, parsed.program)
         let tdep = tv.TargetDepAnalyzer.analyze_source(raw_src)
         let resolved_tgt = if !tdep.is_target_dependent {
@@ -713,7 +715,8 @@ impl VerifyFineCache {
         // Zero-overhead fast path when disk cache, profiling, AND watchdog are all disabled!
         if cache_dir.is_empty() && !want_profile && !opts.watchdog_enabled {
             let vo_fast = LeanDepDiskLoader.attach_lean_pkgs(
-                CompilerPipeline.verify_options_with_embeds(opts, embeds), target_path, exp_src
+                CompilerPipeline.verify_options_with_embeds(opts, embeds).with_defining_std_proof_pkg(is_def_std_proof),
+                target_path, exp_src
             )
             let rep = VerifyParallelRunner.check_parsed_fast_uncached(
                 parsed, exp_src, vo_fast, opts, has_std_proof, has_lean_import
@@ -752,9 +755,7 @@ impl VerifyFineCache {
             VerifyFineCache.pkg_tautmeta_key(
                 target_key, opts.strict_overflow, opts.max_z3_per_fn, ext_dep_sha, pkg_emb_sha, exp_src_sha
             )
-        } else {
-            ""
-        }
+        } else { "" }
         if !tautmeta_dir.is_empty() {
             let (tm_opt, tm_corrupt) = TautMetaCovCache.load_pkg_tautmeta_bin_or_json(tautmeta_dir, pkg_key, target_key)
             if tm_corrupt { stats.corrupt_rejects = d_inc(stats.corrupt_rejects) }
@@ -782,19 +783,22 @@ impl VerifyFineCache {
             }
         }
 
-        // Tier 2: Fine-grained per-function interface dependency cache + previous-package binary replay
+        // Tier 2: Fine-grained per-fn cache + policy-scoped previous-package binary replay
         let fns_dir = if !cache_dir.is_empty()
             && !has_lean_import { loader.PathUtil.join(cache_dir, "fns") } else { "" }
-        let prev_bundle_opt = if !tautmeta_dir.is_empty() && !target_path.is_empty() {
-            TautMetaCovCache.load_latest_prev_bundle(tautmeta_dir, target_path, target_key)
+        let lp_scope = if !tautmeta_dir.is_empty() && !target_path.is_empty() {
+            VerifyFineCache.pkg_tautmeta_key(
+                target_key, opts.strict_overflow, opts.max_z3_per_fn, ext_dep_sha, pkg_emb_sha, ""
+            )
+        } else { "" }
+        let prev_bundle_opt = if !lp_scope.is_empty() {
+            TautMetaCovCache.load_latest_prev_bundle(tautmeta_dir, target_path, target_key, lp_scope)
         } else { None }
         let t2_res = VerifyFineCache.run_tier2_incremental(
             target_path, parsed, exp_src, vopts, target_key, opts,
             ext_dep_sha, pkg_emb_sha, fns_dir, prev_bundle_opt, fn_mod_map, default_module, want_profile, sorry_taint, stats, prof
         )
-        let rep_t2 = t2_res.rep
-        let all_seeds = t2_res.seeds
-        let all_mods = t2_res.mods
+        let rep_t2 = t2_res.rep; let all_seeds = t2_res.seeds; let all_mods = t2_res.mods
 
         // 32-bit soundness fallback: if a target-agnostic package failed ONLY because of 64-bit
         // allocation bounds on a 32-bit target, retry under exact 32-bit target WITHOUT writing `target=any`.
@@ -827,7 +831,7 @@ impl VerifyFineCache {
                 fn_seeds = all_seeds, fn_modules = all_mods, proved_sites = rep_t2.hir.proved_sites
             }
             discard TautMetaCovCache.store_pkg_tautmeta_bin(
-                tautmeta_dir, target_path, pkg_key, tm_rec, t2_res.cov_entries
+                tautmeta_dir, target_path, pkg_key, lp_scope, tm_rec, t2_res.cov_entries
             )
         }
         let fv_t2 = stats.fns_verified

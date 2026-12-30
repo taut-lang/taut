@@ -195,15 +195,24 @@ impl ComptimeExpander {
         }
 
         // ====================================================================
-        // PASS 3: AST-native `@derive_impl` Expansion (P2 #8)
+        // PASS 3: AST-native `@derive_impl` + Built-In Hygienic Derive Kit
+        //         (`@derive(Visitor, Folder, BinaryCodec, TagMap)`) Expansion
         // ====================================================================
-        if ctx.derive_impls.len() > 0 {
+        let has_builtin_kit = BuiltinDeriveKit.modules_have_builtin_derives(ctx, modules)
+        if ctx.derive_impls.len() > 0 || has_builtin_kit {
             var m3 = 0
             while m3 < modules.len() {
                 var cur_mod3 = modules[m3]
                 discard ComptimeExpander.expand_derive_impls_module(ctx, cur_mod3)?
                 modules[m3] = cur_mod3
                 m3 = ct_step_inc(m3)
+            }
+            if has_builtin_kit {
+                var m3s = 0
+                while m3s < modules.len() {
+                    BuiltinDeriveKit.strip_builtin_derives_module(ctx, modules[m3s])
+                    m3s = ct_step_inc(m3s)
+                }
             }
         }
 

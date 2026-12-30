@@ -1,0 +1,643 @@
+// packages/taut-compiler/mir/derive_tier_plan.taut
+// Declarative Tiered O(1) `@derive` Lowering Plan Classifier & `.rodata` LUT Builders
+// (`taut#465` §3, formally verified in `proofs/lean4/DeriveO1LargeEnumSoundness.lean`):
+//   - Scenario 1 (`Eq`/`PartialEq`): O(1) scalar tag compare for unit enums; fast tag-mismatch
+//     guard + single-level O(N) `TermSwitch` for payload enums (`is_noinline` when `N > 8`).
+//   - Scenario 2 (`Ord`/`PartialOrd`): O(1) scalar tag compare for unit enums; tag-first
+//     compare + single-level O(N) `TermSwitch` for payload enums.
+//   - Scenario 3 (`Hash`): O(1) tag hash for unit enums; tag + single-level payload hash.
+//   - Scenario 4 (`FromRepr` / `from_tag` / `from_int`): O(1) unsigned range check for contiguous
+//     unit enums; O(1) `.rodata` dense presence LUT (`N > 8, span <= 256, span <= 4*N`);
+//     O(log N) sorted binary search for very sparse enums; compact match for `N <= 8`.
+//   - Scenario 5 (`Name`/`EnumName`/`Display`): O(1) self-contained `.rodata` packed offset +
+//     immortal-Text LUT (`N > 8, span <= 256, span <= 4*N`); compact switch otherwise.
+//   - Scenario 6 (Wide `record` `>= 16` fields & Packed Non-FP POD `Eq`): exact `is_packed_eq_pod`
+//     predicate rejecting floats (`NaN`/`-0.0`), interior/trailing padding, and indirect/RC pointers,
+//     unlocking O(W) SWAR64 word-wise compare & `is_noinline` on wide records (`F >= 16`).
+//
+// 100% pure (zero OS imports, `arch_dag.txt` Layer 1c), strictly ZERO `_ =>` wildcards (`H22`).
+
+import std.ffi
+import std.text
+
+pub const DERIVE_SMALL_ENUM_MAX Int = 8
+pub const DERIVE_DENSE_LUT_MAX_SPAN Int = 256
+pub const DERIVE_DENSE_LUT_RATIO Int = 4
+pub const DERIVE_WIDE_RECORD_THRESHOLD Int = 16
+pub const DERIVE_MAX_CONTIG_SPAN Int = 1048576
+
+/// Closed lowering tier for `@derive(Eq)` / `@derive(PartialEq)` (zero magic numbers).
+@ffi.repr(UInt8)
+@derive(Eq, EnumName)
+pub enum DeriveEqTier {
+    EqUnitScalarTag = 0
+    EqPayloadTagGuardSwitch = 1
+    EqRecordPackedSwar64 = 2
+    EqRecordFieldWise = 3
+}
+
+/// Closed lowering tier for `@derive(Ord)` / `@derive(PartialOrd)`.
+@ffi.repr(UInt8)
+@derive(Eq, EnumName)
+pub enum DeriveOrdTier {
+    OrdUnitScalarTag = 0
+    OrdPayloadTagFirstSwitch = 1
+    OrdRecordLexFieldWise = 2
+}
+
+/// Closed lowering tier for `@derive(Hash)`.
+@ffi.repr(UInt8)
+@derive(Eq, EnumName)
+pub enum DeriveHashTier {
+    HashUnitScalarTag = 0
+    HashPayloadTagSwitch = 1
+    HashRecordFieldWise = 2
+}
+
+/// Closed lowering tier for `@derive(FromRepr)` / `Enum.from_tag(v)` / `Enum.from_int(v)`.
+@ffi.repr(UInt8)
+@derive(Eq, EnumName)
+pub enum DeriveFromReprTier {
+    FromReprContiguousRange = 0
+    FromReprDenseLut = 1
+    FromReprBinarySearch = 2
+    FromReprCompactMatch = 3
+}
+
+/// Closed lowering tier for `@derive(Name)` / `@derive(EnumName)` / `@derive(Display)`.
+@ffi.repr(UInt8)
+@derive(Eq, EnumName)
+pub enum DeriveNameTier {
+    NameDenseRodataLut = 0
+    NameCompactSwitch = 1
+}
+
+/// Exact diagnostic reason for `DeriveTierPlan.analyze_record_pod_eq` (zero magic numbers).
+@ffi.repr(UInt8)
+@derive(Eq, EnumName)
+pub enum RecordPodEqReason {
+    PodEqOk = 0
+    PodEqEmpty = 1
+    PodEqHasFloat = 2
+    PodEqHasPadding = 3
+    PodEqHasIndirectOrRc = 4
+}
+
+/// Complete declarative lowering plan for a `MirEnumDef`.
+pub record EnumDeriveTierPlan {
+    pub enum_name              Text
+    pub variant_count          Int
+    pub is_unit_only           Bool
+    pub is_contiguous          Bool
+    pub has_valid_bounds       Bool
+    pub has_duplicate_tags     Bool
+    pub min_tag                Int
+    pub max_tag                Int
+    pub span                   Int
+    pub fits_global_unit_table Bool
+    pub eq_tier                DeriveEqTier
+    pub ord_tier               DeriveOrdTier
+    pub hash_tier              DeriveHashTier
+    pub from_repr_tier         DeriveFromReprTier
+    pub name_tier              DeriveNameTier
+    pub mark_noinline          Bool
+}
+
+/// Complete declarative lowering plan for a `MirRecordDef`.
+pub record RecordDeriveTierPlan {
+    pub rec_name         Text
+    pub field_count      Int
+    pub payload_bytes    Int
+    pub word_count       Int
+    pub is_packed_eq_pod Bool
+    pub pod_reason       RecordPodEqReason
+    pub eq_tier          DeriveEqTier
+    pub ord_tier         DeriveOrdTier
+    pub hash_tier        DeriveHashTier
+    pub mark_noinline    Bool
+}
+
+/// Detailed layout audit outcome for `is_packed_eq_pod`.
+pub record RecordPodEqAudit {
+    pub eligible      Bool
+    pub reason        RecordPodEqReason
+    pub payload_bytes Int
+    pub word_count    Int
+}
+
+/// Entrypoint facade for tiered `@derive` classification and `.rodata` LUT generation.
+pub record DeriveTierPlan {}
+
+/// Returns `(natural_size_bytes, natural_align_bytes)` for a flat non-FP, non-indirect scalar,
+/// or `(0, 0)` when the type is float, indirect/RC, or non-scalar (`H22`: 0 `_ =>` wildcards).
+pure fn mir_scalar_pod_eq_size_align(ty MirType) (Int, Int)
+    ensures result.0 >= 0 && result.1 >= 0
+{
+    match ty.kind {
+        MirTypeKind.MtBool | MirTypeKind.MtInt8 | MirTypeKind.MtUInt8 => (1, 1)
+        MirTypeKind.MtInt16 | MirTypeKind.MtUInt16 => (2, 2)
+        MirTypeKind.MtInt32 | MirTypeKind.MtUInt32 => (4, 4)
+        MirTypeKind.MtInt | MirTypeKind.MtUInt64 => (8, 8)
+        MirTypeKind.MtUnit | MirTypeKind.MtFloat | MirTypeKind.MtPtr | MirTypeKind.MtRecord
+            | MirTypeKind.MtEnum | MirTypeKind.MtList | MirTypeKind.MtText | MirTypeKind.MtTuple
+            | MirTypeKind.MtBytes | MirTypeKind.MtDyn | MirTypeKind.MtClosure => (0, 0)
+    }
+}
+
+/// Rounds non-negative `off` up to the next multiple of positive alignment `al` (`al in {1, 2, 4, 8}`).
+pure fn derive_align_up(off Int, al Int) Int
+    requires off >= 0 && off <= 1048576
+    ensures result >= off && result <= off + 8
+{
+    if al <= 1 || al > 8 {
+        return off
+    }
+    let rem = off % al
+    if rem == 0 { off } else { off + (al - rem) }
+}
+
+/// Checks whether a signed 64-bit `max_t - min_t` fits cleanly in `[0, DERIVE_MAX_CONTIG_SPAN - 1]`.
+pure fn derive_checked_span(min_t Int, max_t Int) (Bool, Int) {
+    if max_t < min_t {
+        return (false, -1)
+    }
+    // Guard against signed 64-bit subtraction overflow when `min_t < 0` and `max_t > 0`.
+    if min_t < 0 && max_t > MIR_MAX_INT + min_t {
+        return (false, -1)
+    }
+    let diff = max_t - min_t
+    if diff < 0 || diff >= DERIVE_MAX_CONTIG_SPAN {
+        return (false, -1)
+    }
+    (true, diff + 1)
+}
+
+/// Appends an unsigned 32-bit integer in little-endian byte order.
+pure fn derive_push_u32_le(inout buf Bytes, v Int)
+    ensures buf.len() == old(buf.len()) + 4
+{
+    buf.push((v & 255).wrapping_as(UInt8))
+    buf.push(((v >> 8) & 255).wrapping_as(UInt8))
+    buf.push(((v >> 16) & 255).wrapping_as(UInt8))
+    buf.push(((v >> 24) & 255).wrapping_as(UInt8))
+}
+
+/// Appends a 64-bit signed/two's-complement integer in little-endian byte order.
+pure fn derive_push_i64_le(inout buf Bytes, v Int)
+    ensures buf.len() == old(buf.len()) + 8
+{
+    buf.push((v & 255).wrapping_as(UInt8))
+    buf.push(((v >> 8) & 255).wrapping_as(UInt8))
+    buf.push(((v >> 16) & 255).wrapping_as(UInt8))
+    buf.push(((v >> 24) & 255).wrapping_as(UInt8))
+    buf.push(((v >> 32) & 255).wrapping_as(UInt8))
+    buf.push(((v >> 40) & 255).wrapping_as(UInt8))
+    buf.push(((v >> 48) & 255).wrapping_as(UInt8))
+    buf.push(((v >> 56) & 255).wrapping_as(UInt8))
+}
+
+/// Writes an unsigned 32-bit little-endian integer into `buf[off..off+4]` if in bounds.
+pure fn derive_write_u32_le_at(inout buf Bytes, off Int, v Int)
+    ensures buf.len() == old(buf.len())
+{
+    if off >= 0 && off + 4 <= buf.len() {
+        buf[off] = (v & 255).wrapping_as(UInt8)
+        buf[off + 1] = ((v >> 8) & 255).wrapping_as(UInt8)
+        buf[off + 2] = ((v >> 16) & 255).wrapping_as(UInt8)
+        buf[off + 3] = ((v >> 24) & 255).wrapping_as(UInt8)
+    }
+}
+
+/// Appends an 8-byte-aligned immortal `.rodata` `Text` entry (`16B` header + UTF-8 + NUL + pad)
+/// and returns the byte offset of the UTF-8 payload (right after the 16-byte header).
+pure fn derive_append_immortal_text_entry(inout buf Bytes, s Text) Int
+    ensures result >= 16
+{
+    let text_ptr_off = buf.len() + 16
+    // off 0..7: rc = -1 (immortal sentinel; Perceus rc_inc/rc_dec no-op)
+    var r = 0
+    while r < 8
+        invariant r >= 0 && r <= 8
+    {
+        buf.push(255u8)
+        r = mir_inc(r)
+    }
+    // off 8..15: meta = KBC_OBJ_META_TEXT (5 << 56 -> byte 7 = 5)
+    var m = 0
+    while m < 7
+        invariant m >= 0 && m <= 7
+    {
+        buf.push(0u8)
+        m = mir_inc(m)
+    }
+    buf.push(5u8)
+    let raw = s.to_bytes()
+    var bi = 0
+    while bi < raw.len()
+        invariant bi >= 0 && bi <= raw.len()
+    {
+        buf.push(raw[bi])
+        bi = mir_inc(bi)
+    }
+    buf.push(0u8)
+    // Pad to 8-byte alignment so every subsequent immortal Text header is 8-byte aligned
+    var pad = 0
+    while pad < 8 && (buf.len() % 8) != 0
+        invariant pad >= 0 && pad <= 8
+    {
+        buf.push(0u8)
+        pad = mir_inc(pad)
+    }
+    text_ptr_off
+}
+
+impl DeriveTierPlan {
+    /// Classifies a `MirEnumDef` into exact O(1) / O(log N) / compact lowering tiers across
+    /// `Eq`, `Ord`, `Hash`, `FromRepr`, and `Name`/`Display` (1:1 with `DeriveO1LargeEnumSoundness.lean`).
+    pub pure fn classify_enum(ed MirEnumDef) EnumDeriveTierPlan
+        ensures result.variant_count == ed.variant_tags.len()
+        ensures result.variant_count >= 0
+    {
+        let nv = ed.variant_tags.len()
+        var is_unit = nv > 0 && nv == ed.has_payload.len()
+        var vi = 0
+        while vi < ed.has_payload.len()
+            invariant vi >= 0 && vi <= ed.has_payload.len()
+        {
+            if ed.has_payload[vi] {
+                is_unit = false
+            }
+            vi = mir_inc(vi)
+        }
+        var min_t = 0
+        var max_t = 0
+        var has_bounds = nv > 0
+        var has_dups = false
+        if nv > 0 {
+            min_t = ed.variant_tags[0]
+            max_t = ed.variant_tags[0]
+            var i = 0
+            while i < nv
+                invariant i >= 0 && i <= nv
+            {
+                let tv = ed.variant_tags[i]
+                if tv < min_t { min_t = tv }
+                if tv > max_t { max_t = tv }
+                var j = 0
+                while j < i
+                    invariant j >= 0 && j <= i
+                {
+                    if ed.variant_tags[j] == tv {
+                        has_dups = true
+                    }
+                    j = mir_inc(j)
+                }
+                i = mir_inc(i)
+            }
+        }
+        let (span_ok, span) = if has_bounds { derive_checked_span(min_t, max_t) } else { (false, -1) }
+        let is_contig = is_unit && has_bounds && !has_dups && span_ok && span == nv
+        let fits_global = is_unit && has_bounds && min_t >= 0 && max_t < 256
+
+        let eq_tier = if is_unit {
+            DeriveEqTier.EqUnitScalarTag
+        } else {
+            DeriveEqTier.EqPayloadTagGuardSwitch
+        }
+        let ord_tier = if is_unit {
+            DeriveOrdTier.OrdUnitScalarTag
+        } else {
+            DeriveOrdTier.OrdPayloadTagFirstSwitch
+        }
+        let hash_tier = if is_unit {
+            DeriveHashTier.HashUnitScalarTag
+        } else {
+            DeriveHashTier.HashPayloadTagSwitch
+        }
+        let is_dense_lut_eligible = is_unit && !has_dups && nv > DERIVE_SMALL_ENUM_MAX
+            && span_ok && span <= DERIVE_DENSE_LUT_MAX_SPAN && span <= DERIVE_DENSE_LUT_RATIO * nv
+        let from_repr_tier = if is_contig {
+            DeriveFromReprTier.FromReprContiguousRange
+        } else if is_dense_lut_eligible {
+            DeriveFromReprTier.FromReprDenseLut
+        } else if is_unit && !has_dups && nv > DERIVE_SMALL_ENUM_MAX && has_bounds {
+            DeriveFromReprTier.FromReprBinarySearch
+        } else {
+            DeriveFromReprTier.FromReprCompactMatch
+        }
+        let name_tier = if is_dense_lut_eligible {
+            DeriveNameTier.NameDenseRodataLut
+        } else {
+            DeriveNameTier.NameCompactSwitch
+        }
+        let mark_noinline = !is_unit && nv > DERIVE_SMALL_ENUM_MAX
+
+        EnumDeriveTierPlan {
+            enum_name = ed.name
+            variant_count = nv
+            is_unit_only = is_unit
+            is_contiguous = is_contig
+            has_valid_bounds = has_bounds && span_ok
+            has_duplicate_tags = has_dups
+            min_tag = min_t
+            max_tag = max_t
+            span = span
+            fits_global_unit_table = fits_global
+            eq_tier = eq_tier
+            ord_tier = ord_tier
+            hash_tier = hash_tier
+            from_repr_tier = from_repr_tier
+            name_tier = name_tier
+            mark_noinline = mark_noinline
+        }
+    }
+
+    /// Exact fail-closed layout & semantic audit for `is_packed_eq_pod(fields)`:
+    /// returns `eligible = true` ONLY when:
+    ///   - `fields.len() > 0`
+    ///   - EVERY field is a flat non-FP integer or `Bool` scalar (rejects `Float32`/`Float64`
+    ///     because `NaN != NaN` and `-0.0 == +0.0`!)
+    ///   - ZERO interior alignment padding AND ZERO trailing struct padding under natural alignment
+    ///   - ZERO indirect pointers, `Text`, `List`, `Bytes`, `Enum`, `Tuple`, `Dyn`, `Closure`, or
+    ///     nested heap `Record` references.
+    /// (`H22`: 0 `_ =>` wildcards on `MirTypeKind`!)
+    pub pure fn analyze_record_pod_eq(rd MirRecordDef) RecordPodEqAudit
+        ensures result.payload_bytes >= 0 && result.word_count >= 0
+    {
+        let nf = rd.field_tys.len()
+        if nf == 0 {
+            return RecordPodEqAudit {
+                eligible = false
+                reason = RecordPodEqReason.PodEqEmpty
+                payload_bytes = 0
+                word_count = 0
+            }
+        }
+        if nf > 4096 {
+            return RecordPodEqAudit {
+                eligible = false
+                reason = RecordPodEqReason.PodEqHasIndirectOrRc
+                payload_bytes = 0
+                word_count = 0
+            }
+        }
+        var off = 0
+        var max_al = 1
+        var has_pad = false
+        var fi = 0
+        while fi < nf
+            invariant fi >= 0 && fi <= nf && off >= 0 && off <= 65536 && max_al >= 1 && max_al <= 8
+        {
+            if off > 65500 {
+                return RecordPodEqAudit {
+                    eligible = false
+                    reason = RecordPodEqReason.PodEqHasIndirectOrRc
+                    payload_bytes = 0
+                    word_count = 0
+                }
+            }
+            let fty = rd.field_tys[fi]
+            match fty.kind {
+                MirTypeKind.MtFloat => {
+                    return RecordPodEqAudit {
+                        eligible = false
+                        reason = RecordPodEqReason.PodEqHasFloat
+                        payload_bytes = 0
+                        word_count = 0
+                    }
+                }
+                MirTypeKind.MtUnit | MirTypeKind.MtPtr | MirTypeKind.MtRecord | MirTypeKind.MtEnum
+                    | MirTypeKind.MtList | MirTypeKind.MtText | MirTypeKind.MtTuple | MirTypeKind.MtBytes
+                    | MirTypeKind.MtDyn | MirTypeKind.MtClosure => {
+                    return RecordPodEqAudit {
+                        eligible = false
+                        reason = RecordPodEqReason.PodEqHasIndirectOrRc
+                        payload_bytes = 0
+                        word_count = 0
+                    }
+                }
+                MirTypeKind.MtBool | MirTypeKind.MtInt8 | MirTypeKind.MtUInt8 | MirTypeKind.MtInt16
+                    | MirTypeKind.MtUInt16 | MirTypeKind.MtInt32 | MirTypeKind.MtUInt32 | MirTypeKind.MtInt
+                    | MirTypeKind.MtUInt64 => {
+                    let (sz, al) = mir_scalar_pod_eq_size_align(fty)
+                    let safe_al = if al >= 1 && al <= 8 { al } else { 1 }
+                    let safe_sz = if sz >= 1 && sz <= 8 { sz } else { 1 }
+                    let aoff = derive_align_up(off, safe_al)
+                    if aoff > off {
+                        has_pad = true
+                    }
+                    if safe_al > max_al {
+                        max_al = safe_al
+                    }
+                    off = aoff + safe_sz
+                }
+            }
+            fi = mir_inc(fi)
+        }
+        let trailing_pad = max_al > 1 && (off % max_al) != 0
+        if has_pad || trailing_pad {
+            let aligned_total = if off <= 65536 { derive_align_up(off, max_al) } else { off }
+            return RecordPodEqAudit {
+                eligible = false
+                reason = RecordPodEqReason.PodEqHasPadding
+                payload_bytes = aligned_total
+                word_count = (aligned_total + 7) / 8
+            }
+        }
+        let wcnt = (off + 7) / 8
+        let final_w = if wcnt > 0 { wcnt } else { 1 }
+        let final_b = if off > 0 { off } else { 1 }
+        RecordPodEqAudit {
+            eligible = true
+            reason = RecordPodEqReason.PodEqOk
+            payload_bytes = final_b
+            word_count = final_w
+        }
+    }
+
+    /// Boolean convenience predicate returning `true` iff `rd` is eligible for packed SWAR64 POD `Eq`.
+    pub pure fn is_packed_eq_pod(rd MirRecordDef) Bool
+        ensures !result || rd.field_tys.len() > 0
+    {
+        if rd.field_tys.len() == 0 {
+            false
+        } else {
+            DeriveTierPlan.analyze_record_pod_eq(rd).eligible
+        }
+    }
+
+    /// Classifies a `MirRecordDef` into exact `Eq`/`Ord`/`Hash` tiers and wide-record `is_noinline` policy.
+    pub pure fn classify_record(rd MirRecordDef) RecordDeriveTierPlan
+        ensures result.field_count == rd.field_tys.len()
+        ensures result.field_count >= 0
+    {
+        let nf = rd.field_tys.len()
+        let aud = DeriveTierPlan.analyze_record_pod_eq(rd)
+        let eq_t = if aud.eligible {
+            DeriveEqTier.EqRecordPackedSwar64
+        } else {
+            DeriveEqTier.EqRecordFieldWise
+        }
+        RecordDeriveTierPlan {
+            rec_name = rd.name
+            field_count = nf
+            payload_bytes = aud.payload_bytes
+            word_count = aud.word_count
+            is_packed_eq_pod = aud.eligible
+            pod_reason = aud.reason
+            eq_tier = eq_t
+            ord_tier = DeriveOrdTier.OrdRecordLexFieldWise
+            hash_tier = DeriveHashTier.HashRecordFieldWise
+            mark_noinline = nf >= DERIVE_WIDE_RECORD_THRESHOLD
+        }
+    }
+
+    /// Builds a `span`-byte `.rodata` presence LUT for sparse `FromRepr` (`blob[tag - lo] = 1u8`, holes `0u8`).
+    pub pure fn build_enum_valid_lut_blob(ed MirEnumDef, lo Int, span Int) Bytes
+        requires span >= 0 && span <= DERIVE_DENSE_LUT_MAX_SPAN
+        ensures result.len() >= 0
+    {
+        var out = Bytes.with_capacity(span)
+        var k = 0
+        while k < span
+            invariant k >= 0 && k <= span
+        {
+            out.push(0u8)
+            k = mir_inc(k)
+        }
+        var vi = 0
+        while vi < ed.variant_tags.len()
+            invariant vi >= 0 && vi <= ed.variant_tags.len()
+        {
+            let tv = ed.variant_tags[vi]
+            if tv >= lo {
+                let off = tv - lo
+                if off >= 0 && off < out.len() {
+                    out[off] = 1u8
+                }
+            }
+            vi = mir_inc(vi)
+        }
+        out
+    }
+
+    /// Builds a `span * 32`-byte `.rodata` immortal unit-enum singleton table for enums whose tags
+    /// fall outside `[0, 255]` (e.g., negative discriminants `lo = -10`). Entry `k` carries `tag = lo + k`.
+    pub pure fn build_enum_singleton_table_blob(ed MirEnumDef, lo Int, span Int) Bytes
+        requires span >= 0 && span <= DERIVE_DENSE_LUT_MAX_SPAN
+        ensures result.len() >= 0
+    {
+        discard ed
+        var out = Bytes.with_capacity(span * 32)
+        var k = 0
+        while k < span
+            invariant k >= 0 && k <= span
+        {
+            // off 0..7: rc = -1 (immortal)
+            derive_push_i64_le(out, -1)
+            // off 8..15: meta = KBC_OBJ_META_ENUM | 0 (1 << 56 -> byte 7 = 1)
+            var mi = 0
+            while mi < 7
+                invariant mi >= 0 && mi <= 7
+            {
+                out.push(0u8)
+                mi = mir_inc(mi)
+            }
+            out.push(1u8)
+            // off 16..23: mask_lo = 0
+            derive_push_i64_le(out, 0)
+            // off 24..31: tag = lo + k
+            let tag_k = wrapping { lo + k }
+            derive_push_i64_le(out, tag_k)
+            k = mir_inc(k)
+        }
+        out
+    }
+
+    /// Builds a self-contained, zero-relocation, 8-byte-aligned `.rodata` `Name` LUT blob:
+    ///   - `[0 .. hdr_bytes)`: `span` little-endian `u32` offsets (`offs[tag - lo]`)
+    ///   - `[hdr_bytes ..)`: immortal 16B-header `Text` entries (`""` fallback + every variant name).
+    /// Looking up `base + load_u32(base + (tag - lo) * 4)` returns an immortal `Text` in O(1) with 0 allocs!
+    pub pure fn build_enum_name_lut_blob(ed MirEnumDef, lo Int, span Int) Bytes
+        requires span >= 1 && span <= DERIVE_DENSE_LUT_MAX_SPAN
+        ensures result.len() >= 0
+    {
+        let raw_hdr = span * 4
+        let hdr_bytes = derive_align_up(raw_hdr, 8)
+        var out = Bytes.with_capacity(hdr_bytes + span * 24)
+        var zi = 0
+        while zi < hdr_bytes
+            invariant zi >= 0 && zi <= hdr_bytes
+        {
+            out.push(0u8)
+            zi = mir_inc(zi)
+        }
+        // Fallback empty string entry (used for sparse holes so every slot is a valid immortal `Text`!)
+        let empty_off = derive_append_immortal_text_entry(out, "")
+        var si = 0
+        while si < span
+            invariant si >= 0 && si <= span
+        {
+            derive_write_u32_le_at(out, si * 4, empty_off)
+            si = mir_inc(si)
+        }
+        var vi = 0
+        while vi < ed.variant_tags.len() && vi < ed.variant_names.len()
+            invariant vi >= 0
+        {
+            let tv = ed.variant_tags[vi]
+            if tv >= lo {
+                let idx = tv - lo
+                if idx >= 0 && idx < span {
+                    let entry_off = derive_append_immortal_text_entry(out, ed.variant_names[vi])
+                    derive_write_u32_le_at(out, idx * 4, entry_off)
+                }
+            }
+            vi = mir_inc(vi)
+        }
+        out
+    }
+
+    /// Returns sorted ascending `(tag_list)` for `FromReprBinarySearch` (compile-time insertion sort).
+    pub pure fn sorted_unique_tags(ed MirEnumDef) List[Int]
+        ensures result.len() >= 0
+    {
+        var out List[Int] = []
+        var i = 0
+        while i < ed.variant_tags.len()
+            invariant i >= 0 && i <= ed.variant_tags.len()
+        {
+            let tv = ed.variant_tags[i]
+            var dup = false
+            var j = 0
+            while j < out.len()
+                invariant j >= 0 && j <= out.len()
+            {
+                if out[j] == tv {
+                    dup = true
+                    break
+                }
+                j = mir_inc(j)
+            }
+            if !dup {
+                out.push(tv)
+                var k = out.len() - 1
+                while k > 0 && k < out.len()
+                    invariant k >= 0
+                {
+                    let prev = k - 1
+                    if out[prev] > out[k] {
+                        let tmp = out[prev]
+                        out[prev] = out[k]
+                        out[k] = tmp
+                        k = prev
+                    } else {
+                        break
+                    }
+                }
+            }
+            i = mir_inc(i)
+        }
+        out
+    }
+}

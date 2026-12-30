@@ -36,6 +36,7 @@ pub ghost pure fn lemma_mul_le_nonneg(lam Int, lhs Int, rhs Int)
     }
 }
 
+@verify.lean("proofs/lean4/P0CutoverD85StrictSoundness.lean#thm_lemma_scale_linear2")
 pub ghost pure fn lemma_scale_linear2(l Int, a Int, c Int, x Int, y Int)
     ensures l * (a * x + c * y) == (l * a) * x + (l * c) * y
 {
@@ -44,6 +45,7 @@ pub ghost pure fn lemma_scale_linear2(l Int, a Int, c Int, x Int, y Int)
     }
 }
 
+@verify.lean("proofs/lean4/P0CutoverD85StrictSoundness.lean#thm_lemma_dist_sum3")
 pub ghost pure fn lemma_dist_sum3(u1 Int, u2 Int, u3 Int, z Int)
     ensures (u1 + u2 + u3) * z == u1 * z + u2 * z + u3 * z
 {
@@ -55,6 +57,7 @@ pub ghost pure fn lemma_dist_sum3(u1 Int, u2 Int, u3 Int, z Int)
 // Soundness Theorem (1-var Farkas):
 // If `check_farkas_1var_unsat` accepts `(a1, b1, a2, b2, lam1, lam2)`, then NO integer `x`
 // can simultaneously satisfy `a1 * x <= b1` and `a2 * x <= b2`.
+@verify.lean("proofs/lean4/P0CutoverD85StrictSoundness.lean#thm_lemma_farkas_1var_sound")
 pub ghost pure fn lemma_farkas_1var_sound(
     a1 Int,
     b1 Int,
@@ -104,6 +107,7 @@ pub pure fn check_farkas_2var_unsat(
 
 // Soundness Theorem (2-var Farkas):
 // If a 3-constraint 2-variable Farkas certificate is valid, NO `(x, y)` can satisfy all 3 constraints.
+@verify.lean("proofs/lean4/P0CutoverD85StrictSoundness.lean#thm_lemma_farkas_2var_sound")
 pub ghost pure fn lemma_farkas_2var_sound(
     a1 Int,
     c1 Int,
@@ -939,6 +943,7 @@ pub pure fn check_alethe_la_generic_1var(
     l1 > 0 && l2 > 0 && l1 * a1 + l2 * a2 == 0 && l1 * b1 + l2 * b2 < 0
 }
 
+@verify.lean("proofs/lean4/P0CutoverD85StrictSoundness.lean#thm_lemma_alethe_la_generic_1var_sound")
 pub ghost pure fn lemma_alethe_la_generic_1var_sound(
     x Int,
     a1 Int,

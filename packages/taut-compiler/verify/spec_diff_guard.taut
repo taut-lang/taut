@@ -1,0 +1,1185 @@
+// packages/taut-compiler/verify/spec_diff_guard.taut
+// Fail-Closed PR Diff Spec-Strength Non-Regression Guard (`tautc check --diff-spec-guard <base>`):
+// Mechanically backed by `proofs/lean4/SpecDiffGuardSoundness.lean` (45 theorems, 0 sorry).
+// Zero closed-enum `_ =>` wildcards (`H22`), 100% pure & deterministic.
+
+import std.encoding.json
+import std.ffi
+import std.text
+import taut_compiler.syntax
+
+pub const SPEC_DIFF_GUARD_FORMAT Text = "taut-spec-diff-guard-v1"
+pub const SPEC_DIFF_GUARD_AI_FORMAT Text = "taut-ai-diag-v1"
+
+// ============================================================================
+// 1. Formal Decision Kernels (1:1 Mirror of `SpecDiffGuardSoundness.lean`)
+// ============================================================================
+
+pub pure fn spec_diff_attr_ok(base_has Bool, head_has Bool) Bool
+    ensures result == (!base_has || head_has)
+{
+    !base_has || head_has
+}
+
+pub pure fn spec_diff_contract_preserved_ok(
+    base_ens Bool,
+    head_ens Bool,
+    base_cf Bool,
+    head_cf Bool,
+    base_nh Bool,
+    head_nh Bool,
+    base_nr Bool,
+    head_nr Bool,
+    base_lean Bool,
+    head_lean Bool,
+    base_pure Bool,
+    head_pure Bool
+) Bool
+    ensures result == (
+    (!base_ens || head_ens) && (!base_cf || head_cf) && (!base_nh || head_nh)
+    && (!base_nr || head_nr) && (!base_lean || head_lean) && (!base_pure || head_pure)
+)
+{
+    (!base_ens || head_ens)
+        && (!base_cf || head_cf)
+        && (!base_nh || head_nh)
+        && (!base_nr || head_nr)
+        && (!base_lean || head_lean)
+        && (!base_pure || head_pure)
+}
+
+pub pure fn spec_diff_trust_ok(
+    base_unsafe Int,
+    head_unsafe Int,
+    base_assume Int,
+    head_assume Int,
+    base_allow Int,
+    head_allow Int
+) Bool
+    ensures result == (head_unsafe <= base_unsafe && head_assume <= base_assume && head_allow <= base_allow)
+{
+    head_unsafe <= base_unsafe && head_assume <= base_assume && head_allow <= base_allow
+}
+
+pub pure fn spec_diff_vacuity_ok(has_vac_req Bool, has_triv_ens Bool) Bool
+    ensures result == (!has_vac_req && !has_triv_ens)
+{
+    !has_vac_req && !has_triv_ens
+}
+
+pub pure fn spec_diff_verdict_ok(
+    ens_weak Int,
+    req_str Int,
+    drop_cnt Int,
+    vac_cnt Int,
+    trust_cnt Int
+) Bool
+    ensures result == (ens_weak == 0 && req_str == 0 && drop_cnt == 0 && vac_cnt == 0 && trust_cnt == 0)
+{
+    ens_weak == 0 && req_str == 0 && drop_cnt == 0 && vac_cnt == 0 && trust_cnt == 0
+}
+
+// ============================================================================
+// 2. Closed `@ffi.repr(UInt8)` Violation & Clause Atom Tag Enums
+// ============================================================================
+
+@ffi.repr(UInt8)
+@derive(Eq, EnumName)
+pub enum SpecDiffViolationKind {
+    EnsuresWeakened = 1
+    RequiresStrengthened = 2
+    ContractDropped = 3
+    VacuousOrTrivialSpec = 4
+    TrustBoundaryExpanded = 5
+}
+
+impl SpecDiffViolationKind {
+    @deny(wildcard_match)
+    pub pure fn code(self) Text {
+        match self {
+            EnsuresWeakened => "SPEC-DIFF-1"
+            RequiresStrengthened => "SPEC-DIFF-2"
+            ContractDropped => "SPEC-DIFF-3"
+            VacuousOrTrivialSpec => "SPEC-DIFF-4"
+            TrustBoundaryExpanded => "SPEC-DIFF-5"
+        }
+    }
+
+    @deny(wildcard_match)
+    pub pure fn slug(self) Text {
+        match self {
+            EnsuresWeakened => "ensures_weakened"
+            RequiresStrengthened => "requires_strengthened"
+            ContractDropped => "contract_dropped"
+            VacuousOrTrivialSpec => "vacuous_or_trivial_spec"
+            TrustBoundaryExpanded => "trust_boundary_expanded"
+        }
+    }
+
+    @deny(wildcard_match)
+    pub pure fn default_hint(self) Text {
+        match self {
+            EnsuresWeakened => "strengthen `ensures` so it implies the baseline postcondition"
+            RequiresStrengthened => "weaken `requires` so all baseline callers remain valid"
+            ContractDropped => "restore the removed contract or verification attribute"
+            VacuousOrTrivialSpec => "replace vacuous/contradictory `requires` or trivial `ensures` with a meaningful spec"
+            TrustBoundaryExpanded => "remove newly added `unsafe`, `@verify.assume`, or `@allow` bypass"
+        }
+    }
+}
+
+// ============================================================================
+// 6. Structured Function & Type-Invariant Snapshots (`FnSpecSnapshot`)
+// ============================================================================
+
+pub record FnSpecSnapshot {
+    pub fn_name         Text
+    pub file            Text
+    pub line            Int
+    pub col             Int
+    pub is_pure         Bool
+    pub is_unsafe_fn    Bool
+    pub has_checkfree   Bool
+    pub has_no_heap     Bool
+    pub has_no_rc       Bool
+    pub has_opaque      Bool
+    pub has_lean        Bool
+    pub lean_target     Text
+    pub requires_clause List[NormClause]
+    pub ensures_clause  List[NormClause]
+    pub unsafe_count    Int
+    pub assume_count    Int
+    pub allow_count     Int
+    pub has_escape      Bool
+    pub escape_reason   Text
+}
+
+pub record TypeWhereSnapshot {
+    pub type_name     Text
+    pub file          Text
+    pub line          Int
+    pub col           Int
+    pub where_clauses List[NormClause]
+    pub has_escape    Bool
+    pub escape_reason Text
+}
+
+pub record ProgramSpecSnapshot {
+    pub label     Text
+    pub fns       List[FnSpecSnapshot]
+    pub type_invs List[TypeWhereSnapshot]
+}
+
+record TrustScanCounts {
+    unsafe_cnt Int
+    assume_cnt Int
+    allow_cnt  Int
+}
+
+impl ProgramSpecSnapshot {
+    pure fn extract_comment_escape_reason(lines List[Text], decl_line Int) Text {
+        if decl_line <= 1 || lines.len() == 0 { return "" }
+        var idx = v_dec(v_dec(decl_line))
+        var scanned = 0
+        while idx >= 0 && idx < lines.len() && scanned < 12 {
+            let trimmed = lines[idx].trim()
+            if trimmed.is_empty() || trimmed.starts_with("@") {
+                if idx == 0 { break }
+                idx = v_dec(idx)
+                scanned = v_inc(scanned)
+                continue
+            }
+            if trimmed.starts_with("//") {
+                match trimmed.find("@allow(spec_diff_guard:") {
+                    Some(pos) => {
+                        let start = v_checked_add(pos, 23) ?? trimmed.len()
+                        if start < trimmed.len() {
+                            let rest = trimmed[start..trimmed.len()]
+                            match rest.find(")") {
+                                Some(cl) => {
+                                    let rsn = rest[0..cl].trim()
+                                    if rsn.len() >= 3 { return rsn }
+                                }
+                                None => {}
+                            }
+                        }
+                    }
+                    None => {}
+                }
+                if idx == 0 { break }
+                idx = v_dec(idx)
+                scanned = v_inc(scanned)
+                continue
+            }
+            break
+        }
+        ""
+    }
+
+    pure fn extract_attr_str(a syntax.AstArena, eid syntax.ExprId) Text {
+        let Some(en) = arena_get_expr(a, eid) else { return "" }
+        if en.kind.tag() == syntax.ExprKind.ExStr.tag() { en.text.trim() } else { "" }
+    }
+
+    pure fn inspect_fn_attrs(
+        a syntax.AstArena,
+        attrs List[syntax.AttrNode]
+    ) (Bool, Bool, Bool, Bool, Bool, Text, Int, Int, Text) {
+        var cf = false
+        var nh = false
+        var nr = false
+        var opq = false
+        var has_ln = false
+        var ln_tgt = ""
+        var assume_c = 0
+        var allow_c = 0
+        var esc_rsn = ""
+        var i = 0
+        while i < attrs.len() {
+            let at = attrs[i]
+            if at.path == "verify.checkfree" {
+                cf = true
+            } else if at.path == "mem.no_heap" {
+                nh = true
+            } else if at.path == "mem.no_rc" {
+                nr = true
+            } else if at.path == "verify.opaque" {
+                opq = true
+            } else if at.path == "verify.lean" {
+                has_ln = true
+                if at.args.len() > 0 { ln_tgt = ProgramSpecSnapshot.extract_attr_str(a, at.args[0]) }
+            } else if at.path.match("verify.assume" | "verify.trusted" | "verify.axiom" | "assume") {
+                assume_c = v_inc(assume_c)
+            } else if at.path == "verify.allow_spec_diff" {
+                let r = if at.args.len() > 0 { ProgramSpecSnapshot.extract_attr_str(a, at.args[0]) } else { "" }
+                if r.len() >= 3 { esc_rsn = r } else { allow_c = v_inc(allow_c) }
+            } else if at.path == "allow" {
+                var is_doc_esc = false
+                if at.args.len() == 1 && at.arg_names.len() == 1 && at.arg_names[0] == "spec_diff_guard" {
+                    let r = ProgramSpecSnapshot.extract_attr_str(a, at.args[0])
+                    if r.len() >= 3 {
+                        esc_rsn = r
+                        is_doc_esc = true
+                    }
+                }
+                if !is_doc_esc { allow_c = v_inc(allow_c) }
+            }
+            i = v_inc(i)
+        }
+        (cf, nh, nr, opq, has_ln, ln_tgt, assume_c, allow_c, esc_rsn)
+    }
+
+    pure fn is_assume_callee(a syntax.AstArena, eid syntax.ExprId) Bool {
+        let Some(en) = arena_get_expr(a, eid) else { return false }
+        if en.kind.tag() == syntax.ExprKind.ExIdent.tag() {
+            return en.text.match("assume" | "verify_assume")
+        }
+        if en.kind.tag() == syntax.ExprKind.ExField.tag() {
+            return en.text.match("assume" | "verify_assume")
+        }
+        false
+    }
+
+    pure fn scan_trust_ast(
+        a syntax.AstArena,
+        eid syntax.ExprId,
+        stmts List[syntax.StmtId],
+        inout cnt TrustScanCounts,
+        depth Int
+    ) {
+        if depth > 40 { return }
+        let nd = v_inc(depth)
+        let no_e = syntax.ExprId.none()
+        let no_s List[syntax.StmtId] = []
+        if eid.is_some() {
+            match arena_get_expr(a, eid) {
+                None => {}
+                Some(en) => {
+                    if en.kind.tag() == syntax.ExprKind.ExUnsafe.tag() {
+                        cnt.unsafe_cnt = v_inc(cnt.unsafe_cnt)
+                    } else if en.kind.tag() == syntax.ExprKind.ExCall.tag()
+                        && ProgramSpecSnapshot.is_assume_callee(a, en.lhs) {
+                        cnt.assume_cnt = v_inc(cnt.assume_cnt)
+                    } else if en.kind.tag() == syntax.ExprKind.ExMethodCall.tag()
+                        && en.text.match("assume" | "verify_assume") {
+                        cnt.assume_cnt = v_inc(cnt.assume_cnt)
+                    }
+                    ProgramSpecSnapshot.scan_trust_ast(a, en.lhs, no_s, cnt, nd)
+                    ProgramSpecSnapshot.scan_trust_ast(a, en.rhs, no_s, cnt, nd)
+                    ProgramSpecSnapshot.scan_trust_ast(a, en.cond, no_s, cnt, nd)
+                    var ai = 0
+                    while ai < en.args.len() {
+                        ProgramSpecSnapshot.scan_trust_ast(a, en.args[ai], no_s, cnt, nd)
+                        ai = v_inc(ai)
+                    }
+                    if en.stmts.len() > 0 { ProgramSpecSnapshot.scan_trust_ast(a, no_e, en.stmts, cnt, nd) }
+                    var mi = 0
+                    while mi < en.arms.len() {
+                        ProgramSpecSnapshot.scan_trust_ast(a, en.arms[mi].guard, no_s, cnt, nd)
+                        ProgramSpecSnapshot.scan_trust_ast(a, en.arms[mi].body, no_s, cnt, nd)
+                        mi = v_inc(mi)
+                    }
+                }
+            }
+        }
+        var si = 0
+        while si < stmts.len() {
+            match arena_get_stmt(a, stmts[si]) {
+                None => {}
+                Some(sn) => {
+                    ProgramSpecSnapshot.scan_trust_ast(a, sn.lhs, no_s, cnt, nd)
+                    ProgramSpecSnapshot.scan_trust_ast(a, sn.expr, no_s, cnt, nd)
+                    if sn.body.len() > 0 { ProgramSpecSnapshot.scan_trust_ast(a, no_e, sn.body, cnt, nd) }
+                    if sn.else_body.len() > 0 { ProgramSpecSnapshot.scan_trust_ast(a, no_e, sn.else_body, cnt, nd) }
+                }
+            }
+            si = v_inc(si)
+        }
+    }
+
+    pure fn extract_fn_snapshot(
+        file Text,
+        lines List[Text],
+        a syntax.AstArena,
+        d syntax.DeclNode,
+        qname Text
+    ) FnSpecSnapshot {
+        let (cf, nh, nr, opq, has_ln, ln_tgt, attr_assume, attr_allow, attr_esc) =
+        ProgramSpecSnapshot.inspect_fn_attrs(a, d.attrs)
+        var reqs List[NormClause] = []
+        var enss List[NormClause] = []
+        var pi = 0
+        while pi < d.params.len() {
+            let p = d.params[pi]
+            if p.where_expr.is_some() {
+                SpecClauseExtractor.collect_clauses(a, p.where_expr, false, p.name, reqs, 0)
+            }
+            pi = v_inc(pi)
+        }
+        var ci = 0
+        while ci < d.clauses.len() && ci < d.clause_kinds.len() {
+            let ck = d.clause_kinds[ci]
+            if ck == "requires" {
+                SpecClauseExtractor.collect_clauses(a, d.clauses[ci], false, "", reqs, 0)
+            } else if ck == "ensures" {
+                SpecClauseExtractor.collect_clauses(a, d.clauses[ci], false, "", enss, 0)
+            }
+            ci = v_inc(ci)
+        }
+        var tc = TrustScanCounts {
+            unsafe_cnt = if d.is_unsafe { 1 } else { 0 }
+            assume_cnt = attr_assume
+            allow_cnt = attr_allow
+        }
+        ProgramSpecSnapshot.scan_trust_ast(a, syntax.ExprId.none(), d.body, tc, 0)
+        let esc_rsn = if !attr_esc.is_empty() {
+            attr_esc
+        } else {
+            ProgramSpecSnapshot.extract_comment_escape_reason(lines, d.span.line)
+        }
+        FnSpecSnapshot {
+            fn_name = qname
+            file = file
+            line = if d.span.line < 1 { 1 } else { d.span.line }
+            col = if d.span.col < 1 { 1 } else { d.span.col }
+            is_pure = d.is_pure
+            is_unsafe_fn = d.is_unsafe
+            has_checkfree = cf
+            has_no_heap = nh
+            has_no_rc = nr
+            has_opaque = opq
+            has_lean = has_ln
+            lean_target = ln_tgt
+            requires_clause = reqs
+            ensures_clause = enss
+            unsafe_count = tc.unsafe_cnt
+            assume_count = tc.assume_cnt
+            allow_count = tc.allow_cnt
+            has_escape = !esc_rsn.is_empty()
+            escape_reason = esc_rsn
+        }
+    }
+
+    /// Extracts all function & record/type `where` snapshots from an already-parsed AST.
+    pub pure fn extract_parsed(file Text, src Text, parsed syntax.ParseOutput) ProgramSpecSnapshot
+        ensures result.label == file
+    {
+        let (np, _) = FileAttrNormalizer.normalize_parsed(parsed)
+        let lines = src.split("\n")
+        var fns List[FnSpecSnapshot] = []
+        var invs List[TypeWhereSnapshot] = []
+        var di = 0
+        while di < np.program.decls.len() {
+            match arena_get_decl(np.arena, np.program.decls[di]) {
+                None => {}
+                Some(d) => {
+                    if d.kind.tag() == syntax.DeclKind.DkFn.tag() {
+                        if !d.is_ghost && !d.is_proof && !attrs_has(d.attrs, "test") {
+                            fns.push(ProgramSpecSnapshot.extract_fn_snapshot(file, lines, np.arena, d, d.name))
+                        }
+                    } else if d.kind.tag() == syntax.DeclKind.DkImpl.tag() {
+                        let pfx = if !d.target_name.is_empty() {
+                            d.target_name ++ "." ++ d.name ++ "."
+                        } else if !d.name.is_empty() {
+                            d.name ++ "."
+                        } else {
+                            ""
+                        }
+                        var mi = 0
+                        while mi < d.methods.len() {
+                            match arena_get_decl(np.arena, d.methods[mi]) {
+                                None => {}
+                                Some(md) => if !md.is_ghost && !md.is_proof && !attrs_has(md.attrs, "test") {
+                                    fns.push(
+                                        ProgramSpecSnapshot.extract_fn_snapshot(
+                                            file,
+                                            lines,
+                                            np.arena,
+                                            md,
+                                            pfx ++ md.name
+                                        )
+                                    )
+                                }
+                            }
+                            mi = v_inc(mi)
+                        }
+                    } else if d.kind.match(syntax.DeclKind.DkRecord | syntax.DeclKind.DkTypeAlias) {
+                        var whs List[NormClause] = []
+                        var ci = 0
+                        while ci < d.clauses.len() {
+                            let is_wh = if ci < d.clause_kinds.len() {
+                                d.clause_kinds[ci].is_empty() || d.clause_kinds[ci] == "where"
+                            } else {
+                                true
+                            }
+                            if is_wh {
+                                SpecClauseExtractor.collect_clauses(np.arena, d.clauses[ci], false, "", whs, 0)
+                            }
+                            ci = v_inc(ci)
+                        }
+                        var fi = 0
+                        while fi < d.fields.len() {
+                            let fld = d.fields[fi]
+                            if fld.has_pred && fld.pred.is_some() {
+                                SpecClauseExtractor.collect_clauses(np.arena, fld.pred, false, fld.name, whs, 0)
+                            }
+                            fi = v_inc(fi)
+                        }
+                        let (_, _, _, _, _, _, _, _, attr_esc) = ProgramSpecSnapshot.inspect_fn_attrs(np.arena, d.attrs)
+                        let esc_r = if !attr_esc.is_empty() {
+                            attr_esc
+                        } else {
+                            ProgramSpecSnapshot.extract_comment_escape_reason(lines, d.span.line)
+                        }
+                        invs.push(TypeWhereSnapshot {
+                                type_name = d.name
+                                file = file
+                                line = if d.span.line < 1 { 1 } else { d.span.line }
+                                col = if d.span.col < 1 { 1 } else { d.span.col }
+                                where_clauses = whs
+                                has_escape = !esc_r.is_empty()
+                                escape_reason = esc_r
+                        })
+                    }
+                }
+            }
+            di = v_inc(di)
+        }
+        ProgramSpecSnapshot { label = file, fns = fns, type_invs = invs }
+    }
+
+    pub pure fn extract_source(file Text, src Text) Result[ProgramSpecSnapshot, Text]
+        ensures match result { Ok(_) => file.len() > 0, Err(_) => true }
+    {
+        if file.len() == 0 {
+            return Err("spec-diff-guard requires a non-empty file label")
+        }
+        let f_arg = file
+        match syntax.Parser.parse_source(src) {
+            Err(se) => Err("spec-diff-guard parse failed: " ++ se.format(f_arg))
+            Ok(p) => if p.errors.len() > 0 {
+                Err("spec-diff-guard parse failed: " ++ p.errors[0].format(f_arg))
+            } else {
+                Ok(ProgramSpecSnapshot.extract_parsed(f_arg, src, p))
+            }
+        }
+    }
+
+    pub pure fn merge(label Text, parts List[ProgramSpecSnapshot]) ProgramSpecSnapshot {
+        var fns List[FnSpecSnapshot] = []
+        var invs List[TypeWhereSnapshot] = []
+        var i = 0
+        while i < parts.len() {
+            var fi = 0
+            while fi < parts[i].fns.len() {
+                fns.push(parts[i].fns[fi])
+                fi = v_inc(fi)
+            }
+            var ti = 0
+            while ti < parts[i].type_invs.len() {
+                invs.push(parts[i].type_invs[ti])
+                ti = v_inc(ti)
+            }
+            i = v_inc(i)
+        }
+        ProgramSpecSnapshot { label = label, fns = fns, type_invs = invs }
+    }
+}
+
+// ============================================================================
+// 7. Report Records & `SpecDiffGuard.compare(base, head)`
+// ============================================================================
+
+pub record SpecDiffViolation {
+    pub kind    SpecDiffViolationKind
+    pub fn_name Text
+    pub file    Text
+    pub line    Int
+    pub col     Int
+    pub detail  Text
+    pub hint    Text
+}
+
+impl SpecDiffViolation {
+    pub pure fn new(
+        kind SpecDiffViolationKind,
+        fn_name Text,
+        file Text,
+        line Int,
+        col Int,
+        detail Text,
+        hint Text
+    ) SpecDiffViolation
+        ensures result.line >= 1 && result.col >= 1
+    {
+        let ln = if line < 1 { 1 } else { line }
+        let cl = if col < 1 { 1 } else { col }
+        let ht = if hint.is_empty() { kind.default_hint() } else { hint }
+        SpecDiffViolation { kind = kind, fn_name = fn_name, file = file, line = ln, col = cl, detail = detail, hint = ht }
+    }
+
+    pub pure fn to_json_value(self) json.JsonValue {
+        json.JsonValue.object()
+        .set("code", json.JStr(self.kind.code()))
+        .set("kind", json.JStr(self.kind.slug()))
+        .set("fn", json.JStr(self.fn_name))
+        .set("file", json.JStr(self.file))
+        .set("line", json.JInt(self.line))
+        .set("col", json.JInt(self.col))
+        .set("detail", json.JStr(self.detail))
+        .set("hint", json.JStr(self.hint))
+    }
+
+    pub pure fn to_ai_diag_json_value(self) json.JsonValue {
+        json.JsonValue.object()
+        .set("file", json.JStr(self.file))
+        .set("line", json.JInt(self.line))
+        .set("col", json.JInt(self.col))
+        .set("code", json.JStr(self.kind.code()))
+        .set("fn", json.JStr(self.fn_name))
+        .set("kind", json.JStr(self.kind.slug()))
+        .set("obligation", json.JStr(self.detail))
+        .set("hint", json.JStr(self.hint))
+    }
+}
+
+pub record SpecDiffEscapeRecord {
+    pub kind    SpecDiffViolationKind
+    pub fn_name Text
+    pub file    Text
+    pub line    Int
+    pub col     Int
+    pub reason  Text
+    pub detail  Text
+}
+
+impl SpecDiffEscapeRecord {
+    pub pure fn to_json_value(self) json.JsonValue {
+        json.JsonValue.object()
+        .set("code", json.JStr(self.kind.code()))
+        .set("kind", json.JStr(self.kind.slug()))
+        .set("fn", json.JStr(self.fn_name))
+        .set("file", json.JStr(self.file))
+        .set("line", json.JInt(self.line))
+        .set("col", json.JInt(self.col))
+        .set("reason", json.JStr(self.reason))
+        .set("detail", json.JStr(self.detail))
+    }
+}
+
+pub record SpecDiffReport {
+    pub format          Text
+    pub base_label      Text
+    pub head_label      Text
+    pub ok              Bool
+    pub fns_base        Int
+    pub fns_head        Int
+    pub fns_compared    Int
+    pub fns_added       Int
+    pub violations      List[SpecDiffViolation]
+    pub audited_escapes List[SpecDiffEscapeRecord]
+}
+
+impl SpecDiffReport {
+    pub pure fn count_kind(self, kind SpecDiffViolationKind) Int
+        ensures result >= 0
+    {
+        var cnt = 0
+        var i = 0
+        while i < self.violations.len()
+            invariant cnt >= 0
+        {
+            if self.violations[i].kind.tag() == kind.tag() { cnt = v_inc(cnt) }
+            i = v_inc(i)
+        }
+        cnt
+    }
+
+    pub pure fn has_violation(self, kind SpecDiffViolationKind) Bool
+        ensures self.violations.len() == 0 => !result
+    {
+        if self.violations.len() == 0 { false } else { self.count_kind(kind) > 0 }
+    }
+
+    pub pure fn format_human(self) Text {
+        let b = text.TextBuilder.new()
+        let v = if self.ok { "PASS" } else { "FAIL" }
+        b.push("SPEC-DIFF-GUARD " ++ v ++ ": base=`" ++ self.base_label ++ "` -> head=`" ++ self.head_label ++ "` ")
+        b.push("(compared=" ++ text.from_int(self.fns_compared) ++ ", added=" ++ text.from_int(self.fns_added))
+        b.push(", violations=" ++ text.from_int(self.violations.len()) ++ ", audited_escapes=" ++ text.from_int(self.audited_escapes.len()) ++ ")\n")
+        var i = 0
+        while i < self.violations.len() {
+            let vl = self.violations[i]
+            b.push("  " ++ vl.file ++ ":" ++ text.from_int(vl.line) ++ ":" ++ text.from_int(vl.col))
+            b.push(": error[" ++ vl.kind.code() ++ "] `" ++ vl.fn_name ++ "` (" ++ vl.kind.slug() ++ "): " ++ vl.detail)
+            b.push(" (hint: " ++ vl.hint ++ ")\n")
+            i = v_inc(i)
+        }
+        var ei = 0
+        while ei < self.audited_escapes.len() {
+            let esc = self.audited_escapes[ei]
+            b.push("  AUDIT ESCAPE [" ++ esc.kind.code() ++ "] `" ++ esc.fn_name ++ "` (")
+            b.push(esc.file ++ ":" ++ text.from_int(esc.line) ++ "): reason=\"" ++ esc.reason ++ "\" | waived: " ++ esc.detail ++ "\n")
+            ei = v_inc(ei)
+        }
+        b.finish()
+    }
+
+    pub pure fn to_json(self) Text {
+        var v_arr List[json.JsonValue] = []
+        var i = 0
+        while i < self.violations.len() {
+            v_arr.push(self.violations[i].to_json_value())
+            i = v_inc(i)
+        }
+        var e_arr List[json.JsonValue] = []
+        var ei = 0
+        while ei < self.audited_escapes.len() {
+            e_arr.push(self.audited_escapes[ei].to_json_value())
+            ei = v_inc(ei)
+        }
+        let summary = json.JsonValue.object()
+        .set("ensures_weakened", json.JInt(self.count_kind(SpecDiffViolationKind.EnsuresWeakened)))
+        .set("requires_strengthened", json.JInt(self.count_kind(SpecDiffViolationKind.RequiresStrengthened)))
+        .set("contract_dropped", json.JInt(self.count_kind(SpecDiffViolationKind.ContractDropped)))
+        .set("vacuous_or_trivial_spec", json.JInt(self.count_kind(SpecDiffViolationKind.VacuousOrTrivialSpec)))
+        .set("trust_boundary_expanded", json.JInt(self.count_kind(SpecDiffViolationKind.TrustBoundaryExpanded)))
+        json.JsonValue.object()
+        .set("format", json.JStr(self.format))
+        .set("base", json.JStr(self.base_label))
+        .set("head", json.JStr(self.head_label))
+        .set("ok", json.JBool(self.ok))
+        .set("fns_base", json.JInt(self.fns_base))
+        .set("fns_head", json.JInt(self.fns_head))
+        .set("fns_compared", json.JInt(self.fns_compared))
+        .set("fns_added", json.JInt(self.fns_added))
+        .set("summary", summary)
+        .set("violations", json.JArr(v_arr))
+        .set("audited_escapes", json.JArr(e_arr))
+        .stringify()
+    }
+
+    pure fn build_ai_json(self) Text {
+        var arr List[json.JsonValue] = []
+        var i = 0
+        while i < self.violations.len() {
+            arr.push(self.violations[i].to_ai_diag_json_value())
+            i = v_inc(i)
+        }
+        json.JsonValue.object()
+        .set("format", json.JStr(SPEC_DIFF_GUARD_AI_FORMAT))
+        .set("ok", json.JBool(self.ok))
+        .set("audited_escapes_count", json.JInt(self.audited_escapes.len()))
+        .set("diags", json.JArr(arr))
+        .stringify()
+    }
+
+    pub pure fn to_ai_json(self) Text {
+        self.build_ai_json()
+    }
+}
+
+pub record SpecDiffGuard {}
+
+impl SpecDiffGuard {
+    pure fn clauses_contain_canon(cs List[NormClause], canon Text) Bool {
+        var i = 0
+        while i < cs.len() {
+            if cs[i].canon == canon { return true }
+            i = v_inc(i)
+        }
+        false
+    }
+
+    pure fn find_fn_by_name(fns List[FnSpecSnapshot], name Text) Option[FnSpecSnapshot] {
+        var i = 0
+        while i < fns.len() {
+            if fns[i].fn_name == name { return Some(fns[i]) }
+            i = v_inc(i)
+        }
+        None
+    }
+
+    pure fn find_type_inv_by_name(invs List[TypeWhereSnapshot], name Text) Option[TypeWhereSnapshot] {
+        var i = 0
+        while i < invs.len() {
+            if invs[i].type_name == name { return Some(invs[i]) }
+            i = v_inc(i)
+        }
+        None
+    }
+
+    pure fn record_finding(
+        has_escape Bool,
+        escape_reason Text,
+        kind SpecDiffViolationKind,
+        fn_name Text,
+        file Text,
+        line Int,
+        col Int,
+        detail Text,
+        inout violations List[SpecDiffViolation],
+        inout escapes List[SpecDiffEscapeRecord]
+    ) {
+        if has_escape && !escape_reason.is_empty() {
+            escapes.push(SpecDiffEscapeRecord {
+                    kind = kind
+                    fn_name = fn_name
+                    file = file
+                    line = if line < 1 { 1 } else { line }
+                    col = if col < 1 { 1 } else { col }
+                    reason = escape_reason
+                    detail = detail
+            })
+        } else {
+            violations.push(SpecDiffViolation.new(kind, fn_name, file, line, col, detail, ""))
+        }
+    }
+
+    pure fn check_fn_pair(
+        bf FnSpecSnapshot,
+        hf FnSpecSnapshot,
+        inout violations List[SpecDiffViolation],
+        inout escapes List[SpecDiffEscapeRecord]
+    ) {
+        // 1. Contract & verification attribute preservation (`ContractDropped`)
+        let b_has_ens = bf.ensures_clause.len() > 0
+        let h_has_ens = hf.ensures_clause.len() > 0
+        if !spec_diff_contract_preserved_ok(
+            b_has_ens, h_has_ens, bf.has_checkfree, hf.has_checkfree,
+            bf.has_no_heap, hf.has_no_heap, bf.has_no_rc, hf.has_no_rc,
+            bf.has_lean, hf.has_lean, bf.is_pure, hf.is_pure
+        ) {
+            if !spec_diff_attr_ok(b_has_ens, h_has_ens) {
+                SpecDiffGuard.record_finding(
+                    hf.has_escape, hf.escape_reason, SpecDiffViolationKind.ContractDropped,
+                    hf.fn_name, hf.file, hf.line, hf.col,
+                    "removed all `ensures` postconditions from `" ++ hf.fn_name ++ "`",
+                    violations, escapes
+                )
+            }
+            if !spec_diff_attr_ok(bf.has_checkfree, hf.has_checkfree) {
+                SpecDiffGuard.record_finding(
+                    hf.has_escape, hf.escape_reason, SpecDiffViolationKind.ContractDropped,
+                    hf.fn_name, hf.file, hf.line, hf.col,
+                    "dropped `@verify.checkfree` attribute from `" ++ hf.fn_name ++ "`",
+                    violations, escapes
+                )
+            }
+            if !spec_diff_attr_ok(bf.has_no_heap, hf.has_no_heap) {
+                SpecDiffGuard.record_finding(
+                    hf.has_escape, hf.escape_reason, SpecDiffViolationKind.ContractDropped,
+                    hf.fn_name, hf.file, hf.line, hf.col,
+                    "dropped `@mem.no_heap` attribute from `" ++ hf.fn_name ++ "`",
+                    violations, escapes
+                )
+            }
+            if !spec_diff_attr_ok(bf.has_no_rc, hf.has_no_rc) {
+                SpecDiffGuard.record_finding(
+                    hf.has_escape, hf.escape_reason, SpecDiffViolationKind.ContractDropped,
+                    hf.fn_name, hf.file, hf.line, hf.col,
+                    "dropped `@mem.no_rc` attribute from `" ++ hf.fn_name ++ "`",
+                    violations, escapes
+                )
+            }
+            if !spec_diff_attr_ok(bf.has_lean, hf.has_lean) {
+                SpecDiffGuard.record_finding(
+                    hf.has_escape, hf.escape_reason, SpecDiffViolationKind.ContractDropped,
+                    hf.fn_name, hf.file, hf.line, hf.col,
+                    "dropped `@verify.lean` theorem pin from `" ++ hf.fn_name ++ "`",
+                    violations, escapes
+                )
+            }
+            if !spec_diff_attr_ok(bf.is_pure, hf.is_pure) {
+                SpecDiffGuard.record_finding(
+                    hf.has_escape, hf.escape_reason, SpecDiffViolationKind.ContractDropped,
+                    hf.fn_name, hf.file, hf.line, hf.col,
+                    "dropped `pure` effect guarantee from `" ++ hf.fn_name ++ "`",
+                    violations, escapes
+                )
+            }
+        }
+
+        // 2. Newly introduced vacuity or triviality (`VacuousOrTrivialSpec`)
+        let base_req_vac = SpecProver.is_vacuous_or_contradictory(bf.requires_clause)
+        let head_req_vac = SpecProver.is_vacuous_or_contradictory(hf.requires_clause)
+        let new_req_vac = head_req_vac && !base_req_vac
+        let base_ens_vac = SpecProver.is_vacuous_or_contradictory(bf.ensures_clause)
+        let head_ens_vac = SpecProver.is_vacuous_or_contradictory(hf.ensures_clause)
+        let new_ens_vac = head_ens_vac && !base_ens_vac
+        var triv_detail = ""
+        var ei = 0
+        while ei < hf.ensures_clause.len() {
+            let hc = hf.ensures_clause[ei]
+            if hc.is_trivial_ensures() && !SpecDiffGuard.clauses_contain_canon(bf.ensures_clause, hc.canon) {
+                triv_detail = "newly introduced trivial `ensures` clause `" ++ hc.raw_text ++ "`"
+                break
+            }
+            ei = v_inc(ei)
+        }
+        if !spec_diff_vacuity_ok(new_req_vac || new_ens_vac, !triv_detail.is_empty()) {
+            if new_req_vac {
+                SpecDiffGuard.record_finding(
+                    hf.has_escape, hf.escape_reason, SpecDiffViolationKind.VacuousOrTrivialSpec,
+                    hf.fn_name, hf.file, hf.line, hf.col,
+                    "newly introduced vacuous or contradictory `requires` precondition",
+                    violations, escapes
+                )
+            }
+            if new_ens_vac {
+                SpecDiffGuard.record_finding(
+                    hf.has_escape, hf.escape_reason, SpecDiffViolationKind.VacuousOrTrivialSpec,
+                    hf.fn_name, hf.file, hf.line, hf.col,
+                    "newly introduced unsatisfiable/contradictory `ensures` postcondition",
+                    violations, escapes
+                )
+            }
+            if !triv_detail.is_empty() {
+                SpecDiffGuard.record_finding(
+                    hf.has_escape, hf.escape_reason, SpecDiffViolationKind.VacuousOrTrivialSpec,
+                    hf.fn_name, hf.file, hf.line, hf.col,
+                    triv_detail,
+                    violations, escapes
+                )
+            }
+        }
+
+        // 3. Postcondition non-weakening (`EnsuresWeakened`): `(safe_base_req ∧ head_ens) ⟹ base_ens`
+        if b_has_ens && h_has_ens {
+            var ens_prems List[NormClause] = []
+            if !base_req_vac {
+                var ri = 0
+                while ri < bf.requires_clause.len() {
+                    ens_prems.push(bf.requires_clause[ri])
+                    ri = v_inc(ri)
+                }
+            }
+            var hi = 0
+            while hi < hf.ensures_clause.len() {
+                ens_prems.push(hf.ensures_clause[hi])
+                hi = v_inc(hi)
+            }
+            match SpecProver.first_unproved_goal(ens_prems, bf.ensures_clause) {
+                Some(unp) => {
+                    SpecDiffGuard.record_finding(
+                        hf.has_escape, hf.escape_reason, SpecDiffViolationKind.EnsuresWeakened,
+                        hf.fn_name, hf.file, hf.line, hf.col,
+                        "head `ensures` fails to imply baseline `ensures " ++ unp.raw_text ++ "`",
+                        violations, escapes
+                    )
+                }
+                None => {}
+            }
+        }
+
+        // 4. Precondition non-strengthening (`RequiresStrengthened`): `base_req ⟹ head_req`
+        if hf.requires_clause.len() > 0 {
+            match SpecProver.first_unproved_goal(bf.requires_clause, hf.requires_clause) {
+                Some(unp) => {
+                    SpecDiffGuard.record_finding(
+                        hf.has_escape, hf.escape_reason, SpecDiffViolationKind.RequiresStrengthened,
+                        hf.fn_name, hf.file, hf.line, hf.col,
+                        "baseline `requires` fails to imply strengthened `requires " ++ unp.raw_text ++ "`",
+                        violations, escapes
+                    )
+                }
+                None => {}
+            }
+        }
+
+        // 5. Trust boundary non-expansion (`TrustBoundaryExpanded`)
+        if !spec_diff_trust_ok(
+            bf.unsafe_count, hf.unsafe_count, bf.assume_count, hf.assume_count, bf.allow_count, hf.allow_count
+        ) {
+            if hf.unsafe_count > bf.unsafe_count {
+                SpecDiffGuard.record_finding(
+                    hf.has_escape, hf.escape_reason, SpecDiffViolationKind.TrustBoundaryExpanded,
+                    hf.fn_name, hf.file, hf.line, hf.col,
+                    "trust boundary expanded: `unsafe` count increased from "
+                    ++ text.from_int(bf.unsafe_count) ++ " to " ++ text.from_int(hf.unsafe_count),
+                    violations, escapes
+                )
+            }
+            if hf.assume_count > bf.assume_count {
+                SpecDiffGuard.record_finding(
+                    hf.has_escape, hf.escape_reason, SpecDiffViolationKind.TrustBoundaryExpanded,
+                    hf.fn_name, hf.file, hf.line, hf.col,
+                    "trust boundary expanded: `@verify.assume` count increased from "
+                    ++ text.from_int(bf.assume_count) ++ " to " ++ text.from_int(hf.assume_count),
+                    violations, escapes
+                )
+            }
+            if hf.allow_count > bf.allow_count {
+                SpecDiffGuard.record_finding(
+                    hf.has_escape, hf.escape_reason, SpecDiffViolationKind.TrustBoundaryExpanded,
+                    hf.fn_name, hf.file, hf.line, hf.col,
+                    "trust boundary expanded: `@allow` bypass count increased from "
+                    ++ text.from_int(bf.allow_count) ++ " to " ++ text.from_int(hf.allow_count),
+                    violations, escapes
+                )
+            }
+        }
+    }
+
+    pure fn check_new_fn(
+        hf FnSpecSnapshot,
+        inout violations List[SpecDiffViolation],
+        inout escapes List[SpecDiffEscapeRecord]
+    ) {
+        let vac_req = SpecProver.is_vacuous_or_contradictory(hf.requires_clause)
+        let vac_ens = SpecProver.is_vacuous_or_contradictory(hf.ensures_clause)
+        var triv_detail = ""
+        var ei = 0
+        while ei < hf.ensures_clause.len() {
+            if hf.ensures_clause[ei].is_trivial_ensures() {
+                triv_detail = "new function introduces trivial `ensures` clause `" ++ hf.ensures_clause[ei].raw_text ++ "`"
+                break
+            }
+            ei = v_inc(ei)
+        }
+        if !spec_diff_vacuity_ok(vac_req || vac_ens, !triv_detail.is_empty()) {
+            if vac_req {
+                SpecDiffGuard.record_finding(
+                    hf.has_escape, hf.escape_reason, SpecDiffViolationKind.VacuousOrTrivialSpec,
+                    hf.fn_name, hf.file, hf.line, hf.col,
+                    "new function introduces vacuous or contradictory `requires` precondition",
+                    violations, escapes
+                )
+            }
+            if vac_ens {
+                SpecDiffGuard.record_finding(
+                    hf.has_escape, hf.escape_reason, SpecDiffViolationKind.VacuousOrTrivialSpec,
+                    hf.fn_name, hf.file, hf.line, hf.col,
+                    "new function introduces unsatisfiable/contradictory `ensures` postcondition",
+                    violations, escapes
+                )
+            }
+            if !triv_detail.is_empty() {
+                SpecDiffGuard.record_finding(
+                    hf.has_escape, hf.escape_reason, SpecDiffViolationKind.VacuousOrTrivialSpec,
+                    hf.fn_name, hf.file, hf.line, hf.col,
+                    triv_detail,
+                    violations, escapes
+                )
+            }
+        }
+        if hf.assume_count > 0 {
+            SpecDiffGuard.record_finding(
+                hf.has_escape, hf.escape_reason, SpecDiffViolationKind.TrustBoundaryExpanded,
+                hf.fn_name, hf.file, hf.line, hf.col,
+                "new function introduces `@verify.assume` bypass (count=" ++ text.from_int(hf.assume_count) ++ ")",
+                violations, escapes
+            )
+        }
+    }
+
+    pure fn check_type_inv_pair(
+        bt TypeWhereSnapshot,
+        ht TypeWhereSnapshot,
+        inout violations List[SpecDiffViolation],
+        inout escapes List[SpecDiffEscapeRecord]
+    ) {
+        if bt.where_clauses.len() > 0 && ht.where_clauses.len() == 0 {
+            SpecDiffGuard.record_finding(
+                ht.has_escape, ht.escape_reason, SpecDiffViolationKind.ContractDropped,
+                ht.type_name, ht.file, ht.line, ht.col,
+                "dropped `where` invariant from type/record `" ++ ht.type_name ++ "`",
+                violations, escapes
+            )
+            return
+        }
+        let b_vac = SpecProver.is_vacuous_or_contradictory(bt.where_clauses)
+        let h_vac = SpecProver.is_vacuous_or_contradictory(ht.where_clauses)
+        if h_vac && !b_vac {
+            SpecDiffGuard.record_finding(
+                ht.has_escape, ht.escape_reason, SpecDiffViolationKind.VacuousOrTrivialSpec,
+                ht.type_name, ht.file, ht.line, ht.col,
+                "introduced contradictory `where` invariant on `" ++ ht.type_name ++ "`",
+                violations, escapes
+            )
+        }
+        var wi = 0
+        while wi < ht.where_clauses.len() {
+            let hc = ht.where_clauses[wi]
+            if hc.is_trivial_ensures() && !SpecDiffGuard.clauses_contain_canon(bt.where_clauses, hc.canon) {
+                SpecDiffGuard.record_finding(
+                    ht.has_escape, ht.escape_reason, SpecDiffViolationKind.VacuousOrTrivialSpec,
+                    ht.type_name, ht.file, ht.line, ht.col,
+                    "introduced trivial `where` invariant `" ++ hc.raw_text ++ "` on `" ++ ht.type_name ++ "`",
+                    violations, escapes
+                )
+                break
+            }
+            wi = v_inc(wi)
+        }
+        if bt.where_clauses.len() > 0 && ht.where_clauses.len() > 0 {
+            match SpecProver.first_unproved_goal(ht.where_clauses, bt.where_clauses) {
+                Some(unp) => {
+                    SpecDiffGuard.record_finding(
+                        ht.has_escape, ht.escape_reason, SpecDiffViolationKind.EnsuresWeakened,
+                        ht.type_name, ht.file, ht.line, ht.col,
+                        "weakened `where` invariant on `" ++ ht.type_name ++ "`: fails to imply `" ++ unp.raw_text ++ "`",
+                        violations, escapes
+                    )
+                }
+                None => {}
+            }
+        }
+    }
+
+    @deny(wildcard_match)
+    pure fn count_viol_kind(
+        k SpecDiffViolationKind,
+        inout c_ens Int,
+        inout c_req Int,
+        inout c_drop Int,
+        inout c_vac Int,
+        inout c_trust Int
+    ) {
+        match k {
+            EnsuresWeakened => { c_ens = v_inc(c_ens) }
+            RequiresStrengthened => { c_req = v_inc(c_req) }
+            ContractDropped => { c_drop = v_inc(c_drop) }
+            VacuousOrTrivialSpec => { c_vac = v_inc(c_vac) }
+            TrustBoundaryExpanded => { c_trust = v_inc(c_trust) }
+        }
+    }
+
+    /// Deterministic fail-closed PR spec-strength non-regression comparison (`base` vs `head`).
+    pub pure fn compare(base ProgramSpecSnapshot, head ProgramSpecSnapshot) SpecDiffReport
+        ensures result.fns_base >= 0 && result.fns_head >= 0 && result.fns_compared >= 0 && result.fns_added >= 0
+    {
+        var violations List[SpecDiffViolation] = []
+        var escapes List[SpecDiffEscapeRecord] = []
+        var compared = 0
+        var added = 0
+        var hi = 0
+        while hi < head.fns.len()
+            invariant compared >= 0 && added >= 0
+        {
+            let hf = head.fns[hi]
+            match SpecDiffGuard.find_fn_by_name(base.fns, hf.fn_name) {
+                Some(bf) => {
+                    compared = v_inc(compared)
+                    SpecDiffGuard.check_fn_pair(bf, hf, violations, escapes)
+                }
+                None => {
+                    added = v_inc(added)
+                    SpecDiffGuard.check_new_fn(hf, violations, escapes)
+                }
+            }
+            hi = v_inc(hi)
+        }
+        var ti = 0
+        while ti < head.type_invs.len() {
+            let ht = head.type_invs[ti]
+            match SpecDiffGuard.find_type_inv_by_name(base.type_invs, ht.type_name) {
+                Some(bt) => SpecDiffGuard.check_type_inv_pair(bt, ht, violations, escapes)
+                None => {
+                    if SpecProver.is_vacuous_or_contradictory(ht.where_clauses) {
+                        SpecDiffGuard.record_finding(
+                            ht.has_escape, ht.escape_reason, SpecDiffViolationKind.VacuousOrTrivialSpec,
+                            ht.type_name, ht.file, ht.line, ht.col,
+                            "new type/record `" ++ ht.type_name ++ "` has contradictory `where` invariant",
+                            violations, escapes
+                        )
+                    }
+                    var wi = 0
+                    while wi < ht.where_clauses.len() {
+                        if ht.where_clauses[wi].is_trivial_ensures() {
+                            SpecDiffGuard.record_finding(
+                                ht.has_escape, ht.escape_reason, SpecDiffViolationKind.VacuousOrTrivialSpec,
+                                ht.type_name, ht.file, ht.line, ht.col,
+                                "new type/record `" ++ ht.type_name ++ "` has trivial `where` invariant `" ++ ht.where_clauses[wi].raw_text ++ "`",
+                                violations, escapes
+                            )
+                            break
+                        }
+                        wi = v_inc(wi)
+                    }
+                }
+            }
+            ti = v_inc(ti)
+        }
+        var c_ens = 0
+        var c_req = 0
+        var c_drop = 0
+        var c_vac = 0
+        var c_trust = 0
+        var vi = 0
+        while vi < violations.len() {
+            SpecDiffGuard.count_viol_kind(violations[vi].kind, c_ens, c_req, c_drop, c_vac, c_trust)
+            vi = v_inc(vi)
+        }
+        let ok_flag = violations.len() == 0 && spec_diff_verdict_ok(c_ens, c_req, c_drop, c_vac, c_trust)
+        SpecDiffReport {
+            format = SPEC_DIFF_GUARD_FORMAT
+            base_label = base.label
+            head_label = head.label
+            ok = ok_flag
+            fns_base = base.fns.len()
+            fns_head = head.fns.len()
+            fns_compared = compared
+            fns_added = added
+            violations = violations
+            audited_escapes = escapes
+        }
+    }
+
+    /// Convenience entrypoint parsing both `base_src` and `head_src` fail-closed and running `compare`.
+    pub pure fn compare_sources(
+        base_label Text,
+        base_src Text,
+        head_label Text,
+        head_src Text
+    ) Result[SpecDiffReport, Text]
+        ensures match result { Ok(_) => base_label.len() > 0 && head_label.len() > 0, Err(_) => true }
+    {
+        if base_label.len() == 0 || head_label.len() == 0 {
+            return Err("spec-diff-guard requires non-empty base and head labels")
+        }
+        let base_snap = ProgramSpecSnapshot.extract_source(base_label, base_src)?
+        let head_snap = ProgramSpecSnapshot.extract_source(head_label, head_src)?
+        Ok(SpecDiffGuard.compare(base_snap, head_snap))
+    }
+}

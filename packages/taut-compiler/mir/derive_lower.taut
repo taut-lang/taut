@@ -1,0 +1,758 @@
+// packages/taut-compiler/mir/derive_lower.taut
+// Stage-3 Tiered O(1) `@derive(Eq, PartialEq, Ord, PartialOrd, Hash, FromRepr, Name, EnumName, Display)`
+// SSA MIR Synthesizer & Lowerer (`taut#465` §3):
+//   - Unit enums: O(1) scalar tag `Eq`/`Ord`/`Hash`, O(1) unsigned-range `FromRepr` (contiguous),
+//     O(1) `.rodata` presence LUT (sparse dense), O(log N) sorted binary search (very sparse),
+//     and O(1) self-contained `.rodata` packed `Name`/`Display` LUT (0 allocs, 0 relocs, `live=0`).
+//   - Payload enums: fast tag-mismatch guard + single-level O(N) `TermSwitch` (0 Cartesian `O(N^2)`),
+//     marked `is_noinline` above `DERIVE_SMALL_ENUM_MAX` (`N > 8`).
+//   - Records: exact `is_packed_eq_pod` O(W) SWAR64 64-bit word-wise XOR-OR `Eq`, linear O(F)
+//     field-wise `Eq`/`Ord`/`Hash` (preserving IEEE-754 float semantics), and `is_noinline` on wide
+//     records (`F >= 16`).
+//
+// 100% pure (zero OS imports, `arch_dag.txt` Layer 1c), strictly ZERO `_ =>` wildcards (`H22`).
+
+import std.text
+import taut_compiler.syntax
+
+impl AstLowerer {
+    /// Registers an inline freestanding derive/LUT intrinsic (`is_extern = true`) idempotently.
+    pure fn ensure_derive_intrinsic(
+        inout self,
+        intr_name Text,
+        param_tys List[MirType],
+        ret_ty MirType
+    ) Int
+        ensures result >= 0 && result < self.module.funcs.len()
+    {
+        let existing = self.module.find_func(intr_name)
+        if existing >= 0 && existing < self.module.funcs.len() {
+            return existing
+        }
+        let fid = MirFuncId.from(self.module.funcs.len())
+        var f = MirFunc.new(fid, intr_name, ret_ty, true)
+        var pi = 0
+        while pi < param_tys.len()
+            invariant pi >= 0 && pi <= param_tys.len()
+        {
+            let pv = f.alloc_val()
+            f.params.push(MirParam {
+                    name = "p" ++ text.from_int(pi)
+                    ty = param_tys[pi]
+                    val = pv
+                    is_inout = false
+            })
+            pi = mir_inc(pi)
+        }
+        self.module.funcs.push(f)
+        self.module.rebuild_indexes()
+        fid.raw()
+    }
+
+    pure fn emit_derive_ptr_read8(inout self, base MirValId, off MirValId) MirValId {
+        let u_ty = MirType.usize_ty(self.ptr_bits)
+        let fidx = self.ensure_derive_intrinsic("__mir_ptr_read8", [MirType.ptr_ty(), u_ty], MirType.uint8())
+        let off_c = self.coerce_mir_int(off, u_ty)
+        let dst = self.fresh_val(MirType.uint8())
+        var ins = MirInst.make(dst, MirOpKind.OpCall, MirType.uint8())
+        ins.imm_str = "__mir_ptr_read8"
+        ins.imm_int = fidx
+        ins.args = [base, off_c]
+        self.emit_inst(ins)
+        dst
+    }
+
+    pure fn emit_derive_ptr_read32(inout self, base MirValId, off MirValId) MirValId {
+        let u_ty = MirType.usize_ty(self.ptr_bits)
+        let fidx = self.ensure_derive_intrinsic("__mir_ptr_read32", [MirType.ptr_ty(), u_ty], MirType.uint32())
+        let off_c = self.coerce_mir_int(off, u_ty)
+        let dst = self.fresh_val(MirType.uint32())
+        var ins = MirInst.make(dst, MirOpKind.OpCall, MirType.uint32())
+        ins.imm_str = "__mir_ptr_read32"
+        ins.imm_int = fidx
+        ins.args = [base, off_c]
+        self.emit_inst(ins)
+        dst
+    }
+
+    pure fn emit_derive_ptr_read64(inout self, base MirValId, off MirValId) MirValId {
+        let u_ty = MirType.usize_ty(self.ptr_bits)
+        let fidx = self.ensure_derive_intrinsic("__mir_ptr_read64", [MirType.ptr_ty(), u_ty], MirType.uint64())
+        let off_c = self.coerce_mir_int(off, u_ty)
+        let dst = self.fresh_val(MirType.uint64())
+        var ins = MirInst.make(dst, MirOpKind.OpCall, MirType.uint64())
+        ins.imm_str = "__mir_ptr_read64"
+        ins.imm_int = fidx
+        ins.args = [base, off_c]
+        self.emit_inst(ins)
+        dst
+    }
+
+    pure fn emit_derive_ptr_add_as(inout self, base MirValId, off MirValId, res_ty MirType) MirValId {
+        let u_ty = MirType.usize_ty(self.ptr_bits)
+        let fidx = self.ensure_derive_intrinsic("__mir_ptr_add", [MirType.ptr_ty(), u_ty], MirType.ptr_ty())
+        let off_c = self.coerce_mir_int(off, u_ty)
+        let dst = self.fresh_val(res_ty)
+        var ins = MirInst.make(dst, MirOpKind.OpCall, res_ty)
+        ins.imm_str = "__mir_ptr_add"
+        ins.imm_int = fidx
+        ins.args = [base, off_c]
+        self.emit_inst(ins)
+        dst
+    }
+
+    pure fn emit_derive_unit_enum_at(inout self, tag_v MirValId, ety MirType) MirValId {
+        let u_ty = MirType.usize_ty(self.ptr_bits)
+        let fidx = self.ensure_derive_intrinsic("__mir_unit_enum_at", [u_ty], MirType.ptr_ty())
+        let tag_c = self.coerce_mir_int(tag_v, u_ty)
+        let dst = self.fresh_val(ety)
+        var ins = MirInst.make(dst, MirOpKind.OpCall, ety)
+        ins.imm_str = "__mir_unit_enum_at"
+        ins.imm_int = fidx
+        ins.args = [tag_c]
+        self.emit_inst(ins)
+        dst
+    }
+
+    pure fn emit_rodata_blob_addr(inout self, blob_name Text) MirValId {
+        let dst = self.fresh_val(MirType.ptr_ty())
+        var ins = MirInst.make(dst, MirOpKind.OpConstStr, MirType.ptr_ty())
+        ins.imm_int = -1
+        ins.imm_str = blob_name
+        self.emit_inst(ins)
+        dst
+    }
+
+    /// Ensures a derived method signature exists in `self.module.funcs` (never overwrites user `impl`!).
+    pure fn register_derived_fn_sig(
+        inout self,
+        full_name Text,
+        param_names List[Text],
+        param_tys List[MirType],
+        ret_ty MirType,
+        mark_noinline Bool
+    ) {
+        if self.module.find_func(full_name) >= 0 {
+            return
+        }
+        let fid = MirFuncId.from(self.module.funcs.len())
+        let is_ext = mir_text_list_has(self.extern_fn_names, full_name)
+        var f = MirFunc.new(fid, full_name, ret_ty, is_ext)
+        f.is_noinline = mark_noinline
+        var pi = 0
+        while pi < param_names.len() && pi < param_tys.len() {
+            let pv = f.alloc_val()
+            f.params.push(MirParam {
+                    name = param_names[pi]
+                    ty = param_tys[pi]
+                    val = pv
+                    is_inout = false
+            })
+            pi = mir_inc(pi)
+        }
+        self.module.funcs.push(f)
+        self.module.rebuild_indexes()
+    }
+
+    /// Pass 1 hook: registers derived method signatures for `@derive(...)` on `DkEnum` and `DkRecord`.
+    pure fn register_derived_methods_for_decl(inout self, d syntax.DeclNode) {
+        if d.kind.tag() == syntax.DeclKind.DkEnum.tag() {
+            let eidx = self.module.find_enum(d.name)
+            if eidx < 0 || eidx >= self.module.enums.len() {
+                return
+            }
+            let ed = self.module.enums[eidx]
+            let plan = DeriveTierPlan.classify_enum(ed)
+            let ety = MirType.enum_ty(d.name, 2)
+            let has_eq = self.attrs_has_derive(d.attrs, "Eq") || self.attrs_has_derive(d.attrs, "PartialEq")
+            let has_ord = self.attrs_has_derive(d.attrs, "Ord") || self.attrs_has_derive(d.attrs, "PartialOrd")
+            let has_hash = self.attrs_has_derive(d.attrs, "Hash")
+            let has_name = self.attrs_has_derive(d.attrs, "EnumName") || self.attrs_has_derive(d.attrs, "Name")
+            let has_disp = self.attrs_has_derive(d.attrs, "Display")
+            if has_eq || has_ord {
+                self.register_derived_fn_sig(
+                    d.name ++ "__eq", ["self", "other"], [ety, ety], MirType.bool_ty(), plan.mark_noinline
+                )
+                self.register_derived_fn_sig(
+                    d.name ++ "__ne", ["self", "other"], [ety, ety], MirType.bool_ty(), plan.mark_noinline
+                )
+            }
+            if has_ord {
+                self.register_derived_fn_sig(
+                    d.name ++ "__cmp", ["self", "other"], [ety, ety], MirType.int64(), plan.mark_noinline
+                )
+            }
+            if has_hash {
+                self.register_derived_fn_sig(
+                    d.name ++ "__hash", ["self"], [ety], MirType.int64(), plan.mark_noinline
+                )
+            }
+            if has_name {
+                self.register_derived_fn_sig(
+                    d.name ++ "__name", ["self"], [ety], MirType.text_ty(), false
+                )
+            }
+            if has_disp && plan.is_unit_only {
+                self.register_derived_fn_sig(
+                    d.name ++ "__display", ["self"], [ety], MirType.text_ty(), false
+                )
+            }
+        } else if d.kind.tag() == syntax.DeclKind.DkRecord.tag() && !d.is_ghost {
+            let ridx = self.module.find_record(d.name)
+            if ridx < 0 || ridx >= self.module.records.len() {
+                return
+            }
+            let rd = self.module.records[ridx]
+            let plan = DeriveTierPlan.classify_record(rd)
+            let rty = MirType.record_ty(d.name, if rd.field_tys.len() > 0 { rd.field_tys.len() } else { 1 })
+            let has_eq = self.attrs_has_derive(d.attrs, "Eq") || self.attrs_has_derive(d.attrs, "PartialEq")
+            let has_ord = self.attrs_has_derive(d.attrs, "Ord") || self.attrs_has_derive(d.attrs, "PartialOrd")
+            let has_hash = self.attrs_has_derive(d.attrs, "Hash")
+            if has_eq || has_ord {
+                self.register_derived_fn_sig(
+                    d.name ++ "__eq", ["self", "other"], [rty, rty], MirType.bool_ty(), plan.mark_noinline
+                )
+                self.register_derived_fn_sig(
+                    d.name ++ "__ne", ["self", "other"], [rty, rty], MirType.bool_ty(), plan.mark_noinline
+                )
+            }
+            if has_ord {
+                self.register_derived_fn_sig(
+                    d.name ++ "__cmp", ["self", "other"], [rty, rty], MirType.int64(), plan.mark_noinline
+                )
+            }
+            if has_hash {
+                self.register_derived_fn_sig(
+                    d.name ++ "__hash", ["self"], [rty], MirType.int64(), plan.mark_noinline
+                )
+            }
+        }
+    }
+
+    pure fn derived_fn_needs_body(self, full_name Text) Bool {
+        let fidx = self.module.find_func(full_name)
+        fidx >= 0 && fidx < self.module.funcs.len()
+            && !self.module.funcs[fidx].is_extern
+            && self.module.funcs[fidx].blocks.len() > 0
+            && self.module.funcs[fidx].blocks[0].insts.len() == 0
+            && !self.module.funcs[fidx].blocks[0].is_terminated()
+    }
+
+    /// Pass 2 hook: emits tiered O(1) / O(N) / SWAR64 MIR bodies for synthesized `@derive` methods.
+    pure fn lower_derived_methods_for_decl(inout self, d syntax.DeclNode) {
+        if d.kind.tag() == syntax.DeclKind.DkEnum.tag() {
+            let eidx = self.module.find_enum(d.name)
+            if eidx < 0 || eidx >= self.module.enums.len() {
+                return
+            }
+            let ed = self.module.enums[eidx]
+            let plan = DeriveTierPlan.classify_enum(ed)
+            let has_eq = self.attrs_has_derive(d.attrs, "Eq") || self.attrs_has_derive(d.attrs, "PartialEq")
+            let has_ord = self.attrs_has_derive(d.attrs, "Ord") || self.attrs_has_derive(d.attrs, "PartialOrd")
+            let has_hash = self.attrs_has_derive(d.attrs, "Hash")
+            let has_name = self.attrs_has_derive(d.attrs, "EnumName") || self.attrs_has_derive(d.attrs, "Name")
+            let has_disp = self.attrs_has_derive(d.attrs, "Display")
+            if (has_eq || has_ord) && self.derived_fn_needs_body(d.name ++ "__eq") {
+                self.emit_derived_enum_eq(ed, plan)
+            }
+            if (has_eq || has_ord) && self.derived_fn_needs_body(d.name ++ "__ne") {
+                self.emit_derived_ne_wrapper(d.name)
+            }
+            if has_ord && self.derived_fn_needs_body(d.name ++ "__cmp") {
+                self.emit_derived_enum_cmp(ed, plan)
+            }
+            if has_hash && self.derived_fn_needs_body(d.name ++ "__hash") {
+                self.emit_derived_enum_hash(ed, plan)
+            }
+            if has_name && self.derived_fn_needs_body(d.name ++ "__name") {
+                self.emit_enum_name_fn_tiered(ed, plan, d.name ++ "__name")
+            }
+            if has_disp && plan.is_unit_only && self.derived_fn_needs_body(d.name ++ "__display") {
+                self.emit_enum_name_fn_tiered(ed, plan, d.name ++ "__display")
+            }
+        } else if d.kind.tag() == syntax.DeclKind.DkRecord.tag() && !d.is_ghost {
+            let ridx = self.module.find_record(d.name)
+            if ridx < 0 || ridx >= self.module.records.len() {
+                return
+            }
+            let rd = self.module.records[ridx]
+            let plan = DeriveTierPlan.classify_record(rd)
+            let has_eq = self.attrs_has_derive(d.attrs, "Eq") || self.attrs_has_derive(d.attrs, "PartialEq")
+            let has_ord = self.attrs_has_derive(d.attrs, "Ord") || self.attrs_has_derive(d.attrs, "PartialOrd")
+            let has_hash = self.attrs_has_derive(d.attrs, "Hash")
+            if (has_eq || has_ord) && self.derived_fn_needs_body(d.name ++ "__eq") {
+                self.emit_derived_record_eq(rd, plan)
+            }
+            if (has_eq || has_ord) && self.derived_fn_needs_body(d.name ++ "__ne") {
+                self.emit_derived_ne_wrapper(d.name)
+            }
+            if has_ord && self.derived_fn_needs_body(d.name ++ "__cmp") {
+                self.emit_derived_record_cmp(rd, plan)
+            }
+            if has_hash && self.derived_fn_needs_body(d.name ++ "__hash") {
+                self.emit_derived_record_hash(rd, plan)
+            }
+        }
+    }
+
+    pure fn begin_derived_fn(inout self, full_name Text, owner_ty Text) Int
+        ensures result >= -1
+    {
+        let fidx = self.module.find_func(full_name)
+        if fidx < 0 || fidx >= self.module.funcs.len() {
+            return -1
+        }
+        self.cur_fn = self.module.funcs[fidx]
+        self.cur_bb = MirBlockId.entry()
+        self.self_type = owner_ty
+        self.scope_env = []
+        self.loops = []
+        self.next_blk = 1
+        self.val_tys = [MirType.unit()]
+        var pi = 0
+        while pi < self.cur_fn.params.len()
+            invariant pi >= 0
+        {
+            let pm = self.cur_fn.params[pi]
+            let target_len = pm.val.raw() + 1
+            if target_len > self.val_tys.len() && target_len <= 65536 {
+                let need = target_len - self.val_tys.len()
+                var gi = 0
+                while gi < need
+                    invariant gi >= 0
+                {
+                    self.val_tys.push(MirType.int64())
+                    gi = mir_inc(gi)
+                }
+            }
+            if pm.val.raw() >= 0 && pm.val.raw() < self.val_tys.len() {
+                self.val_tys[pm.val.raw()] = pm.ty
+            }
+            pi = mir_inc(pi)
+        }
+        fidx
+    }
+
+    pure fn end_derived_fn(inout self, fidx Int) {
+        if fidx >= 0 && fidx < self.module.funcs.len() {
+            self.module.funcs[fidx] = self.cur_fn
+        }
+        self.self_type = ""
+    }
+
+    /// Emits `Type__ne(self, other) Bool { !Type__eq(self, other) }`.
+    pure fn emit_derived_ne_wrapper(inout self, owner_ty Text) {
+        let eq_name = owner_ty ++ "__eq"
+        let eq_idx = self.module.find_func(eq_name)
+        if eq_idx < 0 {
+            return
+        }
+        let fidx = self.begin_derived_fn(owner_ty ++ "__ne", owner_ty)
+        if fidx < 0 || self.cur_fn.params.len() < 2 {
+            return
+        }
+        let p0 = self.cur_fn.params[0].val
+        let p1 = self.cur_fn.params[1].val
+        let eq_v = self.fresh_val(MirType.bool_ty())
+        var c = MirInst.make(eq_v, MirOpKind.OpCall, MirType.bool_ty())
+        c.imm_str = eq_name
+        c.imm_int = eq_idx
+        c.args = [p0, p1]
+        self.emit_inst(c)
+        let ne_v = self.fresh_val(MirType.bool_ty())
+        var n = MirInst.make(ne_v, MirOpKind.OpNot, MirType.bool_ty())
+        n.a0 = eq_v
+        self.emit_inst(n)
+        self.emit_term(MirTerm.ret(ne_v))
+        self.end_derived_fn(fidx)
+    }
+
+    /// Emits branchless 1-block 3-way scalar integer comparison `cmp_int(a, b) = (a > b) - (a < b) in {-1, 0, 1}`.
+    pure fn emit_cmp_int_val(inout self, a MirValId, b MirValId, ity MirType) MirValId {
+        let cmp_ty = if ity.kind.is_int() { ity } else { MirType.int64() }
+        let gt_b = self.fresh_val(MirType.bool_ty())
+        var gtc = MirInst.make_int_cmp(gt_b, MirOpKind.OpGt, cmp_ty)
+        gtc.a0 = a
+        gtc.a1 = b
+        self.emit_inst(gtc)
+
+        let lt_b = self.fresh_val(MirType.bool_ty())
+        var ltc = MirInst.make_int_cmp(lt_b, MirOpKind.OpLt, cmp_ty)
+        ltc.a0 = a
+        ltc.a1 = b
+        self.emit_inst(ltc)
+
+        let gt_i = self.fresh_val(MirType.int64())
+        var gci = MirInst.make(gt_i, MirOpKind.OpIntCast, MirType.int64())
+        gci.a0 = gt_b
+        self.emit_inst(gci)
+
+        let lt_i = self.fresh_val(MirType.int64())
+        var lci = MirInst.make(lt_i, MirOpKind.OpIntCast, MirType.int64())
+        lci.a0 = lt_b
+        self.emit_inst(lci)
+
+        let res = self.fresh_val(MirType.int64())
+        var sub = MirInst.make(res, MirOpKind.OpSub, MirType.int64())
+        sub.a0 = gt_i
+        sub.a1 = lt_i
+        self.emit_inst(sub)
+        res
+    }
+
+    /// Emits O(1) deterministic non-negative integer hash mixing (`NonNegative[Int]`).
+    pure fn emit_hash_int_val(inout self, raw_v MirValId) MirValId {
+        let v64 = self.coerce_mir_int(raw_v, MirType.int64())
+        let c1 = self.emit_const_int(1099511628211)
+        let c2 = self.emit_const_int(1469598103934665603)
+        let x0 = self.fresh_val(MirType.int64())
+        var xi = MirInst.make(x0, MirOpKind.OpBitXor, MirType.int64())
+        xi.a0 = v64
+        xi.a1 = c2
+        self.emit_inst(xi)
+        let m0 = self.fresh_val(MirType.int64())
+        var mi = MirInst.make(m0, MirOpKind.OpMul, MirType.int64())
+        mi.a0 = x0
+        mi.a1 = c1
+        self.emit_inst(mi)
+        let mask_c = self.emit_const_int(9223372036854775807)
+        let dst = self.fresh_val(MirType.int64())
+        var ai = MirInst.make(dst, MirOpKind.OpBitAnd, MirType.int64())
+        ai.a0 = m0
+        ai.a1 = mask_c
+        self.emit_inst(ai)
+        dst
+    }
+
+    pure fn emit_hash_combine_val(inout self, acc MirValId, h MirValId) MirValId {
+        let c31 = self.emit_const_int(31)
+        let scaled = self.fresh_val(MirType.int64())
+        var mi = MirInst.make(scaled, MirOpKind.OpMul, MirType.int64())
+        mi.a0 = acc
+        mi.a1 = c31
+        self.emit_inst(mi)
+        let mixed = self.fresh_val(MirType.int64())
+        var xi = MirInst.make(mixed, MirOpKind.OpBitXor, MirType.int64())
+        xi.a0 = scaled
+        xi.a1 = h
+        self.emit_inst(xi)
+        let mask_c = self.emit_const_int(9223372036854775807)
+        let dst = self.fresh_val(MirType.int64())
+        var ai = MirInst.make(dst, MirOpKind.OpBitAnd, MirType.int64())
+        ai.a0 = mixed
+        ai.a1 = mask_c
+        self.emit_inst(ai)
+        dst
+    }
+
+    /// Compares two MIR values of type `ty` for structural equality (`H22`: 0 `_ =>` wildcards).
+    pure fn emit_derived_val_eq(inout self, lv MirValId, rv MirValId, ty MirType) MirValId {
+        match ty.kind {
+            MirTypeKind.MtText => {
+                let dst = self.fresh_val(MirType.bool_ty())
+                var ins = MirInst.make(dst, MirOpKind.OpTextEq, MirType.bool_ty())
+                ins.a0 = lv
+                ins.a1 = rv
+                self.emit_inst(ins)
+                dst
+            }
+            MirTypeKind.MtFloat => {
+                let dst = self.fresh_val(MirType.bool_ty())
+                var ins = MirInst.make(dst, MirOpKind.OpEq, MirType.bool_ty())
+                ins.a0 = lv
+                ins.a1 = rv
+                self.emit_inst(ins)
+                dst
+            }
+            MirTypeKind.MtEnum => {
+                let eidx = self.module.find_enum(ty.name)
+                if eidx >= 0 && eidx < self.module.enums.len() {
+                    let sub_plan = DeriveTierPlan.classify_enum(self.module.enums[eidx])
+                    if sub_plan.is_unit_only {
+                        let ta = self.fresh_val(MirType.int64())
+                        var tia = MirInst.make(ta, MirOpKind.OpEnumTag, MirType.int64())
+                        tia.a0 = lv
+                        self.emit_inst(tia)
+                        let tb = self.fresh_val(MirType.int64())
+                        var tib = MirInst.make(tb, MirOpKind.OpEnumTag, MirType.int64())
+                        tib.a0 = rv
+                        self.emit_inst(tib)
+                        let dst = self.fresh_val(MirType.bool_ty())
+                        var cmp = MirInst.make_int_cmp(dst, MirOpKind.OpEq, MirType.int64())
+                        cmp.a0 = ta
+                        cmp.a1 = tb
+                        self.emit_inst(cmp)
+                        return dst
+                    }
+                }
+                let eq_nm = ty.name ++ "__eq"
+                let eq_fidx = self.module.find_func(eq_nm)
+                if eq_fidx >= 0 {
+                    let dst = self.fresh_val(MirType.bool_ty())
+                    var ci = MirInst.make(dst, MirOpKind.OpCall, MirType.bool_ty())
+                    ci.imm_str = eq_nm
+                    ci.imm_int = eq_fidx
+                    ci.args = [lv, rv]
+                    self.emit_inst(ci)
+                    return dst
+                }
+                let ta = self.fresh_val(MirType.int64())
+                var tia = MirInst.make(ta, MirOpKind.OpEnumTag, MirType.int64())
+                tia.a0 = lv
+                self.emit_inst(tia)
+                let tb = self.fresh_val(MirType.int64())
+                var tib = MirInst.make(tb, MirOpKind.OpEnumTag, MirType.int64())
+                tib.a0 = rv
+                self.emit_inst(tib)
+                let dst = self.fresh_val(MirType.bool_ty())
+                var cmp = MirInst.make_int_cmp(dst, MirOpKind.OpEq, MirType.int64())
+                cmp.a0 = ta
+                cmp.a1 = tb
+                self.emit_inst(cmp)
+                dst
+            }
+            MirTypeKind.MtRecord => {
+                let eq_nm = ty.name ++ "__eq"
+                let eq_fidx = self.module.find_func(eq_nm)
+                if eq_fidx >= 0 {
+                    let dst = self.fresh_val(MirType.bool_ty())
+                    var ci = MirInst.make(dst, MirOpKind.OpCall, MirType.bool_ty())
+                    ci.imm_str = eq_nm
+                    ci.imm_int = eq_fidx
+                    ci.args = [lv, rv]
+                    self.emit_inst(ci)
+                    return dst
+                }
+                let dst = self.fresh_val(MirType.bool_ty())
+                var cmp = MirInst.make_int_cmp(dst, MirOpKind.OpEq, MirType.int64())
+                cmp.a0 = lv
+                cmp.a1 = rv
+                self.emit_inst(cmp)
+                dst
+            }
+            MirTypeKind.MtUnit => self.emit_const_bool(true)
+            MirTypeKind.MtBool | MirTypeKind.MtInt | MirTypeKind.MtInt8 | MirTypeKind.MtUInt8
+                | MirTypeKind.MtInt16 | MirTypeKind.MtUInt16 | MirTypeKind.MtInt32 | MirTypeKind.MtUInt32
+                | MirTypeKind.MtUInt64 | MirTypeKind.MtPtr | MirTypeKind.MtList | MirTypeKind.MtTuple
+                | MirTypeKind.MtBytes | MirTypeKind.MtDyn | MirTypeKind.MtClosure => {
+                let dst = self.fresh_val(MirType.bool_ty())
+                let cmp_ty = if ty.kind.is_int() { ty } else { MirType.int64() }
+                var cmp = MirInst.make_int_cmp(dst, MirOpKind.OpEq, cmp_ty)
+                cmp.a0 = lv
+                cmp.a1 = rv
+                self.emit_inst(cmp)
+                dst
+            }
+        }
+    }
+
+    /// Compares two MIR values of type `ty` returning `{-1, 0, 1}` (`H22`: 0 `_ =>` wildcards).
+    pure fn emit_derived_val_cmp(inout self, lv MirValId, rv MirValId, ty MirType) MirValId {
+        match ty.kind {
+            MirTypeKind.MtEnum => {
+                let eidx = self.module.find_enum(ty.name)
+                if eidx >= 0 && eidx < self.module.enums.len() {
+                    let sub_plan = DeriveTierPlan.classify_enum(self.module.enums[eidx])
+                    if sub_plan.is_unit_only {
+                        let ta = self.fresh_val(MirType.int64())
+                        var tia = MirInst.make(ta, MirOpKind.OpEnumTag, MirType.int64())
+                        tia.a0 = lv
+                        self.emit_inst(tia)
+                        let tb = self.fresh_val(MirType.int64())
+                        var tib = MirInst.make(tb, MirOpKind.OpEnumTag, MirType.int64())
+                        tib.a0 = rv
+                        self.emit_inst(tib)
+                        return self.emit_cmp_int_val(ta, tb, MirType.int64())
+                    }
+                }
+                let cmp_nm = ty.name ++ "__cmp"
+                let cmp_fidx = self.module.find_func(cmp_nm)
+                if cmp_fidx >= 0 {
+                    let dst = self.fresh_val(MirType.int64())
+                    var ci = MirInst.make(dst, MirOpKind.OpCall, MirType.int64())
+                    ci.imm_str = cmp_nm
+                    ci.imm_int = cmp_fidx
+                    ci.args = [lv, rv]
+                    self.emit_inst(ci)
+                    return dst
+                }
+                self.emit_const_int(0)
+            }
+            MirTypeKind.MtRecord => {
+                let cmp_nm = ty.name ++ "__cmp"
+                let cmp_fidx = self.module.find_func(cmp_nm)
+                if cmp_fidx >= 0 {
+                    let dst = self.fresh_val(MirType.int64())
+                    var ci = MirInst.make(dst, MirOpKind.OpCall, MirType.int64())
+                    ci.imm_str = cmp_nm
+                    ci.imm_int = cmp_fidx
+                    ci.args = [lv, rv]
+                    self.emit_inst(ci)
+                    return dst
+                }
+                self.emit_const_int(0)
+            }
+            MirTypeKind.MtUnit => self.emit_const_int(0)
+            MirTypeKind.MtBool | MirTypeKind.MtInt | MirTypeKind.MtInt8 | MirTypeKind.MtUInt8
+                | MirTypeKind.MtInt16 | MirTypeKind.MtUInt16 | MirTypeKind.MtInt32 | MirTypeKind.MtUInt32
+                | MirTypeKind.MtUInt64 | MirTypeKind.MtFloat | MirTypeKind.MtPtr | MirTypeKind.MtText
+                | MirTypeKind.MtList | MirTypeKind.MtTuple | MirTypeKind.MtBytes
+                | MirTypeKind.MtDyn | MirTypeKind.MtClosure => {
+                self.emit_cmp_int_val(lv, rv, ty)
+            }
+        }
+    }
+
+    /// Hashes a MIR value of type `ty` into a non-negative `Int` (`H22`: 0 `_ =>` wildcards).
+    pure fn emit_derived_val_hash(inout self, v MirValId, ty MirType) MirValId {
+        match ty.kind {
+            MirTypeKind.MtEnum => {
+                let eidx = self.module.find_enum(ty.name)
+                if eidx >= 0 && eidx < self.module.enums.len() {
+                    let sub_plan = DeriveTierPlan.classify_enum(self.module.enums[eidx])
+                    if sub_plan.is_unit_only {
+                        let tv = self.fresh_val(MirType.int64())
+                        var ti = MirInst.make(tv, MirOpKind.OpEnumTag, MirType.int64())
+                        ti.a0 = v
+                        self.emit_inst(ti)
+                        return self.emit_hash_int_val(tv)
+                    }
+                }
+                let h_nm = ty.name ++ "__hash"
+                let h_fidx = self.module.find_func(h_nm)
+                if h_fidx >= 0 {
+                    let dst = self.fresh_val(MirType.int64())
+                    var ci = MirInst.make(dst, MirOpKind.OpCall, MirType.int64())
+                    ci.imm_str = h_nm
+                    ci.imm_int = h_fidx
+                    ci.args = [v]
+                    self.emit_inst(ci)
+                    return dst
+                }
+                let tv = self.fresh_val(MirType.int64())
+                var ti = MirInst.make(tv, MirOpKind.OpEnumTag, MirType.int64())
+                ti.a0 = v
+                self.emit_inst(ti)
+                self.emit_hash_int_val(tv)
+            }
+            MirTypeKind.MtRecord => {
+                let h_nm = ty.name ++ "__hash"
+                let h_fidx = self.module.find_func(h_nm)
+                if h_fidx >= 0 {
+                    let dst = self.fresh_val(MirType.int64())
+                    var ci = MirInst.make(dst, MirOpKind.OpCall, MirType.int64())
+                    ci.imm_str = h_nm
+                    ci.imm_int = h_fidx
+                    ci.args = [v]
+                    self.emit_inst(ci)
+                    return dst
+                }
+                self.emit_const_int(0)
+            }
+            MirTypeKind.MtText => {
+                let ln = self.fresh_val(MirType.int64())
+                var li = MirInst.make(ln, MirOpKind.OpTextLen, MirType.int64())
+                li.a0 = v
+                self.emit_inst(li)
+                self.emit_hash_int_val(ln)
+            }
+            MirTypeKind.MtUnit => self.emit_const_int(0)
+            MirTypeKind.MtBool | MirTypeKind.MtInt | MirTypeKind.MtInt8 | MirTypeKind.MtUInt8
+                | MirTypeKind.MtInt16 | MirTypeKind.MtUInt16 | MirTypeKind.MtInt32 | MirTypeKind.MtUInt32
+                | MirTypeKind.MtUInt64 | MirTypeKind.MtFloat | MirTypeKind.MtPtr | MirTypeKind.MtList
+                | MirTypeKind.MtTuple | MirTypeKind.MtBytes | MirTypeKind.MtDyn
+                | MirTypeKind.MtClosure => {
+                self.emit_hash_int_val(v)
+            }
+        }
+    }
+
+    pure fn variant_payload_slot_tys(self, ed MirEnumDef, vi Int) List[MirType] {
+        if vi < 0 || vi >= ed.has_payload.len() || !ed.has_payload[vi] || vi >= ed.payload_tys.len() {
+            return []
+        }
+        let pty = ed.payload_tys[vi]
+        if pty.kind.tag() == MirTypeKind.MtTuple.tag() && pty.name == "__VariantMultiPayload" {
+            let parts = pty.elem_name.split(";")
+            var out List[MirType] = []
+            var k = 0
+            while k < parts.len() {
+                out.push(self.resolve_type_name(parts[k], 0))
+                k = mir_inc(k)
+            }
+            return out
+        }
+        [pty]
+    }
+
+    /// Dispatches `==`/`!=`/`<`/`<=`/`>`/`>=` on enums or derived records (`Rec__eq`/`Rec__cmp`).
+    pure fn try_lower_enum_or_derived_rec_binop(
+        inout self,
+        op syntax.BinOpKind,
+        lv MirValId,
+        rv MirValId
+    ) Option[Result[MirValId, Text]] {
+        let lt = self.val_type(lv)
+        let rt = self.val_type(rv)
+        if lt.kind.tag() == MirTypeKind.MtEnum.tag() || rt.kind.tag() == MirTypeKind.MtEnum.tag() {
+            return Some(self.lower_enum_eq_cmp(op, lv, rv, 0))
+        }
+        if lt.kind.tag() == MirTypeKind.MtRecord.tag() && rt.kind.tag() == MirTypeKind.MtRecord.tag()
+            && !lt.name.is_empty() && lt.name == rt.name {
+            if op.tag() == syntax.BinOpKind.BinEq.tag() || op.tag() == syntax.BinOpKind.BinNe.tag() {
+                let eq_nm = lt.name ++ "__eq"
+                let eq_fidx = self.module.find_func(eq_nm)
+                if eq_fidx >= 0 {
+                    let eq_v = self.fresh_val(MirType.bool_ty())
+                    var ci = MirInst.make(eq_v, MirOpKind.OpCall, MirType.bool_ty())
+                    ci.imm_str = eq_nm
+                    ci.imm_int = eq_fidx
+                    ci.args = [lv, rv]
+                    self.emit_inst(ci)
+                    if op.tag() == syntax.BinOpKind.BinEq.tag() {
+                        return Some(Ok(eq_v))
+                    }
+                    let ne_v = self.fresh_val(MirType.bool_ty())
+                    var ni = MirInst.make(ne_v, MirOpKind.OpNot, MirType.bool_ty())
+                    ni.a0 = eq_v
+                    self.emit_inst(ni)
+                    return Some(Ok(ne_v))
+                }
+            }
+            if op.match(
+                syntax.BinOpKind.BinLt | syntax.BinOpKind.BinLe | syntax.BinOpKind.BinGt | syntax.BinOpKind.BinGe
+            ) {
+                let cmp_nm = lt.name ++ "__cmp"
+                let cmp_fidx = self.module.find_func(cmp_nm)
+                if cmp_fidx >= 0 {
+                    let cv = self.fresh_val(MirType.int64())
+                    var ci = MirInst.make(cv, MirOpKind.OpCall, MirType.int64())
+                    ci.imm_str = cmp_nm
+                    ci.imm_int = cmp_fidx
+                    ci.args = [lv, rv]
+                    self.emit_inst(ci)
+                    let z = self.emit_const_int(0)
+                    let mop = match op {
+                        syntax.BinOpKind.BinLt => MirOpKind.OpLt
+                        syntax.BinOpKind.BinLe => MirOpKind.OpLe
+                        syntax.BinOpKind.BinGt => MirOpKind.OpGt
+                        syntax.BinOpKind.BinGe => MirOpKind.OpGe
+                        syntax.BinOpKind.BinNone | syntax.BinOpKind.BinOr | syntax.BinOpKind.BinAnd
+                            | syntax.BinOpKind.BinBitOr | syntax.BinOpKind.BinBitXor | syntax.BinOpKind.BinBitAnd
+                            | syntax.BinOpKind.BinEq | syntax.BinOpKind.BinNe | syntax.BinOpKind.BinShl
+                            | syntax.BinOpKind.BinShr | syntax.BinOpKind.BinAdd | syntax.BinOpKind.BinSub
+                            | syntax.BinOpKind.BinConcat | syntax.BinOpKind.BinMul | syntax.BinOpKind.BinDiv
+                            | syntax.BinOpKind.BinRem | syntax.BinOpKind.BinMatMul => MirOpKind.OpEq
+                    }
+                    let dst = self.fresh_val(MirType.bool_ty())
+                    var cmp_ins = MirInst.make_int_cmp(dst, mop, MirType.int64())
+                    cmp_ins.a0 = cv
+                    cmp_ins.a1 = z
+                    self.emit_inst(cmp_ins)
+                    return Some(Ok(dst))
+                }
+            }
+        }
+        None
+    }
+}

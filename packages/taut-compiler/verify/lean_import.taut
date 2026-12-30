@@ -350,6 +350,7 @@ impl VerifyOptions {
             ptr_width_bits = self.ptr_width_bits
             embed_lens = self.embed_lens
             lean_pkgs = pkgs
+            is_defining_std_proof_pkg = self.is_defining_std_proof_pkg
         }
     }
 }

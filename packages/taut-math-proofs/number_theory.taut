@@ -42,6 +42,7 @@ pub ghost pure fn lemma_mod_mul_compat(m Int, a1 Int, a2 Int, b1 Int, b2 Int, k1
 {}
 
 /// Parity theorem: if `n * n` is even, then `n` itself must be even (key lemma for irrationality of `sqrt(2)`).
+@verify.lean("proofs/lean4/P0CutoverD85StrictSoundness.lean#thm_lemma_square_even_implies_even")
 pub ghost pure fn lemma_square_even_implies_even(n Int)
     requires n >= 0
     requires (n * n) % 2 == 0
@@ -63,6 +64,7 @@ pub ghost pure fn lemma_square_even_implies_even(n Int)
 /// Pythagorean descent step for irrationality of `sqrt(2)`:
 /// If `p^2 == 2 * q^2` for positive integers `p, q`, then BOTH `p` and `q` are even,
 /// yielding strictly smaller `(p / 2, q / 2)` satisfying the identical equation (infinite descent contradiction).
+@verify.lean("proofs/lean4/P0CutoverD85StrictSoundness.lean#thm_lemma_sqrt2_descent_step")
 pub ghost pure fn lemma_sqrt2_descent_step(p Int, q Int)
     requires p > 0 && q > 0
     requires p * p == 2 * q * q

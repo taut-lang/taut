@@ -7,8 +7,8 @@ pub proof fn monoid_left_id(x Int)
     ensures 0 + x == x
 {
     proof {
-        intro x
-        refl
+        intro(x)
+        refl()
     }
 }
 
@@ -16,11 +16,11 @@ pub proof fn monoid_right_id(x Int)
     ensures x + 0 == x
 {
     proof {
-        intro x
-        induction x
-        refl
-        rewrite ih
-        refl
+        intro(x)
+        induction(x)
+        refl()
+        rewrite(ih)
+        refl()
     }
 }
 

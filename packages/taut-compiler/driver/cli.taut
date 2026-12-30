@@ -36,7 +36,7 @@ impl TautcDriver {
         b.push_line("tautc — Unified 100% Pure-Taut Self-Hosting Compiler Driver (v0.8.0, D-75 Stage 3)")
         b.push_line("")
         b.push_line("Usage (full proof coverage is ON by default for `check` and `build`; opt out explicitly with `--allow-partial-coverage` or `--unproved`):")
-        b.push_line("  tautc check [--require-full-coverage|--allow-partial-coverage|--unproved] [--strict-coverage] [--max-z3-per-fn <N>] [--verify-timeout <ms>] [--slow-fn-ms <ms>] [--z3-rlimit <N>] [--z3-jobs <N>] [--verify-jobs <N>] [--no-verify-watchdog] [--profile-slow-fns [N]] [--profile-json <path>] [--cache-dir <dir>] [--no-cache] [--target <triple>] [--warn-redundant-checks] [--audit-ffi-boundary] [--pins <file>] [--three-surface-receipt] [--spec-receipt <file>] [--proof-coverage] [--proof-coverage-json] [--proof-coverage-out <file>] [--verify-pcc] [--pcc-solver taut-lean|lean4|both] [--verbose-pcc] [--spec-mutate] [--spec-mutate-fn <name>] [--spec-mutate-cache <dir>] [--write-spec-lock <file>] [--lock-specs <file>] [--diff-oracle] [--diff-oracle-fn <name>] [--emit-cex-test [<out.taut>|-]] [--receipt-out <file>] [--dep-cert-out <file|dir>] [--export-lean4 <dir>] [--proof-goals <file:line:col>] [--show-goals <file:line:col>] [--json] [--ai-json] [--std <dir>] <path...>")
+        b.push_line("  tautc check [--require-full-coverage|--allow-partial-coverage|--unproved] [--strict-coverage] [--max-z3-per-fn <N>] [--verify-timeout <ms>] [--slow-fn-ms <ms>] [--z3-rlimit <N>] [--z3-jobs <N>] [--verify-jobs <N>] [--no-verify-watchdog] [--profile-slow-fns [N]] [--profile-json <path>] [--cache-dir <dir>] [--no-cache] [--target <triple>] [--warn-redundant-checks] [--audit-ffi-boundary] [--diff-spec-guard <base>] [--pins <file>] [--three-surface-receipt] [--spec-receipt <file>] [--proof-coverage] [--proof-coverage-json] [--proof-coverage-out <file>] [--verify-pcc] [--pcc-solver taut-lean|lean4|both] [--verbose-pcc] [--spec-mutate] [--spec-mutate-fn <name>] [--spec-mutate-cache <dir>] [--write-spec-lock <file>] [--lock-specs <file>] [--diff-oracle] [--diff-oracle-fn <name>] [--emit-cex-test [<out.taut>|-]] [--receipt-out <file>] [--dep-cert-out <file|dir>] [--export-lean4 <dir>] [--proof-goals <file:line:col>] [--show-goals <file:line:col>] [--json] [--ai-json] [--std <dir>] <path...>")
         b.push_line("  tautc build <file|pkg> [-o <out>] [--target <triple>] [--backend kova|auto] [--opt O0|O1|O2|O3|Os|Oz | -O0..-Oz] [--debug|-g] [--cache-dir <dir>] [--no-cache] [--c-src <c>] [-L <dir>] [-l <lib>] [--linker <ld>] [--sysroot <dir>] [--strip] [--lib shared|static|obj] [--emit-header <h>] [--emit-kir <kir>] [--emit-asm <s>] [--no-runtime] [--max-z3-per-fn <N>] [--verify-timeout <ms>] [--slow-fn-ms <ms>] [--z3-rlimit <N>] [--z3-jobs <N>] [--verify-jobs <N>] [--no-verify-watchdog] [--soname <name>] [--require-full-coverage|--allow-partial-coverage|--unproved] [--zero-c-rt] [--rt-dir <dir>] [--receipt-out <file>] [--strict-coverage] [--emit-kbc <kbc>] [--emit-obj <o>] [--skip-verify]")
         b.push_line("  tautc run [--backend kova|auto] [--opt O0|O1|O2|O3|Os|Oz] [--debug|-g] [--c-src <c>] [-L <dir>] [-l <lib>] <file|pkg> [-- <program-args...>]")
         b.push_line("  tautc test [--backend kova|auto] [--opt O0|O1|O2|O3|Os|Oz] [--affected] [--force] [--cache-dir <dir>] [--no-cache] [--z3-jobs <N>] [--filter <substr>] [--exact] <file|pkg...> [--std <dir>] [--skip-verify]")
@@ -409,6 +409,11 @@ impl TautcDriver {
                     let fb_rc = FfiBoundaryCliRunner.run_cli(target, opts)
                     let safe_fb_rc = if fb_rc >= 0 { fb_rc } else { 1 }
                     return safe_fb_rc
+                }
+                if !opts.diff_spec_guard_base.is_empty() {
+                    let dsg_rc = DiffSpecCliRunner.run_cli(opts.diff_spec_guard_base, target, opts)
+                    let safe_dsg_rc = if dsg_rc >= 0 { dsg_rc } else { 1 }
+                    return safe_dsg_rc
                 }
                 if !opts.emit_view_iface_path.is_empty() {
                     match ViewInterfaceEmitter.emit_from_file(target, opts.emit_view_iface_path) {

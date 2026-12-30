@@ -553,11 +553,12 @@ impl AstLowerer {
                 return self.emit_distinct_try_from(dd, arg_vals[0], mir_inc(depth))
             }
         }
-        // `@ffi.repr` unit enum `Enum.from_tag(raw)` -> `Option[Enum]`
+        // `@ffi.repr` / `@derive(FromRepr)` unit enum `Enum.{from_tag,from_int,from_repr}(raw)` -> `Option[Enum]`
         let eidx = self.module.find_enum(type_name)
-        if eidx >= 0 && eidx < self.module.enums.len() && method_name == "from_tag" && arg_vals.len() == 1 {
+        if eidx >= 0 && eidx < self.module.enums.len()
+            && method_name.match("from_tag" | "from_int" | "from_repr") && arg_vals.len() == 1 {
             let ed = self.module.enums[eidx]
-            return Ok(self.emit_enum_from_tag(ed, arg_vals[0]))
+            return Ok(self.emit_enum_from_tag_tiered(ed, arg_vals[0]))
         }
         Ok(MirValId.none())
     }
@@ -647,73 +648,7 @@ impl AstLowerer {
     }
 
     pure fn emit_enum_from_tag(inout self, ed MirEnumDef, raw_v MirValId) MirValId {
-        let opt_ty = MirType.enum_of("Option", ed.name)
-        let ety = MirType.enum_ty(ed.name, 2)
-        let merge_bb = self.fresh_block("ftag_merge")
-        let res_p = self.cur_fn.add_block_param(merge_bb, opt_ty)
-        while self.val_tys.len() <= res_p.raw() {
-            self.val_tys.push(opt_ty)
-        }
-        self.val_tys[res_p.raw()] = opt_ty
-        var min_t = 0
-        var max_t = 0
-        if ed.variant_tags.len() > 0 {
-            min_t = ed.variant_tags[0]
-            max_t = ed.variant_tags[0]
-            var ti = 1
-            while ti < ed.variant_tags.len() {
-                let tv = ed.variant_tags[ti]
-                if tv < min_t {
-                    min_t = tv
-                }
-                if tv > max_t {
-                    max_t = tv
-                }
-                ti = mir_inc(ti)
-            }
-        }
-        var vi = 0
-        while vi < ed.variant_tags.len() {
-            let tag_k = ed.variant_tags[vi]
-            if !ffi_repr_tag_roundtrip_ok(tag_k, min_t, max_t) {
-                vi = mir_inc(vi)
-                continue
-            }
-            let hit_bb = self.fresh_block("ftag_hit")
-            let next_bb = self.fresh_block("ftag_next")
-            let kc = self.emit_const_int(tag_k)
-            let eq = self.fresh_val(MirType.bool_ty())
-            var cmp = MirInst.make(eq, MirOpKind.OpEq, MirType.bool_ty())
-            cmp.a0 = raw_v
-            cmp.a1 = kc
-            self.emit_inst(cmp)
-            self.emit_term(MirTerm.branch(eq, hit_bb, [], next_bb, []))
-
-            self.cur_bb = hit_bb
-            let ev = self.fresh_val(ety)
-            var e_ins = MirInst.make(ev, MirOpKind.OpEnumNew, ety)
-            e_ins.imm_int = tag_k
-            e_ins.imm_str = ed.name
-            self.emit_inst(e_ins)
-            let sv = self.fresh_val(opt_ty)
-            var s_ins = MirInst.make(sv, MirOpKind.OpEnumNew, opt_ty)
-            s_ins.imm_int = 1
-            s_ins.imm_str = "Option"
-            s_ins.args = [ev]
-            self.emit_inst(s_ins)
-            self.emit_term(MirTerm.jump(merge_bb, [sv]))
-
-            self.cur_bb = next_bb
-            vi = mir_inc(vi)
-        }
-        let nv = self.fresh_val(opt_ty)
-        var n_ins = MirInst.make(nv, MirOpKind.OpEnumNew, opt_ty)
-        n_ins.imm_int = 0
-        n_ins.imm_str = "Option"
-        self.emit_inst(n_ins)
-        self.emit_term(MirTerm.jump(merge_bb, [nv]))
-        self.cur_bb = merge_bb
-        res_p
+        self.emit_enum_from_tag_tiered(ed, raw_v)
     }
 
     /// Handles built-in instance methods (`List`/`Bytes`/`Text`, `@distinct .raw()`, `@ffi.repr .tag()`, `wrapping_*`).
@@ -1282,65 +1217,9 @@ impl AstLowerer {
         dst
     }
 
-    /// Synthesizes `Enum__name(self Enum) Text` for `@derive(EnumName)` / `@derive(Name)` enums.
+    /// Synthesizes tiered O(1) `.rodata` LUT or compact switch `Enum__name(self Enum) Text`.
     pure fn emit_enum_name_fn(inout self, ed MirEnumDef) {
-        let full_name = ed.name ++ "__name"
-        let fidx = self.module.find_func(full_name)
-        if fidx < 0 || fidx >= self.module.funcs.len() {
-            return
-        }
-        self.cur_fn = self.module.funcs[fidx]
-        self.cur_bb = MirBlockId.entry()
-        self.self_type = ed.name
-        self.scope_env = []
-        self.loops = []
-        self.next_blk = 1
-        self.val_tys = [MirType.unit()]
-        if self.cur_fn.params.len() == 0 {
-            let empty0 = self.emit_const_str("")
-            self.emit_term(MirTerm.ret(empty0))
-            if fidx < self.module.funcs.len() {
-                self.module.funcs[fidx] = self.cur_fn
-            }
-            self.self_type = ""
-            return
-        }
-        let self_v = self.cur_fn.params[0].val
-        let self_ty = self.cur_fn.params[0].ty
-        while self.val_tys.len() <= self_v.raw() {
-            self.val_tys.push(MirType.int64())
-        }
-        self.val_tys[self_v.raw()] = self_ty
-
-        let tag_v = self.fresh_val(MirType.int64())
-        var tg = MirInst.make(tag_v, MirOpKind.OpEnumTag, MirType.int64())
-        tg.a0 = self_v
-        self.emit_inst(tg)
-
-        var vi = 0
-        while vi < ed.variant_names.len() && vi < ed.variant_tags.len() {
-            let hit_bb = self.fresh_block("ename_hit")
-            let next_bb = self.fresh_block("ename_next")
-            let kc = self.emit_const_int(ed.variant_tags[vi])
-            let eq = self.fresh_val(MirType.bool_ty())
-            var cmp = MirInst.make(eq, MirOpKind.OpEq, MirType.bool_ty())
-            cmp.a0 = tag_v
-            cmp.a1 = kc
-            self.emit_inst(cmp)
-            self.emit_term(MirTerm.branch(eq, hit_bb, [], next_bb, []))
-
-            self.cur_bb = hit_bb
-            let sv = self.emit_const_str(ed.variant_names[vi])
-            self.emit_term(MirTerm.ret(sv))
-
-            self.cur_bb = next_bb
-            vi = mir_inc(vi)
-        }
-        let empty_s = self.emit_const_str("")
-        self.emit_term(MirTerm.ret(empty_s))
-        if fidx < self.module.funcs.len() {
-            self.module.funcs[fidx] = self.cur_fn
-        }
-        self.self_type = ""
+        let plan = DeriveTierPlan.classify_enum(ed)
+        self.emit_enum_name_fn_tiered(ed, plan, ed.name ++ "__name")
     }
 }

@@ -14,8 +14,9 @@ import taut_compiler.syntax
 /// Returns `true` iff `tn` names a builtin container whose `.len()` is guaranteed to be
 /// the non-negative builtin container length (`>= 0`).
 pure fn is_builtin_len_container_name(tn Text) Bool {
-    tn.match("List" | "Bytes" | "Text" | "Map" | "Set" | "Span" | "MutSpan" | "Deque" | "Ring" | "Str")
-        || tn.starts_with("List[") || tn.starts_with("Map[") || tn.starts_with("Set[")
+    tn.match("List" | "Bytes" | "Text" | "Map" | "Set" | "Span" | "MutSpan" | "Deque" | "Ring" | "Str" | "Array")
+        || tn.starts_with("List[") || tn.starts_with("Slice[") || tn.starts_with("[")
+        || tn.starts_with("Map[") || tn.starts_with("Set[")
         || tn.starts_with("Span[") || tn.starts_with("MutSpan[") || tn.starts_with("Deque[")
 }
 
@@ -591,28 +592,10 @@ pure fn project_record_where_len_facts(
     project_record_where_extra_len_facts(src, prefix, rec_fields, out)
 }
 
-/// Supported parameter types for direct Lean 4 pure-function export (`Int`, `Bool`, plus builtin
-/// containers `List[Int]`, `List[Bool]`, `Bytes`, `Text` for `xs.len()` == `len(xs)` parity).
+/// Supported parameter types for direct Lean 4 pure-function export (`Int`, `Bool`, plus ALL FIVE
+/// builtin containers `List[T]`, `Slice[T]`, `Text`, `Bytes`, and `[T; N]` for `xs.len()` == `len(xs)` parity).
 pure fn lean_param_type_with_containers_opt(arena syntax.AstArena, tid syntax.TypeId) Option[(Text, Bool)] {
-    if !tid.is_some() {
-        return None
-    }
-    let idx = tid.raw() - 1
-    if idx < 0 || idx >= arena.types.len() {
-        return None
-    }
-    let t = arena.types[idx]
-    if t.name == "Int" || t.name == "Int64" { return Some(("Int", false)) }
-    if t.name == "Bool" { return Some(("Bool", false)) }
-    if t.name == "Bytes" { return Some(("List UInt8", true)) }
-    if t.name == "Text" { return Some(("String", true)) }
-    if t.name == "List" && t.args.len() == 1 {
-        match lean_scalar_type_opt(arena, t.args[0]) {
-            Some(et) => { return Some(("List " ++ et, true)) }
-            None => {}
-        }
-    }
-    None
+    SchemeALenCanon.lean_param_type(arena, tid)
 }
 
 /// Translates `len(xs)` AND `xs.len()` identically to `(Int.ofNat (xs).length)` / `((xs).length : Int)`

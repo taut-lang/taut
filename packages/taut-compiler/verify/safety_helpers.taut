@@ -550,39 +550,38 @@ pub record EmbedLenEntry {
 
 /// Verification pipeline options (`max_z3_per_fn == 0` disables budget gating; `ptr_width_bits` in `{32, 64}`).
 pub record VerifyOptions {
-    pub strict_overflow Bool
-    pub max_z3_per_fn   Int
-    pub ptr_width_bits  Int
-    pub embed_lens      List[EmbedLenEntry]
-    pub lean_pkgs       List[LeanPkgInput]
+    pub strict_overflow          Bool
+    pub max_z3_per_fn            Int
+    pub ptr_width_bits           Int
+    pub embed_lens               List[EmbedLenEntry]
+    pub lean_pkgs                List[LeanPkgInput]
+    pub is_defining_std_proof_pkg Bool
 }
-
 impl VerifyOptions {
     pub pure fn default() VerifyOptions {
-        VerifyOptions { strict_overflow = false, max_z3_per_fn = 0, ptr_width_bits = 64, embed_lens = [], lean_pkgs = [] }
+        VerifyOptions { strict_overflow = false, max_z3_per_fn = 0, ptr_width_bits = 64, embed_lens = [], lean_pkgs = [], is_defining_std_proof_pkg = false }
     }
-
     pub pure fn strict() VerifyOptions {
-        VerifyOptions { strict_overflow = true, max_z3_per_fn = 0, ptr_width_bits = 64, embed_lens = [], lean_pkgs = [] }
+        VerifyOptions { strict_overflow = true, max_z3_per_fn = 0, ptr_width_bits = 64, embed_lens = [], lean_pkgs = [], is_defining_std_proof_pkg = false }
     }
 
     pub pure fn with_max_z3_per_fn(self, limit Int) VerifyOptions
         ensures result.max_z3_per_fn >= 0
     {
-        VerifyOptions { strict_overflow = self.strict_overflow, max_z3_per_fn = if limit < 0 { 0 } else { limit }, ptr_width_bits = self.ptr_width_bits, embed_lens = self.embed_lens, lean_pkgs = self.lean_pkgs }
+        VerifyOptions { strict_overflow = self.strict_overflow, max_z3_per_fn = if limit < 0 { 0 } else { limit }, ptr_width_bits = self.ptr_width_bits, embed_lens = self.embed_lens, lean_pkgs = self.lean_pkgs, is_defining_std_proof_pkg = self.is_defining_std_proof_pkg }
     }
 
     pub pure fn with_ptr_width_bits(self, bits Int) VerifyOptions
         ensures result.ptr_width_bits == 32 || result.ptr_width_bits == 64
     {
         if bits == 32 {
-            return VerifyOptions { strict_overflow = self.strict_overflow, max_z3_per_fn = self.max_z3_per_fn, ptr_width_bits = 32, embed_lens = self.embed_lens, lean_pkgs = self.lean_pkgs }
+            return VerifyOptions { strict_overflow = self.strict_overflow, max_z3_per_fn = self.max_z3_per_fn, ptr_width_bits = 32, embed_lens = self.embed_lens, lean_pkgs = self.lean_pkgs, is_defining_std_proof_pkg = self.is_defining_std_proof_pkg }
         }
-        VerifyOptions { strict_overflow = self.strict_overflow, max_z3_per_fn = self.max_z3_per_fn, ptr_width_bits = 64, embed_lens = self.embed_lens, lean_pkgs = self.lean_pkgs }
+        VerifyOptions { strict_overflow = self.strict_overflow, max_z3_per_fn = self.max_z3_per_fn, ptr_width_bits = 64, embed_lens = self.embed_lens, lean_pkgs = self.lean_pkgs, is_defining_std_proof_pkg = self.is_defining_std_proof_pkg }
     }
 
     pub pure fn with_embed_lens(self, lens List[EmbedLenEntry]) VerifyOptions {
-        VerifyOptions { strict_overflow = self.strict_overflow, max_z3_per_fn = self.max_z3_per_fn, ptr_width_bits = self.ptr_width_bits, embed_lens = lens, lean_pkgs = self.lean_pkgs }
+        VerifyOptions { strict_overflow = self.strict_overflow, max_z3_per_fn = self.max_z3_per_fn, ptr_width_bits = self.ptr_width_bits, embed_lens = lens, lean_pkgs = self.lean_pkgs, is_defining_std_proof_pkg = self.is_defining_std_proof_pkg }
     }
 }
 

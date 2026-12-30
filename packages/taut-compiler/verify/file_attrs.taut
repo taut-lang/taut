@@ -193,6 +193,10 @@ impl FileAttrNormalizer {
             }
             return Ok(true)
         }
+        match D88FileAttrCanon.bare_shorthand_guidance(p) {
+            Some(msg) => { return Err(msg) }
+            None => {}
+        }
         Err("forbidden attribute `" ++ p ++ "` in `@file(...)`: D-88 permits only monotonic restrictions (`mem.no_heap`, `mem.no_cow`, `mem.max_stack(N)`, `verify.checkfree`, `deny(...)`) or warning-only `allow(...)`")
     }
 
@@ -466,7 +470,8 @@ impl FileAttrNormalizer {
                         var iai = 0
                         while iai < d.attrs.len() {
                             let ia = d.attrs[iai]
-                            if FileAttrNormalizer.is_propagatable_impl_attr(norm_arena, ia) {
+                            if D88FileAttrCanon.check_impl_attr_allowed(norm_arena, d.name, ia, diags)
+                                && FileAttrNormalizer.is_propagatable_impl_attr(norm_arena, ia) {
                                 match FileAttrNormalizer.validate_file_spec_attr(norm_arena, ia) {
                                     Ok(_) => { impl_prop.push(ia) }
                                     Err(msg) => {
@@ -801,6 +806,11 @@ impl FileAttrNormalizer {
                             edits.push(FileAttrSourceEdit { start = s, end = s, repl = prefix })
                         }
                     } else if d.kind.tag() == syntax.DeclKind.DkImpl.tag() {
+                        var iai_b = 0
+                        while iai_b < d.attrs.len() {
+                            discard D88FileAttrCanon.check_impl_attr_allowed(arena, d.name, d.attrs[iai_b], m_diags)
+                            iai_b = v_inc(iai_b)
+                        }
                         FileAttrNormalizer.check_inner_monotonicity(
                             arena, "impl " ++ d.name, d.attrs, file_attrs, m_diags
                         )

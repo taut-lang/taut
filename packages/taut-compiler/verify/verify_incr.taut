@@ -162,7 +162,8 @@ impl L0Verifier {
         self.tainted_bits = List.filled(site_cap, 0)
         self.float_proved_bits = List.filled(site_cap, 0)
         self.float_tainted_bits = List.filled(site_cap, 0)
-        self.proof_state.has_std_proof = syntax.CursorContextExtractor.program_imports_std_proof(arena, prog)
+        self.proof_state.has_std_proof = self.proof_state.has_std_proof
+            || syntax.CursorContextExtractor.program_imports_std_proof(arena, prog)
         self.pos_dec_fns = precompute_verified_pos_dec_fns(arena)
         self.unit_inc_fns = precompute_verified_unit_inc_fns(arena)
         self.pure_bool_fns = precompute_pure_bool_helper_decls(arena)

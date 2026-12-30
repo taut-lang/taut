@@ -302,8 +302,8 @@ impl AstLowerer {
         Ok(pay)
     }
 
-    /// Lowers `==` / `!=` on `@ffi.repr(...)` unit enums (and `Option` tag+payload),
-    /// failing closed on different enum types, enum vs non-enum, or ordered/arithmetic ops.
+    /// Lowers `==`/`!=` and `<`/`<=`/`>`/`>=` on unit enums (O(1) tag ops!), `Option` tag+payload,
+    /// and `@derive(Eq, Ord)` payload enums (tag-guard + single-level `TermSwitch` via `Enum__eq`/`Enum__cmp`).
     pure fn lower_enum_eq_cmp(
         inout self,
         op syntax.BinOpKind,
@@ -316,7 +316,11 @@ impl AstLowerer {
         }
         let lt_m = self.val_type(lv)
         let rt_m = self.val_type(rv)
-        if op.tag() != syntax.BinOpKind.BinEq.tag() && op.tag() != syntax.BinOpKind.BinNe.tag() {
+        let is_eq_op = op.tag() == syntax.BinOpKind.BinEq.tag() || op.tag() == syntax.BinOpKind.BinNe.tag()
+        let is_ord_op = op.match(
+            syntax.BinOpKind.BinLt | syntax.BinOpKind.BinLe | syntax.BinOpKind.BinGt | syntax.BinOpKind.BinGe
+        )
+        if !is_eq_op && !is_ord_op {
             return Err("unsupported binary operator on enum `" ++ lt_m.name ++ "`")
         }
         if lt_m.kind.tag() != MirTypeKind.MtEnum.tag() || rt_m.kind.tag() != MirTypeKind.MtEnum.tag() {
@@ -336,6 +340,9 @@ impl AstLowerer {
         let is_eq = op.tag() == syntax.BinOpKind.BinEq.tag()
         // For `Option[T]` with scalar/text/unit-enum payloads, also compare payloads when both are `Some`!
         if lt_m.name == "Option" {
+            if !is_eq_op {
+                return Err("unsupported binary operator on enum `Option`")
+            }
             let eq_tag = self.fresh_val(MirType.bool_ty())
             var t_cmp = MirInst.make_int_cmp(eq_tag, MirOpKind.OpEq, MirType.int64())
             t_cmp.a0 = lt
@@ -405,19 +412,87 @@ impl AstLowerer {
             self.emit_inst(nins)
             return Ok(ne_v)
         }
-        // Reject raw tag-only `==`/`!=` on user payload enums
+        // Payload enums dispatch through synthesized/user `Enum__eq` / `Enum__cmp` (fail-closed if absent!)
         let eidx = self.module.find_enum(lt_m.name)
+        var has_any_payload = false
         if eidx >= 0 && eidx < self.module.enums.len() {
             let ed = self.module.enums[eidx]
             var vi = 0
             while vi < ed.has_payload.len() {
                 if ed.has_payload[vi] {
-                    return Err("cannot compare payload enum `" ++ lt_m.name ++ "` directly with `==`/`!=`")
+                    has_any_payload = true
+                    break
                 }
                 vi = mir_inc(vi)
             }
         }
-        let cmp_op = if is_eq { MirOpKind.OpEq } else { MirOpKind.OpNe }
+        if has_any_payload {
+            if is_eq_op {
+                let eq_nm = lt_m.name ++ "__eq"
+                let eq_fidx = self.module.find_func(eq_nm)
+                if eq_fidx < 0 {
+                    return Err("cannot compare payload enum `" ++ lt_m.name ++ "` directly with `==`/`!=`")
+                }
+                let eq_v = self.fresh_val(MirType.bool_ty())
+                var ci = MirInst.make(eq_v, MirOpKind.OpCall, MirType.bool_ty())
+                ci.imm_str = eq_nm
+                ci.imm_int = eq_fidx
+                ci.args = [lv, rv]
+                self.emit_inst(ci)
+                if is_eq {
+                    return Ok(eq_v)
+                }
+                let ne_v = self.fresh_val(MirType.bool_ty())
+                var ni = MirInst.make(ne_v, MirOpKind.OpNot, MirType.bool_ty())
+                ni.a0 = eq_v
+                self.emit_inst(ni)
+                return Ok(ne_v)
+            }
+            let cmp_nm = lt_m.name ++ "__cmp"
+            let cmp_fidx = self.module.find_func(cmp_nm)
+            if cmp_fidx < 0 {
+                return Err("cannot order payload enum `" ++ lt_m.name ++ "` without `@derive(Ord)` / `cmp`")
+            }
+            let cv = self.fresh_val(MirType.int64())
+            var ci = MirInst.make(cv, MirOpKind.OpCall, MirType.int64())
+            ci.imm_str = cmp_nm
+            ci.imm_int = cmp_fidx
+            ci.args = [lv, rv]
+            self.emit_inst(ci)
+            let z = self.emit_const_int(0)
+            let mop = match op {
+                syntax.BinOpKind.BinLt => MirOpKind.OpLt
+                syntax.BinOpKind.BinLe => MirOpKind.OpLe
+                syntax.BinOpKind.BinGt => MirOpKind.OpGt
+                syntax.BinOpKind.BinGe => MirOpKind.OpGe
+                syntax.BinOpKind.BinEq | syntax.BinOpKind.BinNe | syntax.BinOpKind.BinNone
+                    | syntax.BinOpKind.BinOr | syntax.BinOpKind.BinAnd | syntax.BinOpKind.BinBitOr
+                    | syntax.BinOpKind.BinBitXor | syntax.BinOpKind.BinBitAnd | syntax.BinOpKind.BinShl
+                    | syntax.BinOpKind.BinShr | syntax.BinOpKind.BinAdd | syntax.BinOpKind.BinSub
+                    | syntax.BinOpKind.BinConcat | syntax.BinOpKind.BinMul | syntax.BinOpKind.BinDiv
+                    | syntax.BinOpKind.BinRem | syntax.BinOpKind.BinMatMul => MirOpKind.OpEq
+            }
+            let dst = self.fresh_val(MirType.bool_ty())
+            var cmp_ins = MirInst.make_int_cmp(dst, mop, MirType.int64())
+            cmp_ins.a0 = cv
+            cmp_ins.a1 = z
+            self.emit_inst(cmp_ins)
+            return Ok(dst)
+        }
+        // Unit enum: O(1) scalar tag comparison (`==`, `!=`, `<`, `<=`, `>`, `>=`)!
+        let cmp_op = match op {
+            syntax.BinOpKind.BinEq => MirOpKind.OpEq
+            syntax.BinOpKind.BinNe => MirOpKind.OpNe
+            syntax.BinOpKind.BinLt => MirOpKind.OpLt
+            syntax.BinOpKind.BinLe => MirOpKind.OpLe
+            syntax.BinOpKind.BinGt => MirOpKind.OpGt
+            syntax.BinOpKind.BinGe => MirOpKind.OpGe
+            syntax.BinOpKind.BinNone | syntax.BinOpKind.BinOr | syntax.BinOpKind.BinAnd
+                | syntax.BinOpKind.BinBitOr | syntax.BinOpKind.BinBitXor | syntax.BinOpKind.BinBitAnd
+                | syntax.BinOpKind.BinShl | syntax.BinOpKind.BinShr | syntax.BinOpKind.BinAdd
+                | syntax.BinOpKind.BinSub | syntax.BinOpKind.BinConcat | syntax.BinOpKind.BinMul
+                | syntax.BinOpKind.BinDiv | syntax.BinOpKind.BinRem | syntax.BinOpKind.BinMatMul => MirOpKind.OpEq
+        }
         let dst = self.fresh_val(MirType.bool_ty())
         var cmp_ins = MirInst.make_int_cmp(dst, cmp_op, MirType.int64())
         cmp_ins.a0 = lt

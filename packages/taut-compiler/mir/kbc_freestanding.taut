@@ -904,7 +904,9 @@ pure fn emit_freestanding_inst(
             }
             let callee = m.funcs[cidx]
             if callee.is_extern && mir_is_freestanding_intrinsic(callee.name) {
-                return Ok(fb.emit_freestanding_intrinsic(m, callee.name, ins.args, m2k, m2k_ty, m2k_mty, false)?)
+                return Ok(fb.emit_freestanding_intrinsic(
+                        m, callee.name, ins.args, m2k, m2k_ty, m2k_mty, false, rt.unit_enum_blob
+                    )?)
             }
             if mir_is_forbidden_freestanding_sym(callee.name) {
                 return Err("freestanding --no-runtime forbids heap/runtime call: " ++ callee.name)

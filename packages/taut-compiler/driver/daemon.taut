@@ -619,6 +619,7 @@ impl DaemonServer {
             || !o.dep_cert_out_path.is_empty()
             || !o.write_spec_lock_path.is_empty()
             || !o.lock_specs_path.is_empty()
+            || !o.diff_spec_guard_base.is_empty()
             || !o.emit_view_iface_path.is_empty()
             || !o.view_iface_path.is_empty()
             || !o.show_goals_spec.is_empty()

@@ -124,3 +124,14 @@ fn test_playground_format_mir_exec_router_and_main() {
     // Standalone Wasm32 `main()` self-check returns 0
     assert main() == 0
 }
+
+@test
+fn test_playground_layer3_peano_d85_positive_and_legacy_reject() {
+    let ok_src = "import std.proof\n\npub fn add_zero_right(n Int)\n    ensures n + 0 == n\n{\n    proof {\n        intro(n)\n        induction(n)\n        refl()\n        rewrite(ih)\n        refl()\n    }\n}\n\npub fn add_succ_right(a Int, b Int)\n    ensures a + (b + 1) == (a + b) + 1\n{\n    proof {\n        intro(a)\n        intro(b)\n        induction(a)\n        refl()\n        rewrite(ih)\n        refl()\n    }\n}\n"
+    let r_ok = playground_check_json(ok_src, 0)
+    assert r_ok.contains("\"ok\":true") && r_ok.contains("\"banner_verdict\":\"ok\"")
+
+    let bad_legacy = "import std.proof\n\npub fn add_zero_right(n Int)\n    ensures n + 0 == n\n{\n    proof {\n        intro n\n        induction n\n        refl\n        rewrite ih\n        refl\n    }\n}\n"
+    let r_bad = playground_check_json(bad_legacy, 0)
+    assert r_bad.contains("\"ok\":false") && r_bad.contains("E0459")
+}

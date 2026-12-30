@@ -297,6 +297,18 @@ impl FileAttrEngine {
             }
             return Ok(true)
         }
+        if p == "no_heap" {
+            return Err("unqualified attribute `no_heap` in `@file(...)`: use qualified `mem.no_heap` (D-88)")
+        }
+        if p == "no_cow" {
+            return Err("unqualified attribute `no_cow` in `@file(...)`: use qualified `mem.no_cow` (D-88)")
+        }
+        if p == "checkfree" {
+            return Err("unqualified attribute `checkfree` in `@file(...)`: use qualified `verify.checkfree` (D-88)")
+        }
+        if p == "max_stack" {
+            return Err("unqualified attribute `max_stack` in `@file(...)`: use qualified `mem.max_stack(N)` (D-88)")
+        }
         Err("forbidden attribute `" ++ p ++ "` in `@file(...)`: D-88 permits only monotonic restrictions (`mem.no_heap`, `mem.no_cow`, `mem.max_stack(N)`, `verify.checkfree`, `deny(...)`) or warning-only `allow(...)`")
     }
 
@@ -486,6 +498,8 @@ impl FileAttrEngine {
             let ia = d.attrs[iai]
             if FileAttrEngine.is_forbidden_impl_attr_path(ia.path) {
                 diags.push(FileAttrDiag.new("E0701", "forbidden attribute `@" ++ ia.path ++ "` on `impl " ++ d.name ++ "` (D-88 permits only monotonic restrictions)", "remove from `impl` block", ia.span))
+            } else if ia.path == "allow" && !FileAttrEngine.all_args_match_lint(arena, ia.args, true) {
+                diags.push(FileAttrDiag.new("E0701", "forbidden safety opt-out `@allow(...)` on `impl " ++ d.name ++ "` (D-88 permits only warning-only lint suppressions)", "remove safety opt-out from `impl` block", ia.span))
             } else if FileAttrEngine.is_propagatable_impl_attr(arena, ia) {
                 match FileAttrEngine.validate_spec_attr(arena, ia) {
                     Ok(_) => { impl_prop.push(ia) }

@@ -1,0 +1,147 @@
+// packages/taut-compiler/driver/derive_o1_lean4_e2e_test.taut
+// Live Lean 4.36.0 Kernel End-to-End Verification for Stage-3 O(1) Large-Enum & Wide-Record
+// `@derive(Eq, Ord, Hash, FromRepr, Name, Display)` `trait_law` Proof Export (`taut#465` §3).
+
+import std.os.env
+import std.os.fs
+import std.os.io
+import std.os.process
+import std.text
+import std.time
+import taut_compiler.loader
+import taut_compiler.syntax
+import taut_verify_pure
+
+fn find_repo_proofs_lean4_dir() Text {
+    var cur = env.Env.cwd().replace_all("\\", "/")
+    var step = 0
+    while step < 8 {
+        let cand = loader.PathUtil.join(cur, "proofs/lean4/lean-toolchain")
+        if fs.is_file(cand) {
+            return loader.PathUtil.join(cur, "proofs/lean4")
+        }
+        let par = loader.PathUtil.parent_dir(cur)
+        if par == cur {
+            break
+        }
+        cur = par
+        step = d_inc(step)
+    }
+    "proofs/lean4"
+}
+
+pure fn build_e2e_op64_wide20_source() Text {
+    let tb = text.TextBuilder.new()
+    tb.push("@ffi.repr(UInt8)\n@derive(Eq, Ord, Hash, FromRepr, Name, Display)\npub enum Op64 {\n")
+    var i = 0
+    while i < 64 {
+        tb.push("    Op")
+        tb.push_int(i)
+        tb.push(" = ")
+        tb.push_int(i)
+        tb.push("\n")
+        i = d_inc(i)
+    }
+    tb.push("}\n\n")
+    tb.push("@derive(Eq)\npub record Wide20 {\n    pub op Op64\n")
+    var f = 1
+    while f <= 19 {
+        tb.push("    pub f")
+        tb.push_int(f)
+        tb.push(" Int\n")
+        f = d_inc(f)
+    }
+    tb.push("}\n\n")
+    tb.push(
+        "pub pure fn trans_op(x Op64, y Op64, z Op64) Bool\n"
+        ++ "    requires x == y\n"
+        ++ "    requires y == z\n"
+        ++ "    ensures result == true\n"
+        ++ "{\n"
+        ++ "    x == z\n"
+        ++ "}\n"
+    )
+    tb.finish()
+}
+
+@test
+fn test_driver_stage3_o1_lean4_live_kernel_op64_wide20() {
+    let src = build_e2e_op64_wide20_source()
+    let parsed = match syntax.Parser.parse_source(src) {
+        Ok(p) => p
+        Err(e) => {
+            io.println("derive_o1_e2e parse err: " ++ e.message)
+            assert false
+            return
+        }
+    }
+    let rep = taut_verify_pure.PureVerifier.check_source(src, false)
+    assert rep.ok
+
+    let bundle = match taut_verify_pure.LeanExporter.export_lean4_bundle_parsed(parsed, src, rep) {
+        Ok(b) => b
+        Err(e) => {
+            io.println("derive_o1_e2e export err: " ++ e)
+            assert false
+            return
+        }
+    }
+    assert bundle.spec_lean.contains("theorem Op64_Eq_law_trans")
+    assert bundle.spec_lean.contains("theorem Op64_Ord_law_trans")
+    assert bundle.spec_lean.contains("theorem Op64_Hash_law_hash_eq")
+    assert bundle.spec_lean.contains("theorem Wide20_Eq_law_trans")
+    assert !bundle.spec_lean.contains("cases x <;> cases y <;> cases z")
+    assert !bundle.spec_lean.contains("sorry")
+
+    let proofs_dir = find_repo_proofs_lean4_dir()
+    let has_lean = process.Process.spawn_capture("sh", ["-c", "command -v lean >/dev/null 2>&1"])
+    if !has_lean.is_ok() || !fs.is_dir(proofs_dir) {
+        return
+    }
+
+    let work = match make_unique_temp_dir("taut_derive_o1_lean4") {
+        Ok(d) => d
+        Err(_) => {
+            assert false
+            return
+        }
+    }
+    let lean_path = loader.PathUtil.join(work, "Op64Wide20Live.lean")
+    let full_lean = bundle.spec_lean
+        ++ "\n#print axioms Op64_Eq_law_refl\n"
+        ++ "#print axioms Op64_Eq_law_sym\n"
+        ++ "#print axioms Op64_Eq_law_trans\n"
+        ++ "#print axioms Op64_Ord_law_cmp_eq\n"
+        ++ "#print axioms Op64_Ord_law_trans\n"
+        ++ "#print axioms Op64_Hash_law_hash_eq\n"
+        ++ "#print axioms Wide20_Eq_law_refl\n"
+        ++ "#print axioms Wide20_Eq_law_sym\n"
+        ++ "#print axioms Wide20_Eq_law_trans\n"
+        ++ "#print axioms taut_obl_trans_op_ensures_0\n"
+    assert fs.write(lean_path, full_lean).is_ok()
+
+    // Execute REAL Lean 4.36.0 kernel (default 200,000 heartbeats!) from `proofs/lean4`!
+    let t0 = time.monotonic_ns()
+    let lr = process.Process.spawn_capture(
+        "sh",
+        ["-c", "cd \"$1\" && lean --version && lean \"$2\"", "_", proofs_dir, lean_path]
+    )
+    let dt_ms = (time.monotonic_ns() - t0) / 1000000
+    discard fs.remove_file(lean_path)
+    discard process.Process.spawn_capture("rmdir", [work])
+
+    io.println("LIVE_LEAN4_OP64_WIDE20_MS=" ++ text.from_int(dt_ms))
+    io.println(lr.stdout)
+    if !lr.is_ok() {
+        io.println("LIVE_LEAN4_STDERR: " ++ lr.stderr)
+    }
+    assert lr.is_ok()
+    assert !lr.stdout.contains("sorryAx")
+    assert !lr.stdout.contains("Lean.ofReduceBool")
+    assert !lr.stdout.contains("Lean.trustCompiler")
+    assert lr.stdout.contains("'Op64_Eq_law_trans' depends on axioms:")
+    assert lr.stdout.contains("'Op64_Ord_law_trans' depends on axioms:")
+    assert lr.stdout.contains("'Op64_Hash_law_hash_eq' depends on axioms:")
+    assert lr.stdout.contains("'Wide20_Eq_law_trans' depends on axioms:")
+    assert dt_ms < 5000
+}

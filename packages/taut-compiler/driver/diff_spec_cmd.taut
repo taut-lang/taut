@@ -1,0 +1,166 @@
+// packages/taut-compiler/driver/diff_spec_cmd.taut
+// CLI Runner for PR Diff Spec-Strength Non-Regression Guard (`tautc check --diff-spec-guard <base> <head>`):
+// Compares single `.taut` files or directory packages fail-closed via `taut_verify_pure.SpecDiffGuard`,
+// emitting human-readable, `--json` (`taut-spec-diff-guard-v1`), or `--ai-json` (`taut-ai-diag-v1`) reports
+// with non-zero exit code on any spec weakening, contract drop, vacuity, or trust-boundary expansion.
+
+import std.os.fs
+import std.os.io
+import taut_compiler.loader
+import taut_verify_pure
+
+pub record DiffSpecCliRunner {}
+
+impl DiffSpecCliRunner {
+    pure fn rel_dir_prefix(root_norm Text, file_norm Text) Text {
+        let par = loader.PathUtil.parent_dir(file_norm)
+        if par == root_norm || root_norm.is_empty() {
+            return ""
+        }
+        let pfx = root_norm ++ "/"
+        if par.starts_with(pfx) && par.len() > pfx.len() {
+            return par[pfx.len()..par.len()] ++ "::"
+        }
+        ""
+    }
+
+    pure fn qualify_snapshot_prefix(
+        snap taut_verify_pure.ProgramSpecSnapshot,
+        prefix Text
+    ) taut_verify_pure.ProgramSpecSnapshot {
+        if prefix.is_empty() {
+            return snap
+        }
+        var fns List[taut_verify_pure.FnSpecSnapshot] = []
+        var fi = 0
+        while fi < snap.fns.len() {
+            var f = snap.fns[fi]
+            let qfn = prefix ++ f.fn_name
+            f.fn_name = qfn
+            fns.push(f)
+            fi = d_inc(fi)
+        }
+        var invs List[taut_verify_pure.TypeWhereSnapshot] = []
+        var ti = 0
+        while ti < snap.type_invs.len() {
+            var t = snap.type_invs[ti]
+            let qtn = prefix ++ t.type_name
+            t.type_name = qtn
+            invs.push(t)
+            ti = d_inc(ti)
+        }
+        taut_verify_pure.ProgramSpecSnapshot {
+            label = snap.label
+            fns = fns
+            type_invs = invs
+        }
+    }
+
+    /// Loads a single `.taut` file or recursive directory package into a merged `ProgramSpecSnapshot`.
+    pub fn load_snapshot_path(path Text) Result[taut_verify_pure.ProgramSpecSnapshot, Text]
+        ensures match result { Ok(_) => path.len() > 0, Err(_) => true }
+    {
+        if path.len() <= 0 {
+            return Err("error: `--diff-spec-guard` requires a non-empty path")
+        }
+        let p_arg = path
+        if fs.is_dir(p_arg) {
+            let root_norm = loader.PathUtil.normalize(p_arg)
+            let files = cov_discover_dir_taut_files(p_arg)
+            var parts List[taut_verify_pure.ProgramSpecSnapshot] = []
+            var i = 0
+            while i < files.len() {
+                let fp = files[i]
+                let src = match fs.read(fp) {
+                    Ok(s) => s
+                    Err(e) => { return Err("error: failed to read `" ++ fp ++ "`: " ++ e.message()) }
+                }
+                let sub = match taut_verify_pure.ProgramSpecSnapshot.extract_source(fp, src) {
+                    Ok(sn) => sn
+                    Err(e) => { return Err("error: failed to parse `" ++ fp ++ "`: " ++ e) }
+                }
+                let rel_pfx = DiffSpecCliRunner.rel_dir_prefix(root_norm, loader.PathUtil.normalize(fp))
+                parts.push(DiffSpecCliRunner.qualify_snapshot_prefix(sub, rel_pfx))
+                i = d_inc(i)
+            }
+            return Ok(taut_verify_pure.ProgramSpecSnapshot.merge(p_arg, parts))
+        }
+        if !fs.is_file(p_arg) {
+            return Err("error: `--diff-spec-guard` path not found: `" ++ p_arg ++ "`")
+        }
+        let src = match fs.read(p_arg) {
+            Ok(s) => s
+            Err(e) => { return Err("error: failed to read `" ++ p_arg ++ "`: " ++ e.message()) }
+        }
+        match taut_verify_pure.ProgramSpecSnapshot.extract_source(p_arg, src) {
+            Ok(sn) => Ok(sn)
+            Err(e) => Err("error: " ++ e)
+        }
+    }
+
+    /// Compares `<base_path>` against `<head_path>` (file-vs-file or dir-vs-dir, fail-closed on mismatch).
+    pub fn compare_paths(base_path Text, head_path Text) Result[taut_verify_pure.SpecDiffReport, Text]
+        ensures match result { Ok(_) => base_path.len() > 0 && head_path.len() > 0, Err(_) => true }
+    {
+        if base_path.len() <= 0 || head_path.len() <= 0 {
+            return Err("error: `--diff-spec-guard` requires non-empty <base> and <head> paths")
+        }
+        let base_is_dir = fs.is_dir(base_path)
+        let head_is_dir = fs.is_dir(head_path)
+        let base_is_file = fs.is_file(base_path)
+        let head_is_file = fs.is_file(head_path)
+        if !base_is_dir && !base_is_file {
+            return Err("error: `--diff-spec-guard` base path not found: `" ++ base_path ++ "`")
+        }
+        if !head_is_dir && !head_is_file {
+            return Err("error: `--diff-spec-guard` head path not found: `" ++ head_path ++ "`")
+        }
+        if base_is_dir != head_is_dir {
+            return Err(
+                "error: `--diff-spec-guard` path kind mismatch: base `" ++ base_path
+                ++ "` and head `" ++ head_path ++ "` must both be files or both be directories"
+            )
+        }
+        let base_snap = DiffSpecCliRunner.load_snapshot_path(base_path)?
+        let head_snap = DiffSpecCliRunner.load_snapshot_path(head_path)?
+        Ok(taut_verify_pure.SpecDiffGuard.compare(base_snap, head_snap))
+    }
+
+    /// CLI handler for `tautc check --diff-spec-guard <base> [--json|--ai-json] <head>`.
+    pub fn run_cli(base_path Text, head_path Text, opts CompileOptions) Int
+        ensures result >= 0 && result <= 1
+    {
+        match DiffSpecCliRunner.compare_paths(base_path, head_path) {
+            Err(e) => {
+                if opts.ai_json {
+                    io.println(
+                        AiDiagEmitter.render_single_error(
+                            head_path,
+                            1,
+                            1,
+                            "SPEC-DIFF-ERR",
+                            "",
+                            "spec_diff_guard",
+                            e,
+                            [],
+                            "check base and head paths and syntax"
+                        )
+                    )
+                } else {
+                    io.eprintln(e)
+                }
+                1
+            }
+            Ok(rep) => {
+                if opts.ai_json {
+                    io.println(rep.to_ai_json())
+                } else if opts.json_output {
+                    io.println(rep.to_json())
+                } else {
+                    io.print(rep.format_human())
+                }
+                if rep.ok { 0 } else { 1 }
+            }
+        }
+    }
+}

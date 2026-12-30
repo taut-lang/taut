@@ -795,6 +795,7 @@ impl L0Verifier {
                             }
                             if fty.kind.match(TyKind.TyList | TyKind.TyBytes | TyKind.TyText) {
                                 env.set_len(fk, Interval.alloc_len())
+                                SchemeALenCanon.seed_record_field_fixed_array_len(arena, rec_tn, fname, fk, env)
                                 if p.is_inout {
                                     env.add_eq_len("#old_len:" ++ fk, fk)
                                     env.add_le_len("#old_len:" ++ fk, fk)
@@ -839,22 +840,10 @@ impl L0Verifier {
                 }
                 seed_cross_pkg_span_fields(arena, types, p.name, effective_tn, env)
             }
-            if p_is_list || pty.kind.match(TyKind.TyBytes | TyKind.TyText)
-                || raw_ty_name.match("Map" | "Set" | "Span" | "MutSpan")
-                || effective_tn.match("List" | "Bytes" | "Text" | "Map" | "Set" | "Span" | "MutSpan") {
-                // Physical address-space machine axiom (`0 <= len(xs) <= MAX_ALLOC_LEN = 2^48`,
-                // tightened to `2^28 - 1` on 32-bit targets for 8-byte element lists).
-                let is_8b_32 = self.ptr_width_bits == 32 && p_is_list
-                    && p_resolved_elem.match("Int" | "Int64" | "UInt64" | "Float" | "Float64")
-                env.set_len(p.name, if is_8b_32 { Interval.range(0, 268435455) } else { Interval.alloc_len() })
-                if p.is_inout {
-                    env.add_eq_len("#old_len:" ++ p.name, p.name)
-                    env.add_le_len("#old_len:" ++ p.name, p.name)
-                    if clauses_need_old_rels(arena, d.clauses) {
-                        env.add_local_rel_le("#len:" ++ p.name, "#old_len:" ++ p.name, 0)
-                    }
-                }
-            }
+            SchemeALenCanon.seed_param_container_len(
+                arena, p, p_is_list, pty, raw_ty_name, effective_tn, p_resolved_elem,
+                self.ptr_width_bits, types, d.clauses, env
+            )
             if raw_ty_name == "Nat" && pty.kind.tag() == TyKind.TyEnum.tag() {
                 env.set(p.name, Interval.range(0, VERIFY_I64_MAX))
             }

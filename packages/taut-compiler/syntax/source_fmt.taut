@@ -49,6 +49,156 @@ impl SyntaxFmt {
         b.match(b'}' | b')' | b']')
     }
 
+    pure fn sf_is_ident_byte(b Int) Bool {
+        (b >= b'a' && b <= b'z') || (b >= b'A' && b <= b'Z') || (b >= b'0' && b <= b'9') || b == b'_'
+    }
+
+    /// Returns true iff `s[quote_pos]` (`"`) is immediately preceded by a standalone prefix
+    /// letter `pfx` (such as `r` for `r"..."` or `f` for `f"..."`), not part of an identifier.
+    pure fn sf_is_prefixed_quote(s Text, quote_pos Int, pfx Int) Bool {
+        if quote_pos <= 0 || quote_pos >= s.len() {
+            return false
+        }
+        if s.byte_at(step_dec(quote_pos)) != pfx {
+            return false
+        }
+        if quote_pos == 1 {
+            return true
+        }
+        !SyntaxFmt.sf_is_ident_byte(s.byte_at(step_dec(step_dec(quote_pos))))
+    }
+
+    /// Returns true iff `s[pos..pos+3]` is `"""`.
+    pure fn sf_is_triple_at(s Text, pos Int) Bool {
+        let n = s.len()
+        if pos < 0 { return false }
+        let p2 = step_inc(step_inc(pos))
+        p2 < n && s.byte_at(pos) == b'"' && s.byte_at(step_inc(pos)) == b'"' && s.byte_at(p2) == b'"'
+    }
+
+    /// Advances past a single-line nested block comment (`/* ... */`), raw string (`r"..."`),
+    /// f-string (`f"..."` with nested `{ ... "..." ... }`), standard/byte/c-string (`"..."`),
+    /// or char/byte literal (`'a'`, `'\n'`, `'\x41'`). Returns `next_pos > pos`, or `-1` if
+    /// `s[pos]` is normal code (or starts `"""`, which callers handle explicitly).
+    pure fn sf_skip_protected_span(s Text, pos Int) Int {
+        let n = s.len()
+        if pos < 0 || pos >= n {
+            return -1
+        }
+        let b = s.byte_at(pos)
+        // 1. Nested block comment `/* ... */`
+        if b == b'/' && step_inc(pos) < n && s.byte_at(step_inc(pos)) == b'*' {
+            var j = step_inc(step_inc(pos))
+            var nest = 1
+            while j < n && nest > 0
+                invariant j >= 0 && nest >= 0
+            {
+                let jb = s.byte_at(j)
+                let j1 = step_inc(j)
+                if jb == b'/' && j1 < n && s.byte_at(j1) == b'*' {
+                    nest = step_inc(nest)
+                    j = step_inc(j1)
+                } else if jb == b'*' && j1 < n && s.byte_at(j1) == b'/' {
+                    nest = step_dec(nest)
+                    j = step_inc(j1)
+                } else {
+                    j = j1
+                }
+            }
+            return j
+        }
+        // 2. Single-line quoted strings (plain, `b"..."`, `c"..."`, `r"..."`, `f"..."`), skipping `"""`
+        if b == b'"' && !SyntaxFmt.sf_is_triple_at(s, pos) {
+            if SyntaxFmt.sf_is_prefixed_quote(s, pos, b'r') {
+                var j = step_inc(pos)
+                while j < n
+                    invariant j >= 0
+                {
+                    if s.byte_at(j) == b'"' {
+                        return step_inc(j)
+                    }
+                    j = step_inc(j)
+                }
+                return n
+            }
+            if SyntaxFmt.sf_is_prefixed_quote(s, pos, b'f') {
+                var j = step_inc(pos)
+                var interp_d = 0
+                var in_inner = false
+                var esc = false
+                while j < n
+                    invariant j >= 0 && interp_d >= 0
+                {
+                    let jb = s.byte_at(j)
+                    let j1 = step_inc(j)
+                    if interp_d == 0 {
+                        if esc {
+                            esc = false
+                            j = j1
+                        } else if jb == b'\\' {
+                            esc = true
+                            j = j1
+                        } else if jb == b'"' {
+                            return j1
+                        } else if jb == b'{' && j1 < n && s.byte_at(j1) == b'{' {
+                            j = step_inc(j1)
+                        } else if jb == b'}' && j1 < n && s.byte_at(j1) == b'}' {
+                            j = step_inc(j1)
+                        } else if jb == b'{' {
+                            interp_d = step_inc(interp_d)
+                            j = j1
+                        } else {
+                            j = j1
+                        }
+                    } else if in_inner {
+                        if esc {
+                            esc = false
+                        } else if jb == b'\\' {
+                            esc = true
+                        } else if jb == b'"' {
+                            in_inner = false
+                        }
+                        j = j1
+                    } else {
+                        if jb == b'"' {
+                            in_inner = true
+                        } else if jb == b'{' {
+                            interp_d = step_inc(interp_d)
+                        } else if jb == b'}' {
+                            interp_d = step_dec(interp_d)
+                        }
+                        j = j1
+                    }
+                }
+                return n
+            }
+            var j = step_inc(pos)
+            var esc = false
+            while j < n
+                invariant j >= 0
+            {
+                let jb = s.byte_at(j)
+                if esc {
+                    esc = false
+                } else if jb == b'\\' {
+                    esc = true
+                } else if jb == b'"' {
+                    return step_inc(j)
+                }
+                j = step_inc(j)
+            }
+            return n
+        }
+        // 3. Char / byte literal (`'a'`, `'\n'`, `'\x41'`)
+        if b == b'\'' {
+            let ce = SyntaxFmt.sf_char_lit_end(s, pos)
+            if ce > pos {
+                return ce
+            }
+        }
+        -1
+    }
+
     /// Returns index immediately after closing `'` if `s[pos]` starts a char/byte literal
     /// (`'a'`, `'\n'`, `'\x41'`), or `-1` if `'` introduces a loop label (`'outer`).
     pure fn sf_char_lit_end(s Text, pos Int) Int {
@@ -89,125 +239,66 @@ impl SyntaxFmt {
     pure fn sf_line_has_triple_delim(trimmed Text) Bool {
         let n = trimmed.len()
         var i = 0
-        var in_str = false
-        var esc = false
         while i < n
             invariant i >= 0
         {
             let b = trimmed.byte_at(i)
-            if in_str {
-                if esc {
-                    esc = false
-                } else if b == b'\\' {
-                    esc = true
-                } else if b == b'"' {
-                    in_str = false
-                }
-                i = step_inc(i)
-                continue
-            }
             if b == b'/' && step_inc(i) < n && trimmed.byte_at(step_inc(i)) == b'/' {
                 return false
             }
-            let i2 = step_inc(step_inc(i))
-            if i2 < n && b == b'"' && trimmed.byte_at(step_inc(i)) == b'"' && trimmed.byte_at(i2) == b'"' {
+            if SyntaxFmt.sf_is_triple_at(trimmed, i) {
                 return true
             }
-            if b == b'"' {
-                in_str = true
-                i = step_inc(i)
+            let sp = SyntaxFmt.sf_skip_protected_span(trimmed, i)
+            if sp > i {
+                i = sp
                 continue
-            }
-            if b == b'\'' {
-                let ce = SyntaxFmt.sf_char_lit_end(trimmed, i)
-                if ce > i {
-                    i = ce
-                    continue
-                }
             }
             i = step_inc(i)
         }
         false
     }
 
-    /// Splits `trimmed` into `(code_part, trailing_line_comment)` outside strings and char literals.
+    /// Splits `trimmed` into `(code_part, trailing_line_comment)` outside strings, char literals,
+    /// and block comments `/* ... */`.
     pure fn sf_split_line_comment(trimmed Text) (Text, Text) {
         let n = trimmed.len()
         var i = 0
-        var in_str = false
-        var esc = false
         while i < n
             invariant i >= 0
         {
             let b = trimmed.byte_at(i)
-            if in_str {
-                if esc {
-                    esc = false
-                } else if b == b'\\' {
-                    esc = true
-                } else if b == b'"' {
-                    in_str = false
-                }
-                i = step_inc(i)
-                continue
-            }
             if b == b'/' && step_inc(i) < n && trimmed.byte_at(step_inc(i)) == b'/' {
                 let code = if i == 0 { "" } else { SyntaxFmt.sf_trim_right_ws(trimmed[0..i]) }
                 return (code, trimmed[i..n])
             }
-            if b == b'"' {
-                in_str = true
-                i = step_inc(i)
+            let sp = SyntaxFmt.sf_skip_protected_span(trimmed, i)
+            if sp > i {
+                i = sp
                 continue
-            }
-            if b == b'\'' {
-                let ce = SyntaxFmt.sf_char_lit_end(trimmed, i)
-                if ce > i {
-                    i = ce
-                    continue
-                }
             }
             i = step_inc(i)
         }
         (trimmed, "")
     }
 
-    /// Returns true iff `code` contains a statement-level `;` outside strings, char literals,
-    /// parentheses `(...)`, and brackets `[...]` (so `[0; 10]` and `[UInt8; 64]` return `false`).
+    /// Returns true iff `code` contains a statement-level `;` outside strings (plain/raw/c/byte/f),
+    /// char literals, block comments `/* ... */`, parentheses `(...)`, and brackets `[...]`
+    /// (so `[0; 10]` and `[UInt8; 64]` return `false`).
     pure fn sf_code_has_stmt_semi(code Text) Bool {
         let n = code.len()
         var i = 0
-        var in_str = false
-        var esc = false
         var paren_d = 0
         var brack_d = 0
         while i < n
             invariant i >= 0
         {
+            let sp = SyntaxFmt.sf_skip_protected_span(code, i)
+            if sp > i {
+                i = sp
+                continue
+            }
             let b = code.byte_at(i)
-            if in_str {
-                if esc {
-                    esc = false
-                } else if b == b'\\' {
-                    esc = true
-                } else if b == b'"' {
-                    in_str = false
-                }
-                i = step_inc(i)
-                continue
-            }
-            if b == b'"' {
-                in_str = true
-                i = step_inc(i)
-                continue
-            }
-            if b == b'\'' {
-                let ce = SyntaxFmt.sf_char_lit_end(code, i)
-                if ce > i {
-                    i = ce
-                    continue
-                }
-            }
             if b == b'(' {
                 paren_d = step_inc(paren_d)
             } else if b == b')' {
@@ -224,44 +315,25 @@ impl SyntaxFmt {
         false
     }
 
-    /// Splits `code` on every `;` at top level (`paren == 0 && brack == 0 && brace == 0`).
+    /// Splits `code` on every `;` at top level (`paren == 0 && brack == 0 && brace == 0`)
+    /// outside strings, char literals, and block comments `/* ... */`.
     pure fn sf_split_top_level_semis(code Text) List[Text] {
         let n = code.len()
         var out List[Text] = []
         var seg_start = 0
         var i = 0
-        var in_str = false
-        var esc = false
         var paren_d = 0
         var brack_d = 0
         var brace_d = 0
         while i < n
             invariant i >= 0
         {
+            let sp = SyntaxFmt.sf_skip_protected_span(code, i)
+            if sp > i {
+                i = sp
+                continue
+            }
             let b = code.byte_at(i)
-            if in_str {
-                if esc {
-                    esc = false
-                } else if b == b'\\' {
-                    esc = true
-                } else if b == b'"' {
-                    in_str = false
-                }
-                i = step_inc(i)
-                continue
-            }
-            if b == b'"' {
-                in_str = true
-                i = step_inc(i)
-                continue
-            }
-            if b == b'\'' {
-                let ce = SyntaxFmt.sf_char_lit_end(code, i)
-                if ce > i {
-                    i = ce
-                    continue
-                }
-            }
             if b == b'(' {
                 paren_d = step_inc(paren_d)
             } else if b == b')' {
@@ -297,37 +369,17 @@ impl SyntaxFmt {
     pure fn sf_find_brace_with_semi(seg Text) (Int, Int) {
         let n = seg.len()
         var i = 0
-        var in_str = false
-        var esc = false
         var paren_d = 0
         var brack_d = 0
         while i < n
             invariant i >= 0
         {
+            let sp = SyntaxFmt.sf_skip_protected_span(seg, i)
+            if sp > i {
+                i = sp
+                continue
+            }
             let b = seg.byte_at(i)
-            if in_str {
-                if esc {
-                    esc = false
-                } else if b == b'\\' {
-                    esc = true
-                } else if b == b'"' {
-                    in_str = false
-                }
-                i = step_inc(i)
-                continue
-            }
-            if b == b'"' {
-                in_str = true
-                i = step_inc(i)
-                continue
-            }
-            if b == b'\'' {
-                let ce = SyntaxFmt.sf_char_lit_end(seg, i)
-                if ce > i {
-                    i = ce
-                    continue
-                }
-            }
             if b == b'(' {
                 paren_d = step_inc(paren_d)
             } else if b == b')' {
@@ -340,36 +392,16 @@ impl SyntaxFmt {
                 // Scan forward to matching `}` (or end of line if unclosed)
                 var j = step_inc(i)
                 var bd = 1
-                var j_str = false
-                var j_esc = false
                 var close_pos = -1
                 while j < n
                     invariant j >= 0
                 {
+                    let sp2 = SyntaxFmt.sf_skip_protected_span(seg, j)
+                    if sp2 > j {
+                        j = sp2
+                        continue
+                    }
                     let jb = seg.byte_at(j)
-                    if j_str {
-                        if j_esc {
-                            j_esc = false
-                        } else if jb == b'\\' {
-                            j_esc = true
-                        } else if jb == b'"' {
-                            j_str = false
-                        }
-                        j = step_inc(j)
-                        continue
-                    }
-                    if jb == b'"' {
-                        j_str = true
-                        j = step_inc(j)
-                        continue
-                    }
-                    if jb == b'\'' {
-                        let ce2 = SyntaxFmt.sf_char_lit_end(seg, j)
-                        if ce2 > j {
-                            j = ce2
-                            continue
-                        }
-                    }
                     if jb == b'{' {
                         bd = step_inc(bd)
                     } else if jb == b'}' {
@@ -401,6 +433,12 @@ impl SyntaxFmt {
         if rest.is_empty() {
             return false
         }
+        if rest.starts_with("??.") || rest.starts_with("??[") {
+            return true
+        }
+        if rest.starts_with("??") {
+            return false
+        }
         rest.byte_at(0).match(b'.' | b')' | b']' | b',' | b'?')
     }
 
@@ -408,10 +446,14 @@ impl SyntaxFmt {
         if rest.is_empty() {
             return false
         }
+        if rest.starts_with("??") && !rest.starts_with("??.") && !rest.starts_with("??[") {
+            return true
+        }
         rest.starts_with("else ")
             || rest.starts_with("else{")
             || rest == "else"
-            || rest.byte_at(0).match(b'+' | b'-' | b'*' | b'/' | b'%' | b'=' | b'!' | b'<' | b'>' | b'&' | b'|' | b'^')
+            || rest.byte_at(0).match(b'{' | b'+' | b'-' | b'*' | b'/' | b'%' | b'=' | b'!' | b'<' | b'>' | b'&' | b'|' |
+            b'^')
     }
 
     pure fn sf_expand_seg_braces(seg Text, depth Int, inout out List[Text]) {
@@ -439,6 +481,12 @@ impl SyntaxFmt {
             let rest = SyntaxFmt.sf_strip_leading_ws(seg[step_inc(close_pos)..seg.len()])
             if rest.is_empty() {
                 out.push("}")
+            } else if rest.starts_with(",") {
+                let after_comma = SyntaxFmt.sf_strip_leading_ws(rest[1..rest.len()])
+                out.push("},")
+                if !after_comma.is_empty() {
+                    SyntaxFmt.sf_expand_code_semis(after_comma, step_inc(depth), out)
+                }
             } else if SyntaxFmt.sf_rest_attaches_tight(rest) {
                 SyntaxFmt.sf_expand_code_semis("}" ++ rest, step_inc(depth), out)
             } else if SyntaxFmt.sf_rest_attaches_spaced(rest) {
@@ -494,67 +542,63 @@ impl SyntaxFmt {
     }
 
     /// Scans code characters of `trimmed` outside strings/comments/labels and returns
-    /// `(leading_closers, net_delta, next_in_triple_str)`.
-    pure fn sf_scan_line_delims(trimmed Text, in_triple Bool) (Int, Int, Bool) {
+    /// `(leading_closers, net_delta, next_in_triple_str, next_block_comment_depth)`.
+    pure fn sf_scan_line_delims(trimmed Text, in_triple Bool, in_bc_depth Int) (Int, Int, Bool, Int) {
         let n = trimmed.len()
         var i = 0
         var leading_closers = 0
         var seen_non_closer = false
         var delta = 0
         var triple = in_triple
-        var in_str = false
-        var esc = false
+        var bc_depth = if in_bc_depth > 0 { in_bc_depth } else { 0 }
 
         while i < n
-            invariant i >= 0
+            invariant i >= 0 && bc_depth >= 0
         {
             let b = trimmed.byte_at(i)
+            let i1 = step_inc(i)
             if triple {
-                let i2 = step_inc(step_inc(i))
-                if i2 < n && b == b'"' && trimmed.byte_at(step_inc(i)) == b'"' && trimmed.byte_at(i2) == b'"' {
+                if SyntaxFmt.sf_is_triple_at(trimmed, i) {
                     triple = false
-                    i = step_inc(i2)
+                    i = step_inc(step_inc(i1))
                     continue
                 }
-                i = step_inc(i)
+                i = i1
                 continue
             }
-            if in_str {
-                if esc {
-                    esc = false
-                } else if b == b'\\' {
-                    esc = true
-                } else if b == b'"' {
-                    in_str = false
+            if bc_depth > 0 {
+                if b == b'/' && i1 < n && trimmed.byte_at(i1) == b'*' {
+                    bc_depth = step_inc(bc_depth)
+                    i = step_inc(i1)
+                    continue
                 }
-                i = step_inc(i)
+                if b == b'*' && i1 < n && trimmed.byte_at(i1) == b'/' {
+                    bc_depth = step_dec(bc_depth)
+                    i = step_inc(i1)
+                    continue
+                }
+                i = i1
                 continue
             }
-            if b == b'/' && step_inc(i) < n && trimmed.byte_at(step_inc(i)) == b'/' {
+            if b == b'/' && i1 < n && trimmed.byte_at(i1) == b'/' {
                 break
             }
-            let i2 = step_inc(step_inc(i))
-            if i2 < n && b == b'"' && trimmed.byte_at(step_inc(i)) == b'"' && trimmed.byte_at(i2) == b'"' {
+            if b == b'/' && i1 < n && trimmed.byte_at(i1) == b'*' {
+                seen_non_closer = true
+                bc_depth = step_inc(bc_depth)
+                i = step_inc(i1)
+                continue
+            }
+            if SyntaxFmt.sf_is_triple_at(trimmed, i) {
                 seen_non_closer = true
                 triple = true
-                i = step_inc(i2)
+                i = step_inc(step_inc(i1))
                 continue
             }
-            if b == b'"' {
+            let sp = SyntaxFmt.sf_skip_protected_span(trimmed, i)
+            if sp > i {
                 seen_non_closer = true
-                in_str = true
-                i = step_inc(i)
-                continue
-            }
-            if b == b'\'' {
-                let ce = SyntaxFmt.sf_char_lit_end(trimmed, i)
-                if ce > i {
-                    seen_non_closer = true
-                    i = ce
-                    continue
-                }
-                seen_non_closer = true
-                i = step_inc(i)
+                i = sp
                 continue
             }
             if SyntaxFmt.sf_is_closer_byte(b) {
@@ -568,14 +612,15 @@ impl SyntaxFmt {
             } else if !b.match(b' ' | b'\t' | b',' | b';') {
                 seen_non_closer = true
             }
-            i = step_inc(i)
+            i = i1
         }
-        (leading_closers, delta, triple)
+        (leading_closers, delta, triple, bc_depth)
     }
 
     /// Formats a `.taut` source string losslessly and idempotently with canonical 4-space
     /// indentation, same-line semicolon statement splitting, LF line endings, zero trailing
-    /// whitespace, comment/multiline-string preservation, and fail-closed round-trip parse validation.
+    /// whitespace, comment/multiline-string/raw-string/f-string/`[T; N]` preservation, and
+    /// fail-closed round-trip parse validation.
     pub pure fn format_source(src Text) Result[Text, Text]
         ensures match result { Ok(_) => true, Err(_) => src.len() > 0 }
     {
@@ -594,6 +639,7 @@ impl SyntaxFmt {
         let out = text.TextBuilder.new()
         var depth = 0
         var in_triple = false
+        var bc_depth = 0
         var prev_blank = true
         var emitted_any = false
         var i = 0
@@ -602,8 +648,22 @@ impl SyntaxFmt {
             if in_triple {
                 let no_cr = if raw.ends_with("\r") { raw[0..step_dec(raw.len())] } else { raw }
                 out.push_line(no_cr)
-                let (_, delta, next_triple) = SyntaxFmt.sf_scan_line_delims(no_cr, true)
+                let (_, delta, next_triple, next_bc) = SyntaxFmt.sf_scan_line_delims(no_cr, true, 0)
                 in_triple = next_triple
+                bc_depth = next_bc
+                depth = depth + delta
+                if depth < 0 { depth = 0 }
+                prev_blank = false
+                emitted_any = true
+                i = step_inc(i)
+                continue
+            }
+            if bc_depth > 0 {
+                let rtrimmed_bc = SyntaxFmt.sf_trim_right_ws(raw)
+                out.push_line(rtrimmed_bc)
+                let (_, delta, next_triple, next_bc) = SyntaxFmt.sf_scan_line_delims(rtrimmed_bc, false, bc_depth)
+                in_triple = next_triple
+                bc_depth = next_bc
                 depth = depth + delta
                 if depth < 0 { depth = 0 }
                 prev_blank = false
@@ -625,7 +685,7 @@ impl SyntaxFmt {
             var ei = 0
             while ei < expanded.len() {
                 let eline = expanded[ei]
-                let (lead_close, delta, next_triple) = SyntaxFmt.sf_scan_line_delims(eline, false)
+                let (lead_close, delta, next_triple, next_bc) = SyntaxFmt.sf_scan_line_delims(eline, false, 0)
                 var line_depth = depth - lead_close
                 if line_depth < 0 { line_depth = 0 }
                 let extra = if SyntaxFmt.sf_is_continuation_prefix(eline) { 1 } else { 0 }
@@ -634,6 +694,7 @@ impl SyntaxFmt {
                 depth = depth + delta
                 if depth < 0 { depth = 0 }
                 in_triple = next_triple
+                bc_depth = next_bc
                 prev_blank = false
                 emitted_any = true
                 ei = step_inc(ei)

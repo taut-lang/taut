@@ -730,11 +730,11 @@ pub fn add_zero_right(n Int)
     ensures n + 0 == n
 {
     proof {
-        intro n
-        induction n
-        refl
-        rewrite ih
-        refl
+        intro(n)
+        induction(n)
+        refl()
+        rewrite(ih)
+        refl()
     }
 }
 
@@ -742,12 +742,12 @@ pub fn add_succ_right(a Int, b Int)
     ensures a + (b + 1) == (a + b) + 1
 {
     proof {
-        intro a
-        intro b
-        induction a
-        refl
-        rewrite ih
-        refl
+        intro(a)
+        intro(b)
+        induction(a)
+        refl()
+        rewrite(ih)
+        refl()
     }
 }
 `

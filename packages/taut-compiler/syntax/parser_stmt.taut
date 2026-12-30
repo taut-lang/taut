@@ -831,8 +831,8 @@ impl Parser {
     }
 }
 
-/// Default strict-tactic toggle during Stage-0 coexistence (`false`; flip to `true` at `[P0 Cutover]`).
-pub const D85_STRICT_TACTICS_DEFAULT Bool = false
+/// Default strict-tactic toggle (`true` post-`[P0 Cutover]`: legacy whitespace tactics rejected with `E0459`).
+pub const D85_STRICT_TACTICS_DEFAULT Bool = true
 
 /// Policy controlling `D-85` canonical call-syntax tactic enforcement (`E0459`).
 pub record D85TacticPolicy {
@@ -973,7 +973,7 @@ impl D85TacticPolicy {
 
     pure fn check_proof_block(self, arena AstArena, st StmtNode, inout errs List[SyntaxError], depth Int) {
         if !self.strict_call_syntax || depth > 32 { return }
-        if st.label != "calc" && st.body.len() == 0 && !st.name.trim().is_empty() {
+        if st.label != "calc" && st.label != "calc_step" && st.body.len() == 0 && !st.name.trim().is_empty() {
             let hint = d85_canonical_call_hint(st.name)
             let steps = d85_parse_raw_tactic_lines(st.name)
             let preview = if steps.len() > 0 { steps[0].0 } else { st.name.trim() }

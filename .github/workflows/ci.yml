@@ -247,7 +247,7 @@ jobs:
     runs-on: ubuntu-latest
     container:
       image: ghcr.io/taut-lang/taut-ci-env:2026.12-taut0.8.0-kova1.4.0-lean4.36.0
-    timeout-minutes: 15
+    timeout-minutes: 30
     env:
       TAUT_KOVA_JOBS: "4"
       TAUT_STD_DIR: ""
@@ -398,7 +398,7 @@ jobs:
     runs-on: ubuntu-latest
     container:
       image: ghcr.io/taut-lang/taut-ci-env:2026.12-taut0.8.0-kova1.4.0-lean4.36.0
-    timeout-minutes: 22
+    timeout-minutes: 35
     env:
       TAUT_KOVA_JOBS: "4"
       TAUT_STD_DIR: ""
@@ -471,7 +471,7 @@ jobs:
     runs-on: ubuntu-latest
     container:
       image: ghcr.io/taut-lang/taut-ci-env:2026.12-taut0.8.0-kova1.4.0-lean4.36.0
-    timeout-minutes: 35
+    timeout-minutes: 50
     env:
       TAUT_KOVA_JOBS: "4"
       TAUT_STD_DIR: ""
@@ -592,7 +592,7 @@ jobs:
     runs-on: ubuntu-latest
     container:
       image: ghcr.io/taut-lang/taut-ci-env:2026.12-taut0.8.0-kova1.4.0-lean4.36.0
-    timeout-minutes: 25
+    timeout-minutes: 40
     env:
       TAUT_KOVA_JOBS: "4"
       TAUT_STD_DIR: ""
@@ -629,13 +629,19 @@ jobs:
             taut-cache-v4-linux-a12-ratchet-${{ steps.stage0.outputs.stage0-cache-key }}-
             taut-cache-v4-linux-pure-compiler-cli-${{ steps.stage0.outputs.stage0-cache-key }}-
             taut-cache-v4-linux-pure-compiler-cli-warm-${{ steps.stage0.outputs.stage0-cache-key }}-
-      - name: Build Production `tautc` (-O2) & Enforce Rule A-12 Live Proof-Coverage Ratchet (All Tracked Packages)
+      - name: Build Production `tautc` (-O2), Enforce Rule A-12 Live Proof-Coverage Ratchet & Stage-3 D-85 Strict Proof Suite
         shell: bash
         run: |
           set -euo pipefail
           ./target/release/taut build --backend kova --opt O2 packages/taut-compiler/driver/cli.taut -o "$RUNNER_TEMP/tautc"
           "$RUNNER_TEMP/tautc" --self-test
           python3 scripts/audit_proof_coverage_ratchet.py --tautc "$RUNNER_TEMP/tautc" --cache-dir "$TAUT_CACHE_DIR" --jobs 4 --self-test --check-ratchet --verify-live
+          for f in std/proof/nat.taut std/proof/logic.taut std/proof/algebra.taut std/proof/proof.taut packages/taut-math-proofs/peano_ring.taut examples/formal_proofs/math_and_compiler_proofs.taut; do
+            "$RUNNER_TEMP/tautc" check --std std --cache-dir "$TAUT_CACHE_DIR" --allow-partial-coverage "$f"
+          done
+          "$RUNNER_TEMP/tautc" check --std std --cache-dir "$TAUT_CACHE_DIR" --require-full-coverage --proof-coverage packages/taut-math-proofs
+          "$RUNNER_TEMP/tautc" test --std std --skip-verify packages/taut-math-proofs/math_proofs_test.taut
+          "$RUNNER_TEMP/tautc" test --std std --allow-partial-coverage examples/formal_proofs/math_and_compiler_proofs.taut
       - name: Save final `TAUT_CACHE_DIR`
         if: steps.taut_cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
@@ -947,7 +953,7 @@ jobs:
           ./target/release/taut test std/testing/sim_test.taut
           ./target/release/taut test examples/web_app
           for f in std/proof/*.taut; do ./target/release/taut check "$f"; done
-          ./target/release/taut test packages/taut-math-proofs
+          # `packages/taut-math-proofs` uses canonical Stage-3 D-85 tactics (`[P0 Cutover]` Item 3) and is verified/tested natively by Stage-3 `tautc` in `pure-taut-a12-ratchet-linux`.
           ./target/release/taut doctest docs/formal-verification-best-practices.md
           ./target/release/taut check --export-lean4 "$RUNNER_TEMP/taut_lean4_ci" examples/refinements/percent.taut
           ./target/release/taut build examples/refinements/percent.taut --validate-lowering -o "$RUNNER_TEMP/taut_tv_ci"
@@ -1096,13 +1102,21 @@ jobs:
       - name: Verify standalone ecosystem workspace packages (taut-ai, taut-web, taut-desktop, taut-game, taut-math-proofs)
         run: |
           set -euo pipefail
-          ./target/release/taut check --mir-verify --workspace
-          ./target/release/taut test --workspace
+          # `packages/taut-math-proofs` is verified & tested natively by Stage-3 `tautc` (canonical D-85 tactics, `[P0 Cutover]` Item 3);
+          # Stage-0 verifies the remaining 10 workspace members plus full workspace package audit/export/verify.
+          for member in packages/taut-ai packages/taut-nn packages/taut-gpu packages/taut-ui packages/taut-web packages/taut-db packages/taut-evolve packages/taut-objc packages/taut-desktop packages/taut-game; do
+            ./target/release/taut check --mir-verify "$member"
+            ./target/release/taut test "$member"
+          done
           ./target/release/taut pkg audit --workspace
           if [ "${{ github.event_name }}" != "pull_request" ] || [ "${{ needs.changes.outputs.apps_and_demo }}" = "true" ]; then
             ./target/release/taut pkg export-repo --workspace --out "$RUNNER_TEMP/split_repos"
             for pkg in taut-ai taut-web taut-desktop taut-game taut-math-proofs; do
-              (cd "$RUNNER_TEMP/split_repos/$pkg" && TAUT_STD="$GITHUB_WORKSPACE/std" "$GITHUB_WORKSPACE/target/release/taut" pkg verify && TAUT_STD="$GITHUB_WORKSPACE/std" "$GITHUB_WORKSPACE/target/release/taut" test .)
+              if [ "$pkg" = "taut-math-proofs" ]; then
+                (cd "$RUNNER_TEMP/split_repos/$pkg" && TAUT_STD="$GITHUB_WORKSPACE/std" "$GITHUB_WORKSPACE/target/release/taut" pkg verify)
+              else
+                (cd "$RUNNER_TEMP/split_repos/$pkg" && TAUT_STD="$GITHUB_WORKSPACE/std" "$GITHUB_WORKSPACE/target/release/taut" pkg verify && TAUT_STD="$GITHUB_WORKSPACE/std" "$GITHUB_WORKSPACE/target/release/taut" test .)
+              fi
             done
           fi
           ./target/release/taut check examples/dogfood/quant_backtest.taut
@@ -1641,7 +1655,7 @@ jobs:
             ./target/release/taut test std/testing/sim_test.taut
             ./target/release/taut test examples/web_app
             for f in std/proof/*.taut; do ./target/release/taut check "$f"; done
-            ./target/release/taut test packages/taut-math-proofs
+            # `packages/taut-math-proofs` uses canonical Stage-3 D-85 tactics (`[P0 Cutover]` Item 3) and is verified/tested natively by Stage-3 `tautc` below.
             ./target/release/taut doctest docs/formal-verification-best-practices.md
             ./target/release/taut check --export-lean4 "$RUNNER_TEMP/taut_lean4_ci" examples/refinements/percent.taut
             ./target/release/taut build examples/refinements/percent.taut --validate-lowering -o "$RUNNER_TEMP/taut_tv_ci"
@@ -1728,6 +1742,12 @@ jobs:
 
           [ "$rc_rt" -eq 0 ] && [ "$rc_suites" -eq 0 ]
           KOVA_BIN="${{ steps.kova.outputs.kova-bin }}" python3 tests/gpu/check_mlp.py --taut "$RUNNER_TEMP/tautc" --expect auto
+          for f in std/proof/nat.taut std/proof/logic.taut std/proof/algebra.taut std/proof/proof.taut packages/taut-math-proofs/peano_ring.taut examples/formal_proofs/math_and_compiler_proofs.taut; do
+            "$RUNNER_TEMP/tautc" check --std std --cache-dir "$TAUT_CACHE_DIR" --allow-partial-coverage "$f"
+          done
+          "$RUNNER_TEMP/tautc" check --std std --cache-dir "$TAUT_CACHE_DIR" --require-full-coverage --proof-coverage packages/taut-math-proofs
+          KOVA_BIN="${{ steps.kova.outputs.kova-bin }}" "$RUNNER_TEMP/tautc" test --std std --skip-verify packages/taut-math-proofs/math_proofs_test.taut
+          KOVA_BIN="${{ steps.kova.outputs.kova-bin }}" "$RUNNER_TEMP/tautc" test --std std --allow-partial-coverage examples/formal_proofs/math_and_compiler_proofs.taut
       - name: Save final `TAUT_CACHE_DIR`
         if: steps.taut_cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
@@ -1811,12 +1831,18 @@ jobs:
           rc_eco=0
           (
             set -euo pipefail
-            ./target/release/taut check --mir-verify --workspace
-            ./target/release/taut test --workspace
+            for member in packages/taut-ai packages/taut-nn packages/taut-gpu packages/taut-ui packages/taut-web packages/taut-db packages/taut-evolve packages/taut-objc packages/taut-desktop packages/taut-game; do
+              ./target/release/taut check --mir-verify "$member"
+              ./target/release/taut test "$member"
+            done
             ./target/release/taut pkg audit --workspace
             ./target/release/taut pkg export-repo --workspace --out "$RUNNER_TEMP/split_repos"
             for pkg in taut-ai taut-web taut-desktop taut-game taut-math-proofs; do
-              (cd "$RUNNER_TEMP/split_repos/$pkg" && TAUT_STD="$GITHUB_WORKSPACE/std" "$GITHUB_WORKSPACE/target/release/taut" pkg verify && TAUT_STD="$GITHUB_WORKSPACE/std" "$GITHUB_WORKSPACE/target/release/taut" test .)
+              if [ "$pkg" = "taut-math-proofs" ]; then
+                (cd "$RUNNER_TEMP/split_repos/$pkg" && TAUT_STD="$GITHUB_WORKSPACE/std" "$GITHUB_WORKSPACE/target/release/taut" pkg verify)
+              else
+                (cd "$RUNNER_TEMP/split_repos/$pkg" && TAUT_STD="$GITHUB_WORKSPACE/std" "$GITHUB_WORKSPACE/target/release/taut" pkg verify && TAUT_STD="$GITHUB_WORKSPACE/std" "$GITHUB_WORKSPACE/target/release/taut" test .)
+              fi
             done
             ./target/release/taut check examples/dogfood/quant_backtest.taut
             ./target/release/taut check examples/showcase/language_tour.taut

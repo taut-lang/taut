@@ -13,11 +13,13 @@
 //      taut test  examples/formal_proofs/math_and_compiler_proofs.taut
 
 import std.proof
+import std.verify
 
 // =========================================================================
 // 1. Classical Mathematics: Irrationality of sqrt(2) (Z3 NIA + Parity)
 // =========================================================================
 
+@verify.lean("proofs/lean4/P0CutoverD85StrictSoundness.lean#thm_sqrt2_even_step")
 pub pure fn sqrt2_even_step(p Int, q Int)
     requires p > 0 && q > 0
     requires p * p == 2 * q * q
@@ -155,6 +157,7 @@ pub pure fn exec(c Code, stk IList) IList {
     }
 }
 
+@verify.lean("proofs/lean4/P0CutoverD85StrictSoundness.lean#thm_lemma_exec_append")
 pub pure fn lemma_exec_append(c1 Code, c2 Code, s IList)
     ensures exec(cappend(c1, c2), s) == exec(c2, exec(c1, s))
 {
@@ -173,6 +176,7 @@ pub pure fn lemma_exec_append(c1 Code, c2 Code, s IList)
     }
 }
 
+@verify.lean("proofs/lean4/P0CutoverD85StrictSoundness.lean#thm_theorem_compiler_correct")
 pub pure fn theorem_compiler_correct(e AExpr, s IList)
     ensures exec(compile(e), s) == IList.ICons(aeval(e), s)
 {
@@ -222,6 +226,7 @@ pub pure fn icount(xs IList, k Int) Int {
     }
 }
 
+@verify.lean("proofs/lean4/P0CutoverD85StrictSoundness.lean#thm_lemma_insert_sorted")
 pub pure fn lemma_insert_sorted(x Int, xs IList)
     requires is_sorted(xs)
     ensures is_sorted(insert_sorted(x, xs))
@@ -232,6 +237,7 @@ pub pure fn lemma_insert_sorted(x Int, xs IList)
     }
 }
 
+@verify.lean("proofs/lean4/P0CutoverD85StrictSoundness.lean#thm_theorem_isort_sorted")
 pub pure fn theorem_isort_sorted(xs IList)
     ensures is_sorted(isort(xs))
 {
@@ -244,6 +250,7 @@ pub pure fn theorem_isort_sorted(xs IList)
     }
 }
 
+@verify.lean("proofs/lean4/P0CutoverD85StrictSoundness.lean#thm_lemma_insert_count")
 pub pure fn lemma_insert_count(x Int, xs IList, k Int)
     ensures icount(insert_sorted(x, xs), k) == icount(xs, k) + (if x == k { 1 } else { 0 })
 {
@@ -253,6 +260,7 @@ pub pure fn lemma_insert_count(x Int, xs IList, k Int)
     }
 }
 
+@verify.lean("proofs/lean4/P0CutoverD85StrictSoundness.lean#thm_theorem_isort_permutation")
 pub pure fn theorem_isort_permutation(xs IList, k Int)
     ensures icount(isort(xs), k) == icount(xs, k)
 {
@@ -269,29 +277,22 @@ pub pure fn theorem_isort_permutation(xs IList, k Int)
 // 5. Layer-3 Zero-Z3 De Bruijn Kernel Proofs (0-`sorry` Lean 4.36 Export!)
 // =========================================================================
 
-pub fn kernel_add_zero_right(n Int)
+pub proof fn kernel_add_zero_right(n Int)
     ensures n + 0 == n
 {
-    by {
-        intro n
-        induction n
-        refl
-        rewrite ih
-        refl
-    }
+    induction(n)
+    refl()
+    rewrite(ih)
+    refl()
 }
 
-pub fn kernel_add_succ_right(a Int, b Int)
+pub proof fn kernel_add_succ_right(a Int, b Int)
     ensures a + (b + 1) == (a + b) + 1
 {
-    by {
-        intro a
-        intro b
-        induction a
-        refl
-        rewrite ih
-        refl
-    }
+    induction(a)
+    refl()
+    rewrite(ih)
+    refl()
 }
 
 @test

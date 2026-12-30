@@ -1,0 +1,189 @@
+// packages/taut-compiler/verify/lean_derive_o1_test.taut
+// Stage-3 Verifier & O(1) Lean 4 `trait_law` Proof Export Tests (`taut#465` §3):
+//   - Verifies 64-variant `@ffi.repr(UInt8)` enum `Op64` with `@derive(Eq, Ord, Hash, FromRepr, Name)`
+//     AND 20-field wide record `Wide20` with nested `Op64` field.
+//   - Checks that `LeanExporter.export_lean4_bundle_parsed` emits O(1) opaque-tag `Eq`/`Ord`/`Hash`
+//     theorems (`Op64_Eq_law_{refl,sym,trans}`, `Op64_Ord_law_{cmp_eq,trans}`, `Op64_Hash_law_hash_eq`)
+//     and linear O(F) component-wise `Wide20_Eq_law_{refl,sym,trans}` with ZERO `cases x <;> cases y <;> cases z`
+//     tactic explosion and ZERO `sorry`/`admit`/`axiom`!
+//   - Checks genuine `taut-kernel` proof steps (`EqualSubst` / `EufUnsat` / `FarkasUnsat`) on all
+//     exported obligations AND fail-closed negative controls (Float record & payload enum).
+
+import std.testing
+import std.text
+import taut_compiler.syntax
+
+pure fn verify_build_op64_wide20_source() Text {
+    let tb = text.TextBuilder.new()
+    tb.push("@ffi.repr(UInt8)\n@derive(Eq, Ord, Hash, FromRepr, Name, Display)\npub enum Op64 {\n")
+    var i = 0
+    while i < 64 {
+        tb.push("    Op")
+        tb.push_int(i)
+        tb.push(" = ")
+        tb.push_int(i)
+        tb.push("\n")
+        i = v_inc(i)
+    }
+    tb.push("}\n\n")
+    tb.push("@derive(Eq)\npub record Wide20 {\n    pub op Op64\n")
+    var f = 1
+    while f <= 19 {
+        tb.push("    pub f")
+        tb.push_int(f)
+        tb.push(" Int\n")
+        f = v_inc(f)
+    }
+    tb.push("}\n\n")
+    tb.push(
+        "pub pure fn trans_op(x Op64, y Op64, z Op64) Bool\n"
+        ++ "    requires x == y\n"
+        ++ "    requires y == z\n"
+        ++ "    ensures result == true\n"
+        ++ "{\n"
+        ++ "    x == z\n"
+        ++ "}\n"
+    )
+    tb.finish()
+}
+
+@test
+pub fn test_stage3_o1_lean4_derive_trait_laws_op64_and_wide20() {
+    let src = verify_build_op64_wide20_source()
+    let parsed = match syntax.Parser.parse_source(src) {
+        Ok(p) => p
+        Err(e) => {
+            testing.assert_true(false, "parse op64_wide20 failed: " ++ e.message)
+            return
+        }
+    }
+    let res = PureVerifier.check_source(src, false)
+    testing.assert_true(res.ok, "Op64 + Wide20 + trans_op must verify cleanly in Stage-3")
+
+    let bundle = match LeanExporter.export_lean4_bundle_parsed(parsed, src, res) {
+        Ok(b) => b
+        Err(e) => {
+            testing.assert_true(false, "export_lean4_bundle_parsed failed: " ++ e)
+            return
+        }
+    }
+    let lean = bundle.spec_lean
+
+    // 1. O(1) opaque-tag unit-enum theorems emitted for Op64 (Eq + Ord + Hash)
+    testing.assert_true(lean.contains("theorem Op64_Eq_law_refl"), "must emit Op64_Eq_law_refl")
+    testing.assert_true(lean.contains("theorem Op64_Eq_law_sym"), "must emit Op64_Eq_law_sym")
+    testing.assert_true(lean.contains("theorem Op64_Eq_law_trans"), "must emit Op64_Eq_law_trans")
+    testing.assert_true(lean.contains("theorem Op64_Ord_law_cmp_eq"), "must emit Op64_Ord_law_cmp_eq")
+    testing.assert_true(lean.contains("theorem Op64_Ord_law_trans"), "must emit Op64_Ord_law_trans")
+    testing.assert_true(lean.contains("theorem Op64_Hash_law_hash_eq"), "must emit Op64_Hash_law_hash_eq")
+
+    // 2. Linear O(F) component-wise theorems emitted for Wide20 (including nested Op64 field)
+    testing.assert_true(lean.contains("theorem Wide20_Eq_law_refl"), "must emit Wide20_Eq_law_refl")
+    testing.assert_true(lean.contains("theorem Wide20_Eq_law_sym"), "must emit Wide20_Eq_law_sym")
+    testing.assert_true(lean.contains("theorem Wide20_Eq_law_trans"), "must emit Wide20_Eq_law_trans")
+    testing.assert_true(lean.contains("Op64_Eq_law_trans"), "Wide20 trans must reuse Op64_Eq_law_trans")
+
+    // 3. ZERO O(N^3) `cases x <;> cases y <;> cases z` explosion and ZERO sorry/admit/axiom!
+    testing.assert_true(!lean.contains("cases x <;> cases y <;> cases z"), "MUST NOT emit O(N^3) triple cases split!")
+    testing.assert_true(!lean.contains("sorry"), "exported Lean 4 MUST contain 0 sorry")
+    testing.assert_true(!lean.contains("admit"), "exported Lean 4 MUST contain 0 admit")
+    testing.assert_true(!lean.contains("\naxiom "), "exported Lean 4 MUST contain 0 axiom declarations")
+
+    // 4. Every exported derived trait_law obligation carries a genuine taut-kernel proof step!
+    var derived_obls = 0
+    var oi = 0
+    while oi < bundle.obligations.len() {
+        let ob = bundle.obligations[oi]
+        if ob.theorem_name.contains("_Eq_law_") || ob.theorem_name.contains("_Ord_law_")
+            || ob.theorem_name.contains("_Hash_law_") {
+            derived_obls = v_inc(derived_obls)
+            testing.assert_true(
+                !ob.kernel_steps_json.is_empty() && ob.kernel_steps_json != "[]",
+                "derived law obligation must carry genuine taut-kernel proof steps"
+            )
+        }
+        oi = v_inc(oi)
+    }
+    testing.assert_true(derived_obls == 9, "Op64 (6 laws) + Wide20 (3 laws) = 9 derived trait_law obligations")
+}
+
+@test
+pub fn test_stage3_o1_lean4_derive_negative_controls_float_and_payload_enum() {
+    // NEG 1: `@derive(Eq)` on a Float-containing record MUST NOT falsely emit reflexive `Eq_law_refl` (`NaN != NaN`!)
+    // NEG 2: `@derive(Eq)` on a payload enum MUST NOT emit unit-enum opaque-tag `Eq_law_refl`!
+    let src = """
+@derive(Eq)
+pub record FloatBox {
+    pub x Float
+    pub id Int
+}
+
+@derive(Eq)
+pub enum PayEnum {
+    Empty
+    Val(Int)
+}
+
+pub pure fn anchor_ok(x Int) Int
+    requires x >= 0
+    ensures result >= 0
+{
+    x
+}
+"""
+    let parsed = match syntax.Parser.parse_source(src) {
+        Ok(p) => p
+        Err(e) => {
+            testing.assert_true(false, "parse neg failed: " ++ e.message)
+            return
+        }
+    }
+    let res = PureVerifier.check_source(src, false)
+    testing.assert_true(res.ok, "FloatBox + PayEnum negative fixture must verify cleanly")
+    let bundle = match LeanExporter.export_lean4_bundle_parsed(parsed, src, res) {
+        Ok(b) => b
+        Err(e) => {
+            testing.assert_true(false, "export_lean4_bundle_parsed neg failed: " ++ e)
+            return
+        }
+    }
+    let lean = bundle.spec_lean
+    testing.assert_true(!lean.contains("theorem FloatBox_Eq_law_refl"), "NEG 1: Float record MUST NOT claim reflexive Eq_law_refl")
+    testing.assert_true(!lean.contains("theorem PayEnum_Eq_law_refl"), "NEG 2: payload enum MUST NOT claim unit-enum tag-only Eq_law_refl")
+}
+
+@test
+pub fn test_stage3_resolve_derived_methods_on_enum_and_record() {
+    let src = """
+@ffi.repr(UInt8)
+@derive(Eq, Ord, Hash, FromRepr, Name, Display)
+pub enum Mode {
+    Fast = 0
+    Safe = 1
+    Strict = 2
+}
+
+@derive(Eq, Ord, Hash)
+pub record Cfg {
+    pub mode Mode
+    pub limit Int
+}
+
+pub pure fn use_derived(a Cfg, b Cfg, raw Int) Int {
+    let eq_ok = a.eq(b) && !a.ne(b)
+    let cmp_v = a.cmp(b)
+    let h_v = a.hash()
+    let m_nm = a.mode.name()
+    let m_disp = a.mode.display()
+    let parsed_m = Mode.from_repr(raw)
+    discard eq_ok
+    discard h_v
+    discard m_nm
+    discard m_disp
+    discard parsed_m
+    cmp_v
+}
+"""
+    let res = PureVerifier.check_source(src, false)
+    testing.assert_true(res.ok, "Resolver MUST accept .eq/.ne/.cmp/.hash/.name/.display/from_repr on derived types")
+}

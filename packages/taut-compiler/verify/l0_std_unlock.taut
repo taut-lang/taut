@@ -560,6 +560,7 @@ impl L0Verifier {
         inout env L0Env
     ) {
         seed_nonneg_bitand_upper_bound(arena, name, init_eid, env)
+        SchemeALenCanon.seed_array_repeat_binding_len(arena, name, init_eid, env)
         let in_e = match arena_get_expr(arena, init_eid) {
             Some(n) => n
             None => { return }

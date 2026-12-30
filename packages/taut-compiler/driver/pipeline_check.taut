@@ -32,7 +32,9 @@ impl CompilerPipeline {
         } else {
             match CompilerPipeline.bundle_entry_path(path, std_override, false) {
                 Err(msg) => CompilerPipeline.check_summary_from_comptime_err(msg)
-                Ok(bp) => CompilerPipeline.check_bundled_source_summary(bp, strict_overflow)
+                Ok(bp) => CompilerPipeline.check_bundled_source_summary_in_pkg(
+                    bp, strict_overflow, LeanDepDiskLoader.is_defining_std_proof_target(path, std_override)
+                )
             }
         }
         let fc_raw = cs.files_checked
@@ -69,10 +71,11 @@ impl CompilerPipeline {
         let bp = CompilerPipeline.bundle_entry_path(path, opts.std_override, false)?
         let bundled = bp.source
         let (expanded, parsed) = CompilerPipeline.expand_source_to_parsed_for_target(path, bundled, opts.target_override)?
+        let is_std_proof = LeanDepDiskLoader.is_defining_std_proof_target(path, opts.std_override)
         let rep = taut_verify_pure.PureVerifier.check_parsed_with_options(
             parsed, expanded,
             LeanDepDiskLoader.attach_lean_pkgs(
-                CompilerPipeline.verify_options_with_embeds(opts, bp.embeds),
+                CompilerPipeline.verify_options_with_embeds(opts, bp.embeds).with_defining_std_proof_pkg(is_std_proof),
                 path,
                 expanded
             )
@@ -128,10 +131,22 @@ impl CompilerPipeline {
     ) CheckSummary
         ensures result.files_checked == bp.files_bundled && result.modules_loaded == bp.modules_loaded
     {
-        let base = if bp.embeds.len() > 0 {
+        CompilerPipeline.check_bundled_source_summary_in_pkg(bp, strict_overflow, false)
+    }
+
+    pure fn check_bundled_source_summary_in_pkg(
+        bp BundledPackage,
+        strict_overflow Bool,
+        is_defining_std_proof_pkg Bool
+    ) CheckSummary
+        ensures result.files_checked == bp.files_bundled && result.modules_loaded == bp.modules_loaded
+    {
+        let base = if bp.embeds.len() > 0 || is_defining_std_proof_pkg {
             match CompilerPipeline.expand_source_to_parsed("input.taut", bp.source) {
                 Ok((exp, parsed)) => {
-                    let vopts = (if strict_overflow { taut_verify_pure.VerifyOptions.strict() } else { taut_verify_pure.VerifyOptions.default() }).with_embed_lens(EmbedAssetResolver.to_verify_lens(bp.embeds))
+                    let vopts = (if strict_overflow { taut_verify_pure.VerifyOptions.strict() } else { taut_verify_pure.VerifyOptions.default() })
+                    .with_embed_lens(EmbedAssetResolver.to_verify_lens(bp.embeds))
+                    .with_defining_std_proof_pkg(is_defining_std_proof_pkg)
                     CompilerPipeline.summary_from_report(taut_verify_pure.PureVerifier.check_parsed_with_options(parsed, exp, vopts))
                 }
                 Err(e) => CompilerPipeline.check_summary_from_comptime_err(e)
@@ -163,7 +178,9 @@ impl CompilerPipeline {
             Ok(bp) => if bp.source.contains("import lean.") {
                 LeanDepDiskLoader.check_bundled_with_lean(dir, bp, strict_overflow)
             } else {
-                CompilerPipeline.check_bundled_source_summary(bp, strict_overflow)
+                CompilerPipeline.check_bundled_source_summary_in_pkg(
+                    bp, strict_overflow, LeanDepDiskLoader.is_defining_std_proof_target(dir, std_override)
+                )
             }
         }
         let fc_raw = cs.files_checked

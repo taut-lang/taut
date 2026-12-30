@@ -419,12 +419,28 @@ pub pure fn app_forward(v Int) Int {
     assert cov_warm.needs_proof == 0 && cov_cold.needs_proof == 0
 
     // Run 4 (Tamper on disk): corrupt a cached `.deptautmeta.json` -> rejected & cleanly re-verified!
+    // Locate the cached `dep_base` artifact by content rather than hash-filename sort order
+    // (filename hashes rotate deterministically whenever `VERIFY_CACHE_COMPILER_VER` bumps).
     let meta_dir = loader.PathUtil.join(cache_dir, "dep-tautmeta")
     let mf_list = loader.PathUtil.sort_texts(fs.read_dir(meta_dir))
     assert mf_list.len() >= 2
-    let victim = loader.PathUtil.join(meta_dir, mf_list[0])
-    let orig_m = match fs.read(victim) { Ok(s) => s, Err(_) => "" }
-    assert vel_write_file(victim, orig_m.replace_all("base_clamp", "tampered_fn"))
+    var victim = ""
+    var orig_m = ""
+    var mi = 0
+    while mi < mf_list.len() {
+        let cand = loader.PathUtil.join(meta_dir, mf_list[mi])
+        let txt = match fs.read(cand) { Ok(s) => s, Err(_) => "" }
+        if txt.contains("base_clamp") {
+            victim = cand
+            orig_m = txt
+            break
+        }
+        mi = mi + 1
+    }
+    assert !victim.is_empty()
+    let tampered_m = orig_m.replace_all("base_clamp", "tampered_fn")
+    assert tampered_m != orig_m
+    assert vel_write_file(victim, tampered_m)
     let b_tamp = match DepTautMetaCache.try_prepare_entry_with_dep_stubs(app_dir, "", wd, opts_cached) {
         Some(b) => b
         None => {

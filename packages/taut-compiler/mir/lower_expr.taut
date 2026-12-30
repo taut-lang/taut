@@ -495,10 +495,9 @@ impl AstLowerer {
             self.emit_inst(ne_ins)
             return Ok(ne_v)
         }
-        let is_any_enum = self.val_type(lv).kind.tag() == MirTypeKind.MtEnum.tag()
-            || self.val_type(rv).kind.tag() == MirTypeKind.MtEnum.tag()
-        if is_any_enum {
-            return self.lower_enum_eq_cmp(e.bin_op, lv, rv, 0)
+        match self.try_lower_enum_or_derived_rec_binop(e.bin_op, lv, rv) {
+            Some(r) => { return r }
+            None => {}
         }
         if e.bin_op.tag() == syntax.BinOpKind.BinMatMul.tag() {
             return self.lower_matmul_binop(eid, lv, rv)

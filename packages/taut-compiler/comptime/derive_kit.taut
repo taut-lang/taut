@@ -1,0 +1,1136 @@
+// packages/taut-compiler/comptime/derive_kit.taut
+// Built-In Hygienic Comptime Anti-Boilerplate Kit (`taut#465` Section 6):
+//   - `@derive(TagMap)`: zero-allocation total exhaustive `tag_name`, `tag_ordinal`,
+//     `variant_count`, and (for unit enums) `from_tag_ordinal` & `from_tag_name`
+//   - `@derive(Visitor)`: pure functional `E0880`-free `visit_fields`/`fold_children`
+//     (records) and `variant_name`/`child_count`/`visit_variants`/`fold_children` (enums)
+//   - `@derive(Folder)`: pure structural `fold_fields`/`map_children` (records) and
+//     exhaustive zero-wildcard `fold_variants`/`map_children` (enums)
+//   - Strictly MVS Law-of-Exclusivity (`E0820`) clean with exact `ExpansionOrigin` provenance.
+
+import std.text
+import taut_compiler.syntax
+
+pub record BuiltinDeriveKit {
+    pub version Int
+}
+
+impl BuiltinDeriveKit {
+    pub pure fn new() BuiltinDeriveKit {
+        BuiltinDeriveKit { version = 1 }
+    }
+
+    /// Dispatches a single built-in kit derive exhaustively with zero `_ =>` wildcards.
+    pub pure fn synthesize_one(
+        inout ctx ComptimeContext,
+        target_mod ExpandedModule,
+        target_decl syntax.DeclNode,
+        kind BuiltinDeriveKind
+    ) Result[List[syntax.DeclId], ComptimeError] {
+        var avoid List[Text] = []
+        Hygienizer.collect_names_decls(ctx.arena, target_mod.decls, avoid, 0)
+        BuiltinDeriveKit.collect_decl_member_names(target_decl, avoid)
+        let seed = ctx.fresh_hygiene_id().raw()
+        var b = DeriveAstBuilder.new(seed, avoid, target_decl.span)
+        let gen = match kind {
+            BuiltinDeriveKind.DeriveTagMap => BuiltinDeriveKit.synthesize_tag_map(ctx, b, target_decl)?
+            BuiltinDeriveKind.DeriveVisitor => BuiltinDeriveKit.synthesize_visitor(ctx, b, target_decl)?
+            BuiltinDeriveKind.DeriveFolder => BuiltinDeriveKit.synthesize_folder(ctx, b, target_decl)?
+            BuiltinDeriveKind.DeriveBinaryCodec => BuiltinDeriveKit.synthesize_binary_codec(ctx, b, target_decl)?
+        }
+        let label = kind.trait_name() ++ "(" ++ target_decl.name ++ ")"
+        var gi = 0
+        while gi < gen.len() {
+            match ctx.get_decl(gen[gi]) {
+                Some(gd) => {
+                    ctx.record_origin(
+                        gd.id,
+                        "builtin_derive",
+                        label,
+                        target_mod.pkg_name,
+                        target_mod.file_path,
+                        target_decl.span
+                    )
+                }
+                None => {}
+            }
+            gi = ct_step_inc(gi)
+        }
+        if gen.len() >= 1 {
+            Ok(gen)
+        } else {
+            Err(ComptimeError.eval_err("internal: built-in `@derive(" ++ kind.trait_name() ++ ")` emitted zero items", target_decl.span))
+        }
+    }
+
+    pure fn collect_decl_member_names(d syntax.DeclNode, inout out List[Text]) {
+        out.push(d.name)
+        var fi = 0
+        while fi < d.fields.len() {
+            out.push(d.fields[fi].name)
+            fi = ct_step_inc(fi)
+        }
+        var vi = 0
+        while vi < d.variants.len() {
+            let v = d.variants[vi]
+            out.push(v.name)
+            var vfi = 0
+            while vfi < v.fields.len() {
+                out.push(v.fields[vfi].name)
+                vfi = ct_step_inc(vfi)
+            }
+            vi = ct_step_inc(vi)
+        }
+    }
+
+    pure fn method_vis_for_decl(d syntax.DeclNode) syntax.VisKind {
+        match d.vis {
+            syntax.VisKind.VisPub => syntax.VisKind.VisPub
+            syntax.VisKind.VisPubPkg => syntax.VisKind.VisPubPkg
+            syntax.VisKind.VisPrivate => syntax.VisKind.VisPrivate
+        }
+    }
+
+    pure fn reject_generics(d syntax.DeclNode, trait_name Text) Result[Bool, ComptimeError] {
+        if d.type_params.len() > 0 || d.generic_params.len() > 0 {
+            return Err(ComptimeError.eval_err(
+                    "built-in `@derive(" ++ trait_name ++ ")` does not support generic type parameters on `" ++ d.name ++ "`",
+                    d.span
+            ))
+        }
+        Ok(true)
+    }
+
+    pure fn validate_enum_variants_common(
+        ctx ComptimeContext,
+        d syntax.DeclNode,
+        trait_name Text
+    ) Result[Bool, ComptimeError] {
+        if d.kind.tag() != syntax.DeclKind.DkEnum.tag() {
+            return Err(ComptimeError.eval_err(
+                    "built-in `@derive(" ++ trait_name ++ ")` is only supported on `enum` declarations, not `" ++ d.name ++ "`",
+                    d.span
+            ))
+        }
+        discard BuiltinDeriveKit.reject_generics(d, trait_name)?
+        if d.variants.len() == 0 {
+            return Err(ComptimeError.eval_err(
+                    "built-in `@derive(" ++ trait_name ++ ")` requires at least 1 variant on enum `" ++ d.name ++ "`",
+                    d.span
+            ))
+        }
+        var seen_names List[Text] = []
+        var seen_discrs List[Int] = []
+        var next_disc = 0
+        var vi = 0
+        while vi < d.variants.len() {
+            let v = d.variants[vi]
+            if list_contains_name(seen_names, v.name) {
+                return Err(ComptimeError.eval_err(
+                        "built-in `@derive(" ++ trait_name ++ ")`: duplicate variant name `" ++ v.name ++ "` on enum `" ++ d.name ++ "`",
+                        v.span
+                ))
+            }
+            seen_names.push(v.name)
+            let disc = if v.discr.is_some() {
+                parse_int_lit_text(ctx.expr_to_str(v.discr))
+            } else {
+                next_disc
+            }
+            var di = 0
+            while di < seen_discrs.len() {
+                if seen_discrs[di] == disc {
+                    return Err(ComptimeError.eval_err(
+                            "built-in `@derive(" ++ trait_name ++ ")`: duplicate discriminant " ++ text.from_int(disc) ++ " on enum `" ++ d.name ++ "`",
+                            v.span
+                    ))
+                }
+                di = ct_step_inc(di)
+            }
+            seen_discrs.push(disc)
+            next_disc = ct_step_inc(disc)
+            vi = ct_step_inc(vi)
+        }
+        Ok(true)
+    }
+
+    pure fn enum_is_unit_only(d syntax.DeclNode) Bool {
+        var vi = 0
+        while vi < d.variants.len() {
+            if d.variants[vi].payload.len() > 0 || d.variants[vi].fields.len() > 0 {
+                return false
+            }
+            vi = ct_step_inc(vi)
+        }
+        true
+    }
+
+    /// Builds a wildcard-binding pattern for any enum variant (`E.V`, `E.V(_, _)`, `E.V { a = _, b = _ }`).
+    pure fn build_variant_wild_pat(
+        b DeriveAstBuilder,
+        inout arena syntax.AstArena,
+        enum_name Text,
+        v syntax.VariantNode
+    ) syntax.PatId {
+        let qname = enum_name ++ "." ++ v.name
+        if v.fields.len() > 0 {
+            var fnames List[Text] = []
+            var subs List[syntax.PatId] = []
+            var fi = 0
+            while fi < v.fields.len() {
+                fnames.push(v.fields[fi].name)
+                let wp = b.pat_wild(arena)
+                subs.push(wp)
+                fi = ct_step_inc(fi)
+            }
+            return b.pat_record_variant(arena, qname, fnames, subs)
+        }
+        if v.payload.len() > 0 {
+            var subs List[syntax.PatId] = []
+            var pi = 0
+            while pi < v.payload.len() {
+                let wp = b.pat_wild(arena)
+                subs.push(wp)
+                pi = ct_step_inc(pi)
+            }
+            return b.pat_variant(arena, qname, subs)
+        }
+        b.pat_variant(arena, qname, [])
+    }
+
+    /// Builds an exhaustive binding pattern for any enum variant, returning `(pat_id, binder_names)`.
+    pure fn build_variant_bind_pat(
+        inout b DeriveAstBuilder,
+        inout arena syntax.AstArena,
+        enum_name Text,
+        v syntax.VariantNode
+    ) (syntax.PatId, List[Text]) {
+        let qname = enum_name ++ "." ++ v.name
+        var binders List[Text] = []
+        if v.fields.len() > 0 {
+            var fnames List[Text] = []
+            var subs List[syntax.PatId] = []
+            var fi = 0
+            while fi < v.fields.len() {
+                let bn = b.fresh_ident("vf" ++ text.from_int(fi))
+                binders.push(bn)
+                fnames.push(v.fields[fi].name)
+                let pid = b.pat_ident(arena, bn)
+                subs.push(pid)
+                fi = ct_step_inc(fi)
+            }
+            let rpat = b.pat_record_variant(arena, qname, fnames, subs)
+            return (rpat, binders)
+        }
+        if v.payload.len() > 0 {
+            var subs List[syntax.PatId] = []
+            var pi = 0
+            while pi < v.payload.len() {
+                let bn = b.fresh_ident("vp" ++ text.from_int(pi))
+                binders.push(bn)
+                let pid = b.pat_ident(arena, bn)
+                subs.push(pid)
+                pi = ct_step_inc(pi)
+            }
+            let vpat = b.pat_variant(arena, qname, subs)
+            return (vpat, binders)
+        }
+        let upat = b.pat_variant(arena, qname, [])
+        (upat, binders)
+    }
+
+    pure fn variant_callback_names(
+        d syntax.DeclNode,
+        prefix Text,
+        trait_name Text
+    ) Result[List[Text], ComptimeError] {
+        var out List[Text] = []
+        var vi = 0
+        while vi < d.variants.len() {
+            let cb = prefix ++ DeriveAstBuilder.to_snake_case(d.variants[vi].name)
+            if list_contains_name(out, cb) {
+                return Err(ComptimeError.eval_err(
+                        "built-in `@derive(" ++ trait_name ++ ")`: colliding callback parameter name `" ++ cb ++ "` on enum `" ++ d.name ++ "`",
+                        d.variants[vi].span
+                ))
+            }
+            out.push(cb)
+            vi = ct_step_inc(vi)
+        }
+        Ok(out)
+    }
+
+    // ========================================================================
+    // 1. `@derive(TagMap)` — Zero-Allocation Exhaustive Enum Lookup Tables
+    // ========================================================================
+
+    pure fn synthesize_tag_map(
+        inout ctx ComptimeContext,
+        inout b DeriveAstBuilder,
+        d syntax.DeclNode
+    ) Result[List[syntax.DeclId], ComptimeError] {
+        discard BuiltinDeriveKit.validate_enum_variants_common(ctx, d, "TagMap")?
+        let vis = BuiltinDeriveKit.method_vis_for_decl(d)
+        let vcount = d.variants.len()
+        let self_param = b.mk_param("self", syntax.TypeId.none(), false)
+        var methods List[syntax.DeclId] = []
+
+        // 1a. `tag_name(self) Text` — exhaustive match with ZERO `_ =>` wildcards
+        var name_arms List[syntax.MatchArmNode] = []
+        var vi = 0
+        while vi < vcount {
+            let v = d.variants[vi]
+            let pat = BuiltinDeriveKit.build_variant_wild_pat(b, ctx.arena, d.name, v)
+            let body = b.ex_str(ctx.arena, v.name)
+            name_arms.push(syntax.MatchArmNode { pat = pat, guard = syntax.ExprId.none(), body = body, span = v.span })
+            vi = ct_step_inc(vi)
+        }
+        let m_name = b.ex_match_self(ctx.arena, name_arms)
+        let st_name = b.st_expr(ctx.arena, m_name)
+        let ret_text = b.ty_named(ctx.arena, "Text")
+        let fn_tname = b.mk_pure_fn(ctx.arena, vis, "tag_name", [], [self_param], ret_text, [], [st_name])
+        methods.push(fn_tname)
+
+        // 1b. `tag_ordinal(self) Int ensures result >= 0 && result < N` — ZERO `_ =>` wildcards
+        var ord_arms List[syntax.MatchArmNode] = []
+        var oi = 0
+        while oi < vcount {
+            let v = d.variants[oi]
+            let pat = BuiltinDeriveKit.build_variant_wild_pat(b, ctx.arena, d.name, v)
+            let body = b.ex_int(ctx.arena, oi)
+            ord_arms.push(syntax.MatchArmNode { pat = pat, guard = syntax.ExprId.none(), body = body, span = v.span })
+            oi = ct_step_inc(oi)
+        }
+        let m_ord = b.ex_match_self(ctx.arena, ord_arms)
+        let st_ord = b.st_expr(ctx.arena, m_ord)
+        let ret_int = b.ty_named(ctx.arena, "Int")
+        let ge0 = b.ex_ident_cmp_int(ctx.arena, "result", syntax.BinOpKind.BinGe, ">=", 0)
+        let lt_n = b.ex_ident_cmp_int(ctx.arena, "result", syntax.BinOpKind.BinLt, "<", vcount)
+        let ord_ens = b.ex_bin(ctx.arena, syntax.BinOpKind.BinAnd, "&&", ge0, lt_n)
+        let fn_tord = b.mk_pure_fn(ctx.arena, vis, "tag_ordinal", [], [self_param], ret_int, [ord_ens], [st_ord])
+        methods.push(fn_tord)
+
+        // 1c. `variant_count() Int ensures result == N`
+        let vc_expr = b.ex_int(ctx.arena, vcount)
+        let vc_body = b.st_expr(ctx.arena, vc_expr)
+        let vc_ens = b.ex_ident_cmp_int(ctx.arena, "result", syntax.BinOpKind.BinEq, "==", vcount)
+        let ret_int2 = b.ty_named(ctx.arena, "Int")
+        let fn_vc = b.mk_pure_fn(ctx.arena, vis, "variant_count", [], [], ret_int2, [vc_ens], [vc_body])
+        methods.push(fn_vc)
+
+        // 1d. For unit enums: `from_tag_ordinal(ord Int) Option[E]` & `from_tag_name(name Text) Option[E]`
+        if BuiltinDeriveKit.enum_is_unit_only(d) {
+            let ord_p = b.fresh_ident("ord")
+            let none_e1 = b.ex_ident(ctx.arena, "None")
+            let none_st1 = b.st_expr(ctx.arena, none_e1)
+            var ord_chain = b.ex_block(ctx.arena, [none_st1])
+            var ri = vcount
+            while ri > 0 {
+                ri = ct_step_dec(ri)
+                let v = d.variants[ri]
+                let cond = b.ex_ident_cmp_int(ctx.arena, ord_p, syntax.BinOpKind.BinEq, "==", ri)
+                let qv = b.ex_qual(ctx.arena, d.name, v.name)
+                let some_v = b.ex_some(ctx.arena, qv)
+                let then_st = b.st_expr(ctx.arena, some_v)
+                ord_chain = b.ex_if(ctx.arena, cond, [then_st], ord_chain)
+            }
+            let int_t1 = b.ty_named(ctx.arena, "Int")
+            let p_ord = b.mk_param(ord_p, int_t1, false)
+            let opt_e1 = b.ty_generic1(ctx.arena, "Option", d.name)
+            let ord_st = b.st_expr(ctx.arena, ord_chain)
+            let fn_fto = b.mk_pure_fn(ctx.arena, vis, "from_tag_ordinal", [], [p_ord], opt_e1, [], [ord_st])
+            methods.push(fn_fto)
+
+            let nm_p = b.fresh_ident("name")
+            let none_e2 = b.ex_ident(ctx.arena, "None")
+            let none_st2 = b.st_expr(ctx.arena, none_e2)
+            var nm_chain = b.ex_block(ctx.arena, [none_st2])
+            var ni = vcount
+            while ni > 0 {
+                ni = ct_step_dec(ni)
+                let v = d.variants[ni]
+                let cond = b.ex_ident_eq_str(ctx.arena, nm_p, v.name)
+                let qv = b.ex_qual(ctx.arena, d.name, v.name)
+                let some_v = b.ex_some(ctx.arena, qv)
+                let then_st = b.st_expr(ctx.arena, some_v)
+                nm_chain = b.ex_if(ctx.arena, cond, [then_st], nm_chain)
+            }
+            let txt_t = b.ty_named(ctx.arena, "Text")
+            let p_nm = b.mk_param(nm_p, txt_t, false)
+            let opt_e2 = b.ty_generic1(ctx.arena, "Option", d.name)
+            let nm_st = b.st_expr(ctx.arena, nm_chain)
+            let fn_ftn = b.mk_pure_fn(ctx.arena, vis, "from_tag_name", [], [p_nm], opt_e2, [], [nm_st])
+            methods.push(fn_ftn)
+        }
+
+        let imp = b.mk_impl(ctx.arena, d.name, methods)
+        Ok([imp])
+    }
+
+    // ========================================================================
+    // 2. `@derive(Visitor)` — Pure Functional `E0880`-Free Traversal
+    // ========================================================================
+
+    pure fn collect_runtime_fields(d syntax.DeclNode) List[syntax.FieldNode] {
+        var out List[syntax.FieldNode] = []
+        var fi = 0
+        while fi < d.fields.len() {
+            if !d.fields[fi].is_ghost {
+                out.push(d.fields[fi])
+            }
+            fi = ct_step_inc(fi)
+        }
+        out
+    }
+
+    pure fn record_homogeneous_field_ty(ctx ComptimeContext, fields List[syntax.FieldNode]) Option[syntax.TypeId] {
+        if fields.len() == 0 {
+            return None
+        }
+        let first_s = ctx.type_to_str(fields[0].ty)
+        var i = 1
+        while i < fields.len() {
+            if ctx.type_to_str(fields[i].ty) != first_s {
+                return None
+            }
+            i = ct_step_inc(i)
+        }
+        Some(fields[0].ty)
+    }
+
+    pure fn enum_homogeneous_child_ty(ctx ComptimeContext, d syntax.DeclNode) Option[syntax.TypeId] {
+        var first_ty = syntax.TypeId.none()
+        var first_s = ""
+        var vi = 0
+        while vi < d.variants.len() {
+            let v = d.variants[vi]
+            var pi = 0
+            while pi < v.payload.len() {
+                let ts = ctx.type_to_str(v.payload[pi])
+                if !first_ty.is_some() {
+                    first_ty = v.payload[pi]
+                    first_s = ts
+                } else if ts != first_s {
+                    return None
+                }
+                pi = ct_step_inc(pi)
+            }
+            var fi = 0
+            while fi < v.fields.len() {
+                let ts = ctx.type_to_str(v.fields[fi].ty)
+                if !first_ty.is_some() {
+                    first_ty = v.fields[fi].ty
+                    first_s = ts
+                } else if ts != first_s {
+                    return None
+                }
+                fi = ct_step_inc(fi)
+            }
+            vi = ct_step_inc(vi)
+        }
+        if first_ty.is_some() { Some(first_ty) } else { None }
+    }
+
+    pure fn synthesize_visitor(
+        inout ctx ComptimeContext,
+        inout b DeriveAstBuilder,
+        d syntax.DeclNode
+    ) Result[List[syntax.DeclId], ComptimeError] {
+        discard BuiltinDeriveKit.reject_generics(d, "Visitor")?
+        if d.kind.tag() == syntax.DeclKind.DkRecord.tag() {
+            return BuiltinDeriveKit.synthesize_visitor_record(ctx, b, d)
+        }
+        if d.kind.tag() == syntax.DeclKind.DkEnum.tag() {
+            return BuiltinDeriveKit.synthesize_visitor_enum(ctx, b, d)
+        }
+        Err(ComptimeError.eval_err(
+                "built-in `@derive(Visitor)` is only supported on `record` and `enum` declarations, not `" ++ d.name ++ "`",
+                d.span
+        ))
+    }
+
+    pure fn synthesize_visitor_record(
+        inout ctx ComptimeContext,
+        inout b DeriveAstBuilder,
+        d syntax.DeclNode
+    ) Result[List[syntax.DeclId], ComptimeError] {
+        let vis = BuiltinDeriveKit.method_vis_for_decl(d)
+        let rfields = BuiltinDeriveKit.collect_runtime_fields(d)
+        let fcount = rfields.len()
+        let self_param = b.mk_param("self", syntax.TypeId.none(), false)
+        var methods List[syntax.DeclId] = []
+
+        // 2a. `field_count() Int ensures result == N`
+        let fc_ens = b.ex_ident_cmp_int(ctx.arena, "result", syntax.BinOpKind.BinEq, "==", fcount)
+        let fc_val = b.ex_int(ctx.arena, fcount)
+        let fc_st = b.st_expr(ctx.arena, fc_val)
+        let fc_ret = b.ty_named(ctx.arena, "Int")
+        let fn_fc = b.mk_pure_fn(ctx.arena, vis, "field_count", [], [], fc_ret, [fc_ens], [fc_st])
+        methods.push(fn_fc)
+
+        // 2b. `visit_fields[Acc](self, init Acc, on_<f0> fn(Acc, Ty0) Acc, ...) Acc`
+        let acc_tp = "Acc"
+        let init_nm = b.fresh_ident("init")
+        let acc_var = b.fresh_ident("acc")
+        let init_ty = b.ty_named(ctx.arena, acc_tp)
+        var vf_params List[syntax.ParamNode] = [self_param, b.mk_param(init_nm, init_ty, false)]
+        let init_ref = b.ex_ident(ctx.arena, init_nm)
+        let acc_decl = b.st_var(ctx.arena, acc_var, syntax.TypeId.none(), init_ref)
+        var vf_stmts List[syntax.StmtId] = [acc_decl]
+        var fi = 0
+        while fi < fcount {
+            let f = rfields[fi]
+            let cb_nm = "on_" ++ f.name
+            let acc_t0 = b.ty_named(ctx.arena, acc_tp)
+            let fty = b.clone_type(ctx.arena, f.ty)?
+            let acc_t1 = b.ty_named(ctx.arena, acc_tp)
+            let fn_ty = b.ty_fn(ctx.arena, [acc_t0, fty], acc_t1)
+            vf_params.push(b.mk_param(cb_nm, fn_ty, false))
+            let acc_arg = b.ex_ident(ctx.arena, acc_var)
+            let fld_arg = b.ex_self_field(ctx.arena, f.name)
+            let call_e = b.ex_ident_call(ctx.arena, cb_nm, [acc_arg, fld_arg])
+            let asg_st = b.st_assign(ctx.arena, acc_var, call_e)
+            vf_stmts.push(asg_st)
+            fi = ct_step_inc(fi)
+        }
+        let acc_end = b.ex_ident(ctx.arena, acc_var)
+        let ret_st = b.st_expr(ctx.arena, acc_end)
+        vf_stmts.push(ret_st)
+        let vf_ret = b.ty_named(ctx.arena, acc_tp)
+        let fn_vf = b.mk_pure_fn(ctx.arena, vis, "visit_fields", [acc_tp], vf_params, vf_ret, [], vf_stmts)
+        methods.push(fn_vf)
+
+        // 2c. Homogeneous record shortcut: `fold_children[Acc](self, init Acc, f fn(Acc, Ty) Acc) Acc`
+        match BuiltinDeriveKit.record_homogeneous_field_ty(ctx, rfields) {
+            Some(hom_ty) => {
+                let h_init = b.fresh_ident("init")
+                let h_fn = b.fresh_ident("visit")
+                let h_acc = b.fresh_ident("acc")
+                let h_acc_t0 = b.ty_named(ctx.arena, acc_tp)
+                let c_ty = b.clone_type(ctx.arena, hom_ty)?
+                let h_acc_t1 = b.ty_named(ctx.arena, acc_tp)
+                let cb_ty = b.ty_fn(ctx.arena, [h_acc_t0, c_ty], h_acc_t1)
+                let h_init_t = b.ty_named(ctx.arena, acc_tp)
+                let h_params = [
+                    self_param,
+                    b.mk_param(h_init, h_init_t, false),
+                    b.mk_param(h_fn, cb_ty, false),
+                ]
+                let h_init_ref = b.ex_ident(ctx.arena, h_init)
+                let h_decl = b.st_var(ctx.arena, h_acc, syntax.TypeId.none(), h_init_ref)
+                var h_stmts List[syntax.StmtId] = [h_decl]
+                var hi = 0
+                while hi < fcount {
+                    let a_arg = b.ex_ident(ctx.arena, h_acc)
+                    let f_arg = b.ex_self_field(ctx.arena, rfields[hi].name)
+                    let call_e = b.ex_ident_call(ctx.arena, h_fn, [a_arg, f_arg])
+                    let h_asg = b.st_assign(ctx.arena, h_acc, call_e)
+                    h_stmts.push(h_asg)
+                    hi = ct_step_inc(hi)
+                }
+                let h_end = b.ex_ident(ctx.arena, h_acc)
+                let h_ret_st = b.st_expr(ctx.arena, h_end)
+                h_stmts.push(h_ret_st)
+                let h_ret = b.ty_named(ctx.arena, acc_tp)
+                let fn_hc = b.mk_pure_fn(ctx.arena, vis, "fold_children", [acc_tp], h_params, h_ret, [], h_stmts)
+                methods.push(fn_hc)
+            }
+            None => {}
+        }
+
+        let imp = b.mk_impl(ctx.arena, d.name, methods)
+        Ok([imp])
+    }
+
+    pure fn synthesize_visitor_enum(
+        inout ctx ComptimeContext,
+        inout b DeriveAstBuilder,
+        d syntax.DeclNode
+    ) Result[List[syntax.DeclId], ComptimeError] {
+        discard BuiltinDeriveKit.validate_enum_variants_common(ctx, d, "Visitor")?
+        let cbs = BuiltinDeriveKit.variant_callback_names(d, "on_", "Visitor")?
+        let vis = BuiltinDeriveKit.method_vis_for_decl(d)
+        let vcount = d.variants.len()
+        let self_param = b.mk_param("self", syntax.TypeId.none(), false)
+        var methods List[syntax.DeclId] = []
+
+        // 2d. `variant_name(self) Text` & 2e. `child_count(self) Int` — ZERO `_ =>` wildcards
+        var vn_arms List[syntax.MatchArmNode] = []
+        var cc_arms List[syntax.MatchArmNode] = []
+        var max_arity = 0
+        var vi = 0
+        while vi < vcount {
+            let v = d.variants[vi]
+            let arity = if v.fields.len() > 0 { v.fields.len() } else { v.payload.len() }
+            if arity > max_arity { max_arity = arity }
+            let p1 = BuiltinDeriveKit.build_variant_wild_pat(b, ctx.arena, d.name, v)
+            let b1 = b.ex_str(ctx.arena, v.name)
+            vn_arms.push(syntax.MatchArmNode { pat = p1, guard = syntax.ExprId.none(), body = b1, span = v.span })
+            let p2 = BuiltinDeriveKit.build_variant_wild_pat(b, ctx.arena, d.name, v)
+            let b2 = b.ex_int(ctx.arena, arity)
+            cc_arms.push(syntax.MatchArmNode { pat = p2, guard = syntax.ExprId.none(), body = b2, span = v.span })
+            vi = ct_step_inc(vi)
+        }
+        let vn_match = b.ex_match_self(ctx.arena, vn_arms)
+        let vn_st = b.st_expr(ctx.arena, vn_match)
+        let vn_ret = b.ty_named(ctx.arena, "Text")
+        let fn_vn = b.mk_pure_fn(ctx.arena, vis, "variant_name", [], [self_param], vn_ret, [], [vn_st])
+        methods.push(fn_vn)
+
+        let cc_ge0 = b.ex_ident_cmp_int(ctx.arena, "result", syntax.BinOpKind.BinGe, ">=", 0)
+        let cc_le = b.ex_ident_cmp_int(ctx.arena, "result", syntax.BinOpKind.BinLe, "<=", max_arity)
+        let cc_ens = b.ex_bin(ctx.arena, syntax.BinOpKind.BinAnd, "&&", cc_ge0, cc_le)
+        let cc_match = b.ex_match_self(ctx.arena, cc_arms)
+        let cc_st = b.st_expr(ctx.arena, cc_match)
+        let cc_ret = b.ty_named(ctx.arena, "Int")
+        let fn_cc = b.mk_pure_fn(ctx.arena, vis, "child_count", [], [self_param], cc_ret, [cc_ens], [cc_st])
+        methods.push(fn_cc)
+
+        // 2f. `visit_variants[Acc](self, init Acc, on_<v0> fn(Acc, ...) Acc, ...) Acc` — ZERO `_ =>`
+        let acc_tp = "Acc"
+        let init_nm = b.fresh_ident("init")
+        let init_ty = b.ty_named(ctx.arena, acc_tp)
+        var vv_params List[syntax.ParamNode] = [self_param, b.mk_param(init_nm, init_ty, false)]
+        var vv_arms List[syntax.MatchArmNode] = []
+        var wi = 0
+        while wi < vcount && wi < cbs.len() {
+            let v = d.variants[wi]
+            let cb_nm = cbs[wi]
+            let cb_acc0 = b.ty_named(ctx.arena, acc_tp)
+            var cb_ptys List[syntax.TypeId] = [cb_acc0]
+            if v.fields.len() > 0 {
+                var fi = 0
+                while fi < v.fields.len() {
+                    let ft = b.clone_type(ctx.arena, v.fields[fi].ty)?
+                    cb_ptys.push(ft)
+                    fi = ct_step_inc(fi)
+                }
+            } else {
+                var pi = 0
+                while pi < v.payload.len() {
+                    let pt = b.clone_type(ctx.arena, v.payload[pi])?
+                    cb_ptys.push(pt)
+                    pi = ct_step_inc(pi)
+                }
+            }
+            let cb_acc1 = b.ty_named(ctx.arena, acc_tp)
+            let cb_ty = b.ty_fn(ctx.arena, cb_ptys, cb_acc1)
+            vv_params.push(b.mk_param(cb_nm, cb_ty, false))
+            let (pat, binders) = BuiltinDeriveKit.build_variant_bind_pat(b, ctx.arena, d.name, v)
+            let init_arg = b.ex_ident(ctx.arena, init_nm)
+            var call_args List[syntax.ExprId] = [init_arg]
+            var bi = 0
+            while bi < binders.len() {
+                let b_arg = b.ex_ident(ctx.arena, binders[bi])
+                call_args.push(b_arg)
+                bi = ct_step_inc(bi)
+            }
+            let body = b.ex_ident_call(ctx.arena, cb_nm, call_args)
+            vv_arms.push(syntax.MatchArmNode { pat = pat, guard = syntax.ExprId.none(), body = body, span = v.span })
+            wi = ct_step_inc(wi)
+        }
+        let vv_match = b.ex_match_self(ctx.arena, vv_arms)
+        let vv_st = b.st_expr(ctx.arena, vv_match)
+        let vv_ret = b.ty_named(ctx.arena, acc_tp)
+        let fn_vv = b.mk_pure_fn(ctx.arena, vis, "visit_variants", [acc_tp], vv_params, vv_ret, [], [vv_st])
+        methods.push(fn_vv)
+
+        // 2g. Homogeneous enum shortcut: `fold_children[Acc](self, init Acc, f fn(Acc, Ty) Acc) Acc`
+        match BuiltinDeriveKit.enum_homogeneous_child_ty(ctx, d) {
+            Some(hom_ty) => {
+                let h_init = b.fresh_ident("init")
+                let h_fn = b.fresh_ident("visit")
+                let h_acc0 = b.ty_named(ctx.arena, acc_tp)
+                let c_ty = b.clone_type(ctx.arena, hom_ty)?
+                let h_acc1 = b.ty_named(ctx.arena, acc_tp)
+                let cb_ty = b.ty_fn(ctx.arena, [h_acc0, c_ty], h_acc1)
+                let h_init_t = b.ty_named(ctx.arena, acc_tp)
+                let h_params = [
+                    self_param,
+                    b.mk_param(h_init, h_init_t, false),
+                    b.mk_param(h_fn, cb_ty, false),
+                ]
+                var h_arms List[syntax.MatchArmNode] = []
+                var hi = 0
+                while hi < vcount {
+                    let v = d.variants[hi]
+                    let (pat, binders) = BuiltinDeriveKit.build_variant_bind_pat(b, ctx.arena, d.name, v)
+                    var cur_e = b.ex_ident(ctx.arena, h_init)
+                    var bi = 0
+                    while bi < binders.len() {
+                        let b_arg = b.ex_ident(ctx.arena, binders[bi])
+                        cur_e = b.ex_ident_call(ctx.arena, h_fn, [cur_e, b_arg])
+                        bi = ct_step_inc(bi)
+                    }
+                    h_arms.push(syntax.MatchArmNode {
+                            pat = pat
+                            guard = syntax.ExprId.none()
+                            body = cur_e
+                            span = v.span
+                    })
+                    hi = ct_step_inc(hi)
+                }
+                let h_match = b.ex_match_self(ctx.arena, h_arms)
+                let h_st = b.st_expr(ctx.arena, h_match)
+                let h_ret = b.ty_named(ctx.arena, acc_tp)
+                let fn_hc = b.mk_pure_fn(ctx.arena, vis, "fold_children", [acc_tp], h_params, h_ret, [], [h_st])
+                methods.push(fn_hc)
+            }
+            None => {}
+        }
+
+        let imp = b.mk_impl(ctx.arena, d.name, methods)
+        Ok([imp])
+    }
+
+    // ========================================================================
+    // 3. `@derive(Folder)` — Exhaustive Zero-Wildcard Structural Rebuilder
+    // ========================================================================
+
+    pure fn synthesize_folder(
+        inout ctx ComptimeContext,
+        inout b DeriveAstBuilder,
+        d syntax.DeclNode
+    ) Result[List[syntax.DeclId], ComptimeError] {
+        discard BuiltinDeriveKit.reject_generics(d, "Folder")?
+        if d.kind.tag() == syntax.DeclKind.DkRecord.tag() {
+            return BuiltinDeriveKit.synthesize_folder_record(ctx, b, d)
+        }
+        if d.kind.tag() == syntax.DeclKind.DkEnum.tag() {
+            return BuiltinDeriveKit.synthesize_folder_enum(ctx, b, d)
+        }
+        Err(ComptimeError.eval_err(
+                "built-in `@derive(Folder)` is only supported on `record` and `enum` declarations, not `" ++ d.name ++ "`",
+                d.span
+        ))
+    }
+
+    /// Wraps callback results of narrow integer scalar types in a zero-cost identity `.wrapping_as(Ty)`
+    /// so Stage-3 L0 proves exact field/payload range bounds without needing indirect-call summaries.
+    pure fn narrow_callback_result(
+        inout ctx ComptimeContext,
+        b DeriveAstBuilder,
+        call_e syntax.ExprId,
+        ty syntax.TypeId
+    ) syntax.ExprId {
+        let tname = ctx.type_to_str(ty).trim()
+        if tname.match("UInt8" | "Int8" | "UInt16" | "Int16" | "UInt32" | "Int32" | "UInt64" | "USize" | "ISize") {
+            b.ex_cast(ctx.arena, call_e, ".wrapping_as", tname)
+        } else {
+            call_e
+        }
+    }
+
+    pure fn synthesize_folder_record(
+        inout ctx ComptimeContext,
+        inout b DeriveAstBuilder,
+        d syntax.DeclNode
+    ) Result[List[syntax.DeclId], ComptimeError] {
+        var gi = 0
+        while gi < d.fields.len() {
+            if d.fields[gi].is_ghost {
+                return Err(ComptimeError.eval_err(
+                        "built-in `@derive(Folder)` does not support `ghost` field `" ++ d.fields[gi].name ++ "` on record `" ++ d.name ++ "`",
+                        d.fields[gi].span
+                ))
+            }
+            gi = ct_step_inc(gi)
+        }
+        let vis = BuiltinDeriveKit.method_vis_for_decl(d)
+        let fcount = d.fields.len()
+        let self_param = b.mk_param("self", syntax.TypeId.none(), false)
+        var methods List[syntax.DeclId] = []
+
+        // 3a. `fold_fields(self, on_<f0> fn(Ty0) Ty0, ...) T`
+        var ff_params List[syntax.ParamNode] = [self_param]
+        var fnames List[Text] = []
+        var fvals List[syntax.ExprId] = []
+        var fi = 0
+        while fi < fcount {
+            let f = d.fields[fi]
+            let cb_nm = "on_" ++ f.name
+            let fty_in = b.clone_type(ctx.arena, f.ty)?
+            let fty_out = b.clone_type(ctx.arena, f.ty)?
+            let cb_ty = b.ty_fn(ctx.arena, [fty_in], fty_out)
+            ff_params.push(b.mk_param(cb_nm, cb_ty, false))
+            fnames.push(f.name)
+            let sf = b.ex_self_field(ctx.arena, f.name)
+            let call_e = b.ex_ident_call(ctx.arena, cb_nm, [sf])
+            let narrow_e = BuiltinDeriveKit.narrow_callback_result(ctx, b, call_e, f.ty)
+            fvals.push(narrow_e)
+            fi = ct_step_inc(fi)
+        }
+        let rec_lit = b.ex_record_lit(ctx.arena, syntax.ExprId.none(), d.name, fnames, fvals)
+        let ff_st = b.st_expr(ctx.arena, rec_lit)
+        let ff_ret = b.ty_named(ctx.arena, d.name)
+        let fn_ff = b.mk_pure_fn(ctx.arena, vis, "fold_fields", [], ff_params, ff_ret, [], [ff_st])
+        methods.push(fn_ff)
+
+        // 3b. Homogeneous record shortcut: `map_children(self, f fn(Ty) Ty) T`
+        match BuiltinDeriveKit.record_homogeneous_field_ty(ctx, d.fields) {
+            Some(hom_ty) => {
+                let fn_nm = b.fresh_ident("map_fn")
+                let t_in = b.clone_type(ctx.arena, hom_ty)?
+                let t_out = b.clone_type(ctx.arena, hom_ty)?
+                let cb_ty = b.ty_fn(ctx.arena, [t_in], t_out)
+                var m_names List[Text] = []
+                var m_vals List[syntax.ExprId] = []
+                var mi = 0
+                while mi < fcount {
+                    let f = d.fields[mi]
+                    m_names.push(f.name)
+                    let sf = b.ex_self_field(ctx.arena, f.name)
+                    let call_e = b.ex_ident_call(ctx.arena, fn_nm, [sf])
+                    let narrow_e = BuiltinDeriveKit.narrow_callback_result(ctx, b, call_e, hom_ty)
+                    m_vals.push(narrow_e)
+                    mi = ct_step_inc(mi)
+                }
+                let mlit = b.ex_record_lit(ctx.arena, syntax.ExprId.none(), d.name, m_names, m_vals)
+                let mc_st = b.st_expr(ctx.arena, mlit)
+                let mc_ret = b.ty_named(ctx.arena, d.name)
+                let fn_mc = b.mk_pure_fn(
+                    ctx.arena,
+                    vis,
+                    "map_children",
+                    [],
+                    [self_param, b.mk_param(fn_nm, cb_ty, false)],
+                    mc_ret,
+                    [],
+                    [mc_st]
+                )
+                methods.push(fn_mc)
+            }
+            None => {}
+        }
+
+        let imp = b.mk_impl(ctx.arena, d.name, methods)
+        Ok([imp])
+    }
+
+    pure fn synthesize_folder_enum(
+        inout ctx ComptimeContext,
+        inout b DeriveAstBuilder,
+        d syntax.DeclNode
+    ) Result[List[syntax.DeclId], ComptimeError] {
+        discard BuiltinDeriveKit.validate_enum_variants_common(ctx, d, "Folder")?
+        let cbs = BuiltinDeriveKit.variant_callback_names(d, "on_", "Folder")?
+        let vis = BuiltinDeriveKit.method_vis_for_decl(d)
+        let vcount = d.variants.len()
+        let self_param = b.mk_param("self", syntax.TypeId.none(), false)
+        var methods List[syntax.DeclId] = []
+
+        // 3c. `fold_variants(self, on_<v0> fn(...) E, ...) E` — ZERO `_ =>` wildcards!
+        var fv_params List[syntax.ParamNode] = [self_param]
+        var fv_arms List[syntax.MatchArmNode] = []
+        var vi = 0
+        while vi < vcount && vi < cbs.len() {
+            let v = d.variants[vi]
+            let cb_nm = cbs[vi]
+            var cb_ptys List[syntax.TypeId] = []
+            if v.fields.len() > 0 {
+                var fi = 0
+                while fi < v.fields.len() {
+                    let ft = b.clone_type(ctx.arena, v.fields[fi].ty)?
+                    cb_ptys.push(ft)
+                    fi = ct_step_inc(fi)
+                }
+            } else {
+                var pi = 0
+                while pi < v.payload.len() {
+                    let pt = b.clone_type(ctx.arena, v.payload[pi])?
+                    cb_ptys.push(pt)
+                    pi = ct_step_inc(pi)
+                }
+            }
+            let cb_ret = b.ty_named(ctx.arena, d.name)
+            let cb_ty = b.ty_fn(ctx.arena, cb_ptys, cb_ret)
+            fv_params.push(b.mk_param(cb_nm, cb_ty, false))
+            let (pat, binders) = BuiltinDeriveKit.build_variant_bind_pat(b, ctx.arena, d.name, v)
+            var call_args List[syntax.ExprId] = []
+            var bi = 0
+            while bi < binders.len() {
+                let b_arg = b.ex_ident(ctx.arena, binders[bi])
+                call_args.push(b_arg)
+                bi = ct_step_inc(bi)
+            }
+            let body = b.ex_ident_call(ctx.arena, cb_nm, call_args)
+            fv_arms.push(syntax.MatchArmNode { pat = pat, guard = syntax.ExprId.none(), body = body, span = v.span })
+            vi = ct_step_inc(vi)
+        }
+        let fv_match = b.ex_match_self(ctx.arena, fv_arms)
+        let fv_st = b.st_expr(ctx.arena, fv_match)
+        let fv_ret = b.ty_named(ctx.arena, d.name)
+        let fn_fv = b.mk_pure_fn(ctx.arena, vis, "fold_variants", [], fv_params, fv_ret, [], [fv_st])
+        methods.push(fn_fv)
+
+        // 3d. Homogeneous enum shortcut: `map_children(self, f fn(Ty) Ty) E` — rebuilds EVERY variant exhaustively!
+        match BuiltinDeriveKit.enum_homogeneous_child_ty(ctx, d) {
+            Some(hom_ty) => {
+                let fn_nm = b.fresh_ident("map_fn")
+                let t_in = b.clone_type(ctx.arena, hom_ty)?
+                let t_out = b.clone_type(ctx.arena, hom_ty)?
+                let cb_ty = b.ty_fn(ctx.arena, [t_in], t_out)
+                var mc_arms List[syntax.MatchArmNode] = []
+                var mi = 0
+                while mi < vcount {
+                    let v = d.variants[mi]
+                    let (pat, binders) = BuiltinDeriveKit.build_variant_bind_pat(b, ctx.arena, d.name, v)
+                    let body = if v.fields.len() > 0 {
+                        var fnames List[Text] = []
+                        var fvals List[syntax.ExprId] = []
+                        var fi = 0
+                        while fi < v.fields.len() && fi < binders.len() {
+                            fnames.push(v.fields[fi].name)
+                            let b_arg = b.ex_ident(ctx.arena, binders[fi])
+                            let mapped = b.ex_ident_call(ctx.arena, fn_nm, [b_arg])
+                            let narrow_m = BuiltinDeriveKit.narrow_callback_result(ctx, b, mapped, hom_ty)
+                            fvals.push(narrow_m)
+                            fi = ct_step_inc(fi)
+                        }
+                        let lhs_e = b.ex_ident(ctx.arena, d.name)
+                        b.ex_record_lit(ctx.arena, lhs_e, v.name, fnames, fvals)
+                    } else if v.payload.len() > 0 {
+                        var pargs List[syntax.ExprId] = []
+                        var pi = 0
+                        while pi < binders.len() {
+                            let b_arg = b.ex_ident(ctx.arena, binders[pi])
+                            let mapped = b.ex_ident_call(ctx.arena, fn_nm, [b_arg])
+                            let narrow_m = BuiltinDeriveKit.narrow_callback_result(ctx, b, mapped, hom_ty)
+                            pargs.push(narrow_m)
+                            pi = ct_step_inc(pi)
+                        }
+                        let ctor = b.ex_qual(ctx.arena, d.name, v.name)
+                        b.ex_call(ctx.arena, ctor, pargs)
+                    } else {
+                        b.ex_qual(ctx.arena, d.name, v.name)
+                    }
+                    mc_arms.push(syntax.MatchArmNode {
+                            pat = pat
+                            guard = syntax.ExprId.none()
+                            body = body
+                            span = v.span
+                    })
+                    mi = ct_step_inc(mi)
+                }
+                let mc_match = b.ex_match_self(ctx.arena, mc_arms)
+                let mc_st = b.st_expr(ctx.arena, mc_match)
+                let mc_ret = b.ty_named(ctx.arena, d.name)
+                let fn_mc = b.mk_pure_fn(
+                    ctx.arena,
+                    vis,
+                    "map_children",
+                    [],
+                    [self_param, b.mk_param(fn_nm, cb_ty, false)],
+                    mc_ret,
+                    [],
+                    [mc_st]
+                )
+                methods.push(fn_mc)
+            }
+            None => {}
+        }
+
+        let imp = b.mk_impl(ctx.arena, d.name, methods)
+        Ok([imp])
+    }
+
+    /// Returns true iff any declaration across `modules` carries a built-in kit derive
+    /// (`@derive(Visitor | Folder | BinaryCodec | TagMap)`).
+    pure fn modules_have_builtin_derives(ctx ComptimeContext, modules List[ExpandedModule]) Bool {
+        var mi = 0
+        while mi < modules.len() {
+            var di = 0
+            while di < modules[mi].decls.len() {
+                match ctx.get_decl(modules[mi].decls[di]) {
+                    Some(d) => {
+                        var ai = 0
+                        while ai < d.attrs.len() {
+                            if d.attrs[ai].path == "derive" {
+                                var arg_i = 0
+                                while arg_i < d.attrs[ai].args.len() {
+                                    if BuiltinDeriveKind.is_builtin_name(ctx.expr_to_str(d.attrs[ai].args[arg_i])) {
+                                        return true
+                                    }
+                                    arg_i = ct_step_inc(arg_i)
+                                }
+                            }
+                            ai = ct_step_inc(ai)
+                        }
+                    }
+                    None => {}
+                }
+                di = ct_step_inc(di)
+            }
+            mi = ct_step_inc(mi)
+        }
+        false
+    }
+
+    /// Strips consumed built-in kit trait names (`Visitor`, `Folder`, `BinaryCodec`, `TagMap`)
+    /// from `@derive(...)` attributes after Pass 3 expansion (preserving `Eq`, `EnumName`, etc.
+    /// and ensuring strict expansion idempotence when no user `@derive_impl` shadowed them).
+    pure fn strip_builtin_derives_module(inout ctx ComptimeContext, m ExpandedModule) {
+        var di = 0
+        while di < m.decls.len() {
+            let did = m.decls[di]
+            let idx = did.raw() - 1
+            if idx >= 0 && idx < ctx.arena.decls.len() {
+                let d = ctx.arena.decls[idx]
+                var changed = false
+                var new_attrs List[syntax.AttrNode] = []
+                var ai = 0
+                while ai < d.attrs.len() {
+                    let a = d.attrs[ai]
+                    if a.path == "derive" {
+                        var kept_args List[syntax.ExprId] = []
+                        var kept_names List[Text] = []
+                        var arg_i = 0
+                        while arg_i < a.args.len() {
+                            let tname = ctx.expr_to_str(a.args[arg_i])
+                            let is_consumed_kit = BuiltinDeriveKind.is_builtin_name(tname)
+                                && ctx.lookup_derive_impl(tname).is_none()
+                            if is_consumed_kit {
+                                changed = true
+                            } else {
+                                kept_args.push(a.args[arg_i])
+                                let kn = if arg_i < a.arg_names.len() { a.arg_names[arg_i] } else { "" }
+                                kept_names.push(kn)
+                            }
+                            arg_i = ct_step_inc(arg_i)
+                        }
+                        if kept_args.len() > 0 {
+                            new_attrs.push(syntax.AttrNode {
+                                    id = a.id
+                                    path = a.path
+                                    args = kept_args
+                                    arg_names = kept_names
+                                    span = a.span
+                            })
+                        }
+                    } else {
+                        new_attrs.push(a)
+                    }
+                    ai = ct_step_inc(ai)
+                }
+                if changed {
+                    var nd = ctx.arena.decls[idx]
+                    nd.attrs = new_attrs
+                    ctx.arena.decls[idx] = nd
+                }
+            }
+            di = ct_step_inc(di)
+        }
+    }
+
+    pure fn module_has_import_pkg(imps List[ImportBinding], pkg Text) Bool {
+        var i = 0
+        while i < imps.len() {
+            if imps[i].pkg_path == pkg {
+                return true
+            }
+            i = ct_step_inc(i)
+        }
+        false
+    }
+
+    pure fn expand_derives_on_decl(
+        inout ctx ComptimeContext,
+        inout cur_mod3 ExpandedModule,
+        d syntax.DeclNode
+    ) Result[(List[syntax.DeclId], List[syntax.DeclId], Bool), ComptimeError]
+        ensures match result { Ok(_) => true, Err(_) => d.attrs.len() > 0 }
+    {
+        if d.attrs.len() == 0 {
+            return Ok(([], [], false))
+        }
+        var derived_decls List[syntax.DeclId] = []
+        var derived_imps List[syntax.DeclId] = []
+        var needs_collections_imp = false
+        let is_rec_or_enum = d.kind.tag() == syntax.DeclKind.DkRecord.tag()
+            || d.kind.tag() == syntax.DeclKind.DkEnum.tag()
+        var seen_kit List[Text] = []
+        let nattrs = d.attrs.len()
+        var ai = 0
+        while ai < nattrs
+            invariant 0 <= ai && ai <= nattrs
+        {
+            let attr = d.attrs[ai]
+            if attr.path == "derive" {
+                let nargs = attr.args.len()
+                var arg_i = 0
+                while arg_i < nargs
+                    invariant 0 <= arg_i && arg_i <= nargs
+                {
+                    let trait_name = ctx.expr_to_str(attr.args[arg_i])
+                    if is_rec_or_enum {
+                        match ctx.lookup_derive_impl(trait_name) {
+                            Some(gen_ref) => {
+                                match ctx.get_decl(gen_ref.decl_id) {
+                                    Some(gen_fn) => {
+                                        let gen_decls = ctx.invoke_derive_impl_hygienic(
+                                            cur_mod3,
+                                            derived_imps,
+                                            d,
+                                            trait_name,
+                                            gen_ref,
+                                            gen_fn
+                                        )?
+                                        let ngen = gen_decls.len()
+                                        var gi = 0
+                                        while gi < ngen
+                                            invariant 0 <= gi && gi <= ngen
+                                        {
+                                            derived_decls.push(gen_decls[gi])
+                                            gi += 1
+                                        }
+                                    }
+                                    None => {}
+                                }
+                            }
+                            None => {
+                                match BuiltinDeriveKind.parse(trait_name) {
+                                    Some(bkind) => {
+                                        if list_contains_name(seen_kit, trait_name) {
+                                            return Err(ComptimeError.eval_err(
+                                                    "duplicate built-in `@derive(" ++ trait_name ++ ")` on `" ++ d.name ++ "`",
+                                                    attr.span
+                                            ))
+                                        }
+                                        seen_kit.push(trait_name)
+                                        if bkind.tag() == BuiltinDeriveKind.DeriveBinaryCodec.tag() {
+                                            needs_collections_imp = true
+                                        }
+                                        let gen_decls = BuiltinDeriveKit.synthesize_one(
+                                            ctx,
+                                            cur_mod3,
+                                            d,
+                                            bkind
+                                        )?
+                                        let ngen = gen_decls.len()
+                                        var gi = 0
+                                        while gi < ngen
+                                            invariant 0 <= gi && gi <= ngen
+                                        {
+                                            derived_decls.push(gen_decls[gi])
+                                            gi += 1
+                                        }
+                                    }
+                                    None => {}
+                                }
+                            }
+                        }
+                    } else if BuiltinDeriveKind.is_builtin_name(trait_name)
+                        && ctx.lookup_derive_impl(trait_name).is_none() {
+                        return Err(ComptimeError.eval_err(
+                                "built-in `@derive(" ++ trait_name ++ ")` is not supported on `" ++ d.kind.name() ++ "` declaration `" ++ d.name ++ "`",
+                                attr.span
+                        ))
+                    }
+                    arg_i += 1
+                }
+            }
+            ai += 1
+        }
+        Ok((derived_decls, derived_imps, needs_collections_imp))
+    }
+}

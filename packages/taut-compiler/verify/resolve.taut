@@ -146,7 +146,7 @@ impl Resolver {
     pub pure fn resolve_program(inout self, arena syntax.AstArena, prog syntax.ProgramNode) VerifiedHir
         ensures prog.decls.len() == 0 => result.expr_types.len() == 0 && result.resolved_calls.len() == 0
     {
-        self.has_std_proof = syntax.CursorContextExtractor.program_imports_std_proof(arena, prog)
+        self.has_std_proof = self.has_std_proof || syntax.CursorContextExtractor.program_imports_std_proof(arena, prog)
         if prog.decls.len() == 0 {
             self.types.index_arena(arena)
             let empty_hir = VerifiedHir.new(self.types)
@@ -668,91 +668,12 @@ impl Resolver {
 
     pure fn register_record_derived_methods(inout self, arena syntax.AstArena, d syntax.DeclNode) {
         let rec_ty = self.types.lookup_named_type(d.name)
-        if attr_has_arg_ident(arena, d.attrs, "derive", "Default") {
-            self.types.methods.push(MethodInfo {
-                    owner = d.name
-                    name = "default"
-                    has_self = false
-                    is_inout_self = false
-                    is_pure = true
-                    param_names = []
-                    param_tys = []
-                    ret_ty = rec_ty
-                    decl_id = syntax.DeclId.none()
-            })
-        }
-        if attr_has_arg_ident(arena, d.attrs, "derive", "Display") {
-            self.types.methods.push(MethodInfo {
-                    owner = d.name
-                    name = "display"
-                    has_self = true
-                    is_inout_self = false
-                    is_pure = true
-                    param_names = ["self"]
-                    param_tys = [rec_ty]
-                    ret_ty = self.types.ty_text()
-                    decl_id = syntax.DeclId.none()
-            })
-        }
+        self.types.register_derived_record_methods(arena, d, rec_ty)
     }
 
     pure fn register_enum_derived_methods(inout self, arena syntax.AstArena, d syntax.DeclNode) {
         let enum_ty = self.types.lookup_named_type(d.name)
-        let is_repr = attrs_has(d.attrs, "ffi.repr")
-        let has_from_repr = attr_has_arg_ident(arena, d.attrs, "derive", "FromRepr")
-        let has_name = attr_has_arg_ident(arena, d.attrs, "derive", "Name")
-            || attr_has_arg_ident(arena, d.attrs, "derive", "EnumName")
-        if is_repr {
-            self.types.methods.push(MethodInfo {
-                    owner = d.name
-                    name = "tag"
-                    has_self = true
-                    is_inout_self = false
-                    is_pure = true
-                    param_names = ["self"]
-                    param_tys = [enum_ty]
-                    ret_ty = self.types.ty_int()
-                    decl_id = syntax.DeclId.none()
-            })
-        }
-        if is_repr || has_from_repr {
-            let opt_e = self.types.intern_compound(TyKind.TyOption, "Option", enum_ty, self.types.ty_unknown())
-            self.types.methods.push(MethodInfo {
-                    owner = d.name
-                    name = "from_tag"
-                    has_self = false
-                    is_inout_self = false
-                    is_pure = true
-                    param_names = ["raw"]
-                    param_tys = [self.types.ty_int()]
-                    ret_ty = opt_e
-                    decl_id = syntax.DeclId.none()
-            })
-            self.types.methods.push(MethodInfo {
-                    owner = d.name
-                    name = "from_int"
-                    has_self = false
-                    is_inout_self = false
-                    is_pure = true
-                    param_names = ["raw"]
-                    param_tys = [self.types.ty_int()]
-                    ret_ty = opt_e
-                    decl_id = syntax.DeclId.none()
-            })
-        }
-        if has_name {
-            self.types.methods.push(MethodInfo {
-                    owner = d.name
-                    name = "name"
-                    has_self = true
-                    is_inout_self = false
-                    is_pure = true
-                    param_names = ["self"]
-                    param_tys = [enum_ty]
-                    ret_ty = self.types.ty_text()
-                    decl_id = syntax.DeclId.none()
-            })
-        }
+        self.types.register_derived_enum_methods(arena, d, enum_ty)
     }
 
     pure fn check_fn_body(inout self, arena syntax.AstArena, owner Text, d syntax.DeclNode) {

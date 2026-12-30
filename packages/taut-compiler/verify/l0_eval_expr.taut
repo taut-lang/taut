@@ -336,10 +336,9 @@ impl L0Verifier {
                     }
                     None => {
                         match arena_get_expr(arena, en.lhs) {
-                            Some(arr_n) => {
-                                if arr_n.kind.tag() == syntax.ExprKind.ExList.tag() {
-                                    len_iv = Interval.point(arr_n.args.len())
-                                }
+                            Some(arr_n) => match SchemeALenCanon.inline_literal_len_iv(arena, arr_n, env) {
+                                Some(iv) => { len_iv = iv }
+                                None => {}
                             }
                             None => {}
                         }
@@ -598,11 +597,7 @@ impl L0Verifier {
                     || types.find_method(owner_tn, en.text).is_some())
                 if en.text == "len" && en.args.len() == 0 && !has_user_method
                     && env_allows_builtin_len(arena, en.lhs, env) {
-                    match expr_arr_key_in_env(arena, en.lhs, env) {
-                        Some(key) => { return env.get_len(key) }
-                        None => {}
-                    }
-                    return Interval.alloc_len()
+                    return SchemeALenCanon.eval_builtin_len_iv(arena, en.lhs, env)
                 }
                 if en.text == "raw" && en.args.len() == 0 && !has_user_method {
                     let bf_repr = bitfield_record_repr_name_indexed(arena, types, owner_tn)
@@ -971,11 +966,7 @@ impl L0Verifier {
                             return Interval.top()
                         }
                         if cn.text == "len" && en.args.len() == 1 {
-                            match expr_arr_key_in_env(arena, en.args[0], env) {
-                                Some(key) => { return env.get_len(key) }
-                                None => {}
-                            }
-                            return Interval.alloc_len()
+                            return SchemeALenCanon.eval_builtin_len_iv(arena, en.args[0], env)
                         }
                         match self.eval_std_bytes_list_intrinsic_call(
                             arena, cn.text, en.args, arg_ivs, env, en.span

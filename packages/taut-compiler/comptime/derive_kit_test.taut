@@ -1,0 +1,725 @@
+// packages/taut-compiler/comptime/derive_kit_test.taut
+// Comprehensive Unit, E2E Kova Execution (`live=0`), Hygiene, Negative-Control & LOC-Savings
+// Suite for the Built-In Hygienic Comptime Anti-Boilerplate Kit:
+//   `@derive(Visitor, Folder, BinaryCodec, TagMap)`
+
+import std.os.env
+import std.os.fs
+import std.os.process
+import std.testing
+import std.text
+import taut_compiler.syntax
+
+fn assert_derive_reparse_and_closed(label Text, src Text) {
+    match syntax.Parser.parse_source(src) {
+        Ok(p) => {
+            testing.assert_true(p.errors.len() == 0, label ++ ": re-parse produced errors\n---\n" ++ src)
+            match assert_post_expansion_closed(p.arena, p.program.decls) {
+                Ok(_) => {}
+                Err(ce) => {
+                    testing.assert_true(false, label ++ ": failed closure: " ++ ce.format(label) ++ "\n---\n" ++ src)
+                }
+            }
+        }
+        Err(se) => {
+            testing.assert_true(false, label ++ ": failed re-parse: " ++ se.message ++ "\n---\n" ++ src)
+        }
+    }
+}
+
+fn assert_derive_fails(label Text, src Text, expected_substr Text) {
+    match expand_program_to_source(src) {
+        Ok(out) => {
+            testing.assert_true(false, label ++ ": expected fail-closed Err, but succeeded:\n" ++ out)
+        }
+        Err(ce) => {
+            testing.assert_true(
+                ce.message.contains(expected_substr),
+                label ++ ": expected error containing `" ++ expected_substr ++ "`, got: " ++ ce.format(label)
+            )
+        }
+    }
+}
+
+fn resolve_taut_bin_for_derive_e2e() Option[Text] {
+    match env.Env.get("TAUT_BIN") {
+        Some(p) => {
+            if !p.is_empty() && fs.is_file(p) {
+                return Some(p)
+            }
+        }
+        None => {}
+    }
+    var cur = env.Env.cwd().replace_all("\\", "/")
+    var step = 0
+    while step < 8 {
+        let cand = cur ++ "/target/release/taut"
+        if fs.is_file(cand) {
+            return Some(cand)
+        }
+        match cur.rfind("/") {
+            Some(pos) => {
+                if pos <= 0 {
+                    break
+                }
+                cur = cur[0..pos]
+            }
+            None => { break }
+        }
+        step += 1
+    }
+    let which = process.Process.spawn_capture("sh", ["-c", "command -v taut"])
+    if which.is_ok() {
+        let p = which.stdout.trim()
+        if !p.is_empty() && fs.is_file(p) {
+            return Some(p)
+        }
+    }
+    None
+}
+
+// ============================================================================
+// 1. `@derive(TagMap)` — Unit & Payload Enums, Zero Wildcards, Idempotence
+// ============================================================================
+
+@test
+fn test_derive_tagmap_unit_and_payload_enums() {
+    let src = "import std.ffi\n"
+        ++ "@ffi.repr(UInt8)\n"
+        ++ "@derive(Eq, TagMap)\n"
+        ++ "pub enum IsaOp {\n"
+        ++ "    Nop = 0\n"
+        ++ "    Add = 10\n"
+        ++ "    Sub = 11\n"
+        ++ "    Mul = 12\n"
+        ++ "    Ret = 64\n"
+        ++ "}\n"
+        ++ "@derive(TagMap)\n"
+        ++ "pub enum IrNode {\n"
+        ++ "    Const(Int)\n"
+        ++ "    Bin(Int, Int)\n"
+        ++ "    Store { dst Int, val Int }\n"
+        ++ "    Halt\n"
+        ++ "}\n"
+
+    // Fast-path detector MUST recognize `@derive(TagMap)` without any `comptime`/`@derive_impl`!
+    match syntax.Parser.parse_source(src) {
+        Ok(p) => {
+            testing.assert_true(arena_needs_comptime_expansion(p.arena), "arena_needs_comptime_expansion must detect @derive(TagMap)")
+        }
+        Err(_) => { testing.assert_true(false, "initial parse failed") }
+    }
+
+    let out = match expand_program_to_source(src) {
+        Ok(s) => s
+        Err(e) => {
+            testing.assert_true(false, "TagMap expansion failed: " ++ e.format("tagmap.taut"))
+            ""
+        }
+    }
+
+    testing.assert_true(out.contains("// @expanded-from builtin_derive TagMap(IsaOp)"), "missing TagMap(IsaOp) origin:\n" ++ out)
+    testing.assert_true(out.contains("// @expanded-from builtin_derive TagMap(IrNode)"), "missing TagMap(IrNode) origin:\n" ++ out)
+    // Non-kit `@derive(Eq)` preserved; consumed `TagMap` stripped cleanly
+    testing.assert_true(out.contains("@derive(Eq)"), "non-kit @derive(Eq) must be preserved:\n" ++ out)
+    testing.assert_true(!out.contains("@derive(Eq, TagMap)"), "consumed TagMap must be stripped:\n" ++ out)
+    testing.assert_true(!out.contains("@derive(TagMap)"), "consumed TagMap on IrNode must be stripped:\n" ++ out)
+    // Exhaustive methods synthesized with ZERO `_ =>` wildcards!
+    testing.assert_true(out.contains("pub pure fn tag_name(self) Text"), "missing tag_name:\n" ++ out)
+    testing.assert_true(out.contains("pub pure fn tag_ordinal(self) Int"), "missing tag_ordinal:\n" ++ out)
+    testing.assert_true(out.contains("pub pure fn variant_count() Int"), "missing variant_count:\n" ++ out)
+    testing.assert_true(out.contains("pub pure fn from_tag_ordinal("), "missing from_tag_ordinal on unit enum:\n" ++ out)
+    testing.assert_true(out.contains("pub pure fn from_tag_name("), "missing from_tag_name on unit enum:\n" ++ out)
+    testing.assert_true(!out.contains("_ =>"), "TagMap must emit ZERO `_ =>` wildcards:\n" ++ out)
+    assert_derive_reparse_and_closed("tagmap_unit_payload", out)
+
+    // Strict idempotence: expanding already-expanded output produces zero duplicate impls!
+    let clean1 = match expand_program_to_source_with_opts(src, ExpandFormatOptions.clean()) {
+        Ok(s) => s
+        Err(e) => {
+            testing.assert_true(false, "clean expand failed: " ++ e.format("tagmap_clean"))
+            ""
+        }
+    }
+    match syntax.Parser.parse_source(clean1) {
+        Ok(p2) => {
+            testing.assert_true(!arena_needs_comptime_expansion(p2.arena), "post-strip AST must not re-trigger expansion")
+        }
+        Err(_) => { testing.assert_true(false, "clean1 parse failed") }
+    }
+    let clean2 = match expand_program_to_source_with_opts(clean1, ExpandFormatOptions.clean()) {
+        Ok(s) => s
+        Err(e) => {
+            testing.assert_true(false, "second expand failed: " ++ e.format("tagmap_idemp"))
+            ""
+        }
+    }
+    testing.assert_true(clean1 == clean2, "TagMap expansion must be strictly idempotent")
+}
+
+// ============================================================================
+// 2. `@derive(Visitor, Folder)` — Records & Enums (Homogeneous + Heterogeneous)
+// ============================================================================
+
+@test
+fn test_derive_visitor_and_folder_records_and_enums() {
+    let src = "@derive(Visitor, Folder)\n"
+        ++ "pub record Point {\n"
+        ++ "    pub x Int\n"
+        ++ "    pub y Int\n"
+        ++ "}\n"
+        ++ "@derive(Visitor, Folder)\n"
+        ++ "pub record FnMeta {\n"
+        ++ "    pub label Text\n"
+        ++ "    pub arity Int\n"
+        ++ "    pub pure_flag Bool\n"
+        ++ "}\n"
+        ++ "@derive(Visitor, Folder, TagMap)\n"
+        ++ "pub enum AstExpr {\n"
+        ++ "    Empty\n"
+        ++ "    Lit(Int)\n"
+        ++ "    Neg(Int)\n"
+        ++ "    Add(Int, Int)\n"
+        ++ "}\n"
+        ++ "@derive(Visitor, Folder)\n"
+        ++ "pub enum MirTerm {\n"
+        ++ "    RetVal(Int)\n"
+        ++ "    JumpLabel { target Int, tag Text }\n"
+        ++ "    Trap\n"
+        ++ "}\n"
+
+    let out = match expand_program_to_source(src) {
+        Ok(s) => s
+        Err(e) => {
+            testing.assert_true(false, "Visitor/Folder expansion failed: " ++ e.format("vf.taut"))
+            ""
+        }
+    }
+
+    testing.assert_true(out.contains("// @expanded-from builtin_derive Visitor(Point)"), "missing Visitor(Point) origin:\n" ++ out)
+    testing.assert_true(out.contains("// @expanded-from builtin_derive Folder(Point)"), "missing Folder(Point) origin:\n" ++ out)
+    testing.assert_true(out.contains("pub pure fn field_count() Int"), "missing field_count:\n" ++ out)
+    testing.assert_true(out.contains("pub pure fn visit_fields[Acc]("), "missing visit_fields[Acc]:\n" ++ out)
+    testing.assert_true(out.contains("pub pure fn fold_children[Acc]("), "missing homogeneous fold_children[Acc]:\n" ++ out)
+    testing.assert_true(out.contains("pub pure fn fold_fields(self, on_x fn(Int) Int, on_y fn(Int) Int) Point"), "missing fold_fields on Point:\n" ++ out)
+    testing.assert_true(out.contains("pub pure fn map_children(self,"), "missing homogeneous map_children:\n" ++ out)
+    testing.assert_true(out.contains("pub pure fn variant_name(self) Text"), "missing variant_name on enum:\n" ++ out)
+    testing.assert_true(out.contains("pub pure fn child_count(self) Int"), "missing child_count on enum:\n" ++ out)
+    testing.assert_true(out.contains("pub pure fn visit_variants[Acc]("), "missing visit_variants[Acc]:\n" ++ out)
+    testing.assert_true(out.contains("pub pure fn fold_variants(self,"), "missing fold_variants:\n" ++ out)
+    testing.assert_true(out.contains("MirTerm.JumpLabel"), "missing named-field variant match arm:\n" ++ out)
+    testing.assert_true(!out.contains("_ =>"), "Visitor/Folder must emit ZERO `_ =>` wildcards:\n" ++ out)
+    assert_derive_reparse_and_closed("visitor_folder_all", out)
+}
+
+// ============================================================================
+// 3. `@derive(BinaryCodec)` — Scalars, Text/Bytes, Option/List, Nested Order-Independence
+// ============================================================================
+
+@test
+fn test_derive_binary_codec_ast_and_nested_order_independence() {
+    // Deliberately declare `OuterFrame` BEFORE `InnerOp` and `InnerHdr` to prove order-independence!
+    let src = "import std.ffi\n"
+        ++ "@derive(BinaryCodec)\n"
+        ++ "pub record OuterFrame {\n"
+        ++ "    pub hdr InnerHdr\n"
+        ++ "    pub op InnerOp\n"
+        ++ "    pub opt_imm Option[Int]\n"
+        ++ "    pub args List[Int]\n"
+        ++ "    pub tag_text Text\n"
+        ++ "    pub raw_blob Bytes\n"
+        ++ "}\n"
+        ++ "@derive(BinaryCodec)\n"
+        ++ "pub record InnerHdr {\n"
+        ++ "    pub flag Bool\n"
+        ++ "    pub b UInt8\n"
+        ++ "    pub sb Int8\n"
+        ++ "    pub u16v UInt16\n"
+        ++ "    pub i16v Int16\n"
+        ++ "    pub u32v UInt32\n"
+        ++ "    pub i32v Int32\n"
+        ++ "    pub u64v UInt64\n"
+        ++ "    pub i64v Int\n"
+        ++ "    pub f32v Float32\n"
+        ++ "    pub f64v Float64\n"
+        ++ "}\n"
+        ++ "@ffi.repr(UInt8)\n"
+        ++ "@derive(BinaryCodec, TagMap)\n"
+        ++ "pub enum InnerOp {\n"
+        ++ "    Nop = 0\n"
+        ++ "    Push = 1\n"
+        ++ "    Ret = 64\n"
+        ++ "}\n"
+
+    let out = match expand_program_to_source(src) {
+        Ok(s) => s
+        Err(e) => {
+            testing.assert_true(false, "BinaryCodec expansion failed: " ++ e.format("codec.taut"))
+            ""
+        }
+    }
+
+    testing.assert_true(out.contains("import std.collections"), "BinaryCodec must inject std.collections when absent:\n" ++ out)
+    testing.assert_true(out.contains("// @expanded-from builtin_derive BinaryCodec(OuterFrame)"), "missing BinaryCodec(OuterFrame) origin:\n" ++ out)
+    testing.assert_true(out.contains("// @expanded-from builtin_derive BinaryCodec(InnerHdr)"), "missing BinaryCodec(InnerHdr) origin:\n" ++ out)
+    testing.assert_true(out.contains("// @expanded-from builtin_derive BinaryCodec(InnerOp)"), "missing BinaryCodec(InnerOp) origin:\n" ++ out)
+    testing.assert_true(out.contains("pub pure fn encode_into(self, inout "), "missing encode_into:\n" ++ out)
+    testing.assert_true(out.contains("pub pure fn encode_bytes(self) Bytes"), "missing encode_bytes:\n" ++ out)
+    testing.assert_true(out.contains("pub pure fn decode_at("), "missing decode_at:\n" ++ out)
+    testing.assert_true(out.contains("Float32.from_bits("), "missing Float32.from_bits:\n" ++ out)
+    testing.assert_true(out.contains("Float.from_bits("), "missing Float.from_bits:\n" ++ out)
+    testing.assert_true(!out.contains("_ =>"), "BinaryCodec must emit ZERO `_ =>` wildcards:\n" ++ out)
+    assert_derive_reparse_and_closed("binary_codec_nested", out)
+}
+
+// ============================================================================
+// 4. End-to-End Live Compilation, Verification & Kova Execution (`live=0`)
+// ============================================================================
+
+@test
+fn test_derive_kit_e2e_compile_verify_and_execute_live_kova() {
+    let program_src = "import std.collections\n"
+        ++ "import std.ffi\n"
+        ++ "\n"
+        ++ "@ffi.repr(UInt8)\n"
+        ++ "@derive(Eq, TagMap, BinaryCodec)\n"
+        ++ "pub enum IsaOp {\n"
+        ++ "    Nop = 0\n"
+        ++ "    Add = 10\n"
+        ++ "    Sub = 11\n"
+        ++ "    Mul = 12\n"
+        ++ "    Ret = 64\n"
+        ++ "}\n"
+        ++ "\n"
+        ++ "@derive(Eq, Visitor, Folder, TagMap, BinaryCodec)\n"
+        ++ "pub enum AstExpr {\n"
+        ++ "    Empty\n"
+        ++ "    Lit(Int)\n"
+        ++ "    Neg(Int)\n"
+        ++ "    Add(Int, Int)\n"
+        ++ "}\n"
+        ++ "\n"
+        ++ "@derive(Visitor, Folder, BinaryCodec)\n"
+        ++ "pub record Vec2 {\n"
+        ++ "    pub x Int\n"
+        ++ "    pub y Int\n"
+        ++ "}\n"
+        ++ "\n"
+        ++ "@derive(BinaryCodec)\n"
+        ++ "pub record WirePacket {\n"
+        ++ "    pub op IsaOp\n"
+        ++ "    pub expr AstExpr\n"
+        ++ "    pub pos Vec2\n"
+        ++ "    pub flag Bool\n"
+        ++ "    pub b UInt8\n"
+        ++ "    pub sb Int8\n"
+        ++ "    pub u16v UInt16\n"
+        ++ "    pub i16v Int16\n"
+        ++ "    pub u32v UInt32\n"
+        ++ "    pub i32v Int32\n"
+        ++ "    pub u64v UInt64\n"
+        ++ "    pub i64v Int\n"
+        ++ "    pub f32v Float32\n"
+        ++ "    pub f64v Float64\n"
+        ++ "    pub label Text\n"
+        ++ "    pub blob Bytes\n"
+        ++ "    pub opt_val Option[Int]\n"
+        ++ "    pub items List[Int]\n"
+        ++ "}\n"
+        ++ "\n"
+        ++ "pub fn main() Int {\n"
+        ++ "    // 1. TagMap bijection & out-of-range fail-closed checks\n"
+        ++ "    if IsaOp.variant_count() != 5 { return 10 }\n"
+        ++ "    let ops = [IsaOp.Nop, IsaOp.Add, IsaOp.Sub, IsaOp.Mul, IsaOp.Ret]\n"
+        ++ "    var oi = 0\n"
+        ++ "    while oi < ops.len() {\n"
+        ++ "        let cur = ops[oi]\n"
+        ++ "        if cur.tag_ordinal() != oi { return 11 }\n"
+        ++ "        match IsaOp.from_tag_ordinal(oi) {\n"
+        ++ "            Some(back) => { if back.tag() != cur.tag() { return 12 } }\n"
+        ++ "            None => { return 13 }\n"
+        ++ "        }\n"
+        ++ "        match IsaOp.from_tag_name(cur.tag_name()) {\n"
+        ++ "            Some(back2) => { if back2.tag() != cur.tag() { return 14 } }\n"
+        ++ "            None => { return 15 }\n"
+        ++ "        }\n"
+        ++ "        oi += 1\n"
+        ++ "    }\n"
+        ++ "    if IsaOp.from_tag_ordinal(-1).is_some() || IsaOp.from_tag_ordinal(5).is_some() { return 16 }\n"
+        ++ "    if IsaOp.from_tag_name(\"NO_SUCH_OP\").is_some() { return 17 }\n"
+        ++ "\n"
+        ++ "    // 2. Visitor & Folder laws (order preservation, identity, composition)\n"
+        ++ "    let v = Vec2 { x = 10, y = 32 }\n"
+        ++ "    if Vec2.field_count() != 2 { return 20 }\n"
+        ++ "    if v.visit_fields(0, |a, x| a * 100 + x, |a, y| a * 100 + y) != 1032 { return 21 }\n"
+        ++ "    if v.fold_children(0, |a, c| a + c) != 42 { return 22 }\n"
+        ++ "    let v_id = v.map_children(|c| c)\n"
+        ++ "    if v_id.x != v.x || v_id.y != v.y { return 23 }\n"
+        ++ "    let v_comp1 = v.map_children(|c| c + 1).map_children(|c| c * 3)\n"
+        ++ "    let v_comp2 = v.map_children(|c| (c + 1) * 3)\n"
+        ++ "    if v_comp1.x != v_comp2.x || v_comp1.y != v_comp2.y { return 24 }\n"
+        ++ "    let v_ff = v.fold_fields(|x| x + 5, |y| y - 2)\n"
+        ++ "    if v_ff.x != 15 || v_ff.y != 30 { return 25 }\n"
+        ++ "\n"
+        ++ "    let e = AstExpr.Add(7, 13)\n"
+        ++ "    if e.variant_name() != \"Add\" || e.child_count() != 2 || e.tag_ordinal() != 3 || AstExpr.variant_count() != 4 { return 26 }\n"
+        ++ "    if e.fold_children(0, |a, c| a * 100 + c) != 713 { return 27 }\n"
+        ++ "    let e_vv = e.visit_variants(1, |a| a, |a, x| a + x, |a, x| a - x, |a, l, r| a + l * r)\n"
+        ++ "    if e_vv != 92 { return 28 }\n"
+        ++ "    let e_id = e.map_children(|c| c)\n"
+        ++ "    if e_id.fold_children(0, |a, c| a + c) != 20 { return 29 }\n"
+        ++ "    let e_c1 = e.map_children(|c| c + 2).map_children(|c| c * 4)\n"
+        ++ "    let e_c2 = e.map_children(|c| (c + 2) * 4)\n"
+        ++ "    if e_c1.fold_children(0, |a, c| a * 100 + c) != e_c2.fold_children(0, |a, c| a * 100 + c) { return 30 }\n"
+        ++ "    let e_fv = e.fold_variants(|| AstExpr.Empty, |x| AstExpr.Lit(x), |x| AstExpr.Neg(x), |l, r| AstExpr.Add(r, l))\n"
+        ++ "    if e_fv.fold_children(0, |a, c| a * 100 + c) != 1307 { return 31 }\n"
+        ++ "\n"
+        ++ "    // 3. BinaryCodec exact roundtrip (all widths + floats + nested + Option + List + trailing suffix)\n"
+        ++ "    let pkt = WirePacket {\n"
+        ++ "        op = IsaOp.Ret\n"
+        ++ "        expr = AstExpr.Add(-42, 999)\n"
+        ++ "        pos = Vec2 { x = -7, y = 4096 }\n"
+        ++ "        flag = true\n"
+        ++ "        b = 0xABu8\n"
+        ++ "        sb = -128i8\n"
+        ++ "        u16v = 0xBEEFu16\n"
+        ++ "        i16v = -32768i16\n"
+        ++ "        u32v = 0xDEADBEEFu32\n"
+        ++ "        i32v = -2147483648i32\n"
+        ++ "        u64v = 0xFEDCBA9876543210u64\n"
+        ++ "        i64v = -987654321012345\n"
+        ++ "        f32v = -1.5f32\n"
+        ++ "        f64v = -3.25\n"
+        ++ "        label = \"taut-isa-v1\"\n"
+        ++ "        blob = Bytes.from_text(\"KBC!\")\n"
+        ++ "        opt_val = Some(777)\n"
+        ++ "        items = [1, -2, 300]\n"
+        ++ "    }\n"
+        ++ "    let encoded = pkt.encode_bytes()\n"
+        ++ "    var with_trailer = Bytes.with_capacity(encoded.len() + 3)\n"
+        ++ "    var ti = 0\n"
+        ++ "    while ti < encoded.len() {\n"
+        ++ "        with_trailer.push(encoded[ti].wrapping_as(UInt8))\n"
+        ++ "        ti += 1\n"
+        ++ "    }\n"
+        ++ "    with_trailer.push(0xAAu8)\n"
+        ++ "    with_trailer.push(0xBBu8)\n"
+        ++ "    with_trailer.push(0xCCu8)\n"
+        ++ "    match WirePacket.decode_at(with_trailer, 0) {\n"
+        ++ "        Err(_) => { return 40 }\n"
+        ++ "        Ok((dec, end_off)) => {\n"
+        ++ "            if end_off != encoded.len() { return 41 }\n"
+        ++ "            if dec.op.tag() != 64 { return 42 }\n"
+        ++ "            if dec.expr.fold_children(0, |a, c| a + c) != 957 { return 43 }\n"
+        ++ "            if dec.pos.x != -7 || dec.pos.y != 4096 { return 44 }\n"
+        ++ "            if !dec.flag || dec.b != 0xABu8 || dec.sb != -128i8 { return 45 }\n"
+        ++ "            if dec.u16v != 0xBEEFu16 || dec.i16v != -32768i16 { return 46 }\n"
+        ++ "            if dec.u32v != 0xDEADBEEFu32 || dec.i32v != -2147483648i32 { return 47 }\n"
+        ++ "            if dec.u64v != 0xFEDCBA9876543210u64 || dec.i64v != -987654321012345 { return 48 }\n"
+        ++ "            if dec.f32v.to_bits() != pkt.f32v.to_bits() || dec.f64v.to_bits() != pkt.f64v.to_bits() { return 49 }\n"
+        ++ "            if dec.label != \"taut-isa-v1\" || !dec.blob.equals(pkt.blob) { return 50 }\n"
+        ++ "            match dec.opt_val {\n"
+        ++ "                Some(ov) => { if ov != 777 { return 51 } }\n"
+        ++ "                None => { return 52 }\n"
+        ++ "            }\n"
+        ++ "            if dec.items.len() != 3 || dec.items[0] != 1 || dec.items[1] != -2 || dec.items[2] != 300 { return 53 }\n"
+        ++ "        }\n"
+        ++ "    }\n"
+        ++ "\n"
+        ++ "    // 4. Runtime fail-closed negative controls: EVERY prefix truncation, OOB offsets, bad tags, DoS list count\n"
+        ++ "    if WirePacket.decode_at(encoded, -1).is_ok() { return 60 }\n"
+        ++ "    if WirePacket.decode_at(encoded, encoded.len() + 1).is_ok() { return 61 }\n"
+        ++ "    var trunc_len = 0\n"
+        ++ "    while trunc_len < encoded.len() {\n"
+        ++ "        var pref = Bytes.with_capacity(trunc_len)\n"
+        ++ "        var pi = 0\n"
+        ++ "        while pi < trunc_len {\n"
+        ++ "            pref.push(encoded[pi].wrapping_as(UInt8))\n"
+        ++ "            pi += 1\n"
+        ++ "        }\n"
+        ++ "        if WirePacket.decode_at(pref, 0).is_ok() { return 62 }\n"
+        ++ "        trunc_len += 1\n"
+        ++ "    }\n"
+        ++ "    // Invalid IsaOp wire tag (99u8)\n"
+        ++ "    var bad_tag = Bytes.with_capacity(1)\n"
+        ++ "    bad_tag.push(99u8)\n"
+        ++ "    if IsaOp.decode_at(bad_tag, 0).is_ok() { return 63 }\n"
+        ++ "    // Invalid AstExpr wire tag (7u8)\n"
+        ++ "    var bad_expr = Bytes.with_capacity(1)\n"
+        ++ "    bad_expr.push(7u8)\n"
+        ++ "    if AstExpr.decode_at(bad_expr, 0).is_ok() { return 64 }\n"
+        ++ "    // Corrupted Bool byte (2u8) inside encoded WirePacket (after IsaOp(1) + AstExpr(1+16) + Vec2(16) = off 34)\n"
+        ++ "    var bad_bool = Bytes.with_capacity(encoded.len())\n"
+        ++ "    var bi = 0\n"
+        ++ "    while bi < encoded.len() {\n"
+        ++ "        let v = if bi == 34 { 2u8 } else { encoded[bi].wrapping_as(UInt8) }\n"
+        ++ "        bad_bool.push(v)\n"
+        ++ "        bi += 1\n"
+        ++ "    }\n"
+        ++ "    if WirePacket.decode_at(bad_bool, 0).is_ok() { return 65 }\n"
+        ++ "    0\n"
+        ++ "}\n"
+
+    let expanded = match expand_program_to_source_with_opts(program_src, ExpandFormatOptions.clean()) {
+        Ok(s) => s
+        Err(e) => {
+            testing.assert_true(false, "E2E derive program expansion failed: " ++ e.format("e2e_derive.taut"))
+            ""
+        }
+    }
+    assert_derive_reparse_and_closed("e2e_derive_full", expanded)
+
+    // Execute LIVE via `taut run --backend kova` when `taut` binary is available (`live=0`)!
+    match resolve_taut_bin_for_derive_e2e() {
+        Some(taut_bin) => {
+            let tmp_file = "/tmp/taut_derive_kit_e2e_live.taut"
+            testing.assert_true(fs.write(tmp_file, expanded).is_ok(), "failed to write E2E temp file")
+            let res = process.Process.spawn_capture(taut_bin, ["run", "--backend", "kova", tmp_file])
+            discard fs.remove_file(tmp_file)
+            testing.assert_true(
+                res.is_ok(),
+                "E2E Kova run failed:\nSTDOUT:\n" ++ res.stdout ++ "\nSTDERR:\n" ++ res.stderr ++ "\nEXPANDED:\n" ++ expanded
+            )
+            testing.assert_true(res.stdout.contains("main() => 0"), "expected main() => 0, got:\n" ++ res.stdout)
+        }
+        None => {
+            testing.assert_true(false, "could not locate `taut` binary for live E2E Kova verification")
+        }
+    }
+}
+
+// ============================================================================
+// 5. Hygiene Non-Capture (Adversarial Colliding Field & Local Identifiers)
+// ============================================================================
+
+@test
+fn test_derive_kit_hygiene_adversarial_field_and_local_names() {
+    let src = "import std.collections\n"
+        ++ "@derive(Visitor, Folder, BinaryCodec)\n"
+        ++ "pub record CollisionTrap {\n"
+        ++ "    pub buf Int\n"
+        ++ "    pub bs Int\n"
+        ++ "    pub off Int\n"
+        ++ "    pub cur Int\n"
+        ++ "    pub blen Int\n"
+        ++ "    pub acc Int\n"
+        ++ "    pub init Int\n"
+        ++ "    pub out Int\n"
+        ++ "    pub n Int\n"
+        ++ "    pub i Int\n"
+        ++ "}\n"
+        ++ "pub pure fn __dk_1_0_cur() Int { 99 }\n"
+        ++ "pub fn main() Int {\n"
+        ++ "    let t = CollisionTrap { buf = 1, bs = 2, off = 3, cur = 4, blen = 5, acc = 6, init = 7, out = 8, n = 9, i = 10 }\n"
+        ++ "    let sum = t.fold_children(0, |a, v| a + v)\n"
+        ++ "    if sum != 55 { return 1 }\n"
+        ++ "    let t2 = t.map_children(|v| v * 2)\n"
+        ++ "    if t2.fold_children(0, |a, v| a + v) != 110 { return 2 }\n"
+        ++ "    let enc = t.encode_bytes()\n"
+        ++ "    match CollisionTrap.decode_at(enc, 0) {\n"
+        ++ "        Ok((dec, end_off)) => {\n"
+        ++ "            if end_off == enc.len() && dec.buf == 1 && dec.cur == 4 && dec.i == 10 && __dk_1_0_cur() == 99 { 0 } else { 3 }\n"
+        ++ "        }\n"
+        ++ "        Err(_) => 4\n"
+        ++ "    }\n"
+        ++ "}\n"
+
+    let expanded = match expand_program_to_source_with_opts(src, ExpandFormatOptions.clean()) {
+        Ok(s) => s
+        Err(e) => {
+            testing.assert_true(false, "hygiene trap expansion failed: " ++ e.format("hygiene_trap.taut"))
+            ""
+        }
+    }
+    assert_derive_reparse_and_closed("hygiene_trap", expanded)
+
+    match resolve_taut_bin_for_derive_e2e() {
+        Some(taut_bin) => {
+            let tmp_file = "/tmp/taut_derive_kit_hygiene_live.taut"
+            testing.assert_true(fs.write(tmp_file, expanded).is_ok(), "failed to write hygiene temp file")
+            let res = process.Process.spawn_capture(taut_bin, ["run", "--backend", "kova", tmp_file])
+            discard fs.remove_file(tmp_file)
+            testing.assert_true(
+                res.is_ok(),
+                "hygiene live Kova run failed:\nSTDOUT:\n" ++ res.stdout ++ "\nSTDERR:\n" ++ res.stderr
+            )
+            testing.assert_true(res.stdout.contains("main() => 0"), "expected main() => 0, got:\n" ++ res.stdout)
+        }
+        None => {
+            testing.assert_true(false, "could not locate `taut` binary for live hygiene verification")
+        }
+    }
+}
+
+// ============================================================================
+// 6. Fail-Closed Negative Controls (Unsupported Shapes, Generics, Cycles, Collisions)
+// ============================================================================
+
+@test
+fn test_derive_kit_fail_closed_negative_controls() {
+    // 6a. TagMap on record -> rejected
+    assert_derive_fails(
+        "tagmap_on_record",
+        "@derive(TagMap)\npub record R { pub x Int }\n",
+        "only supported on `enum`"
+    )
+    // 6b. TagMap on empty enum -> rejected
+    assert_derive_fails(
+        "tagmap_empty_enum",
+        "@derive(TagMap)\npub enum Empty {}\n",
+        "at least 1 variant"
+    )
+    // 6c. TagMap on generic enum -> rejected
+    assert_derive_fails(
+        "tagmap_generic_enum",
+        "@derive(TagMap)\npub enum Gen[T] { A(T) }\n",
+        "does not support generic type parameters"
+    )
+    // 6d. TagMap with duplicate explicit discriminants -> rejected
+    assert_derive_fails(
+        "tagmap_dup_discr",
+        "import std.ffi\n@ffi.repr(UInt8)\n@derive(TagMap)\npub enum BadDiscr { A = 1, B = 1 }\n",
+        "duplicate discriminant"
+    )
+    // 6e. Visitor on generic record -> rejected
+    assert_derive_fails(
+        "visitor_generic_record",
+        "@derive(Visitor)\npub record Boxed[T] { pub val T }\n",
+        "does not support generic type parameters"
+    )
+    // 6f. Visitor with colliding snake_case variant callbacks -> rejected
+    assert_derive_fails(
+        "visitor_snake_collision",
+        "@derive(Visitor)\npub enum BadSnake { FooBar, Foo_Bar }\n",
+        "colliding callback parameter name"
+    )
+    // 6g. Folder on record with ghost field -> rejected
+    assert_derive_fails(
+        "folder_ghost_field",
+        "@derive(Folder)\npub record WithGhost { pub x Int, ghost tag Int }\n",
+        "does not support `ghost` field"
+    )
+    // 6h. BinaryCodec on unsupported raw Ptr field -> rejected
+    assert_derive_fails(
+        "codec_ptr_field",
+        "@derive(BinaryCodec)\npub record BadPtr { pub p Ptr[UInt8] }\n",
+        "unsupported generic field type"
+    )
+    // 6i. BinaryCodec on nested record missing BinaryCodec -> rejected
+    assert_derive_fails(
+        "codec_nested_missing_derive",
+        "pub record Plain { pub x Int }\n@derive(BinaryCodec)\npub record Wrap { pub p Plain }\n",
+        "must also have `@derive(BinaryCodec)`"
+    )
+    // 6j. BinaryCodec on mutual cycle -> rejected fail-closed
+    assert_derive_fails(
+        "codec_mutual_cycle",
+        "@derive(BinaryCodec)\npub record CycA { pub b CycB }\n@derive(BinaryCodec)\npub record CycB { pub a CycA }\n",
+        "cyclic type reference"
+    )
+    // 6k. BinaryCodec on self-recursive enum -> rejected fail-closed
+    assert_derive_fails(
+        "codec_self_rec_enum",
+        "@derive(BinaryCodec)\npub enum Tree { Leaf(Int), Branch(Tree) }\n",
+        "cyclic type reference"
+    )
+    // 6l. BinaryCodec on refined field -> rejected fail-closed
+    assert_derive_fails(
+        "codec_refined_field",
+        "@derive(BinaryCodec)\npub record PortRec { pub port Int where self >= 1 }\n",
+        "does not support refined field"
+    )
+    // 6m. BinaryCodec on record-level where invariant -> rejected fail-closed
+    assert_derive_fails(
+        "codec_record_where",
+        "@derive(BinaryCodec)\npub record SpanRec { pub lo Int, pub hi Int } where lo <= hi\n",
+        "does not support record-level `where`"
+    )
+    // 6n. BinaryCodec on out-of-range UInt8 discriminant -> rejected fail-closed
+    assert_derive_fails(
+        "codec_u8_discr_overflow",
+        "import std.ffi\n@ffi.repr(UInt8)\n@derive(BinaryCodec)\npub enum WideOp { Big = 300 }\n",
+        "out of UInt8 range"
+    )
+    // 6o. Duplicate built-in derive on same declaration -> rejected fail-closed
+    assert_derive_fails(
+        "dup_builtin_derive",
+        "@derive(TagMap, TagMap)\npub enum DupD { A, B }\n",
+        "duplicate built-in `@derive(TagMap)`"
+    )
+    // 6p. Built-in derive on unsupported declaration kind (`const`) -> rejected fail-closed
+    assert_derive_fails(
+        "derive_on_const",
+        "@derive(TagMap)\npub const C Int = 1\n",
+        "is not supported on"
+    )
+    // 6q. User-defined `@derive_impl(TagMap)` cleanly takes precedence over built-in
+    let override_src = "@derive_impl(TagMap)\n"
+        ++ "pub comptime fn custom_tagmap(info TypeInfo) {\n"
+        ++ "    let T = type_of(info.name)\n"
+        ++ "    quote items { impl T { pub pure fn custom_marker() Int { 777 } } }\n"
+        ++ "}\n"
+        ++ "@derive(TagMap)\n"
+        ++ "pub enum CustomE { X, Y }\n"
+    match expand_program_to_source(override_src) {
+        Ok(s) => {
+            testing.assert_true(s.contains("custom_marker() Int"), "user @derive_impl must override built-in:\n" ++ s)
+            assert_derive_reparse_and_closed("user_override_tagmap", s)
+        }
+        Err(e) => { testing.assert_true(false, "user override failed: " ++ e.format("override")) }
+    }
+}
+
+// ============================================================================
+// 7. Concrete LOC-Savings Measurement on Representative AST + ISA Codec Fixture
+// ============================================================================
+
+@test
+fn test_derive_kit_concrete_loc_savings_measurement() {
+    let fixture = "import std.ffi\n"
+        ++ "@ffi.repr(UInt8)\n"
+        ++ "@derive(TagMap, BinaryCodec)\n"
+        ++ "pub enum MirOp {\n"
+        ++ "    Nop = 0\n"
+        ++ "    ConstInt = 2\n"
+        ++ "    Add = 10\n"
+        ++ "    Sub = 11\n"
+        ++ "    Mul = 12\n"
+        ++ "    Load = 42\n"
+        ++ "    Store = 43\n"
+        ++ "    Call = 50\n"
+        ++ "    Jmp = 60\n"
+        ++ "    Br = 61\n"
+        ++ "    Ret = 64\n"
+        ++ "    Trap = 65\n"
+        ++ "}\n"
+        ++ "@derive(Visitor, Folder, TagMap, BinaryCodec)\n"
+        ++ "pub enum IrExpr {\n"
+        ++ "    UnitVal\n"
+        ++ "    IntVal(Int)\n"
+        ++ "    Unary(Int)\n"
+        ++ "    Binary(Int, Int)\n"
+        ++ "    Select(Int, Int, Int)\n"
+        ++ "}\n"
+        ++ "@derive(Visitor, Folder, BinaryCodec)\n"
+        ++ "pub record IrInst {\n"
+        ++ "    pub op MirOp\n"
+        ++ "    pub dst UInt32\n"
+        ++ "    pub expr IrExpr\n"
+        ++ "    pub name Text\n"
+        ++ "}\n"
+
+    let input_lines = fixture.lines().len()
+    let expanded = match expand_program_to_source_with_opts(fixture, ExpandFormatOptions.clean()) {
+        Ok(s) => s
+        Err(e) => {
+            testing.assert_true(false, "LOC fixture expansion failed: " ++ e.format("loc_fixture.taut"))
+            ""
+        }
+    }
+    let output_lines = expanded.lines().len()
+    assert_derive_reparse_and_closed("loc_fixture", expanded)
+    // Expect massive boilerplate reduction: ~31 authored lines -> >300 lines of verified zero-wildcard OOP code!
+    testing.assert_true(input_lines <= 35, "fixture input should stay concise")
+    testing.assert_true(output_lines >= input_lines * 8, "expected >=8x boilerplate elimination")
+}

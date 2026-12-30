@@ -244,6 +244,7 @@ fn test_d88_negative_forbidden_allowlist_and_monotonicity_failures() {
         "@file(mem.no_cow)\n@allow(no_cow)\npub pure fn f() Int { 0 }\n",
         "@file(verify.checkfree)\n@allow(checkfree)\npub pure fn f() Int { 0 }\n",
         "pub record R { pub x Int }\n@verify.trusted\nimpl R {\n    pub pure fn f(self) Int { self.x }\n}\n",
+        "pub record R { pub x Int }\n@allow(heap_alloc)\nimpl R {\n    pub pure fn f(self) Int { self.x }\n}\n",
     ]
     var j = 0
     while j < mono_bad.len() {
@@ -255,5 +256,26 @@ fn test_d88_negative_forbidden_allowlist_and_monotonicity_failures() {
             }
         }
         j = step_inc(j)
+    }
+
+    // Unqualified shorthands (`no_heap`, `no_cow`, `checkfree`, `max_stack`) fail closed with exact D-88 guidance!
+    let shorthands = [
+        ("@file(no_heap)\npub pure fn f() Int { 0 }\n", "mem.no_heap"),
+        ("@file(no_cow)\npub pure fn f() Int { 0 }\n", "mem.no_cow"),
+        ("@file(checkfree)\npub pure fn f() Int { 0 }\n", "verify.checkfree"),
+        ("@file(max_stack(4096))\npub pure fn f() Int { 0 }\n", "mem.max_stack(N)"),
+    ]
+    var si = 0
+    while si < shorthands.len() {
+        let (src_s, want) = shorthands[si]
+        match FileAttrEngine.normalize_source(src_s) {
+            Err(_) => { assert false }
+            Ok(r) => {
+                assert !r.is_ok()
+                assert r.diagnostics[0].code == "E0701"
+                assert r.diagnostics[0].message.contains(want)
+            }
+        }
+        si = step_inc(si)
     }
 }

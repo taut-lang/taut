@@ -360,7 +360,19 @@ impl SorryTaintAnalyzer {
     pub pure fn analyze_program(arena syntax.AstArena, prog syntax.ProgramNode) SorryTaintReport
         ensures !result.has_std_proof => result.sites.len() == 0 && result.tainted_fns.len() == 0
     {
-        let has_proof = syntax.CursorContextExtractor.program_imports_std_proof(arena, prog)
+        SorryTaintAnalyzer.analyze_program_in_pkg(arena, prog, false)
+    }
+
+    /// Package-aware `sorry()` taint closure (includes defining `std/proof` package itself).
+    pub pure fn analyze_program_in_pkg(
+        arena syntax.AstArena,
+        prog syntax.ProgramNode,
+        is_defining_std_proof_pkg Bool
+    ) SorryTaintReport
+        ensures !result.has_std_proof => result.sites.len() == 0 && result.tainted_fns.len() == 0
+    {
+        let has_proof = is_defining_std_proof_pkg
+            || syntax.CursorContextExtractor.program_imports_std_proof(arena, prog)
         var rep = SorryTaintReport.empty()
         if !has_proof {
             rep.has_std_proof = false

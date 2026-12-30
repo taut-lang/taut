@@ -72,7 +72,7 @@ impl DriverCliParser {
             | "--emit-kir" | "--emit-asm" | "--pins" | "--root" | "--scan" | "--filter"
             | "--receipt-out" | "--spec-receipt" | "--export-lean4" | "--proof-coverage-out" | "--solver"
             | "--pcc-solver" | "--spec-mutate-fn" | "--spec-mutate-cache" | "--write-spec-lock"
-            | "--lock-specs" | "--emit-view-iface" | "--view-iface" | "--diff-oracle-fn"
+            | "--lock-specs" | "--diff-spec-guard" | "--emit-view-iface" | "--view-iface" | "--diff-oracle-fn"
             | "--rt-dir" | "--opt" | "--emit-kbc" | "--emit-obj" | "--emit-header"
             | "--lib" | "--soname" | "--install-name" | "--std" | "--peer-compiler"
             | "--s2-compiler" | "--target" | "--max-z3-per-fn"
@@ -170,6 +170,8 @@ impl DriverCliParser {
             opts.write_spec_lock_path = val
         } else if key == "--lock-specs" {
             opts.lock_specs_path = val
+        } else if key == "--diff-spec-guard" {
+            opts.diff_spec_guard_base = val
         } else if key == "--emit-view-iface" {
             opts.emit_view_iface_path = val
         } else if key == "--view-iface" {
