@@ -69,7 +69,7 @@ pub pure fn tls_can_transition(from_st PerceusTlsState, to_st PerceusTlsState) B
 
 /// Central audited address lookup for global Perceus runtime counters and mutex slots.
 /// `which`: 0=slab_os_pages, 1=mt_tls_state, 2=mt_tls_key, 3=tls_inits, 4=tls_destroys,
-///          5=tls_active_threads, 6=drops_mu_ptr, 7=weak_mu_ptr.
+///          5=tls_active_threads, 6=drops_mu_ptr, 7=weak_mu_ptr, 8=mt_atomic_mode.
 @mem.no_heap
 fn zc_global_slot_addr(which Int) VirtAddr {
     let p = match which {
@@ -80,7 +80,8 @@ fn zc_global_slot_addr(which Int) VirtAddr {
         4 => unsafe { static_addr(g_zc_tls_destroys).as(USize) }
         5 => unsafe { static_addr(g_zc_tls_active_threads).as(USize) }
         6 => unsafe { static_addr(g_zc_drops_mu_ptr).as(USize) }
-        _ => unsafe { static_addr(g_zc_weak_mu_ptr).as(USize) }
+        7 => unsafe { static_addr(g_zc_weak_mu_ptr).as(USize) }
+        _ => unsafe { static_addr(g_zc_mt_atomic_mode).as(USize) }
     }
     VirtAddr.from(p)
 }
