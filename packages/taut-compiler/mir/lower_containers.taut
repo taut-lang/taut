@@ -897,6 +897,8 @@ impl AstLowerer {
             }
             let br_v = self.try_lower_bytes_read_int(recv, method_name, arg_vals)
             if br_v.is_some() { return Ok(br_v) }
+            let bp_v = self.try_lower_bytes_push_int(recv, method_name, arg_vals, cow_guard)
+            if bp_v.is_some() { return Ok(bp_v) }
             if method_name == "to_text" && arg_vals.len() == 0 {
                 let dst = self.fresh_val(MirType.text_ty())
                 var ins = MirInst.make(dst, MirOpKind.OpTbFinish, MirType.text_ty())
@@ -912,7 +914,7 @@ impl AstLowerer {
                 self.emit_inst(ins)
                 return Ok(self.emit_const_unit())
             }
-            if method_name == "push_text" && arg_vals.len() == 1 {
+            if (method_name == "push_text" || method_name == "append_text") && arg_vals.len() == 1 {
                 var ins = MirInst.make_guarded(MirValId.none(), MirOpKind.OpTbPushStr, MirType.unit(), cow_guard)
                 ins.a0 = recv
                 ins.a1 = arg_vals[0]

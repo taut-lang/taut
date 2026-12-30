@@ -422,6 +422,25 @@ impl AstLowerer {
     }
 }
 
+pure fn std_shim_vmem_src() Text {
+    "pub const ERR_INVALID_ARG Int = -1\n"
+        ++ "pub const ERR_MAP_FAILED Int = -2\n"
+        ++ "pub const ERR_PROTECT Int = -3\n"
+        ++ "pub const ERR_OUT_OF_BOUNDS Int = -4\n"
+        ++ "pub const ERR_OPEN_FAILED Int = -5\n"
+        ++ "pub record VmemJitCompileOut {\n"
+        ++ "    pub code Bytes\n"
+        ++ "    pub meta Bytes\n"
+        ++ "    pub code_len Int\n"
+        ++ "    pub lib_path Text\n"
+        ++ "}\n"
+        ++ "impl vmem {\n"
+        ++ "    pub pure fn host_libkova_ext() Text { \"so\" }\n"
+        ++ "    pub fn kova_jit_compile_kbc_candidates(kbc Bytes, candidates List[Text], opt_level Int) Result[VmemJitCompileOut, Int] { Err(-5) }\n"
+        ++ "    pub fn run_mc_bfs_wx(code Bytes, entry_off Int, inout data List[UInt64], inout buckets List[Int], inout depths List[Int], inout parent_s List[Int], inout parent_e List[Int], inout next_row List[UInt64], events List[Int], inout edge_buf List[Int], inout ctrl List[Int]) Result[Int, Int] { Err(-2) }\n"
+        ++ "}\n"
+}
+
 pure fn std_shim_time_src() Text {
     "pub record Instant { pub start_ns Int }\n"
         ++ "impl Instant {\n"

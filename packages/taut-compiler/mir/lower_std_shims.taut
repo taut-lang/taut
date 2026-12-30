@@ -12,6 +12,7 @@ pub record StdShimNeeds {
     pub env         Bool
     pub fs          Bool
     pub process     Bool
+    pub vmem        Bool
     pub crypto      Bool
     pub json        Bool
     pub time        Bool
@@ -23,8 +24,8 @@ pub record StdShimNeeds {
 
 impl StdShimNeeds {
     pure fn any(self) Bool {
-        self.io || self.args || self.env || self.fs || self.process || self.crypto || self.json || self.time
-            || self.sync || self.collections || self.math || self.fft
+        self.io || self.args || self.env || self.fs || self.process || self.vmem || self.crypto || self.json
+            || self.time || self.sync || self.collections || self.math || self.fft
     }
 }
 
@@ -78,6 +79,7 @@ impl AstLowerer {
         var n_env = false
         var n_fs = false
         var n_proc = false
+        var n_vmem = false
         var n_cryp = false
         var n_json = false
         var n_time = false
@@ -98,6 +100,7 @@ impl AstLowerer {
                         else if d.name == "std.os.env" { n_env = true }
                         else if d.name == "std.os.fs" { n_fs = true }
                         else if d.name == "std.os.process" { n_proc = true }
+                        else if d.name == "std.os.vmem" { n_vmem = true }
                         else if d.name == "std.crypto" { n_cryp = true }
                         else if d.name == "std.encoding.json" { n_json = true }
                         else if d.name == "std.time" { n_time = true }
@@ -118,6 +121,7 @@ impl AstLowerer {
             env = n_env
             fs = n_fs
             process = n_proc
+            vmem = n_vmem
             crypto = n_cryp
             json = n_json
             time = n_time
@@ -143,6 +147,7 @@ impl AstLowerer {
         if needs.env { b.push(std_shim_env_src()) }
         if needs.fs { b.push(std_shim_fs_src()) }
         if needs.process { b.push(std_shim_process_src()) }
+        if needs.vmem { b.push(std_shim_vmem_src()) }
         if needs.time { b.push(std_shim_time_src()) }
         if needs.sync { b.push(std_shim_sync_src()) }
         if needs.crypto { b.push(std_shim_crypto_src()) }
@@ -575,6 +580,7 @@ pure fn std_shim_fs_src() Text {
     b.push(
         "        }\n    }\n}\n" ++ std_shim_fs_posix_types_src()
         ++ "impl fs {\n"
+        ++ "    pub fn exists(path Text) Bool { __mir_os_is_file(path) || __mir_os_is_dir(path) }\n"
         ++ "    pub fn is_dir(path Text) Bool { __mir_os_is_dir(path) }\n"
         ++ "    pub fn is_file(path Text) Bool { __mir_os_is_file(path) }\n"
         ++ "    pub fn remove_file(path Text) Bool { __mir_os_unlink(path) }\n"
