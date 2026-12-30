@@ -42,7 +42,7 @@ impl TautcDriver {
         b.push_line("  tautc test [--backend kova|auto] [--opt O0|O1|O2|O3|Os|Oz] [--affected] [--force] [--cache-dir <dir>] [--no-cache] [--z3-jobs <N>] [--filter <substr>] [--exact] <file|pkg...> [--std <dir>] [--skip-verify]")
         b.push_line("  tautc cache <status|du|doctor|gc|limit|clear> [--max-mb <N>] [--fix|--quarantine] [--json] [--cache-dir <dir>] [--store-dir <dir>]")
         b.push_line("  tautc daemon <start|status|stop> [--background] [--cache-dir <dir>] [--max-idle-ms <ms>] [--max-requests <N>] [--json]")
-        b.push_line("  tautc modelcheck [--json] [--std <dir>] <file.taut>")
+        b.push_line("  tautc modelcheck [--mc-jit[=true|false]|--no-mc-jit] [--explain-deopt] [--explain-slow] [--json] [--std <dir>] <file.taut>")
         b.push_line("  tautc skill [--list] [--topic <name> | <topic>] [--json] [--verify-examples]")
         b.push_line("  tautc api <dump|check|diff|next> [--baseline <path>|--api-dir <dir>] [--std <dir>] [--out <path>] [--pkg <prefix>] [--require-next] [--json]")
         b.push_line("  tautc emit-sig <file|pkg> [-o <out.taut.sig>] [--json]")

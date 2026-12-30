@@ -79,11 +79,31 @@ impl DriverCliParser {
             | "--verify-timeout" | "--slow-fn-ms" | "--z3-rlimit" | "--z3-jobs" | "--max-jobs"
             | "--verify-jobs" | "--profile-json" | "--cache-dir" | "--store-dir" | "--fast-noop"
             | "--profile-slow-fns" | "--show-goals" | "--proof-goals" | "--dep-cert-out"
+            | "--mc-jit"
         )
     }
 
     pure fn is_strict_value_option(a Text) Bool {
-        DriverCliParser.is_value_option(a) && a != "--profile-slow-fns"
+        DriverCliParser.is_value_option(a) && a != "--profile-slow-fns" && a != "--mc-jit"
+    }
+
+    pure fn parse_mc_jit_bool(val Text) Option[Bool]
+        ensures match result {
+        Some(_) => val.len() > 0
+        None => true
+    }
+    {
+        if val.len() == 0 {
+            return None
+        }
+        let low = val.trim().to_ascii_lower()
+        if low.match("true" | "1" | "on") {
+            Some(true)
+        } else if low.match("false" | "0" | "off") {
+            Some(false)
+        } else {
+            None
+        }
     }
 
     pure fn apply_value_option(
@@ -324,6 +344,13 @@ impl DriverCliParser {
             opts.show_goals_spec = val
         } else if key == "--dep-cert-out" {
             opts.dep_cert_out_path = val
+        } else if key == "--mc-jit" {
+            match DriverCliParser.parse_mc_jit_bool(val) {
+                Some(b) => { opts.mc_jit = b }
+                None => {
+                    return Err("error: `--mc-jit` expects `true` or `false`, got `" ++ val ++ "`")
+                }
+            }
         } else {
             return Err("error: unknown option `" ++ key ++ "` (run `tautc --help`)")
         }
@@ -454,6 +481,24 @@ impl DriverCliParser {
                 opts.no_cache = true
             } else if a == "--daemon" {
                 opts.use_daemon = true
+            } else if a == "--mc-jit" {
+                opts.mc_jit = true
+                let next_i = d_inc(i)
+                if next_i < argv.len() {
+                    match DriverCliParser.parse_mc_jit_bool(argv[next_i]) {
+                        Some(b) => {
+                            opts.mc_jit = b
+                            i = next_i
+                        }
+                        None => {}
+                    }
+                }
+            } else if a == "--no-mc-jit" {
+                opts.mc_jit = false
+            } else if a == "--explain-deopt" {
+                opts.mc_explain_deopt = true
+            } else if a == "--explain-slow" {
+                opts.mc_explain_slow = true
             } else if a == "--no-verify-watchdog" {
                 opts.watchdog_enabled = false
             } else if a == "--profile-slow-fns" {

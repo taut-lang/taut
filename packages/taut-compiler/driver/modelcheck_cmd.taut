@@ -136,11 +136,19 @@ impl ModelCheckCliRunner {
             }
         }
         let deps = ModelCheckCliRunner.collect_modelcheck_deps(target, bundled, opts.std_override)
-        let rep = mc.ModelChecker.check_source_with_deps(target, bundled, deps)
+        let jit_opts = mc.McJitOptions {
+            mc_jit = opts.mc_jit
+            explain_deopt = opts.mc_explain_deopt
+            explain_slow = opts.mc_explain_slow
+            slow_hint_threshold = 500
+            opt_level = 2
+            libkova_path = ""
+        }
+        let rep = mc.ModelChecker.check_source_with_deps_jit(target, bundled, deps, jit_opts)
         if opts.json_output {
             io.println(rep.format_json())
         } else {
-            io.println(rep.format_human())
+            io.println(rep.format_human_with_opts(jit_opts))
         }
         if rep.ok { 0 } else { 1 }
     }

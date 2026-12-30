@@ -9,6 +9,7 @@
 import std.collections
 import std.crypto
 import std.text
+import std.time
 import taut_compiler.syntax
 import taut_comptime_pure as ct
 
@@ -211,6 +212,7 @@ pub record McExploreOutput {
     pub violation         Option[McExploreViolation]
     pub reason            Option[Text]
     pub states_checked    Int
+    pub jit_diag          Option[McJitDiag]
 }
 
 impl McExploreOutput {
@@ -225,6 +227,7 @@ impl McExploreOutput {
             violation = None
             reason = None
             states_checked = sc
+            jit_diag = None
         }
     }
 
@@ -239,6 +242,7 @@ impl McExploreOutput {
             violation = Some(v)
             reason = None
             states_checked = sc
+            jit_diag = None
         }
     }
 
@@ -253,6 +257,7 @@ impl McExploreOutput {
             violation = None
             reason = Some(msg)
             states_checked = sc
+            jit_diag = None
         }
     }
 
@@ -267,6 +272,21 @@ impl McExploreOutput {
             violation = None
             reason = Some(msg)
             states_checked = sc
+            jit_diag = None
+        }
+    }
+
+    pub pure fn with_jit_diag(self, diag Option[McJitDiag]) McExploreOutput
+        ensures result.states_checked == self.states_checked
+    {
+        McExploreOutput {
+            resolved_protocol = self.resolved_protocol
+            verdict = self.verdict
+            graph = self.graph
+            violation = self.violation
+            reason = self.reason
+            states_checked = self.states_checked
+            jit_diag = diag
         }
     }
 }
@@ -673,6 +693,98 @@ impl McRuntime {
     /// Automatic fast-path BFS entrypoint (`use_flat_compiled = true` with fail-closed interpreter fallback).
     pub pure fn explore_bfs(inout self, spec McSpec) McExploreOutput {
         self.explore_bfs_with_mode_impl(spec, true)
+    }
+
+    /// Runs BFS exploration with Default-ON native Kova `MAP_JIT` Spec-JIT (`jit_opts.mc_jit = true`),
+    /// failing closed seamlessly to Flat Bytecode VM and Reference `McVal` Interpreter with structured `McJitDiag`.
+    pub fn explore_bfs_with_jit_opts(
+        inout self,
+        spec McSpec,
+        use_flat_compiled Bool,
+        jit_opts McJitOptions
+    ) McExploreOutput
+        ensures result.states_checked >= 0
+    {
+        if use_flat_compiled {
+            match McCompiledEngine.try_compile(self, spec) {
+                Ok(prog) => {
+                    if jit_opts.mc_jit {
+                        match McSpecJitEngine.try_execute_compiled(prog, spec, spec.has_liveness(), jit_opts) {
+                            Ok(jres) => {
+                                let out = jres.flat_res.to_mc_explore_output(self.vals, spec.has_liveness())
+                                return out.with_jit_diag(Some(jres.diag))
+                            }
+                            Err((deopt_reason, deopt_detail)) => {
+                                let t0 = time.monotonic_ns()
+                                let fres = McCompiledEngine.execute_compiled(prog, spec, spec.has_liveness())
+                                let t1 = time.monotonic_ns()
+                                let us = if t1 >= t0 { (t1 - t0) / 1000 } else { 0 }
+                                let out = fres.to_mc_explore_output(self.vals, spec.has_liveness())
+                                let diag = McJitDiag.deopted(
+                                    McExecEngineKind.EngineFlatBytecode,
+                                    deopt_reason,
+                                    deopt_detail,
+                                    us,
+                                    out.graph.states_explored
+                                )
+                                return out.with_jit_diag(Some(diag))
+                            }
+                        }
+                    }
+                    let t0 = time.monotonic_ns()
+                    let fres = McCompiledEngine.execute_compiled(prog, spec, spec.has_liveness())
+                    let t1 = time.monotonic_ns()
+                    let us = if t1 >= t0 { (t1 - t0) / 1000 } else { 0 }
+                    let out = fres.to_mc_explore_output(self.vals, spec.has_liveness())
+                    let diag = McJitDiag.deopted(
+                        McExecEngineKind.EngineFlatBytecode,
+                        McDeoptReason.DisabledByFlag,
+                        "Spec-JIT disabled via `--mc-jit=false`",
+                        us,
+                        out.graph.states_explored
+                    )
+                    return out.with_jit_diag(Some(diag))
+                }
+                Err(why) => {
+                    let t0 = time.monotonic_ns()
+                    let out = self.explore_bfs_interp(spec)
+                    let t1 = time.monotonic_ns()
+                    let us = if t1 >= t0 { (t1 - t0) / 1000 } else { 0 }
+                    let reason = if !jit_opts.mc_jit {
+                        McDeoptReason.DisabledByFlag
+                    } else {
+                        McDeoptReason.IneligibleStateLayout
+                    }
+                    let diag = McJitDiag.deopted(
+                        McExecEngineKind.EngineRefInterp,
+                        reason,
+                        why,
+                        us,
+                        out.graph.states_explored
+                    )
+                    return out.with_jit_diag(Some(diag))
+                }
+            }
+        }
+        let t0 = time.monotonic_ns()
+        let out = self.explore_bfs_interp(spec)
+        let t1 = time.monotonic_ns()
+        let us = if t1 >= t0 { (t1 - t0) / 1000 } else { 0 }
+        let diag = McJitDiag.deopted(
+            McExecEngineKind.EngineRefInterp,
+            McDeoptReason.DisabledByFlag,
+            "flat compiled execution disabled",
+            us,
+            out.graph.states_explored
+        )
+        out.with_jit_diag(Some(diag))
+    }
+
+    /// Default-ON Spec-JIT BFS entrypoint (`McJitOptions.default()`).
+    pub fn explore_bfs_jit(inout self, spec McSpec) McExploreOutput
+        ensures result.states_checked >= 0
+    {
+        self.explore_bfs_with_jit_opts(spec, true, McJitOptions.default())
     }
 
     /// Reference explicit-state `McVal` BFS interpreter (ground-truth oracle for differential equivalence).

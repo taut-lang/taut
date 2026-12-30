@@ -1,0 +1,417 @@
+// Taut Standard Library — Pure-Taut Cross-OS `libkova` Dynamic JIT PAL (`std.os.vmem`).
+//
+// Zero intermediate C files: dynamically binds `libkova.{dylib,so,dll}` (`ABI >= 710`) via
+// macOS/Linux `dlopen`/`dlsym` (`RTLD_NODELETE` preventing DEF-304 TLS exhaustion) or Windows
+// `LoadLibraryA`/`GetProcAddress` (DEF-292 resident handle), and invokes sealed `@linear`
+// `ExecCodeMem` machine code via portable 2-argument C-ABI register calls with Perceus MVS
+// uniqueness enforcement.
+
+import std.ffi
+import std.mem
+
+// =========================================================================
+// Cross-OS Dynamic Library & Host-Target Bindings (macOS / Linux / Windows)
+// =========================================================================
+
+@target(os = "macos")
+extern "C" fn dlopen(path CStr, mode CInt) MutPtr[CVoid]
+
+@target(os = "macos")
+extern "C" fn dlsym(handle MutPtr[CVoid], sym CStr) Ptr[CVoid]
+
+@target(os = "macos")
+extern "C" fn dlclose(handle MutPtr[CVoid]) CInt
+
+@target(os = "linux")
+extern "C" fn dlopen(path CStr, mode CInt) MutPtr[CVoid]
+
+@target(os = "linux")
+extern "C" fn dlsym(handle MutPtr[CVoid], sym CStr) Ptr[CVoid]
+
+@target(os = "linux")
+extern "C" fn dlclose(handle MutPtr[CVoid]) CInt
+
+@target(os = "windows")
+extern "C" fn LoadLibraryA(name CStr) MutPtr[CVoid]
+
+@target(os = "windows")
+extern "C" fn GetProcAddress(hmod MutPtr[CVoid], name CStr) Ptr[CVoid]
+
+@target(os = "macos")
+fn _vmem_dlopen_raw(path Text) MutPtr[CVoid] {
+    // RTLD_NOW (2) | RTLD_LOCAL (4) | RTLD_NODELETE (128) = 134 keeps `libkova` resident safely.
+    let p = unsafe { text_cstr_ptr(path).as(CStr) }
+    let h = unsafe { dlopen(p, 134i32) }
+    if !h.is_null() {
+        return h
+    }
+    unsafe { dlopen(p, 6i32) }
+}
+
+@target(os = "macos")
+fn _vmem_dlsym_raw(handle MutPtr[CVoid], sym CStr) Ptr[CVoid] {
+    unsafe { dlsym(handle, sym) }
+}
+
+@target(os = "macos")
+fn _vmem_dlclose_raw(handle MutPtr[CVoid]) {
+    if !handle.is_null() {
+        unsafe { discard dlclose(handle) }
+    }
+}
+
+@target(os = "linux")
+fn _vmem_dlopen_raw(path Text) MutPtr[CVoid] {
+    // RTLD_NOW (2) | RTLD_NODELETE (4096) = 4098 avoids DEF-304 pthread-key exhaustion.
+    let p = unsafe { text_cstr_ptr(path).as(CStr) }
+    let h = unsafe { dlopen(p, 4098i32) }
+    if !h.is_null() {
+        return h
+    }
+    unsafe { dlopen(p, 2i32) }
+}
+
+@target(os = "linux")
+fn _vmem_dlsym_raw(handle MutPtr[CVoid], sym CStr) Ptr[CVoid] {
+    unsafe { dlsym(handle, sym) }
+}
+
+@target(os = "linux")
+fn _vmem_dlclose_raw(handle MutPtr[CVoid]) {
+    if !handle.is_null() {
+        unsafe { discard dlclose(handle) }
+    }
+}
+
+@target(os = "windows")
+fn _vmem_dlopen_raw(path Text) MutPtr[CVoid] {
+    let p = unsafe { text_cstr_ptr(path).as(CStr) }
+    unsafe { LoadLibraryA(p) }
+}
+
+@target(os = "windows")
+fn _vmem_dlsym_raw(handle MutPtr[CVoid], sym CStr) Ptr[CVoid] {
+    unsafe { GetProcAddress(handle, sym) }
+}
+
+@target(os = "windows")
+fn _vmem_dlclose_raw(handle MutPtr[CVoid]) {
+    // DEF-292: keep Windows `libkova.dll` resident to prevent FLS destructor UAF at process exit.
+    discard handle
+}
+
+/// Returns the host platform dynamic library file extension (`"dylib"`, `"so"`, or `"dll"`).
+@target(os = "macos")
+pub pure fn host_libkova_ext() Text { "dylib" }
+
+@target(os = "linux")
+pub pure fn host_libkova_ext() Text { "so" }
+
+@target(os = "windows")
+pub pure fn host_libkova_ext() Text { "dll" }
+
+/// Returns the host Kova numeric `target_id` matching `kova/backend/pipeline/driver.taut`.
+@target(os = "macos", arch = "aarch64")
+pub pure fn host_kova_target_id() Int
+    ensures result >= 1 && result <= 11
+{ 1 }
+
+@target(os = "macos", arch = "x86_64")
+pub pure fn host_kova_target_id() Int
+    ensures result >= 1 && result <= 11
+{ 11 }
+
+@target(os = "linux", arch = "x86_64")
+pub pure fn host_kova_target_id() Int
+    ensures result >= 1 && result <= 11
+{ 5 }
+
+@target(os = "linux", arch = "aarch64")
+pub pure fn host_kova_target_id() Int
+    ensures result >= 1 && result <= 11
+{ 7 }
+
+@target(os = "linux", arch = "riscv64")
+pub pure fn host_kova_target_id() Int
+    ensures result >= 1 && result <= 11
+{ 9 }
+
+@target(os = "windows", arch = "x86_64")
+pub pure fn host_kova_target_id() Int
+    ensures result >= 1 && result <= 11
+{ 6 }
+
+@target(os = "windows", arch = "aarch64")
+pub pure fn host_kova_target_id() Int
+    ensures result >= 1 && result <= 11
+{ 10 }
+
+/// Raw native machine-code and `KJIT` v1 metadata pair returned by `kova_jit_compile_kbc_candidates`.
+pub record VmemJitCompileOut {
+    pub code     Bytes
+    pub meta     Bytes
+    pub code_len Int
+    pub lib_path Text
+}
+
+fn _vmem_copy_bytes_prefix(src Bytes, count Int) Bytes
+    requires count >= 0
+{
+    let n = if count > src.len() { src.len() } else { count }
+    if n <= 0 {
+        return Bytes.new(0)
+    }
+    let out = bytes_filled(n, 0)
+    unsafe {
+        discard raw_memcpy(bytes_ptr(out).as(MutPtr[UInt8]), bytes_ptr(src), n)
+    }
+    out
+}
+
+/// Compiles a `.kbc` v1 binary module buffer to raw native JIT machine code + `KJIT` v1 metadata
+/// in-process using the first compatible `libkova` (`ABI >= 710`) in `candidates`.
+/// Returns `Err(-1)` on invalid input, `Err(-5)` if no library was opened, `Err(-6)` if ABI < 710,
+/// or `Err(-7)` if Kova JIT compilation failed.
+pub fn kova_jit_compile_kbc_candidates(
+    kbc Bytes,
+    candidates List[Text],
+    opt_level Int
+) Result[VmemJitCompileOut, Int]
+    ensures match result {
+    Ok(o) => o.code_len > 0 && kbc.len() >= 20
+    Err(e) => e < 0
+}
+{
+    let klen = kbc.len()
+    if klen < 20 || opt_level < 0 || opt_level > 5 {
+        return Err(ERR_INVALID_ARG)
+    }
+    let tid = host_kova_target_id()
+    var last_err = ERR_OPEN_FAILED
+    let cn = candidates.len()
+    var ci = 0
+    while ci < cn
+        invariant 0 <= ci && ci <= cn && last_err < 0
+    {
+        let cand = candidates[ci]
+        ci = ci + 1
+        if cand.len() <= 0 {
+            continue
+        }
+        let h = _vmem_dlopen_raw(cand)
+        if h.is_null() {
+            continue
+        }
+        let f_abi = _vmem_dlsym_raw(h, c"kova_abi_version")
+        let f_jit = _vmem_dlsym_raw(h, c"kova_jit_compile_kbc_buf")
+        if f_abi.is_null() || f_jit.is_null() {
+            _vmem_dlclose_raw(h)
+            continue
+        }
+        let abi = unsafe { c_call_ptr(f_abi.as(Int)) }
+        if abi < 710 {
+            _vmem_dlclose_raw(h)
+            last_err = -6
+            continue
+        }
+        var code_cap = if klen <= 16777216 && klen * 4 > 65536 { klen * 4 } else { 65536 }
+        var meta_cap = if klen > 16384 && klen <= 16777216 { klen } else { 16384 }
+        var attempt = 0
+        while attempt < 3
+            invariant 0 <= attempt && attempt <= 3
+        {
+            let code_buf = bytes_filled(code_cap, 0)
+            let meta_buf = bytes_filled(meta_cap, 0)
+            let rc = unsafe {
+                c_call_ptr(
+                    f_jit.as(Int),
+                    bytes_ptr(kbc).as(Int),
+                    klen,
+                    tid,
+                    opt_level,
+                    bytes_ptr(code_buf).as(Int),
+                    code_cap,
+                    bytes_ptr(meta_buf).as(Int),
+                    meta_cap
+                )
+            }
+            if rc == -22 {
+                if meta_cap <= 4194304 {
+                    meta_cap = meta_cap * 4
+                } else {
+                    break
+                }
+                attempt = attempt + 1
+                continue
+            }
+            if rc <= 0 {
+                _vmem_dlclose_raw(h)
+                return Err(-7)
+            }
+            if rc > code_cap {
+                if rc <= 67104768 {
+                    code_cap = rc + 4096
+                } else {
+                    break
+                }
+                attempt = attempt + 1
+                continue
+            }
+            let out_code = _vmem_copy_bytes_prefix(code_buf, rc)
+            _vmem_dlclose_raw(h)
+            let out_len = out_code.len()
+            if out_len > 0 && meta_buf.len() >= 20 {
+                return Ok(VmemJitCompileOut { code = out_code, meta = meta_buf, code_len = out_len, lib_path = cand })
+            }
+            return Err(-7)
+        }
+        _vmem_dlclose_raw(h)
+        return Err(-7)
+    }
+    Err(last_err)
+}
+
+impl ExecCodeMem {
+    /// Invokes a 2-argument C-ABI native function at `entry_off` inside this sealed W^X region.
+    @mem.borrow
+    pub fn call_i64_2(self, entry_off Int, a0 Int, a1 Int) Result[Int, Int]
+        requires entry_off >= 0
+        ensures match result { Ok(_) => entry_off < self.byte_len, Err(e) => e < 0 }
+    {
+        if self.base.is_null() || self.byte_len <= 0 || entry_off < 0 || entry_off >= self.byte_len {
+            return Err(ERR_OUT_OF_BOUNDS)
+        }
+        let fn_addr = unsafe { self.base.add(entry_off).as(Int) }
+        let rc = unsafe { c_call_ptr(fn_addr, a0, a1) }
+        Ok(rc)
+    }
+
+    /// Invokes a Kova-compiled native `@verify.model_check` Spec-JIT BFS kernel (`int64_t fn(int64_t* ptrs, int64_t* ctrl)`)
+    /// directly over caller-owned contiguous flat state-row slabs with MVS uniqueness guarantees and zero heap allocations.
+    @mem.borrow
+    pub fn call_mc_bfs_kernel(
+        self,
+        entry_off Int,
+        inout data List[UInt64],
+        inout buckets List[Int],
+        inout depths List[Int],
+        inout parent_s List[Int],
+        inout parent_e List[Int],
+        inout next_row List[UInt64],
+        events List[Int],
+        inout edge_buf List[Int],
+        inout ctrl List[Int],
+    ) Result[Int, Int]
+        requires entry_off >= 0
+        ensures match result { Ok(_) => entry_off < self.byte_len, Err(e) => e < 0 }
+    {
+        if self.base.is_null() || self.byte_len <= 0 || entry_off < 0 || entry_off >= self.byte_len {
+            return Err(ERR_OUT_OF_BOUNDS)
+        }
+        if data.len() <= 0 || buckets.len() <= 0 || depths.len() <= 0 || parent_s.len() <= 0
+            || parent_e.len() <= 0 || next_row.len() <= 0 || events.len() <= 0
+            || edge_buf.len() <= 0 || ctrl.len() < 25 {
+            return Err(ERR_INVALID_ARG)
+        }
+        // Trigger Perceus MVS copy-on-write uniqueness on every mutable slab before taking raw data pointers.
+        data[0] = data[0]
+        buckets[0] = buckets[0]
+        depths[0] = depths[0]
+        parent_s[0] = parent_s[0]
+        parent_e[0] = parent_e[0]
+        next_row[0] = next_row[0]
+        edge_buf[0] = edge_buf[0]
+        ctrl[0] = ctrl[0]
+
+        var ptrs = List.filled(8, 0)
+        ptrs[0] = unsafe { list_data_ptr(data).as(Int) }
+        ptrs[1] = unsafe { list_data_ptr(buckets).as(Int) }
+        ptrs[2] = unsafe { list_data_ptr(depths).as(Int) }
+        ptrs[3] = unsafe { list_data_ptr(parent_s).as(Int) }
+        ptrs[4] = unsafe { list_data_ptr(parent_e).as(Int) }
+        ptrs[5] = unsafe { list_data_ptr(next_row).as(Int) }
+        ptrs[6] = unsafe { list_data_ptr(events).as(Int) }
+        ptrs[7] = unsafe { list_data_ptr(edge_buf).as(Int) }
+
+        let fn_addr = unsafe { self.base.add(entry_off).as(Int) }
+        let ptrs_addr = unsafe { list_data_ptr(ptrs).as(Int) }
+        let ctrl_addr = unsafe { list_data_ptr(ctrl).as(Int) }
+        let rc = unsafe { c_call_ptr(fn_addr, ptrs_addr, ctrl_addr) }
+        Ok(rc)
+    }
+}
+
+/// Scoped W^X publish-and-execute primitive for native Kova `@verify.model_check` Spec-JIT kernels:
+/// allocates page-aligned RW code memory (`_vmem_alloc_code_raw`), copies `code`, transitions
+/// strictly W->RX with instruction-cache invalidation (`_vmem_seal_code_raw`), invokes the native
+/// kernel at `entry_off` over MVS-unique contiguous slabs, and unconditionally unmaps the mapping
+/// (`_vmem_unmap_raw`) before returning.
+pub fn run_mc_bfs_wx(
+    code Bytes,
+    entry_off Int,
+    inout data List[UInt64],
+    inout buckets List[Int],
+    inout depths List[Int],
+    inout parent_s List[Int],
+    inout parent_e List[Int],
+    inout next_row List[UInt64],
+    events List[Int],
+    inout edge_buf List[Int],
+    inout ctrl List[Int],
+) Result[Int, Int]
+    requires entry_off >= 0
+    ensures match result { Ok(_) => true, Err(e) => e < 0 }
+{
+    let clen = code.len()
+    if clen <= 0 || clen > 1099511627776 || entry_off < 0 || entry_off >= clen {
+        return Err(ERR_INVALID_ARG)
+    }
+    if data.len() <= 0 || buckets.len() <= 0 || depths.len() <= 0 || parent_s.len() <= 0
+        || parent_e.len() <= 0 || next_row.len() <= 0 || events.len() <= 0
+        || edge_buf.len() <= 0 || ctrl.len() < 25 {
+        return Err(ERR_INVALID_ARG)
+    }
+    let pg = page_size()
+    let safe_pg = if pg > 67108864 { 67108864 } else { pg }
+    let mapped = align_up_page(clen, safe_pg)
+    if mapped < clen {
+        return Err(ERR_MAP_FAILED)
+    }
+    let base = _vmem_alloc_code_raw(mapped)
+    if base.is_null() {
+        return Err(ERR_MAP_FAILED)
+    }
+    _vmem_code_write_bytes_raw(base, 0, code, clen)
+    let seal_rc = _vmem_seal_code_raw(base, mapped)
+    if seal_rc != 0 {
+        discard _vmem_unmap_raw(base, mapped)
+        return Err(ERR_PROTECT)
+    }
+
+    // Trigger Perceus MVS copy-on-write uniqueness on every mutable slab before taking raw pointers.
+    data[0] = data[0]
+    buckets[0] = buckets[0]
+    depths[0] = depths[0]
+    parent_s[0] = parent_s[0]
+    parent_e[0] = parent_e[0]
+    next_row[0] = next_row[0]
+    edge_buf[0] = edge_buf[0]
+    ctrl[0] = ctrl[0]
+
+    var ptrs = List.filled(8, 0)
+    ptrs[0] = unsafe { list_data_ptr(data).as(Int) }
+    ptrs[1] = unsafe { list_data_ptr(buckets).as(Int) }
+    ptrs[2] = unsafe { list_data_ptr(depths).as(Int) }
+    ptrs[3] = unsafe { list_data_ptr(parent_s).as(Int) }
+    ptrs[4] = unsafe { list_data_ptr(parent_e).as(Int) }
+    ptrs[5] = unsafe { list_data_ptr(next_row).as(Int) }
+    ptrs[6] = unsafe { list_data_ptr(events).as(Int) }
+    ptrs[7] = unsafe { list_data_ptr(edge_buf).as(Int) }
+
+    let fn_addr = unsafe { base.add(entry_off).as(Int) }
+    let ptrs_addr = unsafe { list_data_ptr(ptrs).as(Int) }
+    let ctrl_addr = unsafe { list_data_ptr(ctrl).as(Int) }
+    let rc = unsafe { c_call_ptr(fn_addr, ptrs_addr, ctrl_addr) }
+    discard _vmem_unmap_raw(base, mapped)
+    Ok(rc)
+}

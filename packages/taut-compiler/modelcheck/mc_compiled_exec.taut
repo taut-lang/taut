@@ -345,7 +345,9 @@ impl McFlatExploreResult {
         self,
         inout vals McValArena,
         materialize_graph Bool
-    ) McExploreOutput {
+    ) McExploreOutput
+        ensures result.states_checked >= 0
+    {
         var graph = McGraph.new()
         let sha = self.table.compute_state_space_sha256(self.program.layout)
         if materialize_graph {
@@ -429,7 +431,9 @@ impl McFlatExploreResult {
         self,
         inout vals McValArena,
         materialize_graph Bool
-    ) McExploreOutput {
+    ) McExploreOutput
+        ensures result.states_checked >= 0
+    {
         self.to_mc_explore_output_impl(vals, materialize_graph)
     }
 }

@@ -1,0 +1,978 @@
+// packages/taut-compiler/modelcheck/mc_spec_jit_emit.taut
+// Default-ON `sTLA+`-Style Kova `MAP_JIT` Spec-JIT Core Types (`McDeoptReason`, `McExecEngineKind`,
+// `McJitOptions`, `McJitDiag`), Self-Contained `.kbc` v1 Binary SSA Encoder (`JitKbcFn`, `JitKbcModule`),
+// and Fail-Closed Flat-Row Bytecode -> Kova SSA Lowerer (`McSpecJitEmitter`).
+//
+// Lean 4 soundness proofs: `proofs/lean4/ModelCheckKovaSpecJitSoundness.lean` (62 theorems, 0 sorry).
+// Layering invariant (`H24`): ZERO dependency on `taut_compiler.mir`, `std.os.process`, or `unsafe`.
+
+import std.ffi
+import std.text
+
+// Internal `.kbc` v1 binary wire constants (matching Kova ABI >= 710).
+// lint_style:allow(S047)
+const JIT_KBC_MAGIC Int = 0x0043424B
+const JIT_KBC_VER Int = 1
+const JIT_KBC_FLAG_EXT_META Int = 1
+const JIT_K_CC_C Int = 1
+const JIT_K_TY_VOID Int = 0
+const JIT_K_TY_I1 Int = 1
+const JIT_K_TY_I64 Int = 5
+const JIT_K_TY_PTR Int = 10
+const JIT_K_FLAG_NONE Int = 0
+const JIT_K_FLAG_NOESCAPE Int = 64
+const JIT_K_SYM_NONE Int = 0
+const JIT_K_SYM_ALWAYS_INLINE Int = 16
+
+const JIT_K_OP_PARAM Int = 1
+const JIT_K_OP_CONST_INT Int = 2
+const JIT_K_OP_ADD Int = 10
+const JIT_K_OP_SUB Int = 11
+const JIT_K_OP_MUL Int = 12
+const JIT_K_OP_SDIV Int = 13
+const JIT_K_OP_SREM Int = 15
+const JIT_K_OP_NEG Int = 17
+const JIT_K_OP_AND Int = 20
+const JIT_K_OP_OR Int = 21
+const JIT_K_OP_XOR Int = 22
+const JIT_K_OP_SHL Int = 23
+const JIT_K_OP_LSHR Int = 24
+const JIT_K_OP_ASHR Int = 25
+const JIT_K_OP_ICMP Int = 30
+const JIT_K_OP_SELECT Int = 31
+const JIT_K_OP_STACK_SLOT Int = 40
+const JIT_K_OP_PTR_ADD Int = 41
+const JIT_K_OP_LOAD Int = 42
+const JIT_K_OP_STORE Int = 43
+const JIT_K_OP_CALL Int = 50
+const JIT_K_OP_JMP Int = 60
+const JIT_K_OP_BR Int = 61
+const JIT_K_OP_RET Int = 64
+const JIT_K_OP_UNREACH Int = 66
+
+const JIT_K_ICMP_EQ Int = 0
+const JIT_K_ICMP_NE Int = 1
+const JIT_K_ICMP_SLT Int = 2
+const JIT_K_ICMP_SLE Int = 3
+const JIT_K_ICMP_SGT Int = 4
+const JIT_K_ICMP_SGE Int = 5
+const JIT_K_ICMP_UGE Int = 9
+
+const JIT_MK_RAW Int = 0
+const JIT_MK_A0_VID Int = 1
+const JIT_MK_A0_A1_VID Int = 2
+const JIT_MK_POOL_A0_A1 Int = 3
+const JIT_MK_JMP Int = 5
+const JIT_MK_BR Int = 6
+
+pub const JIT_BFS_CTRL_LEN Int = 25
+pub const JIT_BFS_OUTCOME_EXHAUSTIVE Int = 0
+pub const JIT_BFS_OUTCOME_VIOL_INIT_INV Int = 1
+pub const JIT_BFS_OUTCOME_TRAP_INIT_INV Int = 2
+pub const JIT_BFS_OUTCOME_TRAP_STEP Int = 3
+pub const JIT_BFS_OUTCOME_VIOL_TRANS_INV Int = 4
+pub const JIT_BFS_OUTCOME_TRAP_TRANS_INV Int = 5
+pub const JIT_BFS_OUTCOME_UNKNOWN_MAX_DEPTH Int = 6
+pub const JIT_BFS_OUTCOME_UNKNOWN_MAX_STATES Int = 7
+pub const JIT_BFS_OUTCOME_VIOL_STATE_INV Int = 8
+pub const JIT_BFS_OUTCOME_TRAP_STATE_INV Int = 9
+pub const JIT_BFS_OUTCOME_VIOL_DEADLOCK Int = 10
+pub const JIT_BFS_OUTCOME_TRAP_WITNESS Int = 11
+pub const JIT_BFS_OUTCOME_VIOL_WITNESS Int = 12
+pub const JIT_BFS_OUTCOME_NEED_GROW_SLAB Int = 13
+pub const JIT_BFS_OUTCOME_DEOPT_EDGE_CAP Int = 14
+
+// ============================================================================
+// Closed `@ffi.repr(UInt8)` Spec-JIT Engine & Deopt Reason Enums (`0` `_ =>`)
+// ============================================================================
+
+/// Structured fail-closed deoptimization reasons matching Lean 4 `McDeoptReason`.
+@ffi.repr(UInt8)
+@derive(Eq, EnumName)
+pub enum McDeoptReason {
+    DeoptNone = 0
+    DisabledByFlag = 1
+    LibKovaUnavailable = 2
+    HostArchUnsupported = 3
+    IneligibleStateLayout = 4
+    UnsupportedBytecodeOp = 5
+    KbcEmitFailed = 6
+    KovaCompileFailed = 7
+    WxPublishFailed = 8
+    LivenessRequiresEdges = 9
+    SlabBoundExceeded = 10
+}
+
+impl McDeoptReason {
+    @deny(wildcard_match)
+    pub pure fn is_jit_active(self) Bool {
+        match self {
+            DeoptNone => true
+            DisabledByFlag | LibKovaUnavailable | HostArchUnsupported | IneligibleStateLayout
+                | UnsupportedBytecodeOp | KbcEmitFailed | KovaCompileFailed | WxPublishFailed
+                | LivenessRequiresEdges | SlabBoundExceeded => false
+        }
+    }
+
+    @deny(wildcard_match)
+    pub pure fn label(self) Text {
+        match self {
+            DeoptNone => "none"
+            DisabledByFlag => "disabled_by_flag"
+            LibKovaUnavailable => "libkova_unavailable"
+            HostArchUnsupported => "host_arch_unsupported"
+            IneligibleStateLayout => "ineligible_state_layout"
+            UnsupportedBytecodeOp => "unsupported_bytecode_op"
+            KbcEmitFailed => "kbc_emit_failed"
+            KovaCompileFailed => "kova_compile_failed"
+            WxPublishFailed => "wx_publish_failed"
+            LivenessRequiresEdges => "liveness_requires_edges"
+            SlabBoundExceeded => "slab_bound_exceeded"
+        }
+    }
+
+    @deny(wildcard_match)
+    pub pure fn remediation(self) Text {
+        match self {
+            DeoptNone => "native Kova MAP_JIT Spec-JIT active"
+            DisabledByFlag => "remove `--mc-jit=false` to re-enable Default-ON Spec-JIT"
+            LibKovaUnavailable => "install `libkova` (or set `TAUT_LIBKOVA_PATH` / `KOVA_BIN`) for native Spec-JIT"
+            HostArchUnsupported => "host target unsupported by Kova JIT; bytecode fallback active"
+            IneligibleStateLayout => "use bounded flat scalar/unit-enum state fields & static events for native Spec-JIT"
+            UnsupportedBytecodeOp => "simplify step/invariant control flow to flat-row DAG ops for native Spec-JIT"
+            KbcEmitFailed => "inspect bytecode chunk limits (`--explain-deopt`) for KBC emission failure"
+            KovaCompileFailed => "check `libkova` version (`ABI >= 710`) with `--explain-deopt`"
+            WxPublishFailed => "check OS W^X / MAP_JIT permissions with `--explain-deopt`"
+            LivenessRequiresEdges => "edge buffer exceeded during liveness graph capture; bytecode fallback active"
+            SlabBoundExceeded => "state slab limit exceeded; bytecode fallback active"
+        }
+    }
+}
+
+/// Active exploration engine reported in diagnostics and `taut-modelcheck-v1` JSON.
+@ffi.repr(UInt8)
+@derive(Eq, EnumName)
+pub enum McExecEngineKind {
+    EngineSpecJit = 0
+    EngineFlatBytecode = 1
+    EngineRefInterp = 2
+}
+
+impl McExecEngineKind {
+    @deny(wildcard_match)
+    pub pure fn label(self) Text {
+        match self {
+            EngineSpecJit => "kova-spec-jit"
+            EngineFlatBytecode => "flat-bytecode"
+            EngineRefInterp => "ref-interpreter"
+        }
+    }
+}
+
+/// Runtime Spec-JIT policy (`mc_jit = true` Default-ON, opt-in diagnostics, zero verdict effect).
+pub record McJitOptions {
+    pub mc_jit              Bool
+    pub explain_deopt       Bool
+    pub explain_slow        Bool
+    pub slow_hint_threshold Int
+    pub opt_level           Int
+    pub libkova_path        Text
+}
+
+impl McJitOptions {
+    /// Canonical Default-ON configuration matching Lean 4 `McJitConfig.defaultCfg`.
+    pub pure fn new() McJitOptions
+        ensures result.mc_jit && !result.explain_deopt && !result.explain_slow
+    {
+        McJitOptions {
+            mc_jit = true
+            explain_deopt = false
+            explain_slow = false
+            slow_hint_threshold = 500
+            opt_level = 2
+            libkova_path = ""
+        }
+    }
+
+    pub pure fn default() McJitOptions
+        ensures result.mc_jit && !result.explain_deopt && !result.explain_slow
+    {
+        McJitOptions.new()
+    }
+
+    /// Explicit `--mc-jit=false` opt-out configuration matching Lean 4 `thm_cli_opt_out_forces_fallback`.
+    pub pure fn disabled() McJitOptions
+        ensures !result.mc_jit
+    {
+        McJitOptions {
+            mc_jit = false
+            explain_deopt = false
+            explain_slow = false
+            slow_hint_threshold = 500
+            opt_level = 2
+            libkova_path = ""
+        }
+    }
+
+    pub pure fn with_explain_deopt(self, enable Bool) McJitOptions
+        ensures result.mc_jit == self.mc_jit && result.explain_deopt == enable
+    {
+        McJitOptions {
+            mc_jit = self.mc_jit
+            explain_deopt = enable
+            explain_slow = self.explain_slow
+            slow_hint_threshold = self.slow_hint_threshold
+            opt_level = self.opt_level
+            libkova_path = self.libkova_path
+        }
+    }
+
+    pub pure fn with_explain_slow(self, enable Bool) McJitOptions
+        ensures result.mc_jit == self.mc_jit && result.explain_slow == enable
+    {
+        McJitOptions {
+            mc_jit = self.mc_jit
+            explain_deopt = self.explain_deopt
+            explain_slow = enable
+            slow_hint_threshold = self.slow_hint_threshold
+            opt_level = self.opt_level
+            libkova_path = self.libkova_path
+        }
+    }
+
+    pub pure fn with_slow_hint_threshold(self, threshold Int) McJitOptions
+        ensures result.mc_jit == self.mc_jit && result.slow_hint_threshold >= 0
+    {
+        let th = if threshold >= 0 { threshold } else { 0 }
+        McJitOptions {
+            mc_jit = self.mc_jit
+            explain_deopt = self.explain_deopt
+            explain_slow = self.explain_slow
+            slow_hint_threshold = th
+            opt_level = self.opt_level
+            libkova_path = self.libkova_path
+        }
+    }
+
+    pub pure fn with_libkova_path(self, path Text) McJitOptions
+        ensures result.mc_jit == self.mc_jit
+    {
+        McJitOptions {
+            mc_jit = self.mc_jit
+            explain_deopt = self.explain_deopt
+            explain_slow = self.explain_slow
+            slow_hint_threshold = self.slow_hint_threshold
+            opt_level = self.opt_level
+            libkova_path = path
+        }
+    }
+}
+
+/// Structured execution & deoptimization telemetry attached to each `McCaseResult` / `McExploreOutput`.
+pub record McJitDiag {
+    pub is_active       Bool
+    pub engine          McExecEngineKind
+    pub deopt_reason    McDeoptReason
+    pub detail          Text
+    pub kbc_bytes       Int
+    pub code_bytes      Int
+    pub compile_us      Int
+    pub exec_us         Int
+    pub states_explored Int
+    pub libkova_used    Text
+}
+
+impl McJitDiag {
+    pub pure fn jit_active(
+        kbc_bytes Int,
+        code_bytes Int,
+        compile_us Int,
+        exec_us Int,
+        states_explored Int,
+        libkova_used Text
+    ) McJitDiag
+        ensures result.deopt_reason.tag() == McDeoptReason.DeoptNone.tag()
+    {
+        McJitDiag {
+            is_active = true
+            engine = McExecEngineKind.EngineSpecJit
+            deopt_reason = McDeoptReason.DeoptNone
+            detail = "native Kova MAP_JIT Spec-JIT executed"
+            kbc_bytes = if kbc_bytes >= 0 { kbc_bytes } else { 0 }
+            code_bytes = if code_bytes >= 0 { code_bytes } else { 0 }
+            compile_us = if compile_us >= 0 { compile_us } else { 0 }
+            exec_us = if exec_us >= 0 { exec_us } else { 0 }
+            states_explored = if states_explored >= 0 { states_explored } else { 0 }
+            libkova_used = libkova_used
+        }
+    }
+
+    pub pure fn deopted(
+        engine McExecEngineKind,
+        reason McDeoptReason,
+        detail Text,
+        exec_us Int,
+        states_explored Int
+    ) McJitDiag
+        ensures result.kbc_bytes == 0 && result.code_bytes == 0 && result.exec_us >= 0 && result.states_explored >= 0
+    {
+        let safe_reason = if reason.is_jit_active() { McDeoptReason.KovaCompileFailed } else { reason }
+        let eus = if exec_us >= 0 { exec_us } else { 0 }
+        let sex = if states_explored >= 0 { states_explored } else { 0 }
+        McJitDiag {
+            is_active = false
+            engine = engine
+            deopt_reason = safe_reason
+            detail = detail
+            kbc_bytes = 0
+            code_bytes = 0
+            compile_us = 0
+            exec_us = eus
+            states_explored = sex
+            libkova_used = ""
+        }
+    }
+
+    /// Mirrors Lean 4 `shouldEmitHint` (`thm_auto_slow_hint_fires_on_large_deopt` / `thm_active_jit_default_quiet`).
+    pub pure fn should_emit_hint(self, opts McJitOptions) Bool {
+        opts.explain_deopt || opts.explain_slow
+            || (!self.is_active && self.states_explored >= opts.slow_hint_threshold)
+    }
+
+    pub pure fn format(self) Text {
+        self.format_one_line_hint()
+    }
+
+    /// Formats a concise 1-line diagnostic hint for `--explain-deopt`, `--explain-slow`, or large fallbacks.
+    pub pure fn format_one_line_hint(self) Text {
+        let tb = text.TextBuilder.new()
+        if self.deopt_reason.is_jit_active() {
+            tb.push("spec-jit: engine=")
+            tb.push(self.engine.label())
+            tb.push(" (kbc=")
+            tb.push_int(self.kbc_bytes)
+            tb.push("B, code=")
+            tb.push_int(self.code_bytes)
+            tb.push("B, compile=")
+            tb.push_int(self.compile_us)
+            tb.push("us, exec=")
+            tb.push_int(self.exec_us)
+            tb.push("us)")
+        } else {
+            tb.push("hint[mc-jit-fallback]: engine=")
+            tb.push(self.engine.label())
+            tb.push(", reason=")
+            tb.push(self.deopt_reason.label())
+            if !self.detail.is_empty() {
+                tb.push(" (")
+                tb.push(self.detail)
+                tb.push(")")
+            }
+            tb.push(" — ")
+            tb.push(self.deopt_reason.remediation())
+            tb.push(" (pass `--explain-deopt` for details)")
+        }
+        tb.finish()
+    }
+}
+
+// ============================================================================
+// Self-Contained `.kbc` v1 Binary SSA Encoder (`JitKbcFn`, `JitKbcModule`)
+// ============================================================================
+
+@derive(Eq, Ord, Hash, Display)
+pub type JitVReg = Int where self >= 0
+
+@derive(Eq, Ord, Hash, Display)
+pub type JitBlockId = Int where self >= 0
+
+record JitKbcInst {
+    vid   Int
+    op    Int
+    flags Int
+    ty    Int
+    extra Int
+    a0    Int
+    a1    Int
+    mk    Int
+}
+
+record JitKbcBr {
+    tbb Int
+    fbb Int
+}
+
+pub record JitKbcFn {
+    pub fn_name   Text
+    pub sym_flags Int
+    pub param_tys List[Int]
+    pub ret_tys   List[Int]
+    pub consts    List[UInt64]
+    pub pool_vids List[Int]
+    pub br_descs  List[JitKbcBr]
+    pub blk_insts List[List[JitKbcInst]]
+    pub blk_done  List[Bool]
+    pub cur_bb    Int
+    pub next_vid  Int
+    pub err_msg   Text
+}
+
+impl JitKbcFn {
+    pub pure fn new(fn_name Text, param_tys List[Int], ret_tys List[Int], sym_flags Int) JitKbcFn
+        ensures result.blk_insts.len() == 1 && result.cur_bb == 0
+    {
+        let np = param_tys.len()
+        JitKbcFn {
+            fn_name = fn_name
+            sym_flags = sym_flags
+            param_tys = param_tys
+            ret_tys = ret_tys
+            consts = []
+            pool_vids = []
+            br_descs = []
+            blk_insts = [[]]
+            blk_done = [false]
+            cur_bb = 0
+            next_vid = np
+            err_msg = ""
+        }
+    }
+
+    pure fn is_term(op Int) Bool {
+        op.match(JIT_K_OP_JMP | JIT_K_OP_BR | JIT_K_OP_RET | JIT_K_OP_UNREACH)
+    }
+
+    pub pure fn new_block(inout self) Int
+        ensures result >= 0
+    {
+        let id = self.blk_insts.len()
+        self.blk_insts.push([])
+        self.blk_done.push(false)
+        id
+    }
+
+    pure fn switch_to(inout self, bb Int) {
+        if bb >= 0 && bb < self.blk_insts.len() {
+            self.cur_bb = bb
+        } else {
+            if self.cur_bb < 0 {
+                self.cur_bb = 0
+            }
+            if self.err_msg.is_empty() {
+                self.err_msg = "invalid JIT KBC block id"
+            }
+        }
+    }
+
+    pub pure fn cur_sealed(self) Bool {
+        if self.cur_bb >= 0 && self.cur_bb < self.blk_done.len() { self.blk_done[self.cur_bb] } else { true }
+    }
+
+    pure fn emit_raw(inout self, op Int, flags Int, ty Int, extra Int, a0 Int, a1 Int, mk Int) Int
+        ensures result >= 0
+    {
+        let bb = self.cur_bb
+        if bb < 0 || bb >= self.blk_insts.len() || bb >= self.blk_done.len() {
+            if self.err_msg.is_empty() { self.err_msg = "invalid current block in JitKbcFn" }
+            return 0
+        }
+        if self.blk_done[bb] {
+            if self.err_msg.is_empty() { self.err_msg = "cannot emit into sealed block in JitKbcFn" }
+            return 0
+        }
+        let vid = if self.next_vid >= 0 { self.next_vid } else { 0 }
+        self.next_vid = mc_step_inc(vid)
+        self.blk_insts[bb].push(JitKbcInst {
+                vid = vid
+                op = op
+                flags = flags
+                ty = ty
+                extra = extra
+                a0 = a0
+                a1 = a1
+                mk = mk
+        })
+        if JitKbcFn.is_term(op) {
+            self.blk_done[bb] = true
+        }
+        vid
+    }
+
+    pure fn push_pool(inout self, vs List[Int]) Int
+        ensures result >= 0
+    {
+        let st = self.pool_vids.len()
+        var i = 0
+        while i < vs.len()
+            invariant 0 <= i && i <= vs.len()
+        {
+            self.pool_vids.push(vs[i])
+            i = i + 1
+        }
+        st
+    }
+
+    pub pure fn const_u64(inout self, v UInt64) Int
+        ensures result >= 0
+    {
+        let ci = self.consts.len()
+        self.consts.push(v)
+        self.emit_raw(JIT_K_OP_CONST_INT, JIT_K_FLAG_NONE, JIT_K_TY_I64, 0, ci, 0, JIT_MK_RAW)
+    }
+
+    pub pure fn const_i64(inout self, v Int) Int
+        ensures result >= 0
+    {
+        self.const_u64(v.wrapping_as(UInt64))
+    }
+
+    pub pure fn stack_slot8(inout self) Int
+        ensures result >= 0
+    {
+        self.emit_raw(JIT_K_OP_STACK_SLOT, JIT_K_FLAG_NOESCAPE, JIT_K_TY_PTR, 0, 8, 8, JIT_MK_RAW)
+    }
+
+    pub pure fn load_i64(inout self, ptr_v Int) Int
+        ensures result >= 0
+    {
+        self.emit_raw(JIT_K_OP_LOAD, JIT_K_FLAG_NONE, JIT_K_TY_I64, 8, ptr_v, 0, JIT_MK_A0_VID)
+    }
+
+    pub pure fn load_ptr(inout self, ptr_v Int) Int
+        ensures result >= 0
+    {
+        self.emit_raw(JIT_K_OP_LOAD, JIT_K_FLAG_NONE, JIT_K_TY_PTR, 8, ptr_v, 0, JIT_MK_A0_VID)
+    }
+
+    pub pure fn store_i64(inout self, ptr_v Int, val_v Int) {
+        discard self.emit_raw(JIT_K_OP_STORE, JIT_K_FLAG_NONE, JIT_K_TY_VOID, 8, ptr_v, val_v, JIT_MK_A0_A1_VID)
+    }
+
+    pub pure fn ptr_add_v(inout self, base_ptr Int, byte_off_v Int) Int
+        ensures result >= 0
+    {
+        self.emit_raw(JIT_K_OP_PTR_ADD, JIT_K_FLAG_NONE, JIT_K_TY_PTR, 0, base_ptr, byte_off_v, JIT_MK_A0_A1_VID)
+    }
+
+    pub pure fn ptr_add_const(inout self, base_ptr Int, byte_off Int) Int
+        ensures result >= 0
+    {
+        if byte_off == 0 {
+            return if base_ptr >= 0 { base_ptr } else { 0 }
+        }
+        let ov = self.const_i64(byte_off)
+        self.ptr_add_v(base_ptr, ov)
+    }
+
+    pub pure fn binop(inout self, op Int, a Int, b Int) Int
+        ensures result >= 0
+    {
+        self.emit_raw(op, JIT_K_FLAG_NONE, JIT_K_TY_I64, 0, a, b, JIT_MK_A0_A1_VID)
+    }
+
+    pub pure fn neg_i64(inout self, a Int) Int
+        ensures result >= 0
+    {
+        self.emit_raw(JIT_K_OP_NEG, JIT_K_FLAG_NONE, JIT_K_TY_I64, 0, a, 0, JIT_MK_A0_VID)
+    }
+
+    pub pure fn icmp(inout self, pred Int, a Int, b Int) Int
+        ensures result >= 0
+    {
+        self.emit_raw(JIT_K_OP_ICMP, JIT_K_FLAG_NONE, JIT_K_TY_I1, pred, a, b, JIT_MK_A0_A1_VID)
+    }
+
+    pub pure fn select_i64(inout self, cond_i1 Int, t_v Int, f_v Int) Int
+        ensures result >= 0
+    {
+        let st = self.push_pool([cond_i1, t_v, f_v])
+        self.emit_raw(JIT_K_OP_SELECT, JIT_K_FLAG_NONE, JIT_K_TY_I64, 0, st, 3, JIT_MK_POOL_A0_A1)
+    }
+
+    pub pure fn call_i64(inout self, callee_idx Int, args List[Int]) Int
+        ensures result >= 0
+    {
+        let st = self.push_pool(args)
+        self.emit_raw(JIT_K_OP_CALL, JIT_K_FLAG_NONE, JIT_K_TY_I64, callee_idx, st, args.len(), JIT_MK_POOL_A0_A1)
+    }
+
+    pub pure fn jmp(inout self, target_bb Int) {
+        discard self.emit_raw(JIT_K_OP_JMP, JIT_K_FLAG_NONE, JIT_K_TY_VOID, target_bb, 0, 0, JIT_MK_JMP)
+    }
+
+    pub pure fn br(inout self, cond_i1 Int, tbb Int, fbb Int) {
+        let di = self.br_descs.len()
+        self.br_descs.push(JitKbcBr { tbb = tbb, fbb = fbb })
+        discard self.emit_raw(JIT_K_OP_BR, JIT_K_FLAG_NONE, JIT_K_TY_VOID, 0, cond_i1, di, JIT_MK_BR)
+    }
+
+    pub pure fn ret1(inout self, val_v Int) {
+        let st = self.push_pool([val_v])
+        discard self.emit_raw(JIT_K_OP_RET, JIT_K_FLAG_NONE, JIT_K_TY_VOID, 0, st, 1, JIT_MK_POOL_A0_A1)
+    }
+
+    pub pure fn unreach(inout self) {
+        discard self.emit_raw(JIT_K_OP_UNREACH, JIT_K_FLAG_NONE, JIT_K_TY_VOID, 0, 0, 0, JIT_MK_RAW)
+    }
+
+    pure fn push_text_lp(inout buf Bytes, s Text) Int
+        ensures result >= 0
+    {
+        let n = if s.len() >= 0 { s.len() } else { 0 }
+        buf.push_u32_le(n)
+        buf.append_text(s)
+        n
+    }
+
+    pure fn push_inst_words(inout buf Bytes, op Int, flags Int, ty Int, extra Int, a0 Int, a1 Int) {
+        let w0 = (op & 65535) | ((flags & 65535) << 16)
+        let w1 = (ty & 65535) | ((extra & 65535) << 16)
+        buf.push_u32_le(w0)
+        buf.push_u32_le(w1)
+        buf.push_u32_le(a0)
+        buf.push_u32_le(a1)
+    }
+
+    pure fn encode_into(inout self, inout out Bytes) Result[Int, Text]
+        ensures match result {
+        Ok(n) => n >= 1
+        Err(_) => true
+    }
+    {
+        if !self.err_msg.is_empty() {
+            return Err(self.err_msg)
+        }
+        let nb_orig = self.blk_insts.len()
+        if nb_orig <= 0 {
+            return Err("JitKbcFn has 0 blocks")
+        }
+        var sb = 0
+        while sb < nb_orig && sb < self.blk_done.len()
+            invariant 0 <= sb && sb <= nb_orig
+        {
+            if !self.blk_done[sb] {
+                self.switch_to(sb)
+                self.unreach()
+            }
+            sb = sb + 1
+        }
+        // BFS from bb0 so only reachable blocks are encoded and mapped cleanly.
+        var visited = List.filled(nb_orig, false)
+        var order List[Int] = [0]
+        visited[0] = true
+        var qh = 0
+        while qh < order.len()
+            invariant 0 <= qh
+        {
+            let b = order[qh]
+            qh = mc_step_inc(qh)
+            if b < 0 || b >= self.blk_insts.len() {
+                return Err("unreachable block index out of range")
+            }
+            let insts = self.blk_insts[b]
+            if insts.len() == 0 {
+                return Err("empty reachable block in JitKbcFn `" ++ self.fn_name ++ "`")
+            }
+            let term = insts[insts.len() - 1]
+            if !JitKbcFn.is_term(term.op) {
+                return Err("unterminated block in JitKbcFn `" ++ self.fn_name ++ "`")
+            }
+            if term.mk == JIT_MK_JMP {
+                let tb = term.extra
+                if tb < 0 || tb >= nb_orig || tb >= visited.len() {
+                    return Err("invalid jmp target in JitKbcFn `" ++ self.fn_name ++ "`")
+                }
+                if !visited[tb] {
+                    visited[tb] = true
+                    order.push(tb)
+                }
+            } else if term.mk == JIT_MK_BR {
+                let bdi = term.a1
+                if bdi < 0 || bdi >= self.br_descs.len() {
+                    return Err("invalid br descriptor in JitKbcFn `" ++ self.fn_name ++ "`")
+                }
+                let bd = self.br_descs[bdi]
+                if bd.tbb < 0 || bd.tbb >= nb_orig || bd.tbb >= visited.len()
+                    || bd.fbb < 0 || bd.fbb >= nb_orig || bd.fbb >= visited.len() {
+                    return Err("invalid br target in JitKbcFn `" ++ self.fn_name ++ "`")
+                }
+                if !visited[bd.tbb] {
+                    visited[bd.tbb] = true
+                    order.push(bd.tbb)
+                }
+                if !visited[bd.fbb] {
+                    visited[bd.fbb] = true
+                    order.push(bd.fbb)
+                }
+            }
+        }
+
+        let nb = order.len()
+        if nb <= 0 || nb > 65535 {
+            return Err("block count out of range in JitKbcFn")
+        }
+        var old_to_new = List.filled(nb_orig, -1)
+        var oi = 0
+        while oi < nb
+            invariant 0 <= oi && oi <= nb
+        {
+            let ob = order[oi]
+            if ob >= 0 && ob < old_to_new.len() {
+                old_to_new[ob] = oi
+            }
+            oi = oi + 1
+        }
+
+        let vid_cap = mc_step_inc(if self.next_vid >= 0 { self.next_vid } else { 0 })
+        var vid_to_flat = List.filled(vid_cap, -1)
+        var blk_starts List[Int] = []
+        var blk_counts List[Int] = []
+        var blk_pcounts List[Int] = []
+        var flat_total = 0
+
+        oi = 0
+        while oi < nb
+            invariant 0 <= oi && oi <= nb
+        {
+            let ob = order[oi]
+            blk_starts.push(flat_total)
+            var pc = 0
+            if ob == 0 {
+                pc = self.param_tys.len()
+                var pi = 0
+                while pi < pc
+                    invariant 0 <= pi && pi <= pc
+                {
+                    if pi < vid_to_flat.len() {
+                        vid_to_flat[pi] = flat_total
+                    }
+                    flat_total = mc_step_inc(flat_total)
+                    pi = pi + 1
+                }
+            }
+            blk_pcounts.push(pc)
+            if ob < 0 || ob >= self.blk_insts.len() {
+                return Err("block index out of range in JitKbcFn pass 1")
+            }
+            let binsts = self.blk_insts[ob]
+            let ic = binsts.len()
+            var ii = 0
+            while ii < ic
+                invariant 0 <= ii && ii <= ic
+            {
+                let ins = binsts[ii]
+                if ins.ty != JIT_K_TY_VOID && !JitKbcFn.is_term(ins.op)
+                    && ins.vid >= 0 && ins.vid < vid_to_flat.len() {
+                    vid_to_flat[ins.vid] = flat_total
+                }
+                flat_total = mc_step_inc(flat_total)
+                ii = ii + 1
+            }
+            blk_counts.push(pc + ic)
+            oi = oi + 1
+        }
+
+        var flat_pool List[Int] = []
+        let inst_cap = if flat_total > 0 && flat_total <= 67108864 { flat_total * 16 } else { 16 }
+        var inst_buf = Bytes.new(inst_cap)
+        oi = 0
+        while oi < nb
+            invariant 0 <= oi && oi <= nb
+        {
+            let ob = order[oi]
+            if ob == 0 {
+                var pi = 0
+                while pi < self.param_tys.len()
+                    invariant 0 <= pi && pi <= self.param_tys.len()
+                {
+                    JitKbcFn.push_inst_words(inst_buf, JIT_K_OP_PARAM, JIT_K_FLAG_NONE, self.param_tys[pi], 0, pi, oi)
+                    pi = pi + 1
+                }
+            }
+            if ob < 0 || ob >= self.blk_insts.len() {
+                return Err("block index out of range in JitKbcFn pass 2")
+            }
+            let binsts = self.blk_insts[ob]
+            var ii = 0
+            while ii < binsts.len()
+                invariant 0 <= ii && ii <= binsts.len()
+            {
+                let ins = binsts[ii]
+                var ex = ins.extra
+                var a0 = ins.a0
+                var a1 = ins.a1
+                if ins.mk == JIT_MK_A0_VID {
+                    if a0 < 0 || a0 >= vid_to_flat.len() || vid_to_flat[a0] < 0 {
+                        return Err("invalid vreg a0 in JitKbcFn `" ++ self.fn_name ++ "`")
+                    }
+                    a0 = vid_to_flat[a0]
+                } else if ins.mk == JIT_MK_A0_A1_VID {
+                    if a0 < 0 || a0 >= vid_to_flat.len() || vid_to_flat[a0] < 0
+                        || a1 < 0 || a1 >= vid_to_flat.len() || vid_to_flat[a1] < 0 {
+                        return Err("invalid vreg a0/a1 in JitKbcFn `" ++ self.fn_name ++ "`")
+                    }
+                    a0 = vid_to_flat[a0]
+                    a1 = vid_to_flat[a1]
+                } else if ins.mk == JIT_MK_POOL_A0_A1 {
+                    if a0 < 0 || a1 < 0 || a0 > self.pool_vids.len() || a1 > self.pool_vids.len() - a0 {
+                        return Err("pool slice out of bounds in JitKbcFn")
+                    }
+                    let ps = flat_pool.len()
+                    var k = 0
+                    while k < a1
+                        invariant 0 <= k && k <= a1
+                    {
+                        let rv = self.pool_vids[a0 + k]
+                        if rv < 0 || rv >= vid_to_flat.len() || vid_to_flat[rv] < 0 {
+                            return Err("invalid pool vreg in JitKbcFn `" ++ self.fn_name ++ "`")
+                        }
+                        flat_pool.push(vid_to_flat[rv])
+                        k = k + 1
+                    }
+                    a0 = ps
+                } else if ins.mk == JIT_MK_JMP {
+                    if ex < 0 || ex >= old_to_new.len() || old_to_new[ex] < 0 {
+                        return Err("invalid jmp block map in JitKbcFn")
+                    }
+                    ex = old_to_new[ex]
+                    a0 = flat_pool.len()
+                    a1 = 0
+                } else if ins.mk == JIT_MK_BR {
+                    if a0 < 0 || a0 >= vid_to_flat.len() || vid_to_flat[a0] < 0
+                        || a1 < 0 || a1 >= self.br_descs.len() {
+                        return Err("invalid br operands in JitKbcFn")
+                    }
+                    a0 = vid_to_flat[a0]
+                    let bd = self.br_descs[a1]
+                    if bd.tbb < 0 || bd.tbb >= old_to_new.len() || old_to_new[bd.tbb] < 0
+                        || bd.fbb < 0 || bd.fbb >= old_to_new.len() || old_to_new[bd.fbb] < 0 {
+                        return Err("invalid br block map in JitKbcFn")
+                    }
+                    let dp = flat_pool.len()
+                    flat_pool.push(old_to_new[bd.tbb])
+                    flat_pool.push(0)
+                    flat_pool.push(0)
+                    flat_pool.push(old_to_new[bd.fbb])
+                    flat_pool.push(0)
+                    flat_pool.push(0)
+                    a1 = dp
+                }
+                JitKbcFn.push_inst_words(inst_buf, ins.op, ins.flags, ins.ty, ex, a0, a1)
+                ii = ii + 1
+            }
+            oi = oi + 1
+        }
+
+        discard JitKbcFn.push_text_lp(out, self.fn_name)
+        out.push_u32_le(JIT_K_CC_C)
+        out.push_u32_le(self.param_tys.len())
+        var pti = 0
+        while pti < self.param_tys.len()
+            invariant 0 <= pti && pti <= self.param_tys.len()
+        {
+            out.push_u16_le(self.param_tys[pti])
+            pti = pti + 1
+        }
+        out.push_u32_le(self.ret_tys.len())
+        var rti = 0
+        while rti < self.ret_tys.len()
+            invariant 0 <= rti && rti <= self.ret_tys.len()
+        {
+            out.push_u16_le(self.ret_tys[rti])
+            rti = rti + 1
+        }
+        out.push_u32_le(self.consts.len())
+        var ci = 0
+        while ci < self.consts.len()
+            invariant 0 <= ci && ci <= self.consts.len()
+        {
+            out.push_u64_le(self.consts[ci].wrapping_as(Int))
+            ci = ci + 1
+        }
+        out.push_u32_le(flat_pool.len())
+        var fpi = 0
+        while fpi < flat_pool.len()
+            invariant 0 <= fpi && fpi <= flat_pool.len()
+        {
+            out.push_u32_le(flat_pool[fpi])
+            fpi = fpi + 1
+        }
+        out.push_u32_le(nb)
+        var bi = 0
+        while bi < nb && bi < blk_starts.len() && bi < blk_counts.len() && bi < blk_pcounts.len()
+            invariant 0 <= bi && bi <= nb
+        {
+            out.push_u32_le(blk_starts[bi])
+            out.push_u32_le(blk_counts[bi])
+            out.push_u32_le(blk_pcounts[bi])
+            out.push_u32_le(0)
+            bi = bi + 1
+        }
+        out.push_u32_le(flat_total)
+        out.append(inst_buf)
+        Ok(nb)
+    }
+}
+
+pub record JitKbcModule {
+    pub mod_name Text
+    pub funcs    List[JitKbcFn]
+}
+
+impl JitKbcModule {
+    pub pure fn new(mod_name Text) JitKbcModule {
+        JitKbcModule { mod_name = mod_name, funcs = [] }
+    }
+
+    pub pure fn add_fn(inout self, f JitKbcFn) Int
+        ensures result >= 0
+    {
+        let idx = self.funcs.len()
+        self.funcs.push(f)
+        idx
+    }
+
+    /// Serializes this multi-function module into canonical `.kbc` v1 binary bytes.
+    pub pure fn encode(inout self) Result[Bytes, Text]
+        ensures match result { Ok(_) => self.funcs.len() >= 1, Err(_) => true }
+    {
+        let nf = self.funcs.len()
+        if nf <= 0 || nf > 65535 {
+            return Err("JitKbcModule function count out of range")
+        }
+        var out = Bytes.new(4096)
+        out.push_u32_le(JIT_KBC_MAGIC)
+        out.push_u32_le(JIT_KBC_VER)
+        out.push_u32_le(JIT_KBC_FLAG_EXT_META)
+        out.push_u32_le(nf)
+        discard JitKbcFn.push_text_lp(out, self.mod_name)
+
+        var fi = 0
+        while fi < nf
+            invariant 0 <= fi && fi <= nf
+        {
+            var f = self.funcs[fi]
+            discard f.encode_into(out)?
+            self.funcs[fi] = f
+            fi = fi + 1
+        }
+        // Extended metadata footer (0 data blobs, 0 pinned regs, per-fn sym_flags, 0 target ops)
+        out.push_u32_le(0)
+        out.push_u32_le(0)
+        fi = 0
+        while fi < nf
+            invariant 0 <= fi && fi <= nf
+        {
+            out.push_u32_le(self.funcs[fi].sym_flags)
+            out.push_u32_le(-1)
+            out.push_u32_le(0)
+            out.push_u32_le(0)
+            fi = fi + 1
+        }
+        out.push_u32_le(0)
+        if out.len() < 20 {
+            return Err("encoded KBC buffer unexpectedly truncated")
+        }
+        Ok(out)
+    }
+}
