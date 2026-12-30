@@ -183,6 +183,7 @@ impl PlaygroundEngine {
     pure fn diag_verdict(code taut_verify_pure.DiagCode) Text {
         match code {
             E0414 | E0410 => "refuted"
+            E0415 => "vacuous-precondition"
             E0411 | E0412 | E0413 => "undetermined"
             E0821 | E0860 | E0880 | E0881 | E0882 | E0883 | E0884 | E0885 | E0886 => "safety-violation"
             E0763 => "gate-bypass"
@@ -192,6 +193,7 @@ impl PlaygroundEngine {
             E0750 => "proof-import-required"
             E0001 => "parse-error"
             E0501 => "aliasing-violation"
+            E0506 => "coherence-violation"
             E0201 | E0202 | E0205 | E0206 | E0207 | E0235 | E0301 | E0622 | E0701 | E0796 => "error"
         }
     }
@@ -199,9 +201,9 @@ impl PlaygroundEngine {
     pure fn is_deferred_smt_diag(code taut_verify_pure.DiagCode, msg Text) Bool {
         match code {
             E0411 => true
-            E0201 | E0202 | E0205 | E0206 | E0207 | E0235 | E0301 | E0410 | E0412 | E0413 | E0414 | E0622 | E0701
-                | E0703 | E0750 | E0751 | E0763 | E0796 | E0821 | E0823 | E0860 | E0880 | E0881 | E0882 | E0883 | E0884 | E0885
-                | E0886 | E0001 | E0501 => msg.contains("unavailable in browser WASM")
+            E0201 | E0202 | E0205 | E0206 | E0207 | E0235 | E0301 | E0410 | E0412 | E0413 | E0414 | E0415 | E0622
+                | E0701 | E0703 | E0750 | E0751 | E0763 | E0796 | E0821 | E0823 | E0860 | E0880 | E0881 | E0882 | E0883
+                | E0884 | E0885 | E0886 | E0001 | E0501 | E0506 => msg.contains("unavailable in browser WASM")
         }
     }
 
