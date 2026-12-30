@@ -17,6 +17,7 @@ pub pure fn sum_to(n Int) Int
 }
 
 /// Inductive proof of Gauss's summation formula: `2 * sum_to(n) == n * (n + 1)` for all `n >= 0`.
+@verify.lean("proofs/lean4/P0CutoverD85StrictSoundness.lean#thm_lemma_gauss_sum")
 pub ghost pure fn lemma_gauss_sum(n Int)
     requires n >= 0
     ensures 2 * sum_to(n) == n * (n + 1)
@@ -40,6 +41,7 @@ pub pure fn sum_odds(n Int) Int
 }
 
 /// Inductive proof that the sum of the first `n` odd integers equals `n^2`.
+@verify.lean("proofs/lean4/P0CutoverD85StrictSoundness.lean#thm_lemma_sum_odds_eq_square")
 pub ghost pure fn lemma_sum_odds_eq_square(n Int)
     requires n >= 0
     ensures sum_odds(n) == n * n
@@ -63,6 +65,7 @@ pub pure fn pow2(n Int) Int
 }
 
 /// Inductive proof that `2^n > n` for every natural number `n >= 0`.
+@verify.lean("proofs/lean4/P0CutoverD85StrictSoundness.lean#thm_lemma_pow2_strictly_gt_n")
 pub ghost pure fn lemma_pow2_strictly_gt_n(n Int)
     requires n >= 0
     ensures pow2(n) > n
@@ -73,6 +76,7 @@ pub ghost pure fn lemma_pow2_strictly_gt_n(n Int)
 }
 
 /// Inductive proof of the exponential law `2^(a + b) == 2^a * 2^b`.
+@verify.lean("proofs/lean4/P0CutoverD85StrictSoundness.lean#thm_lemma_pow2_add")
 pub ghost pure fn lemma_pow2_add(a Int, b Int)
     requires a >= 0 && b >= 0
     ensures pow2(a + b) == pow2(a) * pow2(b)

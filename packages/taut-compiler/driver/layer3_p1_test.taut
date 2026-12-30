@@ -688,3 +688,31 @@ fn test_p1_deliverable4_requires_as_h_goals_ghost_erasure_and_ordinary_pkg_parit
     let ord_rep = tv.PureVerifier.check_source(ord, true)
     assert ord_rep.ok && ord_rep.dep_kernel_certs == 0 && !ord_rep.sorry_taint.has_any_taint()
 }
+
+@test
+fn test_p0_cutover_item3_defining_std_proof_path_identity_fail_closed() {
+    // Positive controls: exact `<std>/proof/proof.taut`, `<std>/proof/nat.taut`, `<std>/proof`
+    assert LeanDepDiskLoader.is_defining_std_proof_path_pure("std/proof/proof.taut", "/repo", "/repo/std")
+    assert LeanDepDiskLoader.is_defining_std_proof_path_pure("/repo/std/proof/nat.taut", "/repo", "/repo/std")
+    assert LeanDepDiskLoader.is_defining_std_proof_path_pure("std/proof", "/repo", "std")
+
+    // Negative controls (fail-closed): substring spoof, sibling prefix dir, nested subdir, `..` traversal, non-`.taut`, empty
+    assert !LeanDepDiskLoader.is_defining_std_proof_path_pure("/tmp/evil/std/proof/proof.taut", "/repo", "/repo/std")
+    assert !LeanDepDiskLoader.is_defining_std_proof_path_pure("/repo/std/proof_fake/x.taut", "/repo", "/repo/std")
+    assert !LeanDepDiskLoader.is_defining_std_proof_path_pure("/repo/std/proof/sub/x.taut", "/repo", "/repo/std")
+    assert !LeanDepDiskLoader.is_defining_std_proof_path_pure("std/proof/../proof/proof.taut", "/repo", "/repo/std")
+    assert !LeanDepDiskLoader.is_defining_std_proof_path_pure("std/proof/../evil.taut", "/repo", "/repo/std")
+    assert !LeanDepDiskLoader.is_defining_std_proof_path_pure("/repo/std/proof/readme.md", "/repo", "/repo/std")
+    assert !LeanDepDiskLoader.is_defining_std_proof_path_pure("", "/repo", "/repo/std")
+    assert !LeanDepDiskLoader.is_defining_std_proof_path_pure("std/proof/proof.taut", "/repo", "")
+
+    // Live disk check on real repo `std/proof/proof.taut` vs outside file
+    let root = find_repo_root_for_p1()
+    let std_dir = loader.PathUtil.join(root, "std")
+    let real_proof = loader.PathUtil.join(std_dir, "proof/proof.taut")
+    assert LeanDepDiskLoader.is_defining_std_proof_target(real_proof, std_dir)
+    assert !LeanDepDiskLoader.is_defining_std_proof_target(
+        loader.PathUtil.join(root, "examples/formal_proofs/math_and_compiler_proofs.taut"),
+        std_dir
+    )
+}

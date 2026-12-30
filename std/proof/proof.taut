@@ -9,6 +9,6 @@ pub fn trivial_true()
     ensures true
 {
     proof {
-        trivial
+        trivial()
     }
 }

@@ -7,8 +7,8 @@ pub proof fn zero_add(n Int)
     ensures 0 + n == n
 {
     proof {
-        intro n
-        refl
+        intro(n)
+        refl()
     }
 }
 
@@ -16,11 +16,11 @@ pub proof fn add_zero(n Int)
     ensures n + 0 == n
 {
     proof {
-        intro n
-        induction n
-        refl
-        rewrite ih
-        refl
+        intro(n)
+        induction(n)
+        refl()
+        rewrite(ih)
+        refl()
     }
 }
 
@@ -28,8 +28,8 @@ pub proof fn add_zero_omega(n Int)
     ensures n + 0 == n
 {
     proof {
-        intro n
-        omega
+        intro(n)
+        omega()
     }
 }
 
@@ -37,8 +37,8 @@ pub proof fn mul_zero_left(n Int)
     ensures 0 * n == 0
 {
     proof {
-        intro n
-        refl
+        intro(n)
+        refl()
     }
 }
 
@@ -46,7 +46,7 @@ pub proof fn one_plus_one()
     ensures 1 + 1 == 2
 {
     proof {
-        refl
+        refl()
     }
 }
 
@@ -54,7 +54,7 @@ pub proof fn two_plus_three()
     ensures 2 + 3 == 5
 {
     proof {
-        refl
+        refl()
     }
 }
 

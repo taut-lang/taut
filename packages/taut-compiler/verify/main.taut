@@ -113,6 +113,7 @@ impl PureVerifier {
         // Pass 0b & 1-2: Offline Lean import verification + Symbol & Type resolution -> VerifiedHir
         let lean_env = PureVerifier.audit_lean_imports_for_program(np.arena, np.program, opts.lean_pkgs, diags)
         var resolver = Resolver.new()
+        if opts.is_defining_std_proof_pkg { resolver.has_std_proof = true }
         if lean_env.active { resolver.with_lean_unqual_syms(lean_env.unqual_names()) }
         var hir = resolver.resolve_program(np.arena, np.program)
         var ri = 0
@@ -128,6 +129,7 @@ impl PureVerifier {
 
         // Pass 3: L0 Interval Abstract Interpretation + Fail-Closed Contract Verification + `taut_kernel` Farkas/BV
         var l0 = L0Verifier.with_source(strict_overflow, src)
+        if opts.is_defining_std_proof_pkg { l0.proof_state.has_std_proof = true }
         l0.with_lean_import_env(lean_env)
         l0.with_max_z3_per_fn(opts.max_z3_per_fn)
         if opts.ptr_width_bits > 0 {
@@ -173,12 +175,8 @@ impl PureVerifier {
             li = v_inc(li)
         }
         let (
-            sorry_taint,
-            dep_rep,
-            p2_certs,
-            p2_replayed,
-            p3_rep
-        ) = PureVerifier.finalize_layer3_p1(np, src, l0, hir, diags)
+            sorry_taint, dep_rep, p2_certs, p2_replayed, p3_rep
+        ) = PureVerifier.finalize_layer3_p1(np, src, l0.proof_state.has_std_proof, l0, hir, diags)
         hir.trait_laws = l0.trait_state.registry
         hir.private_summaries = l0.private_summaries
         hir.proved_sites = l0.clean_proved_sites()
@@ -287,19 +285,26 @@ impl PureVerifier {
     pure fn finalize_layer3_p1(
         parsed syntax.ParseOutput,
         src Text,
+        is_defining_std_proof_pkg Bool,
         inout l0 L0Verifier,
         inout hir VerifiedHir,
         inout diags List[Diag]
     ) (SorryTaintReport, DepElabReport, List[ProofStepCertRecord], Int, DepP3Report)
         ensures result.3 >= 0
     {
-        let d85_proved_fns = ProofStepGate.check_std_proof_gate_with_proved(parsed.arena, parsed.program, diags)
-        DepP3NatBridge.check_p3_std_proof_gate(parsed.arena, parsed.program, diags)
+        let d85_verdicts = ProofStepGate.check_std_proof_gate_with_verdicts_in_pkg(
+            parsed.arena, parsed.program, is_defining_std_proof_pkg, diags
+        )
+        DepP3NatBridge.check_p3_std_proof_gate_in_pkg(parsed.arena, parsed.program, is_defining_std_proof_pkg, diags)
         DepP3NatBridge.check_nat_d08_bridge(parsed.arena, parsed.program, diags)
-        let sorry_taint = SorryTaintAnalyzer.analyze_program(parsed.arena, parsed.program)
+        let sorry_taint = SorryTaintAnalyzer.analyze_program_in_pkg(
+            parsed.arena,
+            parsed.program,
+            is_defining_std_proof_pkg
+        )
         SorryTaintAnalyzer.check_requires_binder_non_interference(parsed.arena, parsed.program, diags)
         SorryTaintAnalyzer.enforce_fail_closed_taint(parsed.arena, parsed.program, sorry_taint, l0, diags)
-        D85ProofScriptEngine.upgrade_proved_proof_fns(d85_proved_fns, sorry_taint, l0, diags)
+        D85ProofScriptEngine.upgrade_proved_proof_fns_verdicts(d85_verdicts, sorry_taint, l0, diags)
         hir.has_sorry_taint = sorry_taint.has_any_taint()
         var dep_rep = DepKernelElabReplayer.elaborate_and_replay_program(parsed.arena, parsed.program, sorry_taint)
         var ci = 0
@@ -574,6 +579,7 @@ impl PureVerifier {
         var lean_diags List[Diag] = []
         let lean_env = PureVerifier.audit_lean_imports_for_program(np.arena, np.program, opts.lean_pkgs, lean_diags)
         var resolver = Resolver.new()
+        if opts.is_defining_std_proof_pkg { resolver.has_std_proof = true }
         if lean_env.active { resolver.with_lean_unqual_syms(lean_env.unqual_names()) }
         var hir = resolver.resolve_program(np.arena, np.program)
         LeanImportChecker.check_program_calls(np.arena, np.program, hir, lean_env, lean_diags)
@@ -640,6 +646,7 @@ impl PureVerifier {
         hir.frames = frames
 
         var l0 = L0Verifier.with_source(opts.strict_overflow, src)
+        if opts.is_defining_std_proof_pkg { l0.proof_state.has_std_proof = true }
         l0.with_lean_import_env(lean_env)
         l0.with_max_z3_per_fn(opts.max_z3_per_fn)
         if opts.ptr_width_bits > 0 {
@@ -694,12 +701,8 @@ impl PureVerifier {
             li = v_inc(li)
         }
         let (
-            sorry_taint,
-            dep_rep,
-            p2_certs,
-            p2_replayed,
-            p3_rep
-        ) = PureVerifier.finalize_layer3_p1(np, src, l0, hir, diags)
+            sorry_taint, dep_rep, p2_certs, p2_replayed, p3_rep
+        ) = PureVerifier.finalize_layer3_p1(np, src, l0.proof_state.has_std_proof, l0, hir, diags)
         hir.trait_laws = l0.trait_state.registry
         hir.private_summaries = l0.private_summaries
         hir.proved_sites = l0.clean_proved_sites()

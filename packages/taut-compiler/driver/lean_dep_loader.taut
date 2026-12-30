@@ -8,6 +8,7 @@
 //      `--solver taut-lean` on the exact same sealed `manifest.json` and assumption set.
 
 import std.encoding.json
+import std.os.env
 import std.os.fs
 import std.text
 import taut_compiler.loader
@@ -213,6 +214,79 @@ impl LeanDepDiskLoader {
         }
     }
 
+    /// Pure fail-closed check for any `..` path segment on a `/`-normalized path (zero allocation).
+    pub pure fn has_dotdot_segment(clean_raw Text) Bool
+        ensures clean_raw.len() == 0 => !result
+    {
+        if clean_raw.len() == 0 { return false }
+        clean_raw == ".."
+            || clean_raw.starts_with("../")
+            || clean_raw.ends_with("/..")
+            || clean_raw.contains("/../")
+    }
+
+    /// Pure fail-closed path identity check for the defining `std/proof` package (`E0750` exemption).
+    /// Rejects empty paths, raw `..` traversal, substring spoofing, sibling prefix dirs, and nested subdirs.
+    pub pure fn is_defining_std_proof_path_pure(
+        raw_target Text,
+        cwd Text,
+        abs_std_dir Text
+    ) Bool
+        ensures raw_target.len() == 0 => !result
+        ensures abs_std_dir.len() == 0 => !result
+    {
+        if raw_target.len() == 0 { return false }
+        if abs_std_dir.len() == 0 { return false }
+        let clean_raw = raw_target.replace_all("\\", "/")
+        if LeanDepDiskLoader.has_dotdot_segment(clean_raw) { return false }
+        let norm_std = loader.PathUtil.normalize(abs_std_dir.replace_all("\\", "/"))
+        if norm_std.is_empty() { return false }
+        let norm_cwd = loader.PathUtil.normalize(cwd.replace_all("\\", "/"))
+        let std_abs = if norm_std.starts_with("/") {
+            norm_std
+        } else if !norm_cwd.is_empty() {
+            loader.PathUtil.join(norm_cwd, norm_std)
+        } else {
+            return false
+        }
+        let proof_dir = loader.PathUtil.join(std_abs, "proof")
+        let target_abs = if clean_raw.starts_with("/") {
+            loader.PathUtil.normalize(clean_raw)
+        } else if !norm_cwd.is_empty() {
+            loader.PathUtil.join(norm_cwd, clean_raw)
+        } else {
+            return false
+        }
+        target_abs == proof_dir
+            || (target_abs.ends_with(".taut") && loader.PathUtil.parent_dir(target_abs) == proof_dir)
+    }
+
+    /// Disk-backed fail-closed defining `std/proof` package identity check:
+    /// validates canonical `std/` root (`text/text.taut`), exact directory equality, no `..`, and no symlinks.
+    pub fn is_defining_std_proof_target(target_path Text, std_override Text) Bool
+        ensures target_path.len() == 0 => !result
+    {
+        if target_path.len() == 0 { return false }
+        let cwd = env.Env.cwd()
+        let clean_raw = target_path.replace_all("\\", "/")
+        let norm_t = loader.PathUtil.normalize(clean_raw)
+        let proj_dir = if fs.is_dir(norm_t) { norm_t } else { loader.PathUtil.parent_dir(norm_t) }
+        let std_dir = match loader.StdDiscovery.find_std_root(proj_dir, std_override) {
+            Some(d) => d
+            None => { return false }
+        }
+        if !LeanDepDiskLoader.is_defining_std_proof_path_pure(target_path, cwd, std_dir) { return false }
+        let norm_cwd = loader.PathUtil.normalize(cwd.replace_all("\\", "/"))
+        let target_abs = if clean_raw.starts_with("/") { norm_t } else { loader.PathUtil.join(norm_cwd, clean_raw) }
+        let norm_std = loader.PathUtil.normalize(std_dir.replace_all("\\", "/"))
+        let std_abs = if norm_std.starts_with("/") { norm_std } else { loader.PathUtil.join(norm_cwd, norm_std) }
+        let proof_dir = loader.PathUtil.join(std_abs, "proof")
+        if fs.readlink(std_abs).is_ok() || fs.readlink(proof_dir).is_ok() || fs.readlink(target_abs).is_ok() {
+            return false
+        }
+        fs.is_dir(proof_dir) && fs.is_file(loader.PathUtil.join(proof_dir, "proof.taut"))
+    }
+
     /// Attaches loaded `[lean_deps]` onto `vo` iff `src` contains `import lean.` (0 overhead otherwise).
     pub fn attach_lean_pkgs(
         vo tv.VerifyOptions,
@@ -230,6 +304,7 @@ impl LeanDepDiskLoader {
                 ptr_width_bits = vo.ptr_width_bits
                 embed_lens = vo.embed_lens
                 lean_pkgs = vo.lean_pkgs
+                is_defining_std_proof_pkg = vo.is_defining_std_proof_pkg
             }
         }
         let pkgs = match LeanDepDiskLoader.load_for_source_path(target_path, src) {
@@ -242,6 +317,7 @@ impl LeanDepDiskLoader {
             ptr_width_bits = vo.ptr_width_bits
             embed_lens = vo.embed_lens
             lean_pkgs = pkgs
+            is_defining_std_proof_pkg = vo.is_defining_std_proof_pkg
         }
     }
 
@@ -255,10 +331,12 @@ impl LeanDepDiskLoader {
         ensures result.max_z3_per_fn >= 0
     {
         let base_vo = if opts.strict_overflow { tv.VerifyOptions.strict() } else { tv.VerifyOptions.default() }
+        let is_std_proof = LeanDepDiskLoader.is_defining_std_proof_target(target_path, opts.std_override)
         let vo = base_vo
         .with_max_z3_per_fn(opts.max_z3_per_fn)
         .with_ptr_width_bits(eff_ptr_bits)
         .with_embed_lens(EmbedAssetResolver.to_verify_lens(embeds))
+        .with_defining_std_proof_pkg(is_std_proof)
         let out_vo = LeanDepDiskLoader.attach_lean_pkgs(vo, target_path, exp_src)
         let m_raw = out_vo.max_z3_per_fn
         let safe_m = if m_raw >= 0 { m_raw } else { 0 }
@@ -268,6 +346,7 @@ impl LeanDepDiskLoader {
             ptr_width_bits = out_vo.ptr_width_bits
             embed_lens = out_vo.embed_lens
             lean_pkgs = out_vo.lean_pkgs
+            is_defining_std_proof_pkg = out_vo.is_defining_std_proof_pkg
         }
     }
 

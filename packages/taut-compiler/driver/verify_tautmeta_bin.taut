@@ -1180,21 +1180,24 @@ impl TautMetaCovCache {
         (None, false)
     }
 
-    /// Computes stable per-target-path pointer key for previous-package function-body incremental replay.
-    pure fn latest_pkg_pointer_key(target_path Text, target_key Text) Text {
-        crypto.crypto_sha256_hex("tmbin-latest-v1|" ++ loader.PathUtil.normalize(target_path) ++ "|" ++ target_key)
+    /// Computes stable per-target-path + verification-policy pointer key for previous-package incremental replay.
+    pure fn latest_pkg_pointer_key(target_path Text, target_key Text, policy_scope Text) Text {
+        crypto.crypto_sha256_hex(
+            "tmbin-latest-v2|" ++ loader.PathUtil.normalize(target_path) ++ "|" ++ target_key ++ "|" ++ policy_scope
+        )
     }
 
-    /// Loads the previous sealed `.tautmeta.bin` bundle for `target_path` so unchanged functions replay in O(1) RAM.
+    /// Loads the previous sealed `.tautmeta.bin` bundle matching BOTH `target_path` AND `policy_scope`.
     pub fn load_latest_prev_bundle(
         tautmeta_dir Text,
         target_path Text,
-        target_key Text
+        target_key Text,
+        policy_scope Text
     ) Option[TautMetaBinBundle]
         ensures match result { Some(_) => tautmeta_dir.len() > 0 && target_path.len() > 0, None => true }
     {
         if tautmeta_dir.len() == 0 || target_path.len() == 0 { return None }
-        let lkey = TautMetaCovCache.latest_pkg_pointer_key(target_path, target_key)
+        let lkey = TautMetaCovCache.latest_pkg_pointer_key(target_path, target_key, policy_scope)
         let lfp = loader.PathUtil.join(tautmeta_dir, "latest_" ++ lkey ++ ".tautmeta.bin")
         if !fs.is_file(lfp) { return None }
         let raw = match fs.read_bytes(lfp) { Ok(bs) => bs, Err(_) => { return None } }
@@ -1204,11 +1207,12 @@ impl TautMetaCovCache {
         }
     }
 
-    /// Atomically persists BOTH `<pkg_key>.tautmeta.bin` AND `latest_<path_hash>.tautmeta.bin` (with per-fn digests).
+    /// Atomically persists BOTH `<pkg_key>.tautmeta.bin` AND `latest_<path_policy_hash>.tautmeta.bin`.
     pub fn store_pkg_tautmeta_bin(
         tautmeta_dir Text,
         target_path Text,
         pkg_key Text,
+        policy_scope Text,
         rec TautMetaCacheRecord,
         cov_entries List[TautMetaCovEntry]
     ) Bool
@@ -1219,7 +1223,7 @@ impl TautMetaCovCache {
         let bin_fp = loader.PathUtil.join(tautmeta_dir, pkg_key ++ ".tautmeta.bin")
         let ok = TautMetaBinCodec.write_bytes_atomic(bin_fp, wire)
         if ok && !target_path.is_empty() && cov_entries.len() > 0 {
-            let lkey = TautMetaCovCache.latest_pkg_pointer_key(target_path, rec.target_key)
+            let lkey = TautMetaCovCache.latest_pkg_pointer_key(target_path, rec.target_key, policy_scope)
             let lwire = TautMetaBinCodec.encode_tautmeta(lkey, rec, cov_entries)
             let lfp = loader.PathUtil.join(tautmeta_dir, "latest_" ++ lkey ++ ".tautmeta.bin")
             discard TautMetaBinCodec.write_bytes_atomic(lfp, lwire)

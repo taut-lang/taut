@@ -1,6 +1,8 @@
 // packages/taut-math-proofs/algebraic_structures.taut
 // Verified Ring/Polynomial Identities & Exact Positive-Denominator Rational Arithmetic (`Rat`).
 
+import std.verify
+
 /// Binomial square identity: `(a + b)^2 == a^2 + 2*a*b + b^2`.
 pub ghost pure fn lemma_binomial_square(a Int, b Int)
     ensures (a + b) * (a + b) == a * a + 2 * a * b + b * b
@@ -76,6 +78,7 @@ impl Rat {
 }
 
 /// Proves rational addition is equivalent-commutative (`(a + b) ~ (b + a)`).
+@verify.lean("proofs/lean4/P0CutoverD85StrictSoundness.lean#thm_lemma_rat_add_comm")
 pub ghost pure fn lemma_rat_add_comm(a Rat, b Rat) Bool
     ensures result
 {
@@ -85,6 +88,7 @@ pub ghost pure fn lemma_rat_add_comm(a Rat, b Rat) Bool
 }
 
 /// Proves rational multiplication is equivalent-commutative (`(a * b) ~ (b * a)`).
+@verify.lean("proofs/lean4/P0CutoverD85StrictSoundness.lean#thm_lemma_rat_mul_comm")
 pub ghost pure fn lemma_rat_mul_comm(a Rat, b Rat) Bool
     ensures result
 {
@@ -94,6 +98,7 @@ pub ghost pure fn lemma_rat_mul_comm(a Rat, b Rat) Bool
 }
 
 /// Proves rational additive inverse yields zero (`(a + (-a)) ~ 0`).
+@verify.lean("proofs/lean4/P0CutoverD85StrictSoundness.lean#thm_lemma_rat_add_neg_zero")
 pub ghost pure fn lemma_rat_add_neg_zero(a Rat) Bool
     ensures result
 {

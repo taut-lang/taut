@@ -75,8 +75,9 @@ fn d85_test_assert_script_parity(canon_src Text, legacy_src Text, fn_name Text) 
 
 @test
 pub fn test_d85_strict_e0459_policy_coexistence_and_canonical_hints() {
-    // 1. Default policy is coexistence (permissive) until `[P0 Cutover]`
-    testing.assert_true(!syntax.D85_STRICT_TACTICS_DEFAULT, "default policy must remain permissive during Stage-0 coexistence")
+    // 1. Default policy is STRICT post-`[P0 Cutover]` (`D85_STRICT_TACTICS_DEFAULT == true`)
+    testing.assert_true(syntax.D85_STRICT_TACTICS_DEFAULT, "default policy must be strict post-[P0 Cutover]")
+    testing.assert_true(syntax.D85TacticPolicy.current_default().strict_call_syntax, "current_default() must be strict")
     testing.assert_true(!syntax.D85TacticPolicy.coexistence().strict_call_syntax, "coexistence policy must have strict=false")
     testing.assert_true(syntax.D85TacticPolicy.strict().strict_call_syntax, "strict policy must have strict=true")
 
@@ -113,6 +114,8 @@ pub fn test_d85_strict_e0459_policy_coexistence_and_canonical_hints() {
         }
         let r_strict = ProofStepGate.check_source_d85_strict(src, false)
         testing.assert_true(!r_strict.ok && r_strict.diagnostics.len() >= 1 && r_strict.diagnostics[0].message.contains("E0459"), "check_source_d85_strict must fail with E0459")
+        let r_def = PureVerifier.check_source(src, false)
+        testing.assert_true(!r_def.ok && r_def.diagnostics.len() >= 1 && r_def.diagnostics[0].message.contains("E0459"), "default PureVerifier.check_source must now reject legacy tactics with E0459")
         i = i + 1
     }
 
@@ -288,7 +291,7 @@ pub proof fn add_mono_d85(a Int, b Int, c Int, d Int)
     let r_c = ProofStepGate.check_source_d85_strict(nat_canon, false)
     testing.assert_true(r_c.ok, "canonical std/proof/nat mirror failed: " ++ PureVerifier.format_human(r_c))
     let r_l = PureVerifier.check_source(nat_legacy, false)
-    testing.assert_true(r_l.ok, "legacy std/proof/nat coexistence failed: " ++ PureVerifier.format_human(r_l))
+    testing.assert_true(!r_l.ok && PureVerifier.format_human(r_l).contains("E0459"), "legacy std/proof/nat must now fail closed with E0459 by default")
     d85_test_assert_script_parity(nat_canon, nat_legacy, "std/proof/nat")
 }
 
@@ -515,7 +518,7 @@ pub proof fn prop_eq_trans(a Int, b Int, c Int)
     let r_c = ProofStepGate.check_source_d85_strict(logic_canon, false)
     testing.assert_true(r_c.ok, "canonical std/proof/logic mirror failed: " ++ PureVerifier.format_human(r_c))
     let r_l = PureVerifier.check_source(logic_legacy, false)
-    testing.assert_true(r_l.ok, "legacy std/proof/logic coexistence failed: " ++ PureVerifier.format_human(r_l))
+    testing.assert_true(!r_l.ok && PureVerifier.format_human(r_l).contains("E0459"), "legacy std/proof/logic must now fail closed with E0459 by default")
     d85_test_assert_script_parity(logic_canon, logic_legacy, "std/proof/logic")
 }
 
@@ -1386,4 +1389,146 @@ pub fn ordinary_unwrapped(n Int)
     let bare_ident = "import std.proof\npub proof fn bare_flat(n Int)\n    ensures 0 + n == n\n{\n    refl\n}\n"
     let r_bi = ProofStepGate.check_source_d85_strict(bare_ident, false)
     testing.assert_true(!r_bi.ok && r_bi.diagnostics.len() >= 1 && r_bi.diagnostics[0].message.contains("E0459"), "FLAT NEG 6: bare ident tactic in flat proof fn MUST emit E0459 in strict mode")
+}
+
+@test
+pub fn test_p0_cutover_item3_std_proof_exemption_and_verdict_bridge_soundness() {
+    // 1. Defining `std/proof` self-import exemption: passes with `is_defining_std_proof_pkg = true`,
+    //    MUST still fail with `E0750` when `is_defining_std_proof_pkg = false`!
+    let std_proof_self_src = """
+@builtin_attr("proof.inductive")
+pub attr inductive(...args Any)
+
+pub fn trivial_true()
+    ensures true
+{
+    proof {
+        trivial()
+    }
+}
+"""
+    let r_user = PureVerifier.check_source(std_proof_self_src, false)
+    testing.assert_true(!r_user.ok && r_user.has_code(DiagCode.E0750), "outside std/proof MUST still fail closed with E0750")
+    match syntax.Parser.parse_source(std_proof_self_src) {
+        Ok(po) => {
+            let r_def = PureVerifier.check_parsed_with_options(
+                po, std_proof_self_src, VerifyOptions.default().with_defining_std_proof_pkg(true)
+            )
+            testing.assert_true(r_def.ok, "defining std/proof package MUST pass without self-import: " ++ PureVerifier.format_human(r_def))
+        }
+        Err(_) => testing.assert_true(false, "std/proof/proof.taut mirror must parse")
+    }
+
+    // 2. Even inside defining `std/proof` package, legacy whitespace syntax (`E0459`) AND `sorry()` (`E0751`) MUST fail closed!
+    let std_proof_legacy = "pub fn trivial_true()\n    ensures true\n{\n    proof {\n        trivial\n    }\n}\n"
+    match syntax.Parser.parse_source(std_proof_legacy) {
+        Ok(po) => {
+            let r_leg = PureVerifier.check_parsed_with_options(
+                po, std_proof_legacy, VerifyOptions.default().with_defining_std_proof_pkg(true)
+            )
+            testing.assert_true(!r_leg.ok && PureVerifier.format_human(r_leg).contains("E0459"), "legacy whitespace inside defining std/proof MUST still fail E0459")
+        }
+        Err(_) => testing.assert_true(false, "parse")
+    }
+    let std_proof_sorry = "pub fn bad_hole()\n    ensures true\n{\n    proof {\n        sorry()\n    }\n}\n"
+    match syntax.Parser.parse_source(std_proof_sorry) {
+        Ok(po) => {
+            let r_sr = PureVerifier.check_parsed_with_options(
+                po, std_proof_sorry, VerifyOptions.default().with_defining_std_proof_pkg(true)
+            )
+            testing.assert_true(!r_sr.ok && r_sr.has_code(DiagCode.E0751) && r_sr.sorry_taint.is_direct("bad_hole"), "sorry() inside defining std/proof MUST fail closed with E0751 + taint")
+        }
+        Err(_) => testing.assert_true(false, "parse")
+    }
+
+    // 3. `D85VerifiedFnVerdict` fail-closed admissibility negative controls
+    let v_ok = D85VerifiedFnVerdict {
+        fn_name = "thm_ok", script_ok = true, remaining_goals = 0, used_sorry = false
+        steps_executed = 2, policy_clean = true, has_block_failure = false
+    }
+    testing.assert_true(v_ok.is_sound_complete_discharge(), "complete sound verdict must be admissible")
+    testing.assert_true(!(D85VerifiedFnVerdict { fn_name = "thm_ok", script_ok = true, remaining_goals = 1, used_sorry = false, steps_executed = 2, policy_clean = true, has_block_failure = false }).is_sound_complete_discharge(), "remaining_goals > 0 must reject")
+    testing.assert_true(!(D85VerifiedFnVerdict { fn_name = "thm_ok", script_ok = true, remaining_goals = 0, used_sorry = true, steps_executed = 2, policy_clean = true, has_block_failure = false }).is_sound_complete_discharge(), "used_sorry must reject")
+    testing.assert_true(!(D85VerifiedFnVerdict { fn_name = "thm_ok", script_ok = true, remaining_goals = 0, used_sorry = false, steps_executed = 0, policy_clean = true, has_block_failure = false }).is_sound_complete_discharge(), "0 steps must reject")
+    testing.assert_true(!(D85VerifiedFnVerdict { fn_name = "thm_ok", script_ok = true, remaining_goals = 0, used_sorry = false, steps_executed = 2, policy_clean = false, has_block_failure = false }).is_sound_complete_discharge(), "E0459 policy violation must reject")
+    testing.assert_true(!(D85VerifiedFnVerdict { fn_name = "thm_ok", script_ok = true, remaining_goals = 0, used_sorry = false, steps_executed = 2, policy_clean = true, has_block_failure = true }).is_sound_complete_discharge(), "multi-block partial failure must reject")
+
+    // 4. Multi-block partial-pass attack: block #1 passes, block #2 fails -> MUST reject E0751 AND MUST NOT bridge `ensures`!
+    let two_blk_attack = """
+import std.proof
+
+pub proof fn partial_two_blocks(a Int, b Int)
+    ensures a + succ(b) == succ(a + b)
+{
+    proof {
+        intros(a, b)
+        induction(a)
+        refl()
+        rewrite(ih)
+        refl()
+    }
+    proof {
+        intros(a, b)
+        refl()
+    }
+}
+"""
+    let r_tb = PureVerifier.check_source(two_blk_attack, false)
+    testing.assert_true(!r_tb.ok && r_tb.has_code(DiagCode.E0751), "multi-block partial-pass attack MUST fail E0751")
+    testing.assert_true(r_tb.clauses_unsupported >= 1, "multi-block partial-pass MUST NOT bridge ensures to Proved")
+
+    // 5. Legacy whitespace tactic in `proof fn` with non-L0 `ensures`: MUST emit E0459 AND MUST NOT bridge `ensures`!
+    let leg_bridge_attack = """
+import std.proof
+
+pub proof fn leg_peano_succ(a Int, b Int)
+    ensures a + succ(b) == succ(a + b)
+{
+    proof {
+        intros a b
+        induction a
+        refl
+        rewrite ih
+        refl
+    }
+}
+"""
+    let r_lba = PureVerifier.check_source(leg_bridge_attack, false)
+    testing.assert_true(!r_lba.ok && PureVerifier.format_human(r_lba).contains("E0459"), "legacy whitespace proof fn MUST emit E0459")
+    testing.assert_true(r_lba.clauses_unsupported >= 1, "E0459-tainted proof fn MUST NOT bridge ensures to Proved")
+
+    // 6. Non-`proof fn` single-proof-block `Unit` fn bridges `ensures` cleanly, whereas runtime fn with `result` MUST NOT!
+    let non_proof_ok = """
+import std.proof
+
+pub fn unit_proof_wrapper(a Int, b Int)
+    ensures a + succ(b) == succ(a + b)
+{
+    proof {
+        intros(a, b)
+        induction(a)
+        refl()
+        rewrite(ih)
+        refl()
+    }
+}
+"""
+    let r_np_ok = PureVerifier.check_source(non_proof_ok, false)
+    testing.assert_true(r_np_ok.ok && r_np_ok.clauses_unsupported == 0, "pure proof-only Unit fn must bridge cleanly: " ++ PureVerifier.format_human(r_np_ok))
+
+    let rt_bypass_attack = """
+import std.proof
+
+pub fn bad_rt_bypass(x Int) Int
+    ensures result > 0
+{
+    proof {
+        intro(x)
+        omega()
+    }
+    x
+}
+"""
+    let r_rt_att = PureVerifier.check_source(rt_bypass_attack, false)
+    testing.assert_true(!r_rt_att.ok, "runtime fn returning Int with unproved ensures MUST NOT bypass L0")
 }

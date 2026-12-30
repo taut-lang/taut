@@ -146,7 +146,7 @@ impl Resolver {
     pub pure fn resolve_program(inout self, arena syntax.AstArena, prog syntax.ProgramNode) VerifiedHir
         ensures prog.decls.len() == 0 => result.expr_types.len() == 0 && result.resolved_calls.len() == 0
     {
-        self.has_std_proof = syntax.CursorContextExtractor.program_imports_std_proof(arena, prog)
+        self.has_std_proof = self.has_std_proof || syntax.CursorContextExtractor.program_imports_std_proof(arena, prog)
         if prog.decls.len() == 0 {
             self.types.index_arena(arena)
             let empty_hir = VerifiedHir.new(self.types)

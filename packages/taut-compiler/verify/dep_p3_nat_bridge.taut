@@ -65,11 +65,24 @@ impl DepP3NatBridge {
     )
         ensures prog.decls.len() == 0 => diags.len() == old(diags.len())
     {
+        if prog.decls.len() == 0 { return }
+        DepP3NatBridge.check_p3_std_proof_gate_in_pkg(arena, prog, false, diags)
+    }
+
+    /// Package-aware P3 `E0750` gate: exempts ONLY the defining `std/proof` package itself.
+    pub pure fn check_p3_std_proof_gate_in_pkg(
+        arena syntax.AstArena,
+        prog syntax.ProgramNode,
+        is_defining_std_proof_pkg Bool,
+        inout diags List[Diag]
+    )
+        ensures prog.decls.len() == 0 => diags.len() == old(diags.len())
+    {
         if prog.decls.len() == 0 {
             return
         }
         let prog_arg = prog
-        if syntax.CursorContextExtractor.program_imports_std_proof(arena, prog_arg) {
+        if is_defining_std_proof_pkg || syntax.CursorContextExtractor.program_imports_std_proof(arena, prog_arg) {
             return
         }
         var di = 0

@@ -5,53 +5,58 @@ import std.proof
 
 pub proof fn identity_prop[P](h P) P {
     proof {
-        intros P h
-        assumption
+        intro(P)
+        intro(h)
+        assumption()
     }
 }
 
-pub proof fn modus_ponens[P, Q](hp P, f fn(P) Q) Q {
-    proof {
-        intros P Q hp f
-        apply f
-        exact hp
-    }
+pub ghost pure fn modus_ponens[P, Q](hp P, f fn(P) Q) Q {
+    f(hp)
 }
 
 pub proof fn and_elim_left[P, Q](h And[P, Q]) P {
     proof {
-        intros P Q h
-        cases h
-        exact hl
+        intro(P)
+        intro(Q)
+        intro(h)
+        cases(h)
+        exact(hl)
     }
 }
 
 pub proof fn and_elim_right[P, Q](h And[P, Q]) Q {
     proof {
-        intros P Q h
-        cases h
-        exact hr
+        intro(P)
+        intro(Q)
+        intro(h)
+        cases(h)
+        exact(hr)
     }
 }
 
 pub proof fn and_comm[P, Q](h And[P, Q]) And[Q, P] {
     proof {
-        intros P Q h
-        cases h
-        split
-        exact hr
-        exact hl
+        intro(P)
+        intro(Q)
+        intro(h)
+        cases(h)
+        split()
+        exact(hr)
+        exact(hl)
     }
 }
 
 pub proof fn or_comm[P, Q](h Or[P, Q]) Or[Q, P] {
     proof {
-        intros P Q h
-        cases h
-        right
-        assumption
-        left
-        assumption
+        intro(P)
+        intro(Q)
+        intro(h)
+        cases(h)
+        right()
+        assumption()
+        left()
+        assumption()
     }
 }
 
@@ -59,8 +64,8 @@ pub proof fn eq_refl_nat(n Int)
     ensures n == n
 {
     proof {
-        intro n
-        refl
+        intro(n)
+        refl()
     }
 }
 
@@ -69,8 +74,10 @@ pub proof fn eq_sym_nat(a Int, b Int)
     ensures b == a
 {
     proof {
-        intros a b h
-        sym
-        exact h
+        intro(a)
+        intro(b)
+        intro(h)
+        sym()
+        assumption()
     }
 }

@@ -130,6 +130,7 @@ impl ProofCoverageReporter {
         let raw = CompilerPipeline.bundle_source_with_local_imports(p_arg)?
         let (src, parsed) = CompilerPipeline.expand_source_to_parsed_for_target(p_arg, raw, opts.target_override)?
         let base_vopts = CompilerPipeline.verify_options(opts)
+        .with_defining_std_proof_pkg(LeanDepDiskLoader.is_defining_std_proof_target(p_arg, opts.std_override))
         let use_cache = !opts.no_cache && !VerifyFineCache.resolve_cache_dir(opts).is_empty()
         var cov_opts = opts
         cov_opts.watchdog_enabled = false
