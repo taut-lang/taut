@@ -797,6 +797,38 @@ impl PerceusTlsBridge {
         cache_alloc_aligned_uninit(self.cache, tag, len, cap, align)
     }
 
+    @lean_model("proofs/lean4/PerceusCompactHdr16Soundness.lean#thm_compact_alloc_zeroed_clears_all_child_slots")
+    pub fn rc_alloc_compact(self, desc_ptr TypeDescPtr) ObjPtr {
+        cache_alloc_compact_obj(self.cache, desc_ptr, true)
+    }
+
+    @lean_model("proofs/lean4/PerceusCompactHdr16Soundness.lean#thm_compact_alloc_uninit_header_fully_initialized")
+    pub fn rc_alloc_compact_uninit(self, desc_ptr TypeDescPtr) ObjPtr {
+        cache_alloc_compact_obj(self.cache, desc_ptr, false)
+    }
+
+    @lean_model("proofs/lean4/PerceusCompactHdr16Soundness.lean#thm_mixed_header_kind_disjoint_no_desc_tag_confusion")
+    pub fn is_compact_obj(self, ptr ObjPtr) Bool {
+        discard self.cache
+        obj_is_compact_header_only(ptr)
+    }
+
+    @lean_model("proofs/lean4/PerceusCompactHdr16Soundness.lean#thm_mixed_header_kind_disjoint_no_desc_tag_confusion")
+    pub fn compact_desc_ptr(self, ptr ObjPtr) TypeDescPtr {
+        discard self.cache
+        obj_compact_desc_ptr(ptr)
+    }
+
+    @lean_model("proofs/lean4/PerceusCompactHdr16Soundness.lean#thm_compact_rc_word_inc_n_preserves_flags_and_owner")
+    pub fn rc_inc_n(self, ptr ObjPtr, n Int) ObjPtr {
+        cache_rc_inc_n(self.cache, ptr, n)
+    }
+
+    @lean_model("proofs/lean4/PerceusCompactHdr16Soundness.lean#thm_compact_rc_word_inc_n_preserves_flags_and_owner")
+    pub fn rc_inc_n_owner_local(self, ptr ObjPtr, n Int) ObjPtr {
+        cache_rc_inc_n_owner_local(self.cache, ptr, n)
+    }
+
     @lean_model("proofs/lean4/PerceusLargeCacheUninitSoundness.lean#thm_large_cache_thread_exit_zero_leak")
     pub fn large_cache_trim(self) Int {
         large_cache_drain_all(self.cache)

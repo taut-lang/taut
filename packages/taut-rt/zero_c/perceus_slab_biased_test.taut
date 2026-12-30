@@ -53,12 +53,12 @@ fn test_1bit_slab_header_flag_encoding_and_abi_preservation() {
     let w_max = rc_biased_init_flagged(RC_MAX_OWNER_TID - 1, true)
     testing.assert_true(w_slab > 0, "slab-flagged rc word strictly positive")
     testing.assert_true(w_heap > 0, "heap rc word strictly positive")
-    testing.assert_true(w_max > 0, "max 30-bit owner_tid + slab bit strictly positive (bit 63 == 0)")
+    testing.assert_true(w_max > 0, "max 29-bit owner_tid + slab bit strictly positive (bit 63 == 0)")
     testing.assert_true(rc_is_slab_word(w_slab), "slab word decodes is_slab == true")
     testing.assert_false(rc_is_slab_word(w_heap), "heap word decodes is_slab == false")
     testing.assert_true(rc_is_slab_word(w_max), "max-tid slab word decodes is_slab == true")
     testing.assert_eq_int(rc_biased_owner(w_slab).as(Int), 42, "slab word preserves owner_tid")
-    testing.assert_eq_int(rc_biased_owner(w_max).as(Int), RC_MAX_OWNER_TID - 1, "max 30-bit tid exact")
+    testing.assert_eq_int(rc_biased_owner(w_max).as(Int), RC_MAX_OWNER_TID - 1, "max 29-bit tid exact")
     testing.assert_eq_int(rc_biased_count(w_slab).as(Int), 1, "slab word count == 1")
 
     // `rc_word_make_shared` clears ONLY owner_tid while preserving bit 62 (`RC_FLAG_SLAB_BIT`) & count!

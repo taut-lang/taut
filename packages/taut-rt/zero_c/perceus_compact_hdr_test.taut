@@ -1,0 +1,709 @@
+// packages/taut-rt/zero_c/perceus_compact_hdr_test.taut
+// FTDD Positive, Negative-Control, Mixed 40B+16B Tree, 50,000-Node Deep Chain,
+// 2.00x Live OS Slab Page Footprint Reduction & 16-Thread Concurrent Stress Suite
+// for `taut#465` [RC-4 Part 2]: Compact 16-Byte `TautCompactHdr` + Static `TautTypeDesc`.
+//
+// All tests strictly verify `live == 0` and exact OS slab page reclamation.
+
+import std.ffi
+import std.testing
+
+@static_global var g_compact_hook_calls Int = 0
+@static_global var g_compact_hook_saw_live_children Int = 0
+@static_global var g_compact_hook_payload_sum Int = 0
+
+fn compact_test_drop_hook(raw_obj Int) Int {
+    let obj = VirtAddr.from(raw_obj.wrapping_as(USize))
+    if obj.is_null() {
+        return 0
+    }
+    unsafe { discard atomic_fetch_add_raw(static_addr(g_compact_hook_calls), 1, 3) }
+    let pay = obj.add_offset(COMPACT_HDR_BYTES)
+    let w0 = pay.read_i64()
+    let w1 = pay.add_offset(8).read_i64()
+    // If slots hold valid live child objects (non-null, rc > 0), record that children were STILL LIVE
+    // when custom `drop_fn_ptr` ran (strict pre-child-decrement ordering!).
+    let c0 = VirtAddr.from(w0.wrapping_as(USize))
+    let c1 = VirtAddr.from(w1.wrapping_as(USize))
+    if !c0.is_null() && !c1.is_null() {
+        let r0 = c0.read_i64()
+        let r1 = c1.read_i64()
+        if r0 > 0 && rc_biased_count(r0) >= 1u32 && r1 > 0 && rc_biased_count(r1) >= 1u32 {
+            unsafe { discard atomic_fetch_add_raw(static_addr(g_compact_hook_saw_live_children), 1, 3) }
+        }
+    }
+    0
+}
+
+fn compact_test_pod_drop_hook(raw_obj Int) Int {
+    let obj = VirtAddr.from(raw_obj.wrapping_as(USize))
+    if obj.is_null() {
+        return 0
+    }
+    let v = obj.add_offset(COMPACT_HDR_BYTES).read_i64()
+    unsafe {
+        discard atomic_fetch_add_raw(static_addr(g_compact_hook_calls), 1, 3)
+        discard atomic_fetch_add_raw(static_addr(g_compact_hook_payload_sum), v, 3)
+    }
+    0
+}
+
+// =========================================================================
+// 1. 64-Bit Bitfield Disjointness, 29-Bit TID, 16B Alignment & ABI Gate
+//    (Runs FIRST alphabetically in `taut_rt_zero_c`: checks ST fast mode!)
+// =========================================================================
+
+@test
+fn test_compact_hdr16_bitfield_29bit_tid_alignment_and_abi() {
+    let br = PerceusTlsBridge.current()
+    testing.assert_true(br.is_valid(), "TLS bridge valid")
+    if PerceusTlsBridge.init_count() <= 1 {
+        testing.assert_false(PerceusTlsBridge.is_mt_mode(), "process starts in single-threaded fast mode")
+        testing.assert_eq_int(zc_rc_is_mt_mode_abi(), 0, "C-ABI mt_mode == 0 initially")
+    }
+
+    // 1. Exact ABI sizes & field offsets for 16B `TautCompactHdr`, 40B `TautTypeDesc` & 40B `TautObjHdr`
+    testing.assert_eq_int(TautCompactHdr.type.size, 16, "TautCompactHdr exact 16 bytes")
+    testing.assert_eq_int(TautCompactHdr.type.align, 8, "TautCompactHdr 8B aligned")
+    testing.assert_eq_int(TautCompactHdr.type.offset_of(rc), 0, "TautCompactHdr.rc @ +0")
+    testing.assert_eq_int(TautCompactHdr.type.offset_of(desc_ptr), 8, "TautCompactHdr.desc_ptr @ +8")
+    testing.assert_eq_int(COMPACT_HDR_BYTES, 16, "COMPACT_HDR_BYTES == 16")
+    testing.assert_eq_int(COMPACT_MAX_PAYLOAD_BYTES, 2032, "COMPACT_MAX_PAYLOAD_BYTES == 2032")
+
+    testing.assert_eq_int(TautTypeDesc.type.size, 40, "TautTypeDesc exact 40 bytes")
+    testing.assert_eq_int(TautTypeDesc.type.align, 8, "TautTypeDesc 8B aligned")
+    testing.assert_eq_int(TautTypeDesc.type.offset_of(tag), 0, "TautTypeDesc.tag @ +0")
+    testing.assert_eq_int(TautTypeDesc.type.offset_of(flags), 4, "TautTypeDesc.flags @ +4")
+    testing.assert_eq_int(TautTypeDesc.type.offset_of(payload_bytes), 8, "TautTypeDesc.payload_bytes @ +8")
+    testing.assert_eq_int(TautTypeDesc.type.offset_of(child_slot_count), 12, "TautTypeDesc.child_slot_count @ +12")
+    testing.assert_eq_int(TautTypeDesc.type.offset_of(rc_mask), 16, "TautTypeDesc.rc_mask @ +16")
+    testing.assert_eq_int(TautTypeDesc.type.offset_of(drop_fn_ptr), 24, "TautTypeDesc.drop_fn_ptr @ +24")
+    testing.assert_eq_int(TautTypeDesc.type.offset_of(reserved), 32, "TautTypeDesc.reserved @ +32")
+    testing.assert_eq_int(TautObjHdr.type.size, 40, "legacy TautObjHdr remains 40 bytes")
+
+    // 2. Pairwise disjointness across bit 62 (`IS_SLAB`), bit 61 (`IS_COMPACT`), 29-bit `owner_tid`, low-32 `count`
+    testing.assert_eq_int(RC_MAX_OWNER_TID, 536870911, "29-bit RC_MAX_OWNER_TID == 2^29 - 1")
+    let max_tid = RC_MAX_OWNER_TID - 1
+    testing.assert_eq_int(max_tid, 536870910, "max live 29-bit owner_tid == 536_870_910")
+
+    let w_sc = rc_biased_init_ex(max_tid, true, true)
+    let w_hc = rc_biased_init_ex(max_tid, false, true)
+    let w_sl = rc_biased_init_ex(max_tid, true, false)
+    let w_hl = rc_biased_init_ex(max_tid, false, false)
+
+    testing.assert_true(w_sc > 0 && w_hc > 0 && w_sl > 0 && w_hl > 0, "all 4 combos strictly positive (bit 63 == 0)")
+    testing.assert_true(rc_is_slab_word(w_sc) && rc_is_compact_word(w_sc), "(slab, compact) decodes (T, T)")
+    testing.assert_true(!rc_is_slab_word(w_hc) && rc_is_compact_word(w_hc), "(heap, compact) decodes (F, T)")
+    testing.assert_true(rc_is_slab_word(w_sl) && !rc_is_compact_word(w_sl), "(slab, legacy) decodes (T, F)")
+    testing.assert_true(!rc_is_slab_word(w_hl) && !rc_is_compact_word(w_hl), "(heap, legacy) decodes (F, F)")
+    testing.assert_eq_int(rc_biased_owner(w_sc).as(Int), max_tid, "max 29-bit owner_tid preserved with both flags")
+    testing.assert_eq_int(rc_biased_count(w_sc).as(Int), 1, "initial count == 1")
+
+    // `+1`, `-1`, `inc_n`, and `mark_shared` (`0x60000000FFFFFFFF`) preserve BOTH bit 62 & bit 61!
+    testing.assert_true(rc_word_can_inc_n(w_sc, 99), "rc_word_can_inc_n(+99) valid")
+    let w_sc100 = w_sc.wrapping_add(99)
+    testing.assert_true(rc_is_slab_word(w_sc100) && rc_is_compact_word(w_sc100), "inc_n preserves both flags")
+    testing.assert_eq_int(rc_biased_owner(w_sc100).as(Int), max_tid, "inc_n preserves 29-bit owner_tid")
+    testing.assert_eq_int(rc_biased_count(w_sc100).as(Int), 100, "inc_n advances count to 100")
+
+    let w_sh = if w_sc100 > 0 { rc_word_make_shared(w_sc100) } else { 0 }
+    testing.assert_true(rc_is_slab_word(w_sh) && rc_is_compact_word(w_sh), "mark_shared preserves IS_SLAB | IS_COMPACT")
+    testing.assert_eq_int(rc_biased_owner(w_sh).as(Int), 0, "mark_shared clears owner_tid to 0")
+    testing.assert_eq_int(rc_biased_count(w_sh).as(Int), 100, "mark_shared preserves refcount == 100")
+
+    // Even at count == 0 on a non-slab shared compact object, bit 61 keeps `rc_word > 0` & readable!
+    let w_hc_zero = rc_word_make_shared(w_hc).wrapping_sub(1)
+    testing.assert_true(w_hc_zero > 0, "compact non-slab shared word stays > 0 at count == 0")
+    testing.assert_true(rc_is_compact_word(w_hc_zero), "IS_COMPACT readable at count == 0")
+    testing.assert_false(rc_is_slab_word(w_hc_zero), "IS_SLAB == false preserved at count == 0")
+    testing.assert_eq_int(rc_biased_count(w_hc_zero).as(Int), 0, "count == 0")
+
+    // 3. Bitfield negative controls: naive 30-bit TID collision, old slab-only mask wipe, sentinels
+    let naive_30bit_tid UInt64 = 536870912u64
+    let naive_word = (RC_FLAG_SLAB_BIT | (naive_30bit_tid << 32u64) | 1u64).wrapping_as(Int)
+    testing.assert_true(
+        rc_is_compact_word(naive_word),
+        "negative control: naive 30-bit TID (2^29) collides with bit 61 (IS_COMPACT)!",
+    )
+    let old_slab_only_mask UInt64 = 0x40000000FFFFFFFFu64
+    let wiped = (w_sc.wrapping_as(UInt64) & old_slab_only_mask).wrapping_as(Int)
+    testing.assert_false(rc_is_compact_word(wiped), "negative control: legacy 0x40000000FFFFFFFF wipes IS_COMPACT")
+    testing.assert_false(rc_is_compact_word(0), "0 is not compact")
+    testing.assert_false(rc_is_compact_word(-1), "-1 immortal is not compact")
+    testing.assert_false(rc_is_compact_word(-2), "-2 arena is not compact")
+    testing.assert_false(rc_is_compact_word(-3), "-3 frozen is not compact")
+    testing.assert_eq_int(rc_next_owner_tid(max_tid), 1, "29-bit TID wraparound returns to 1 (never hits bit 61)")
+    testing.assert_eq_int(rc_next_owner_tid(max_tid - 1), max_tid, "max_tid - 1 advances to 536_870_910")
+
+    // 4. Slab density & alignment math verification
+    let d16 = TautTypeDesc.pod(0u32, 16u32)
+    let d8 = TautTypeDesc.pod(0u32, 8u32)
+    let d8_al = TautTypeDesc.pod_aligned16(0u32, 8u32)
+    let d0 = TautTypeDesc.pod(0u32, 0u32)
+    testing.assert_eq_int(d16.slab_block_bytes(), 32, "16B compact record -> 32B slab slot")
+    testing.assert_eq_int(d16.objects_per_64k_page(), 2044, "16B compact -> 2,044 objs/page (2.00x legacy 1,022)")
+    testing.assert_eq_int(d8.slab_block_bytes(), 24, "8B compact box -> 24B slab slot")
+    testing.assert_eq_int(d8.objects_per_64k_page(), 2725, "8B compact -> 2,725 objs/page (>2x legacy 1,362)")
+    testing.assert_eq_int(d8_al.slab_block_bytes(), 32, "8B aligned16 compact box -> 32B slab slot")
+    testing.assert_eq_int(d0.slab_block_bytes(), 16, "0B compact unit -> 16B slab slot")
+    testing.assert_eq_int(d0.objects_per_64k_page(), 4088, "0B compact -> 4,088 objs/page (3.00x legacy 1,362)")
+    testing.assert_true(d16.has_flag(TypeDescFlag.Pod), "d16 has Pod flag")
+    testing.assert_true(d8_al.has_flag(TypeDescFlag.Aligned16), "d8_al has Aligned16 flag")
+
+    // 5. Live compact allocation, 16B payload alignment, owner-local Biased-RC + `rc_inc_n` + `mark_shared`
+    discard br.slab_trim()
+    let pages_base = zc_slab_os_pages_live_abi()
+    var desc_buf0 = CovLineScratch48 { w0 = 0u64, w1 = 0u64, w2 = 0u64, w3 = 0u64, w4 = 0u64, w5 = 0u64 }
+    var desc_buf1 = CovLineScratch48 { w0 = 0u64, w1 = 0u64, w2 = 0u64, w3 = 0u64, w4 = 0u64, w5 = 0u64 }
+    let dp16 = TautTypeDesc.pod(PerceusTag.Record.tag().as(UInt32), 16u32).write_to(
+        VirtAddr.from_mut_cvoid(unsafe { MutPtr.of(desc_buf0).as(MutPtr[CVoid]) }),
+    )
+    let dp8_al = TautTypeDesc.pod_aligned16(PerceusTag.Record.tag().as(UInt32), 8u32).write_to(
+        VirtAddr.from_mut_cvoid(unsafe { MutPtr.of(desc_buf1).as(MutPtr[CVoid]) }),
+    )
+    // Round-trip `TautTypeDesc.read_from` on serialized 40-byte descriptor!
+    match TautTypeDesc.read_from(dp16) {
+        Some(loaded) => {
+            testing.assert_eq_int(loaded.payload_bytes.as(Int), 16, "read_from payload_bytes == 16")
+            testing.assert_true(loaded.has_flag(TypeDescFlag.Pod), "read_from Pod flag preserved")
+        }
+        None => testing.assert_true(false, "read_from(dp16) must succeed")
+    }
+
+    let obj = br.rc_alloc_compact(dp16)
+    let obj_al = br.rc_alloc_compact(dp8_al)
+    let ov = VirtAddr.from_mut_cvoid(obj.raw())
+    let av = VirtAddr.from_mut_cvoid(obj_al.raw())
+
+    testing.assert_false(ov.is_null(), "compact 16B alloc succeeded")
+    testing.assert_true((ov.raw() & 15usize) == 0usize, "compact 32B slab block 16-byte aligned")
+    testing.assert_true(((ov.add_offset(COMPACT_HDR_BYTES).raw()) & 15usize) == 0usize, "payload @ +16 is 16B aligned")
+    testing.assert_true(((av.add_offset(COMPACT_HDR_BYTES).raw()) & 15usize) == 0usize, "aligned16 8B payload 16B aligned")
+    testing.assert_true(br.is_compact_obj(obj), "is_compact_obj == true")
+    testing.assert_eq_int(zc_rc_is_compact_obj_abi(obj), 1, "C-ABI is_compact_obj == 1")
+    testing.assert_true(br.is_slab_obj(obj), "is_slab_obj == true")
+    testing.assert_true(br.compact_desc_ptr(obj) == dp16, "desc_ptr @ +8 matches static TautTypeDesc*")
+    testing.assert_true(zc_rc_compact_desc_ptr_abi(obj) == dp16, "C-ABI compact_desc_ptr matches")
+    testing.assert_true(slab_dir_load().is_null(), "ZERO global 4096-slot slab directory allocated")
+
+    // Zero extra branches on owner-local Biased-RC (`is_unique`, `inc`, `inc_n`, `dec`)
+    testing.assert_true(br.rc_is_unique_owner_local(obj), "fresh compact obj unique")
+    discard br.rc_inc_owner_local(obj)
+    testing.assert_false(br.rc_is_unique_owner_local(obj), "count == 2 not unique")
+    discard br.rc_inc_n_owner_local(obj, 5)
+    testing.assert_eq_int(rc_biased_count(ov.read_i64()).as(Int), 7, "rc_inc_n(+5) -> count == 7")
+    testing.assert_true(br.is_compact_obj(obj) && br.is_slab_obj(obj), "rc_inc_n preserved BOTH flags")
+
+    // `mark_shared` preserves BOTH flags & count; foreign/shared `rc_inc_n` + `rc_dec` drains cleanly
+    br.rc_mark_shared(obj)
+    testing.assert_eq_int(rc_biased_owner(ov.read_i64()).as(Int), 0, "mark_shared cleared owner_tid")
+    testing.assert_true(br.is_compact_obj(obj) && br.is_slab_obj(obj), "mark_shared preserved IS_COMPACT | IS_SLAB")
+    discard zc_rc_inc_n(obj, 3)
+    testing.assert_eq_int(rc_biased_count(ov.read_i64()).as(Int), 10, "shared C-ABI rc_inc_n(+3) -> 10")
+
+    var d = 0
+    while d < 10
+        invariant 0 <= d && d <= 10
+    {
+        br.rc_dec_owner_local(obj)
+        d += 1
+    }
+    br.rc_dec_owner_local(obj_al)
+    discard br.slab_trim()
+    testing.assert_eq_int(zc_rt_live_objects(), 0, "live == 0")
+    testing.assert_eq_int(zc_slab_os_pages_live_abi(), pages_base, "exact OS slab page baseline restored")
+}
+
+// =========================================================================
+// 2. Fail-Closed Negative Controls, `alloc_compact_uninit` & Arena Support
+// =========================================================================
+
+@test
+fn test_compact_hdr16_negative_controls_and_uninit_safety() {
+    let br = PerceusTlsBridge.current()
+    discard br.slab_trim()
+    let pages_base = zc_slab_os_pages_live_abi()
+
+    // 1. Null `desc_ptr` rejected fail-closed for BOTH zeroed & uninit
+    testing.assert_true(
+        VirtAddr.from_mut_cvoid(zc_rc_alloc_compact_abi(TypeDescPtr.null()).raw()).is_null(),
+        "null desc_ptr rejected on alloc_compact",
+    )
+    testing.assert_true(
+        VirtAddr.from_mut_cvoid(zc_rc_alloc_compact_uninit_abi(TypeDescPtr.null()).raw()).is_null(),
+        "null desc_ptr rejected on alloc_compact_uninit",
+    )
+    testing.assert_false(br.is_compact_obj(null_obj_ptr()), "null obj is_compact == false")
+    testing.assert_true(br.compact_desc_ptr(null_obj_ptr()).is_null(), "null obj desc_ptr is null")
+
+    // 2. Oversized `payload_bytes > 2032`, OOB `child_slot_count`, stray `rc_mask` bits rejected fail-closed
+    var desc_scratch = CovLineScratch48 { w0 = 0u64, w1 = 0u64, w2 = 0u64, w3 = 0u64, w4 = 0u64, w5 = 0u64 }
+    let scratch_va = VirtAddr.from_mut_cvoid(unsafe { MutPtr.of(desc_scratch).as(MutPtr[CVoid]) })
+    let bad_oversize = TautTypeDesc.pod(0u32, 2033u32)
+    let bad_cnt_gt64 = TautTypeDesc.new(0u32, TYPE_DESC_FLAG_HAS_CHILDREN, 2000u32, 65u32, 1u64, 0usize)
+    let bad_cnt_oob = TautTypeDesc.new(0u32, TYPE_DESC_FLAG_HAS_CHILDREN, 16u32, 3u32, 7u64, 0usize)
+    let bad_stray_bit = TautTypeDesc.new(0u32, TYPE_DESC_FLAG_HAS_CHILDREN, 16u32, 1u32, 2u64, 0usize)
+    let bad_zero_mask = TautTypeDesc.new(0u32, TYPE_DESC_FLAG_HAS_CHILDREN, 16u32, 0u32, 1u64, 0usize)
+
+    testing.assert_false(bad_oversize.is_valid(), "payload 2033 invalid")
+    testing.assert_false(bad_cnt_gt64.is_valid(), "child_slot_count 65 invalid")
+    testing.assert_false(bad_cnt_oob.is_valid(), "child_slot_count*8 > payload_bytes invalid")
+    testing.assert_false(bad_stray_bit.is_valid(), "stray mask bit above child_slot_count invalid")
+    testing.assert_false(bad_zero_mask.is_valid(), "child_slot_count 0 with nonzero mask invalid")
+
+    testing.assert_true(
+        VirtAddr.from_mut_cvoid(br.rc_alloc_compact(bad_oversize.write_to(scratch_va)).raw()).is_null(),
+        "oversized payload >2032 rejected fail-closed",
+    )
+    testing.assert_true(
+        VirtAddr.from_mut_cvoid(br.rc_alloc_compact(bad_cnt_gt64.write_to(scratch_va)).raw()).is_null(),
+        "child_slot_count >64 rejected fail-closed",
+    )
+    testing.assert_true(
+        VirtAddr.from_mut_cvoid(br.rc_alloc_compact(bad_cnt_oob.write_to(scratch_va)).raw()).is_null(),
+        "child_slot_count OOB rejected fail-closed",
+    )
+    testing.assert_true(
+        VirtAddr.from_mut_cvoid(br.rc_alloc_compact(bad_stray_bit.write_to(scratch_va)).raw()).is_null(),
+        "stray mask bit rejected fail-closed",
+    )
+    testing.assert_true(
+        VirtAddr.from_mut_cvoid(br.rc_alloc_compact(bad_zero_mask.write_to(scratch_va)).raw()).is_null(),
+        "zero slots with nonzero mask rejected fail-closed",
+    )
+
+    // 3. `alloc_compact_uninit` MUST reject any descriptor with `rc_mask != 0`!
+    let has_kids = TautTypeDesc.with_children(0u32, 16u32, 2u32, 3u64)
+    testing.assert_true(has_kids.is_valid(), "valid child-bearing descriptor")
+    testing.assert_false(has_kids.allows_uninit(), "child-bearing descriptor forbids alloc_compact_uninit")
+    var kids_buf = CovLineScratch48 { w0 = 0u64, w1 = 0u64, w2 = 0u64, w3 = 0u64, w4 = 0u64, w5 = 0u64 }
+    let dp_kids = has_kids.write_to(VirtAddr.from_mut_cvoid(unsafe { MutPtr.of(kids_buf).as(MutPtr[CVoid]) }))
+    testing.assert_true(
+        VirtAddr.from_mut_cvoid(zc_rc_alloc_compact_uninit_abi(dp_kids).raw()).is_null(),
+        "C-ABI alloc_compact_uninit rejects rc_mask != 0 fail-closed!",
+    )
+    testing.assert_eq_int(zc_rt_live_objects(), 0, "rejected allocs bump live by 0")
+
+    // 4. Verify `alloc_compact_uninit` skips payload zeroing (stale poison untouched) AND zeroed
+    //    `alloc_compact` clears child slots to null!
+    let poison UInt64 = 0xDEADBEEFCAFEBABEu64
+    var pod_buf = CovLineScratch48 { w0 = 0u64, w1 = 0u64, w2 = 0u64, w3 = 0u64, w4 = 0u64, w5 = 0u64 }
+    let dp_pod = TautTypeDesc.pod(0u32, 16u32).write_to(
+        VirtAddr.from_mut_cvoid(unsafe { MutPtr.of(pod_buf).as(MutPtr[CVoid]) }),
+    )
+    let seed = br.rc_alloc_compact(dp_pod)
+    let sv = VirtAddr.from_mut_cvoid(seed.raw())
+    sv.add_offset(COMPACT_HDR_BYTES).write_u64(poison)
+    sv.add_offset(COMPACT_HDR_BYTES + 8).write_u64(poison)
+    br.rc_dec_owner_local(seed)
+
+    let uninit_obj = zc_rc_alloc_compact_uninit_abi(dp_pod)
+    let uv = VirtAddr.from_mut_cvoid(uninit_obj.raw())
+    testing.assert_true(uv == sv, "LIFO slab reuse recycled exact 32B compact slot")
+    testing.assert_true(br.is_compact_obj(uninit_obj) && br.is_slab_obj(uninit_obj), "uninit compact flags set")
+    testing.assert_true(uv.add_offset(COMPACT_HDR_BYTES).read_u64() == poison, "uninit skipped payload word 0 zero")
+    testing.assert_true(uv.add_offset(COMPACT_HDR_BYTES + 8).read_u64() == poison, "uninit skipped payload word 1 zero")
+    br.rc_dec_owner_local(uninit_obj)
+
+    // Re-allocating SAME poisoned 32B slot with child-bearing zeroed `alloc_compact` MUST zero both child slots!
+    let zeroed_kids = zc_rc_alloc_compact_abi(dp_kids)
+    let zv = VirtAddr.from_mut_cvoid(zeroed_kids.raw())
+    testing.assert_true(zv == sv, "zeroed child-bearing alloc reused exact 32B slot")
+    testing.assert_true(zv.add_offset(COMPACT_HDR_BYTES).read_u64() == 0u64, "zeroed child slot 0 == null")
+    testing.assert_true(zv.add_offset(COMPACT_HDR_BYTES + 8).read_u64() == 0u64, "zeroed child slot 1 == null")
+    br.rc_dec_owner_local(zeroed_kids)
+
+    // 5. Arena scope compatibility (`rc == -2`, 16B aligned payload, zero RC leaks)
+    match br.arena_enter() {
+        Some(mark) => {
+            let a1 = br.rc_alloc_compact(dp_pod)
+            let a2 = br.rc_alloc_compact_uninit(dp_pod)
+            let a1v = VirtAddr.from_mut_cvoid(a1.raw())
+            let a2v = VirtAddr.from_mut_cvoid(a2.raw())
+            testing.assert_eq_int(a1v.read_i64(), -2, "arena compact obj rc == -2")
+            testing.assert_eq_int(a2v.read_i64(), -2, "arena compact uninit obj rc == -2")
+            testing.assert_true(((a1v.add_offset(COMPACT_HDR_BYTES).raw()) & 15usize) == 0usize, "arena payload 16B aligned")
+            testing.assert_true(((a2v.add_offset(COMPACT_HDR_BYTES).raw()) & 15usize) == 0usize, "arena payload2 16B aligned")
+            br.rc_dec_owner_local(a1)
+            br.rc_dec_owner_local(a2)
+            br.arena_exit(mark)
+        }
+        None => testing.assert_true(false, "arena_enter succeeded")
+    }
+
+    discard br.slab_trim()
+    testing.assert_eq_int(zc_rt_live_objects(), 0, "live == 0 after negative controls & arena test")
+    testing.assert_eq_int(zc_slab_os_pages_live_abi(), pages_base, "0 leaked OS slab pages")
+}
+
+// =========================================================================
+// 3. Mixed 40B + 16B Trees, Custom Drop Hook Ordering & 50,000-Node Deep Chain
+// =========================================================================
+
+@test
+fn test_compact_hdr16_mixed_40b_16b_trees_drop_hook_and_50k_deep_chain() {
+    let br = PerceusTlsBridge.current()
+    discard br.slab_trim()
+    let pages_base = zc_slab_os_pages_live_abi()
+
+    unsafe {
+        discard atomic_store_raw(static_addr(g_compact_hook_calls), 0, 2)
+        discard atomic_store_raw(static_addr(g_compact_hook_saw_live_children), 0, 2)
+        discard atomic_store_raw(static_addr(g_compact_hook_payload_sum), 0, 2)
+    }
+
+    let hook_kids_fn = unsafe { c_fn_ptr(compact_test_drop_hook).as(USize) }
+    let hook_pod_fn = unsafe { c_fn_ptr(compact_test_pod_drop_hook).as(USize) }
+
+    // Contiguous static/table storage holding 3 x 40-byte `TautTypeDesc` entries (120 bytes total!)
+    let desc_tbl_raw = pal_heap_calloc(3usize, TYPE_DESC_BYTES.wrapping_as(USize))
+    testing.assert_false((desc_tbl_raw.as(USize)) == 0usize, "alloc 3-entry TautTypeDesc table")
+    let desc_tbl = VirtAddr.from_mut_cvoid(desc_tbl_raw)
+    let dp_leaf_hook = TautTypeDesc.with_drop_hook(0u32, 16u32, 0u32, 0u64, hook_pod_fn).write_to(
+        desc_tbl.add_offset(compact_desc_table_offset(0)),
+    )
+    let dp_par_hook = TautTypeDesc.with_drop_hook(0u32, 16u32, 2u32, 3u64, hook_kids_fn).write_to(
+        desc_tbl.add_offset(compact_desc_table_offset(1)),
+    )
+    let dp_chain = TautTypeDesc.with_children(0u32, 16u32, 1u32, 1u64).write_to(
+        desc_tbl.add_offset(compact_desc_table_offset(2)),
+    )
+
+    // Part A: Mixed Tree 1 — 40B Legacy Parent holding TWO 16B Compact Children (with drop hooks!)
+    let c16_a = br.rc_alloc_compact(dp_leaf_hook)
+    let c16_b = br.rc_alloc_compact(dp_leaf_hook)
+    VirtAddr.from_mut_cvoid(c16_a.raw()).add_offset(COMPACT_HDR_BYTES).write_i64(111)
+    VirtAddr.from_mut_cvoid(c16_b.raw()).add_offset(COMPACT_HDR_BYTES).write_i64(222)
+    let par40 = br.rc_alloc_raw(PerceusTag.Record.tag().as(Int), 2, 2)
+    let p40v = VirtAddr.from_mut_cvoid(par40.raw())
+    p40v.add_offset(TautObjHdr.type.offset_of(rc_mask)).write_u64(3u64)
+    p40v.add_offset(OBJ_HDR_BYTES).write_i64(c16_a.raw().as(USize).wrapping_as(Int))
+    p40v.add_offset(OBJ_HDR_BYTES + 8).write_i64(c16_b.raw().as(USize).wrapping_as(Int))
+    testing.assert_false(br.is_compact_obj(par40), "40B parent is NOT compact")
+    testing.assert_true(br.is_compact_obj(c16_a) && br.is_compact_obj(c16_b), "children are compact")
+    testing.assert_eq_int(zc_rt_live_objects(), 3, "40B parent + 2x 16B children live")
+
+    br.rc_dec_owner_local(par40)
+    testing.assert_eq_int(zc_rt_live_objects(), 0, "40B parent drop freed both 16B compact children")
+    testing.assert_eq_int(unsafe { atomic_load_raw(static_addr(g_compact_hook_calls), 1) }, 2, "2 drop hooks ran")
+    testing.assert_eq_int(
+        unsafe { atomic_load_raw(static_addr(g_compact_hook_payload_sum), 1) },
+        333,
+        "payloads 111+222"
+    )
+
+    // Part B: Mixed Tree 2 — 16B Compact Parent (with drop hook!) holding BOTH a 40B Legacy Child
+    //         AND a 16B Compact Child (with drop hook!), PLUS `rc_mark_shared` on the mixed tree!
+    let ch40 = br.rc_alloc_raw(PerceusTag.Record.tag().as(Int), 1, 2)
+    VirtAddr.from_mut_cvoid(ch40.raw()).add_offset(OBJ_HDR_BYTES).write_i64(777)
+    let ch16 = br.rc_alloc_compact(dp_leaf_hook)
+    VirtAddr.from_mut_cvoid(ch16.raw()).add_offset(COMPACT_HDR_BYTES).write_i64(444)
+    let par16 = br.rc_alloc_compact(dp_par_hook)
+    let p16v = VirtAddr.from_mut_cvoid(par16.raw())
+    p16v.add_offset(COMPACT_HDR_BYTES).write_i64(ch40.raw().as(USize).wrapping_as(Int))
+    p16v.add_offset(COMPACT_HDR_BYTES + 8).write_i64(ch16.raw().as(USize).wrapping_as(Int))
+
+    // Mark entire mixed tree shared -> clears owner_tid on parent + BOTH mixed children while keeping flags!
+    br.rc_mark_shared(par16)
+    testing.assert_eq_int(rc_biased_owner(p16v.read_i64()).as(Int), 0, "par16 shared")
+    testing.assert_true(br.is_compact_obj(par16) && br.is_slab_obj(par16), "par16 kept IS_COMPACT | IS_SLAB")
+    testing.assert_eq_int(rc_biased_owner(VirtAddr.from_mut_cvoid(ch40.raw()).read_i64()).as(Int), 0, "ch40 shared")
+    testing.assert_false(br.is_compact_obj(ch40), "ch40 stayed legacy 40B")
+    testing.assert_true(br.is_slab_obj(ch40), "ch40 kept IS_SLAB")
+    testing.assert_eq_int(rc_biased_owner(VirtAddr.from_mut_cvoid(ch16.raw()).read_i64()).as(Int), 0, "ch16 shared")
+    testing.assert_true(br.is_compact_obj(ch16) && br.is_slab_obj(ch16), "ch16 kept IS_COMPACT | IS_SLAB")
+
+    br.rc_dec_owner_local(par16)
+    testing.assert_eq_int(zc_rt_live_objects(), 0, "16B parent drop freed BOTH 40B and 16B children")
+    testing.assert_eq_int(
+        unsafe { atomic_load_raw(static_addr(g_compact_hook_saw_live_children), 1) },
+        1,
+        "parent drop hook ran strictly BEFORE child RC decrements!",
+    )
+    testing.assert_eq_int(unsafe { atomic_load_raw(static_addr(g_compact_hook_calls), 1) }, 4, "4 total hooks ran")
+    testing.assert_eq_int(unsafe { atomic_load_raw(static_addr(g_compact_hook_payload_sum), 1) }, 777, "333+444 == 777")
+
+    // Part C: 50,000-Node Alternating Mixed Deep Chain (25,000 compact 16B + 25,000 legacy 40B)
+    //         Single `rc_dec_owner_local(head)` drains all 50,000 nodes with O(1) call stack!
+    var head = null_obj_ptr()
+    var i = 0
+    while i < 50000
+        invariant 0 <= i && i <= 50000
+    {
+        if (i & 1) == 0 {
+            let nd = br.rc_alloc_compact(dp_chain)
+            let nv = VirtAddr.from_mut_cvoid(nd.raw())
+            nv.add_offset(COMPACT_HDR_BYTES).write_i64(head.raw().as(USize).wrapping_as(Int))
+            nv.add_offset(COMPACT_HDR_BYTES + 8).write_i64(i)
+            head = nd
+        } else {
+            let nd = br.rc_alloc_raw(PerceusTag.Record.tag().as(Int), 2, 2)
+            let nv = VirtAddr.from_mut_cvoid(nd.raw())
+            nv.add_offset(TautObjHdr.type.offset_of(rc_mask)).write_u64(1u64)
+            nv.add_offset(OBJ_HDR_BYTES).write_i64(head.raw().as(USize).wrapping_as(Int))
+            nv.add_offset(OBJ_HDR_BYTES + 8).write_i64(i)
+            head = nd
+        }
+        i += 1
+    }
+    testing.assert_eq_int(zc_rt_live_objects(), 50000, "50,000 mixed nodes live")
+    br.rc_dec_owner_local(head)
+    testing.assert_eq_int(zc_rt_live_objects(), 0, "50,000-node deep mixed chain drained iteratively (live == 0)")
+
+    discard br.slab_trim()
+    pal_heap_free(desc_tbl_raw)
+    testing.assert_eq_int(zc_slab_os_pages_live_abi(), pages_base, "ALL slab pages cleanly reclaimed after 50k chain")
+}
+
+// =========================================================================
+// 4. Live 2.00x Slab Density / -50% OS Slab Page Footprint Proof (20,440 Objs)
+// =========================================================================
+
+@test
+fn test_compact_hdr16_2x_slab_page_footprint_reduction() {
+    let br = PerceusTlsBridge.current()
+    discard br.slab_trim()
+    let pages_base = zc_slab_os_pages_live_abi()
+
+    // Exact count: 20,440 16B records = 20 * 1,022 (64B legacy pages) = 10 * 2,044 (32B compact pages)!
+    let n = 20440
+    let tbl_raw = pal_heap_calloc(n.wrapping_as(USize), 8usize)
+    testing.assert_false((tbl_raw.as(USize)) == 0usize, "alloc pointer table")
+    let tbl = VirtAddr.from_mut_cvoid(tbl_raw)
+
+    // Phase 1: Legacy 40B `TautObjHdr` + 16B payload (`cap = 2` -> `56B` -> `64B` slab class)
+    var i = 0
+    while i < n
+        invariant 0 <= i && i <= n
+    {
+        let o = br.rc_alloc_raw(PerceusTag.Record.tag().as(Int), 2, 2)
+        tbl.add_offset(i * 8).write_i64(o.raw().as(USize).wrapping_as(Int))
+        i += 1
+    }
+    let legacy_pages = zc_slab_os_pages_live_abi() - pages_base
+    var j = 0
+    while j < n
+        invariant 0 <= j && j <= n
+    {
+        let o = ObjPtr.from(tbl.add_offset(j * 8).read_i64().wrapping_as(USize).as(MutPtr[CVoid]))
+        br.rc_dec_owner_local(o)
+        j += 1
+    }
+    discard br.slab_trim()
+    testing.assert_eq_int(zc_rt_live_objects(), 0, "live == 0 after legacy phase")
+    testing.assert_eq_int(zc_slab_os_pages_live_abi(), pages_base, "legacy pages reclaimed")
+
+    // Phase 2: Compact 16B `TautCompactHdr` + 16B payload (`32B` slab class -> 2,044 objs/page)
+    var desc16_buf = CovLineScratch48 { w0 = 0u64, w1 = 0u64, w2 = 0u64, w3 = 0u64, w4 = 0u64, w5 = 0u64 }
+    let dp16 = TautTypeDesc.pod(PerceusTag.Record.tag().as(UInt32), 16u32).write_to(
+        VirtAddr.from_mut_cvoid(unsafe { MutPtr.of(desc16_buf).as(MutPtr[CVoid]) }),
+    )
+    var k = 0
+    while k < n
+        invariant 0 <= k && k <= n
+    {
+        let o = br.rc_alloc_compact_uninit(dp16)
+        let ov = VirtAddr.from_mut_cvoid(o.raw())
+        testing.assert_true(((ov.add_offset(COMPACT_HDR_BYTES).raw()) & 15usize) == 0usize, "16B payload aligned")
+        tbl.add_offset(k * 8).write_i64(o.raw().as(USize).wrapping_as(Int))
+        k += 1
+    }
+    let compact_pages = zc_slab_os_pages_live_abi() - pages_base
+    var m = 0
+    while m < n
+        invariant 0 <= m && m <= n
+    {
+        let o = ObjPtr.from(tbl.add_offset(m * 8).read_i64().wrapping_as(USize).as(MutPtr[CVoid]))
+        br.rc_dec_owner_local(o)
+        m += 1
+    }
+    discard br.slab_trim()
+    pal_heap_free(tbl_raw)
+
+    testing.assert_eq_int(legacy_pages, 20, "20,440 16B records with 40B header take exact 20 OS slab pages")
+    testing.assert_eq_int(compact_pages, 10, "20,440 16B records with 16B compact header take exact 10 OS slab pages")
+    testing.assert_eq_int(legacy_pages, compact_pages * 2, "EXACT 2.00x slab density / -50% OS page footprint!")
+    testing.assert_eq_int(zc_rt_live_objects(), 0, "live == 0")
+    testing.assert_eq_int(zc_slab_os_pages_live_abi(), pages_base, "0 leaked OS slab pages")
+}
+
+// =========================================================================
+// 5. 16-Thread Concurrent Compact Alloc + `mark_shared` + Foreign Drop Stress
+// =========================================================================
+
+// Worker arg layout (48 bytes):
+//   +0  worker id `0..15`
+//   +8  shared_tbl (`16 * 128 * 8` bytes of shared compact parent+child trees)
+//   +16 desc_pod16 ptr (`TautTypeDesc*` POD 16B)
+//   +24 desc_par16 ptr (`TautTypeDesc*` 2-child 16B)
+//   +32 barrier counter ptr
+//   +40 out: pass flag (1 = pass)
+fn zc_rc4_16_thread_compact_worker(raw_arg MutPtr[CVoid]) MutPtr[CVoid] {
+    let arg = VirtAddr.from_mut_cvoid(raw_arg)
+    if arg.is_null() {
+        return null_cvoid()
+    }
+    let wid = arg.read_i64()
+    let shared_tbl = VirtAddr.from(arg.add_offset(8).read_i64().wrapping_as(USize))
+    let dp_pod = TypeDescPtr.from_virt(VirtAddr.from(arg.add_offset(16).read_i64().wrapping_as(USize)))
+    let dp_par = TypeDescPtr.from_virt(VirtAddr.from(arg.add_offset(24).read_i64().wrapping_as(USize)))
+    let bar_p = VirtAddr.from(arg.add_offset(32).read_i64().wrapping_as(USize)).as_mut_i64()
+
+    let br = PerceusTlsBridge.current()
+    var ok = if br.is_valid() && PerceusTlsBridge.is_mt_mode() { 1 } else { 0 }
+
+    // Phase A: 2,000 owner-local compact alloc + inc + inc_n + dec cycles (POD uninit & child-bearing)
+    var i = 0
+    while i < 2000
+        invariant 0 <= i && i <= 2000
+    {
+        let o = br.rc_alloc_compact_uninit(dp_pod)
+        let ov = VirtAddr.from_mut_cvoid(o.raw())
+        let tag_v = wid * 100000 + i
+        ov.add_offset(COMPACT_HDR_BYTES).write_i64(tag_v)
+        ov.add_offset(COMPACT_HDR_BYTES + 8).write_i64(tag_v ^ 0x5A5A)
+        if !br.is_compact_obj(o) || !br.is_slab_obj(o) || !br.rc_is_unique_owner_local(o) {
+            ok = 0
+        }
+        discard br.rc_inc_n_owner_local(o, 2)
+        if br.rc_is_unique_owner_local(o) {
+            ok = 0
+        }
+        br.rc_dec_owner_local(o)
+        br.rc_dec_owner_local(o)
+        if !br.rc_is_unique_owner_local(o) || ov.add_offset(COMPACT_HDR_BYTES).read_i64() != tag_v {
+            ok = 0
+        }
+        br.rc_dec_owner_local(o)
+        i += 1
+    }
+
+    // Phase B: Allocate 128 shared mixed compact trees (16B parent -> 16B compact child + 40B legacy child)
+    //          refcount = 2 (1 for owner, 1 for neighbor `(wid + 1) % 16`)
+    var m = 0
+    while m < 128
+        invariant 0 <= m && m <= 128
+    {
+        let ch16 = br.rc_alloc_compact_uninit(dp_pod)
+        VirtAddr.from_mut_cvoid(ch16.raw()).add_offset(COMPACT_HDR_BYTES).write_i64(0x66000000 + wid * 1000 + m)
+        let ch40 = br.rc_alloc_raw(PerceusTag.Record.tag().as(Int), 1, 2)
+        VirtAddr.from_mut_cvoid(ch40.raw()).add_offset(OBJ_HDR_BYTES).write_i64(0x99000000 + wid * 1000 + m)
+        let par = br.rc_alloc_compact(dp_par)
+        let pv = VirtAddr.from_mut_cvoid(par.raw())
+        pv.add_offset(COMPACT_HDR_BYTES).write_i64(ch16.raw().as(USize).wrapping_as(Int))
+        pv.add_offset(COMPACT_HDR_BYTES + 8).write_i64(ch40.raw().as(USize).wrapping_as(Int))
+        discard br.rc_inc_owner_local(par)
+        br.rc_mark_shared(par)
+        if !br.is_compact_obj(par) || !br.is_slab_obj(par) || rc_biased_owner(pv.read_i64()) != 0u32 {
+            ok = 0
+        }
+        shared_tbl.add_offset((wid * 128 + m) * 8).write_i64(par.raw().as(USize).wrapping_as(Int))
+        m += 1
+    }
+
+    unsafe { discard atomic_fetch_add_raw(bar_p, 1, 3) }
+    while unsafe { atomic_load_raw(bar_p, 1) } < 16 {}
+
+    // Phase C: Concurrent foreign inc_n/dec & cross-thread drop of own + neighbor mixed compact trees!
+    let peer = (wid + 1) % 16
+    var k = 0
+    while k < 128
+        invariant 0 <= k && k <= 128
+    {
+        let own_p = ObjPtr.from(shared_tbl.add_offset((wid * 128 + k) * 8).read_i64().wrapping_as(USize).as(MutPtr[CVoid]))
+        let peer_p = ObjPtr.from(shared_tbl.add_offset((peer * 128 + k) * 8).read_i64().wrapping_as(USize).as(MutPtr[CVoid]))
+        if !br.is_compact_obj(peer_p) || !br.is_slab_obj(peer_p) {
+            ok = 0
+        }
+        discard br.rc_inc_n_owner_local(peer_p, 2)
+        br.rc_dec_owner_local(peer_p)
+        br.rc_dec_owner_local(peer_p)
+        br.rc_dec_owner_local(own_p)
+        br.rc_dec_owner_local(peer_p)
+        k += 1
+    }
+
+    arg.add_offset(40).write_i64(ok)
+    null_cvoid()
+}
+
+@test
+fn test_compact_hdr16_16_thread_concurrent_mark_shared_and_foreign_drop_stress() {
+    let br = PerceusTlsBridge.current()
+    discard br.slab_trim()
+    PerceusTlsBridge.enter_mt_mode()
+    let pages_base = zc_slab_os_pages_live_abi()
+    let active_base = PerceusTlsBridge.active_threads()
+
+    var desc_pod_buf = CovLineScratch48 { w0 = 0u64, w1 = 0u64, w2 = 0u64, w3 = 0u64, w4 = 0u64, w5 = 0u64 }
+    var desc_par_buf = CovLineScratch48 { w0 = 0u64, w1 = 0u64, w2 = 0u64, w3 = 0u64, w4 = 0u64, w5 = 0u64 }
+    let dp_pod_u = TautTypeDesc.pod(PerceusTag.Record.tag().as(UInt32), 16u32).write_to(
+        VirtAddr.from_mut_cvoid(unsafe { MutPtr.of(desc_pod_buf).as(MutPtr[CVoid]) }),
+    ).addr().raw()
+    let dp_par_u = TautTypeDesc.with_children(PerceusTag.Record.tag().as(UInt32), 16u32, 2u32, 3u64).write_to(
+        VirtAddr.from_mut_cvoid(unsafe { MutPtr.of(desc_par_buf).as(MutPtr[CVoid]) }),
+    ).addr().raw()
+
+    let n_threads = 16
+    let shared_raw = pal_heap_calloc((n_threads * 128).wrapping_as(USize), 8usize)
+    let args_raw = pal_heap_calloc((n_threads * 6).wrapping_as(USize), 8usize)
+    let tids_raw = pal_heap_calloc(n_threads.wrapping_as(USize), 8usize)
+    testing.assert_false(
+        (shared_raw.as(USize)) == 0usize
+        || (args_raw.as(USize)) == 0usize
+        || (tids_raw.as(USize)) == 0usize,
+        "alloc 16-thread compact stress tables",
+    )
+
+    var bar Int = 0
+    let bar_u = unsafe { MutPtr.of(bar).as(USize) }
+    let args_base = VirtAddr.from_mut_cvoid(args_raw)
+    let tids_base = VirtAddr.from_mut_cvoid(tids_raw)
+    let entry = unsafe { c_fn_ptr(zc_rc4_16_thread_compact_worker) }
+
+    var t = 0
+    while t < n_threads
+        invariant 0 <= t && t <= n_threads
+    {
+        let cell = args_base.add_offset(t * 48)
+        cell.write_i64(t)
+        cell.add_offset(8).write_i64(shared_raw.as(USize).wrapping_as(Int))
+        cell.add_offset(16).write_i64(dp_pod_u.wrapping_as(Int))
+        cell.add_offset(24).write_i64(dp_par_u.wrapping_as(Int))
+        cell.add_offset(32).write_i64(bar_u.wrapping_as(Int))
+        cell.add_offset(40).write_i64(0)
+        var tid UInt64 = 0u64
+        let rc = unsafe { pthread_create(MutPtr.of(tid), null_const_cvoid(), entry, cell.as_mut_cvoid()) }
+        testing.assert_eq_int(rc.as(Int), 0, "spawn 16-thread compact worker")
+        tids_base.add_offset(t * 8).write_u64(tid)
+        t += 1
+    }
+
+    var j = 0
+    while j < n_threads
+        invariant 0 <= j && j <= n_threads
+    {
+        let tid = tids_base.add_offset(j * 8).read_u64()
+        var ret = null_cvoid()
+        testing.assert_eq_int(unsafe { pthread_join(tid, MutPtr.of(ret)) }.as(Int), 0, "join compact worker")
+        let cell = args_base.add_offset(j * 48)
+        testing.assert_eq_int(cell.add_offset(40).read_i64(), 1, "worker passed all compact 16-thread checks")
+        j += 1
+    }
+
+    pal_heap_free(tids_raw)
+    pal_heap_free(args_raw)
+    pal_heap_free(shared_raw)
+
+    testing.assert_eq_int(zc_rt_live_objects(), 0, "ZERO lost updates / ZERO leaks across 16 threads")
+    testing.assert_eq_int(
+        zc_slab_os_pages_live_abi(),
+        pages_base,
+        "ZERO leaked 64 KiB OS slab pages after 16-thread compact stress",
+    )
+    testing.assert_eq_int(
+        zc_tls_active_threads_abi(),
+        active_base,
+        "ZERO leaked TLS caches after 16-thread compact stress",
+    )
+}

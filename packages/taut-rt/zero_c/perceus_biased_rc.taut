@@ -10,26 +10,49 @@ import std.ffi
 import std.mem
 import std.verify
 
-/// Bit 62 of `TautObjHdr.rc` (`+0`): `1` iff the object resides in a 64 KiB L1 slab page.
-/// Bit 63 remains `0` for all live RC objects (`rc > 0`); `tag`, `len`, `cap`, `rc_mask` are
-/// 100% untouched (zero ABI breakage for `Stage-0`, `Stage-3`, and `packages/taut-rt/core/`).
+/// Bit 62 of `TautObjHdr.rc` / `TautCompactHdr.rc` (`+0`): `1` iff the object resides in a 64 KiB L1 slab page.
+/// Bit 63 remains `0` for all live RC objects (`rc > 0`); legacy 40B `tag`, `len`, `cap`, `rc_mask`
+/// remain 100% untouched (zero ABI breakage for `Stage-0`, `Stage-3`, and `packages/taut-rt/core/`).
 pub const RC_FLAG_SLAB_BIT UInt64 = 0x4000000000000000u64
 
-/// 30-bit biased owner thread-ID mask in bits `61..32` (`0` = shared, `1..=1_073_741_822` = owner).
-pub const RC_OWNER_MASK UInt64 = 0x3FFFFFFFu64
+/// Bit 61 of `rc` (`+0`): `1` iff the object uses the compact 16-byte `TautCompactHdr`
+/// (`+0 rc, +8 desc_ptr, +16 payload`); `0` iff legacy 40-byte `TautObjHdr`.
+pub const RC_FLAG_COMPACT_BIT UInt64 = 0x2000000000000000u64
+
+/// 29-bit biased owner thread-ID mask in bits `60..32` (`0` = shared, `1..=536_870_910` = owner),
+/// strictly disjoint from bit 61 (`RC_FLAG_COMPACT_BIT`) and bit 62 (`RC_FLAG_SLAB_BIT`).
+pub const RC_OWNER_MASK UInt64 = 0x1FFFFFFFu64
 
 /// 32-bit reference count mask in bits `31..0`.
 pub const RC_COUNT_MASK UInt64 = 0xFFFFFFFFu64
 
-/// Combined mask preserving bit 62 (`RC_FLAG_SLAB_BIT`) and low 32-bit refcount on `mark_shared`.
-pub const RC_SLAB_AND_COUNT_MASK UInt64 = 0x40000000FFFFFFFFu64
+/// Combined mask preserving bit 62 (`RC_FLAG_SLAB_BIT`), bit 61 (`RC_FLAG_COMPACT_BIT`),
+/// and low 32-bit refcount on `mark_shared` (clears ONLY 29-bit `owner_tid`).
+pub const RC_FLAGS_AND_COUNT_MASK UInt64 = 0x60000000FFFFFFFFu64
 
-/// Strict exclusive upper bound for biased `owner_tid` (`2^30 - 1 = 1_073_741_823`).
-pub const RC_MAX_OWNER_TID Int = 1073741823
+/// Backwards-compatible alias preserving BOTH bit 62 (`IS_SLAB`) AND bit 61 (`IS_COMPACT_HDR`).
+pub const RC_SLAB_AND_COUNT_MASK UInt64 = RC_FLAGS_AND_COUNT_MASK
+
+/// Strict exclusive upper bound for 29-bit biased `owner_tid` (`2^29 - 1 = 536_870_911`).
+pub const RC_MAX_OWNER_TID Int = 536870911
 
 // =========================================================================
-// 1. Formally Verified 1-Bit `IS_SLAB` + Biased-RC Header Word Codecs
+// 1. Formally Verified 2-Bit (`IS_SLAB`, `IS_COMPACT`) + 29-Bit Biased-RC Codecs
 // =========================================================================
+
+@inline
+@mem.no_heap
+@verify.checkfree
+@verify.lean("proofs/lean4/PerceusCompactHdr16Soundness.lean#thm_compact_rc_word_encode_decode_roundtrip")
+pub pure fn rc_biased_init_ex(owner_tid Int, is_slab Bool, is_compact Bool) Int
+    requires 0 <= owner_tid && owner_tid < RC_MAX_OWNER_TID
+    ensures result > 0
+{
+    let slab_bit = if is_slab { RC_FLAG_SLAB_BIT } else { 0u64 }
+    let compact_bit = if is_compact { RC_FLAG_COMPACT_BIT } else { 0u64 }
+    let hi = slab_bit | compact_bit | ((owner_tid.wrapping_as(UInt64) & RC_OWNER_MASK) << 32u64) | 1u64
+    hi.wrapping_as(Int)
+}
 
 @inline
 @mem.no_heap
@@ -39,9 +62,18 @@ pub pure fn rc_biased_init_flagged(owner_tid Int, is_slab Bool) Int
     requires 0 <= owner_tid && owner_tid < RC_MAX_OWNER_TID
     ensures result > 0
 {
-    let slab_bit = if is_slab { RC_FLAG_SLAB_BIT } else { 0u64 }
-    let hi = slab_bit | ((owner_tid.wrapping_as(UInt64) & RC_OWNER_MASK) << 32u64) | 1u64
-    hi.wrapping_as(Int)
+    rc_biased_init_ex(owner_tid, is_slab, false)
+}
+
+@inline
+@mem.no_heap
+@verify.checkfree
+@verify.lean("proofs/lean4/PerceusCompactHdr16Soundness.lean#thm_compact_rc_word_encode_decode_roundtrip")
+pub pure fn rc_biased_init_compact(owner_tid Int, is_slab Bool) Int
+    requires 0 <= owner_tid && owner_tid < RC_MAX_OWNER_TID
+    ensures result > 0
+{
+    rc_biased_init_ex(owner_tid, is_slab, true)
 }
 
 @inline
@@ -51,7 +83,7 @@ pub pure fn rc_biased_init(owner_tid Int) Int
     requires 1 <= owner_tid && owner_tid < RC_MAX_OWNER_TID
     ensures result > 0
 {
-    rc_biased_init_flagged(owner_tid, false)
+    rc_biased_init_ex(owner_tid, false, false)
 }
 
 @inline
@@ -78,6 +110,29 @@ pub pure fn rc_is_slab_word(rc_word Int) Bool {
 
 @inline
 @mem.no_heap
+@verify.checkfree
+@verify.lean("proofs/lean4/PerceusCompactHdr16Soundness.lean#thm_compact_rc_word_encode_decode_roundtrip")
+pub pure fn rc_is_compact_word(rc_word Int) Bool {
+    rc_word > 0 && ((rc_word.wrapping_as(UInt64) & RC_FLAG_COMPACT_BIT) != 0u64)
+}
+
+/// Checks that bulk `rc_inc_n(rc_word, n)` stays strictly inside the low 32-bit refcount without
+/// overflowing into bits 32..63 (strictly preserving `owner_tid`, `IS_COMPACT`, and `IS_SLAB`).
+@inline
+@mem.no_heap
+@verify.checkfree
+@verify.lean("proofs/lean4/PerceusCompactHdr16Soundness.lean#thm_compact_rc_word_inc_n_preserves_flags_and_owner")
+pub pure fn rc_word_can_inc_n(rc_word Int, n Int) Bool {
+    if rc_word <= 0 || n <= 0 || n > 2147483647 {
+        return false
+    }
+    let cnt = rc_biased_count(rc_word).as(UInt64)
+    let add = n.wrapping_as(UInt64)
+    cnt <= RC_COUNT_MASK - add
+}
+
+@inline
+@mem.no_heap
 fn cache_owner_tid(cache VirtAddr) UInt32 {
     if cache.is_null() {
         return 0u32
@@ -85,22 +140,22 @@ fn cache_owner_tid(cache VirtAddr) UInt32 {
     cache.add_offset(TautMtCacheHdr.type.offset_of(owner_tid)).read_u32()
 }
 
-/// Promotes a positive RC word to shared mode (`owner_tid = 0`), strictly preserving bit 62
-/// (`RC_FLAG_SLAB_BIT`) and the low 32-bit reference count.
+/// Promotes a positive RC word to shared mode (`owner_tid = 0`), strictly preserving BOTH bit 62
+/// (`RC_FLAG_SLAB_BIT`) AND bit 61 (`RC_FLAG_COMPACT_BIT`) AND the low 32-bit reference count.
 @mem.no_heap
 @verify.checkfree
-@verify.lean("proofs/lean4/PerceusSlabBiasedRcSoundness.lean#thm_rc_word_make_shared_preserves_slab_and_count")
+@verify.lean("proofs/lean4/PerceusCompactHdr16Soundness.lean#thm_compact_rc_word_make_shared_preserves_both_flags_and_count")
 pub pure fn rc_word_make_shared(rc_word Int) Int
     requires rc_word > 0
     ensures result >= 0
 {
-    (rc_word.wrapping_as(UInt64) & RC_SLAB_AND_COUNT_MASK).wrapping_as(Int)
+    (rc_word.wrapping_as(UInt64) & RC_FLAGS_AND_COUNT_MASK).wrapping_as(Int)
 }
 
-/// Monotonic wraparound for 30-bit owner TIDs (`1..=1_073_741_822`), never colliding with bit 62.
+/// Monotonic wraparound for 29-bit owner TIDs (`1..=536_870_910`), never colliding with bit 61 or 62.
 @mem.no_heap
 @verify.checkfree
-@verify.lean("proofs/lean4/PerceusSlabBiasedRcSoundness.lean#thm_rc_tid_wraparound_never_collides_with_slab_bit")
+@verify.lean("proofs/lean4/PerceusCompactHdr16Soundness.lean#thm_compact_next_owner_tid_bounded_29bit")
 pub pure fn rc_next_owner_tid(cur Int) Int
     ensures 1 <= result && result < RC_MAX_OWNER_TID
 {
@@ -230,34 +285,64 @@ fn rc_free_object_iterative_core(cache VirtAddr, obj VirtAddr, allow_local_drain
     while !cur.is_null() && guard < 16777216
         invariant 0 <= guard && guard <= 16777216
     {
-        let mask = cur.add_offset(TautObjHdr.type.offset_of(rc_mask)).read_u64()
-        let olen = cur.add_offset(TautObjHdr.type.offset_of(len)).read_i64()
-        let fields = cur.add_offset(OBJ_HDR_BYTES)
-        if mask == 0xFFFFFFFFFFFFFFFFu64 {
-            var i = 0
-            while i < olen && i < 16777216
-                invariant 0 <= i && i <= 16777216
-            {
-                let ch = VirtAddr.from(fields.add_offset(i * 8).read_i64().wrapping_as(USize))
-                if !ch.is_null() {
-                    if allow_local_drain {
-                        rc_dec_in_drain_local(cache, wl, ch)
-                    } else {
-                        rc_dec_in_drain(cache, wl, ch)
-                    }
-                }
-                i += 1
+        let cur_rc = cur.add_offset(TautObjHdr.type.offset_of(rc)).read_i64()
+        if rc_is_compact_word(cur_rc) {
+            compact_drop_visit_object(cache, wl, cur, allow_local_drain)
+            cache_delta_add_relaxed(cache, TautMtCacheHdr.type.offset_of(live_delta), -1)
+            if rc_is_slab_word(cur_rc) {
+                slab_free_known_slab(cache, cur)
+            } else {
+                // Compact OOM heap fallback (`bit 61 == 1, bit 62 == 0`): NEVER touch legacy `+8/+24`!
+                pal_heap_free(cur.as_mut_cvoid())
             }
-        } else if mask == 0xFFFFFFFFFFFFFFFEu64 && olen >= 0 && olen <= 16777216 {
-            let bm = VirtAddr.from(fields.add_offset(olen * 8).read_i64().wrapping_as(USize))
-            if !bm.is_null() {
+        } else {
+            let mask = cur.add_offset(TautObjHdr.type.offset_of(rc_mask)).read_u64()
+            let olen = cur.add_offset(TautObjHdr.type.offset_of(len)).read_i64()
+            let fields = cur.add_offset(OBJ_HDR_BYTES)
+            if mask == 0xFFFFFFFFFFFFFFFFu64 {
                 var i = 0
                 while i < olen && i < 16777216
                     invariant 0 <= i && i <= 16777216
                 {
-                    let word = bm.add_offset((i / 64) * 8).read_u64()
-                    let bit = (i % 64).wrapping_as(UInt64)
-                    if ((word >> bit) & 1u64) != 0u64 {
+                    let ch = VirtAddr.from(fields.add_offset(i * 8).read_i64().wrapping_as(USize))
+                    if !ch.is_null() {
+                        if allow_local_drain {
+                            rc_dec_in_drain_local(cache, wl, ch)
+                        } else {
+                            rc_dec_in_drain(cache, wl, ch)
+                        }
+                    }
+                    i += 1
+                }
+            } else if mask == 0xFFFFFFFFFFFFFFFEu64 && olen >= 0 && olen <= 16777216 {
+                let bm = VirtAddr.from(fields.add_offset(olen * 8).read_i64().wrapping_as(USize))
+                if !bm.is_null() {
+                    var i = 0
+                    while i < olen && i < 16777216
+                        invariant 0 <= i && i <= 16777216
+                    {
+                        let word = bm.add_offset((i / 64) * 8).read_u64()
+                        let bit = (i % 64).wrapping_as(UInt64)
+                        if ((word >> bit) & 1u64) != 0u64 {
+                            let ch = VirtAddr.from(fields.add_offset(i * 8).read_i64().wrapping_as(USize))
+                            if !ch.is_null() {
+                                if allow_local_drain {
+                                    rc_dec_in_drain_local(cache, wl, ch)
+                                } else {
+                                    rc_dec_in_drain(cache, wl, ch)
+                                }
+                            }
+                        }
+                        i += 1
+                    }
+                }
+            } else if mask != 0u64 {
+                let limit = if olen < 64 { olen } else { 64 }
+                var i = 0
+                while i < limit && i < 64
+                    invariant 0 <= i && i <= 64
+                {
+                    if ((mask >> i.wrapping_as(UInt64)) & 1u64) != 0u64 {
                         let ch = VirtAddr.from(fields.add_offset(i * 8).read_i64().wrapping_as(USize))
                         if !ch.is_null() {
                             if allow_local_drain {
@@ -270,32 +355,13 @@ fn rc_free_object_iterative_core(cache VirtAddr, obj VirtAddr, allow_local_drain
                     i += 1
                 }
             }
-        } else if mask != 0u64 {
-            let limit = if olen < 64 { olen } else { 64 }
-            var i = 0
-            while i < limit && i < 64
-                invariant 0 <= i && i <= 64
-            {
-                if ((mask >> i.wrapping_as(UInt64)) & 1u64) != 0u64 {
-                    let ch = VirtAddr.from(fields.add_offset(i * 8).read_i64().wrapping_as(USize))
-                    if !ch.is_null() {
-                        if allow_local_drain {
-                            rc_dec_in_drain_local(cache, wl, ch)
-                        } else {
-                            rc_dec_in_drain(cache, wl, ch)
-                        }
-                    }
-                }
-                i += 1
+            cache_delta_add_relaxed(cache, TautMtCacheHdr.type.offset_of(live_delta), -1)
+            if rc_is_slab_word(cur_rc) {
+                // O(1) 1-bit `RC_FLAG_SLAB_BIT` dispatch: ZERO tag/cap loads & ZERO global directory probe!
+                slab_free_known_slab(cache, cur)
+            } else {
+                free_non_slab_obj(cache, cur)
             }
-        }
-        let cur_rc = cur.add_offset(TautObjHdr.type.offset_of(rc)).read_i64()
-        cache_delta_add_relaxed(cache, TautMtCacheHdr.type.offset_of(live_delta), -1)
-        if rc_is_slab_word(cur_rc) {
-            // O(1) 1-bit `RC_FLAG_SLAB_BIT` dispatch: ZERO tag/cap loads & ZERO global directory probe!
-            slab_free_known_slab(cache, cur)
-        } else {
-            free_non_slab_obj(cache, cur)
         }
         if wl.add_offset(520).read_i64() == 0 {
             break
@@ -400,6 +466,7 @@ fn cache_rc_dec(cache VirtAddr, ptr ObjPtr) {
     }
 }
 
+@mem.no_heap
 fn rc_clear_owner_word(obj VirtAddr) {
     let rc_p = obj.add_offset(TautObjHdr.type.offset_of(rc)).as_mut_i64()
     var r = unsafe { atomic_load_raw(rc_p, 1) }
@@ -414,15 +481,20 @@ fn rc_clear_owner_word(obj VirtAddr) {
     }
 }
 
-/// Promotes a biased-RC object (and its direct RC-managed children) to shared mode (`owner_tid = 0`).
-/// Matches `taut_rc_mark_shared` (`packages/taut-rt/core/perceus_core.taut:635`, `D-11`).
-@lean_model("proofs/lean4/TautRtRuntimeSoundness.lean#thm_zc_rc_biased_lifecycle")
+/// Promotes a biased-RC object (legacy 40B OR compact 16B, and its direct RC-managed children)
+/// to shared mode (`owner_tid = 0`), strictly preserving BOTH `IS_SLAB` (bit 62) and `IS_COMPACT` (bit 61).
+@lean_model("proofs/lean4/PerceusCompactHdr16Soundness.lean#thm_mixed_mark_shared_preserves_compact_and_slab_on_parent_and_children")
 fn cache_rc_mark_shared(ptr ObjPtr) {
     let obj = VirtAddr.from_mut_cvoid(ptr.raw())
     if obj.is_null() {
         return
     }
     rc_clear_owner_word(obj)
+    let rc_w = obj.add_offset(TautObjHdr.type.offset_of(rc)).atomic_load_relaxed_i64()
+    if rc_is_compact_word(rc_w) {
+        compact_mark_shared_children(obj)
+        return
+    }
     let mask = obj.add_offset(TautObjHdr.type.offset_of(rc_mask)).read_u64()
     let olen = obj.add_offset(TautObjHdr.type.offset_of(len)).read_i64()
     let fields = obj.add_offset(OBJ_HDR_BYTES)
@@ -452,6 +524,58 @@ fn cache_rc_mark_shared(ptr ObjPtr) {
             i += 1
         }
     }
+}
+
+/// Bulk reference-count increment (`+n`) strictly preserving bit 62 (`IS_SLAB`), bit 61 (`IS_COMPACT`),
+/// and 29-bit `owner_tid` on both 40B legacy and 16B compact headers.
+@inline
+@mem.no_heap
+fn cache_rc_inc_n(cache VirtAddr, ptr ObjPtr, n Int) ObjPtr {
+    let obj = VirtAddr.from_mut_cvoid(ptr.raw())
+    if obj.is_null() || n <= 0 {
+        return ptr
+    }
+    let rc_addr = obj.add_offset(TautObjHdr.type.offset_of(rc))
+    if rc_is_single_threaded_mode() {
+        let r = rc_addr.read_i64()
+        if !rc_word_can_inc_n(r, n) {
+            return ptr
+        }
+        let my_tid = cache_owner_tid(cache)
+        if my_tid != 0u32 && rc_biased_owner(r) == my_tid {
+            rc_addr.write_i64(r.wrapping_add(n))
+            return ptr
+        }
+    }
+    let rc_p = rc_addr.as_mut_i64()
+    let r = unsafe { atomic_load_raw(rc_p, 0) }
+    if rc_word_can_inc_n(r, n) {
+        unsafe { discard atomic_fetch_add_raw(rc_p, n, 0) }
+    }
+    ptr
+}
+
+/// Owner-local Biased-RC bulk increment (`+n`): non-atomic when `owner_tid == my_tid`, atomic RMW
+/// when shared/foreign; strictly preserves bit 62 (`IS_SLAB`) and bit 61 (`IS_COMPACT_HDR`).
+@inline
+@mem.no_heap
+@lean_model("proofs/lean4/PerceusCompactHdr16Soundness.lean#thm_compact_rc_word_inc_n_preserves_flags_and_owner")
+fn cache_rc_inc_n_owner_local(cache VirtAddr, ptr ObjPtr, n Int) ObjPtr {
+    let obj = VirtAddr.from_mut_cvoid(ptr.raw())
+    if obj.is_null() || n <= 0 {
+        return ptr
+    }
+    let rc_addr = obj.add_offset(TautObjHdr.type.offset_of(rc))
+    let r = rc_addr.read_i64()
+    if !rc_word_can_inc_n(r, n) {
+        return ptr
+    }
+    let my_tid = cache_owner_tid(cache)
+    if my_tid != 0u32 && rc_biased_owner(r) == my_tid {
+        rc_addr.write_i64(r.wrapping_add(n))
+        return ptr
+    }
+    cache_rc_inc_n(cache, ptr, n)
 }
 
 /// Owner-local Biased-RC uniqueness check: plain non-atomic load when `owner_tid == my_tid`,
@@ -600,4 +724,22 @@ pub fn zc_cache_rc_is_unique_owner_local(cache VirtAddr, ptr ObjPtr) Int
     ensures result == 0 || result == 1
 {
     if cache_rc_is_unique_owner_local(cache, ptr) { 1 } else { 0 }
+}
+
+@ffi.export("taut_zc_rc_inc_n")
+@lean_model("proofs/lean4/PerceusCompactHdr16Soundness.lean#thm_compact_rc_word_inc_n_preserves_flags_and_owner")
+pub fn zc_rc_inc_n(ptr ObjPtr, n Int) ObjPtr {
+    cache_rc_inc_n(current_mt_cache(), ptr, n)
+}
+
+@ffi.export("taut_zc_rc_inc_n_owner_local")
+@lean_model("proofs/lean4/PerceusCompactHdr16Soundness.lean#thm_compact_rc_word_inc_n_preserves_flags_and_owner")
+pub fn zc_rc_inc_n_owner_local(ptr ObjPtr, n Int) ObjPtr {
+    cache_rc_inc_n_owner_local(current_mt_cache(), ptr, n)
+}
+
+@ffi.export("taut_zc_cache_rc_inc_n_owner_local")
+@lean_model("proofs/lean4/PerceusCompactHdr16Soundness.lean#thm_compact_rc_word_inc_n_preserves_flags_and_owner")
+pub fn zc_cache_rc_inc_n_owner_local(cache VirtAddr, ptr ObjPtr, n Int) ObjPtr {
+    cache_rc_inc_n_owner_local(cache, ptr, n)
 }
