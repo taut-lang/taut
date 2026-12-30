@@ -100,3 +100,141 @@ fn test_rt_core_100pct_proof_closure_regressions() {
     testing.assert_eq_int(unsafe { tls_no_cow_depth }, 0, "tls_no_cow_depth reset to 0 on thread exit")
     testing.assert_eq_int(rt_buf_tls_drain_abi(), 0, "second TLS drain is idempotent (0 double-free)")
 }
+
+// Negative-control mirror of the pre-DEF-313 buggy `c = target` branch to verify why it triggered
+// O(N^2) +1 reallocs between 128M (1 GiB) and 256M (2 GiB).
+pure fn buggy_next_list_cap_control(cur_cap Int, min_needed Int) Int {
+    let target = if min_needed < 4 { 4 } else if min_needed > 268435456 { 268435456 } else { min_needed }
+    var c = if cur_cap < 4 { 4 } else if cur_cap > 268435456 { 268435456 } else { cur_cap }
+    while c < target
+        invariant 4 <= c && c <= 268435456
+    {
+        if c >= 134217728 {
+            c = target
+        } else {
+            c = c * 2
+        }
+    }
+    if min_needed > 268435456 { min_needed } else { c }
+}
+
+@test
+fn test_rt_next_list_cap_amortized_o1_def313() {
+    // 1. Primary DEF-313 regression: 1 GiB (128M) +1 push MUST jump directly to 2 GiB (256M), NOT 128M+1!
+    testing.assert_eq_int(
+        rt_next_list_cap(134217728, 134217729),
+        268435456,
+        "128M -> 128M+1 jumps directly to MAX_LIST_CAP (256M)"
+    )
+    testing.assert_eq_int(
+        rt_checked_alloc_bytes(40, rt_next_list_cap(134217728, 134217729), 8),
+        2147483688,
+        "checked_alloc_bytes accepts 256M jump (2 GiB + 40B <= 64 GiB)"
+    )
+    // Negative control: unpatched `c = target` returned 134217729 (+1 elem!) instead of 268435456
+    testing.assert_eq_int(
+        buggy_next_list_cap_control(134217728, 134217729),
+        134217729,
+        "negative control: pre-DEF-313 buggy branch returned +1 element"
+    )
+    // CoW-clone / extend from 0 past 128M also jumps cleanly to 256M (no +1 cliff)
+    testing.assert_eq_int(
+        rt_next_list_cap(0, 134217729),
+        268435456,
+        "extend/clone from 0 to 128M+1 rounds cleanly to 256M"
+    )
+
+    // 2. All boundary cases (0, 1, 2, 3, 4, 128M-1, 128M, 256M-1, 256M, 256M+1)
+    testing.assert_eq_int(rt_next_list_cap(0, 1), 4, "cap 0 -> 4")
+    testing.assert_eq_int(rt_next_list_cap(1, 2), 4, "cap 1 -> 4")
+    testing.assert_eq_int(rt_next_list_cap(2, 3), 4, "cap 2 -> 4")
+    testing.assert_eq_int(rt_next_list_cap(3, 4), 6, "cap 3 -> 6 (preserves >= 2*cur_cap)")
+    testing.assert_eq_int(rt_next_list_cap(4, 5), 8, "cap 4 -> 8")
+    testing.assert_eq_int(rt_next_list_cap(134217727, 134217728), 268435454, "cap 128M-1 -> 256M-2")
+    testing.assert_eq_int(rt_next_list_cap(134217728, 134217729), 268435456, "cap 128M -> 256M")
+    testing.assert_eq_int(rt_next_list_cap(200000000, 200000001), 268435456, "cap 200M -> 256M")
+    testing.assert_eq_int(rt_next_list_cap(268435455, 268435456), 268435456, "cap 256M-1 -> 256M")
+    testing.assert_eq_int(rt_next_list_cap(268435456, 268435456), 268435456, "cap 256M steady")
+    testing.assert_eq_int(rt_next_list_cap(268435456, 268435457), 268435457, "cap > 256M passthrough")
+    testing.assert_eq_int(
+        rt_checked_alloc_bytes(40, rt_next_list_cap(268435456, 268435457), 8),
+        -1,
+        "> 256M fails closed"
+    )
+
+    // 3. Exact simulated capacity ladder from 0 to 268,435,456: MUST be exactly 27 reallocs (NOT 134,217,754!)
+    //    and total copied elements == 268,435,452 (< 2 * MAX_LIST_CAP, amortized O(1))
+    var cap = 0
+    var reallocs = 0
+    var total_copied = 0
+    while cap < 268435456 {
+        let next = rt_next_list_cap(cap, cap + 1)
+        testing.assert_true(next > cap, "strict progress on every growth step")
+        testing.assert_true(next == 268435456 || next >= cap * 2, "geometric growth invariant")
+        total_copied += cap
+        cap = next
+        reallocs += 1
+    }
+    testing.assert_eq_int(cap, 268435456, "ladder reaches exact MAX_LIST_CAP (256M)")
+    testing.assert_eq_int(reallocs, 27, "exact logarithmic 27 reallocs from 0 to 256M (NOT 134,217,754)")
+    testing.assert_eq_int(total_copied, 268435452, "total copied elements == 2^28 - 4 (amortized < 1 copy/push)")
+    testing.assert_true(total_copied <= 2 * 268435456, "amortized O(1) total copy bound <= 2 * MAX_LIST_CAP")
+
+    // Starting from cap = 1 (`rt_list_push(null, val)`) also takes exact 27 reallocs
+    var cap1 = 1
+    var reallocs1 = 0
+    while cap1 < 268435456 {
+        cap1 = rt_next_list_cap(cap1, cap1 + 1)
+        reallocs1 += 1
+    }
+    testing.assert_eq_int(reallocs1, 27, "exact 27 reallocs from cap=1 to 256M")
+
+    // Negative control: buggy ladder hits 1000+ reallocs in just the first 1000 elements past 128M
+    var bcap = 134217728
+    var breallocs = 0
+    while bcap < 134218728 {
+        bcap = buggy_next_list_cap_control(bcap, bcap + 1)
+        breallocs += 1
+    }
+    testing.assert_eq_int(
+        breallocs,
+        1000,
+        "negative control: buggy version took 1000 reallocs for +1000 elems past 128M"
+    )
+
+    // 4. Sibling `rt_next_bytes_cap` 512 MiB -> 1 GiB cliff fix & exact 27-realloc ladder
+    testing.assert_eq_int(
+        rt_next_bytes_cap(536870912, 536870913),
+        1073741824,
+        "bytes 512 MiB -> 512 MiB+1 jumps directly to 1 GiB"
+    )
+    testing.assert_eq_int(
+        rt_next_bytes_cap(0, 536870913),
+        1073741824,
+        "bytes extend from 0 past 512 MiB jumps to 1 GiB"
+    )
+    testing.assert_eq_int(rt_next_bytes_cap(0, 1), 16, "bytes cap 0 -> 16")
+    testing.assert_eq_int(rt_next_bytes_cap(8, 9), 16, "bytes cap 8 -> 16")
+    testing.assert_eq_int(rt_next_bytes_cap(9, 10), 18, "bytes cap 9 -> 18 (preserves >= 2*cap_bytes)")
+    testing.assert_eq_int(rt_next_bytes_cap(16, 17), 32, "bytes cap 16 -> 32")
+    testing.assert_eq_int(rt_next_bytes_cap(536870911, 536870912), 1073741822, "bytes cap 512 MiB-1 -> 1 GiB-2")
+    testing.assert_eq_int(rt_next_bytes_cap(1073741823, 1073741824), 1073741824, "bytes cap 1 GiB-1 -> 1 GiB")
+    testing.assert_eq_int(rt_next_bytes_cap(1073741824, 1073741824), 1073741824, "bytes cap 1 GiB steady")
+    testing.assert_eq_int(rt_next_bytes_cap(1073741824, 1073741825), 1073741825, "bytes cap > 1 GiB passthrough")
+
+    var bcap_cur = 0
+    var breallocs_bytes = 0
+    var bcopied = 0
+    while bcap_cur < 1073741824 {
+        let next_b = rt_next_bytes_cap(bcap_cur, bcap_cur + 1)
+        testing.assert_true(next_b > bcap_cur, "bytes strict progress")
+        testing.assert_true(next_b == 1073741824 || next_b >= bcap_cur * 2, "bytes geometric growth invariant")
+        bcopied += bcap_cur
+        bcap_cur = next_b
+        breallocs_bytes += 1
+    }
+    testing.assert_eq_int(bcap_cur, 1073741824, "bytes ladder reaches exact 1 GiB")
+    testing.assert_eq_int(breallocs_bytes, 27, "exact logarithmic 27 reallocs from 0 to 1 GiB (NOT 536,870,938)")
+    testing.assert_eq_int(bcopied, 1073741808, "bytes total copied == 2^30 - 16")
+    testing.assert_true(bcopied <= 2 * 1073741824, "bytes amortized O(1) total copy bound <= 2 * MAX_BYTES_CAP")
+}

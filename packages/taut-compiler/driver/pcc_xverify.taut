@@ -61,6 +61,26 @@ impl MutationAuditReport {
             SpecStrength.SpecPartial
         }
     }
+
+    /// Fail-closed `--require-strong-specs` gate: passes ONLY when `total > 0` and `0` weak
+    /// or fail-closed error survivors exist (rejects both `SpecWeak` and `SpecPartial`).
+    pub pure fn require_strong_specs(self) Result[Bool, Text]
+        ensures match result { Ok(_) => self.total > 0 && self.survived_weak_spec == 0, Err(_) => true }
+    {
+        if self.total > 0 && self.survived_weak_spec == 0 {
+            Ok(true)
+        } else if self.survived_weak_spec > 0 {
+            Err(
+                "error[PCC-MUTATE]: `--require-strong-specs` rejected `" ++ self.fn_name
+                ++ "` (WEAK SPEC: " ++ text.from_int(self.survived_weak_spec) ++ " survivor(s))"
+            )
+        } else {
+            Err(
+                "error[PCC-MUTATE]: `--require-strong-specs` rejected `" ++ self.fn_name
+                ++ "` (PARTIAL: 0 evaluated mutants)"
+            )
+        }
+    }
 }
 
 pub record PccMutationAuditor {}
@@ -261,10 +281,13 @@ impl PccMutationAuditor {
             let orig_i = batch_items[bi].mut_idx
             let oc = outcomes[bi]
             if orig_i >= 0 && orig_i < verdicts.len() && orig_i < details.len() && orig_i < witnesses.len() {
-                if !oc.survived {
+                if !oc.survived && !oc.fail_thm.is_empty() {
                     verdicts[orig_i] = MutVerdict.MutKilled
                     details[orig_i] = "killed by kernel (" ++ oc.fail_thm ++ ")"
                     witnesses[orig_i] = ""
+                } else if !oc.survived {
+                    verdicts[orig_i] = MutVerdict.MutSurvivedWeakSpec
+                    details[orig_i] = "FAIL-CLOSED: kernel batch error/timeout (cannot certify MutKilled)"
                 } else if oc.is_equiv {
                     verdicts[orig_i] = MutVerdict.MutEquivalent
                     details[orig_i] = "proved equivalent by batched Lean `omega`"
@@ -377,6 +400,7 @@ impl PccMutationAuditor {
         var entries List[MutantEntry] = []
         var killed = 0
         var weak = 0
+        var concrete_kills = 0
         var concrete_wits = 0
         var i = 0
         while i < muts.len() {
@@ -387,33 +411,69 @@ impl PccMutationAuditor {
                     entries.push(MutantEntry { id = mid, description = mdesc, verdict = MutVerdict.MutKilled, detail = "parse rejected: " ++ pe.message, witness = "" })
                 }
                 Ok(mp) => {
-                    let mrep = tv.PureVerifier.check_parsed(mp, msrc, strict_ov)
-                    if !mrep.ok || !mrep.all_clauses_proved() {
-                        killed = d_inc(killed)
-                        entries.push(MutantEntry { id = mid, description = mdesc, verdict = MutVerdict.MutKilled, detail = "killed by L0 verifier", witness = "" })
-                    } else {
-                        var wtxt = ""
-                        match mir.AstLowerer.lower_program_with_config(
-                            fn_name ++ "_" ++ mid, mp.arena, mp.program, mir.MirLowerConfig.default()
-                        ) {
-                            Ok(mmir) => match PccMutateFast.find_distinguishing_witness(
-                                orig_mir, mmir, fn_name, orig_parsed.arena, orig_parsed.program, scoped_src
+                    // Stage 2 fast concrete contract falsification BEFORE full L0 re-verification!
+                    var killed_fast = false
+                    var lowered_mir Option[mir.MirModule] = None
+                    match mir.AstLowerer.lower_program_with_config(
+                        fn_name ++ "_" ++ mid, mp.arena, mp.program, mir.MirLowerConfig.default()
+                    ) {
+                        Ok(mmir) => {
+                            match PccMutateFast.falsify_mutant_contract(
+                                mmir, fn_name, mp.arena, mp.program, msrc
                             ) {
-                                Some(w) => {
-                                    wtxt = w.format_compact()
-                                    concrete_wits = d_inc(concrete_wits)
+                                Some(cex_r) => {
+                                    killed = d_inc(killed)
+                                    concrete_kills = d_inc(concrete_kills)
+                                    killed_fast = true
+                                    entries.push(MutantEntry {
+                                            id = mid
+                                            description = mdesc
+                                            verdict = MutVerdict.MutKilled
+                                            detail = "killed by fast concrete probe (" ++ cex_r ++ ")"
+                                            witness = ""
+                                    })
+                                }
+                                None => { lowered_mir = Some(mmir) }
+                            }
+                        }
+                        // @allow(silent_err_swallow: fall back to L0 verification when MIR lowering declines mutant)
+                        Err(_) => {}
+                    }
+                    if !killed_fast {
+                        let mrep = tv.PureVerifier.check_parsed(mp, msrc, strict_ov)
+                        if !mrep.ok || !mrep.all_clauses_proved() {
+                            killed = d_inc(killed)
+                            entries.push(MutantEntry { id = mid, description = mdesc, verdict = MutVerdict.MutKilled, detail = "killed by L0 verifier", witness = "" })
+                        } else {
+                            var wtxt = ""
+                            match lowered_mir {
+                                Some(mmir) => {
+                                    let wit_opt = match PccMutateFast.find_distinguishing_witness(
+                                        orig_mir, mmir, fn_name, orig_parsed.arena, orig_parsed.program, scoped_src
+                                    ) {
+                                        Some(w) => Some(w)
+                                        None => PccFunnelBoundaryProbe.find_vector_witness(
+                                            orig_mir, mmir, fn_name, orig_parsed.arena, orig_parsed.program, scoped_src
+                                        )
+                                    }
+                                    match wit_opt {
+                                        Some(w) => {
+                                            wtxt = w.format_compact()
+                                            concrete_wits = d_inc(concrete_wits)
+                                        }
+                                        None => {}
+                                    }
                                 }
                                 None => {}
                             }
-                            Err(_) => {}
+                            weak = d_inc(weak)
+                            let det = if !wtxt.is_empty() {
+                                "SURVIVED & non-equivalent (" ++ wtxt ++ "): weak spec!"
+                            } else {
+                                "SURVIVED L0 verification: weak `ensures` spec!"
+                            }
+                            entries.push(MutantEntry { id = mid, description = mdesc, verdict = MutVerdict.MutSurvivedWeakSpec, detail = det, witness = wtxt })
                         }
-                        weak = d_inc(weak)
-                        let det = if !wtxt.is_empty() {
-                            "SURVIVED & non-equivalent (" ++ wtxt ++ "): weak spec!"
-                        } else {
-                            "SURVIVED L0 verification: weak `ensures` spec!"
-                        }
-                        entries.push(MutantEntry { id = mid, description = mdesc, verdict = MutVerdict.MutSurvivedWeakSpec, detail = det, witness = wtxt })
                     }
                 }
             }
@@ -429,7 +489,7 @@ impl PccMutationAuditor {
             effective_kill_pct = pct
             elapsed_ms = t0.elapsed_ms()
             lean_invocations = 0
-            concrete_kills = 0
+            concrete_kills = concrete_kills
             concrete_witnesses = concrete_wits
             cache_hit = false
             entries = entries
@@ -722,10 +782,13 @@ impl PccMutationAuditor {
             if f_i >= 0 && f_i < fn_verdicts.len() && f_i < fn_details.len() && f_i < fn_witnesses.len()
                 && m_i >= 0 && m_i < fn_verdicts[f_i].len() && m_i < fn_details[f_i].len()
                 && m_i < fn_witnesses[f_i].len() {
-                if !oc.survived {
+                if !oc.survived && !oc.fail_thm.is_empty() {
                     fn_verdicts[f_i][m_i] = MutVerdict.MutKilled
                     fn_details[f_i][m_i] = "killed by kernel (" ++ oc.fail_thm ++ ")"
                     fn_witnesses[f_i][m_i] = ""
+                } else if !oc.survived {
+                    fn_verdicts[f_i][m_i] = MutVerdict.MutSurvivedWeakSpec
+                    fn_details[f_i][m_i] = "FAIL-CLOSED: kernel batch error/timeout (cannot certify MutKilled)"
                 } else if oc.is_equiv {
                     fn_verdicts[f_i][m_i] = MutVerdict.MutEquivalent
                     fn_details[f_i][m_i] = "proved equivalent by batched Lean `omega`"
@@ -816,6 +879,23 @@ impl PccMutationAuditor {
         var cache = MutationAuditCache.new()
         let reps = PccMutationAuditor.audit_all_contracted_cached(src, filter_fn, cache)?
         Ok(reps)
+    }
+
+    /// Fail-closed `--require-strong-specs` checker across all audited function reports.
+    pub pure fn check_require_strong_specs(reports List[MutationAuditReport]) Result[Bool, Text]
+        ensures match result { Ok(_) => reports.len() > 0, Err(_) => true }
+    {
+        if reports.len() == 0 {
+            return Err("error[PCC-MUTATE]: `--require-strong-specs` failed (0 audited functions)")
+        }
+        var i = 0
+        while i < reports.len()
+            invariant i >= 0 && reports.len() > 0
+        {
+            discard reports[i].require_strong_specs()?
+            i = d_inc(i)
+        }
+        Ok(true)
     }
 }
 

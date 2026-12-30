@@ -23,25 +23,31 @@ pub record MutantOutcome {
 }
 
 pub record FnMutateSummary {
-    pub fn_name   Text
-    pub killed    Int
-    pub survived  Int
-    pub skipped   Int
-    pub score_pct PctTenths
-    pub strength  ContractStrength
-    where killed >= 0 && survived >= 0 && skipped >= 0
+    pub fn_name       Text
+    pub killed        Int
+    pub equivalent    Int
+    pub survived      Int
+    pub skipped       Int
+    pub unknown       Int
+    pub score_pct     PctTenths
+    pub strength      ContractStrength
+    pub spec_strength SpecMutateStrength
+    where killed >= 0 && equivalent >= 0 && survived >= 0 && skipped >= 0 && unknown >= 0
 }
 
 pub record SpecMutateReport {
     pub target         Text
     pub total_mutants  Int
     pub killed         Int
+    pub equivalent     Int
     pub survived       Int
     pub skipped        Int
+    pub unknown        Int
     pub score_pct      PctTenths
+    pub spec_strength  SpecMutateStrength
     pub functions      List[FnMutateSummary]
     pub outcomes       List[MutantOutcome]
-    where total_mutants >= 0 && killed >= 0 && survived >= 0 && skipped >= 0
+    where total_mutants >= 0 && killed >= 0 && equivalent >= 0 && survived >= 0 && skipped >= 0 && unknown >= 0
 }
 
 pub record SpecMutateScorer {
@@ -75,35 +81,45 @@ impl SpecMutateScorer {
         SpecMutateScorer { schema_version = 1 }
     }
 
+    @deny(wildcard_match)
     pub pure fn score(self, target Text, outcomes List[MutantOutcome]) SpecMutateReport
         ensures outcomes.len() == 0 => result.killed == 0
         ensures outcomes.len() == 0 => result.survived == 0
         ensures outcomes.len() == 0 => result.skipped == 0
+        ensures outcomes.len() == 0 => result.unknown == 0
     {
         if outcomes.len() == 0 {
             return SpecMutateReport {
                 target,
                 total_mutants = 0,
                 killed = 0,
+                equivalent = 0,
                 survived = 0,
                 skipped = 0,
+                unknown = 0,
                 score_pct = PctTenths.from(1000),
+                spec_strength = SpecMutateStrength.Partial,
                 functions = [],
                 outcomes = [],
             }
         }
         var fn_names List[Text] = []
         var fn_killed List[Int] = []
+        var fn_equiv List[Int] = []
         var fn_survived List[Int] = []
         var fn_skipped List[Int] = []
+        var fn_unknown List[Int] = []
 
         var total_killed = 0
+        var total_equiv = 0
         var total_survived = 0
         var total_skipped = 0
+        var total_unknown = 0
 
         var i = 0
         while i < outcomes.len()
-            invariant i >= 0 && total_killed >= 0 && total_survived >= 0 && total_skipped >= 0 && outcomes.len() > 0
+            invariant i >= 0 && total_killed >= 0 && total_equiv >= 0 && total_survived >= 0
+            && total_skipped >= 0 && total_unknown >= 0 && outcomes.len() > 0
         {
             let o = outcomes[i]
             var idx = find_fn_idx(fn_names, o.fn_name)
@@ -111,8 +127,10 @@ impl SpecMutateScorer {
                 idx = fn_names.len()
                 fn_names.push(o.fn_name)
                 fn_killed.push(0)
+                fn_equiv.push(0)
                 fn_survived.push(0)
                 fn_skipped.push(0)
+                fn_unknown.push(0)
             }
             match o.verdict {
                 Killed => {
@@ -133,19 +151,35 @@ impl SpecMutateScorer {
                         fn_skipped[idx] = step_inc(fn_skipped[idx])
                     }
                 }
+                Equivalent => {
+                    total_equiv = step_inc(total_equiv)
+                    if idx >= 0 && idx < fn_equiv.len() {
+                        fn_equiv[idx] = step_inc(fn_equiv[idx])
+                    }
+                }
+                UnknownFailClosed => {
+                    total_unknown = step_inc(total_unknown)
+                    if idx >= 0 && idx < fn_unknown.len() {
+                        fn_unknown[idx] = step_inc(fn_unknown[idx])
+                    }
+                }
             }
             i = step_inc(i)
         }
 
         var fn_summaries List[FnMutateSummary] = []
         var k = 0
-        while k < fn_names.len() && k < fn_killed.len() && k < fn_survived.len() && k < fn_skipped.len()
+        while k < fn_names.len() && k < fn_killed.len() && k < fn_equiv.len()
+            && k < fn_survived.len() && k < fn_skipped.len() && k < fn_unknown.len()
             invariant outcomes.len() > 0
         {
             let fk = clamp_nonneg(fn_killed[k])
+            let feq = clamp_nonneg(fn_equiv[k])
             let fs = clamp_nonneg(fn_survived[k])
             let fsk = clamp_nonneg(fn_skipped[k])
+            let funk = clamp_nonneg(fn_unknown[k])
             let active = sum2_capped(fk, fs)
+            let ftotal = sum2_capped(sum2_capped(active, feq), sum2_capped(fsk, funk))
             let spct = safe_pct_tenths(fk, active, 1000)
             let strength = if active == 0 {
                 ContractStrength.Untested
@@ -156,26 +190,40 @@ impl SpecMutateScorer {
             } else {
                 ContractStrength.Partial
             }
+            let sstrength = SpecMutateStrength.classify(ftotal, fk, feq, fs, sum2_capped(fsk, funk))
             fn_summaries.push(FnMutateSummary {
                     fn_name = fn_names[k],
                     killed = fk,
+                    equivalent = feq,
                     survived = fs,
                     skipped = fsk,
+                    unknown = funk,
                     score_pct = spct,
                     strength,
+                    spec_strength = sstrength,
             })
             k = step_inc(k)
         }
 
         let active_total = sum2_capped(total_killed, total_survived)
         let overall_pct = safe_pct_tenths(total_killed, active_total, 1000)
+        let overall_strength = SpecMutateStrength.classify(
+            outcomes.len(),
+            total_killed,
+            total_equiv,
+            total_survived,
+            sum2_capped(total_skipped, total_unknown)
+        )
         SpecMutateReport {
             target,
             total_mutants = outcomes.len(),
             killed = total_killed,
+            equivalent = total_equiv,
             survived = total_survived,
             skipped = total_skipped,
+            unknown = total_unknown,
             score_pct = overall_pct,
+            spec_strength = overall_strength,
             functions = fn_summaries,
             outcomes,
         }
@@ -266,13 +314,57 @@ impl SpecMutateReport {
         while i < self.functions.len()
             invariant self.functions.len() > 0
         {
-            if self.functions[i].strength == ContractStrength.Weak {
+            if self.functions[i].strength == ContractStrength.Weak
+                || self.functions[i].spec_strength == SpecMutateStrength.WeakSpec
+            {
                 weak = true
                 break
             }
             i = step_inc(i)
         }
         weak
+    }
+
+    /// Fail-closed `--require-strong-specs` gate: accepts ONLY when at least one function
+    /// was audited and EVERY audited function achieved `SpecMutateStrength.Strong` (rejects both
+    /// `WeakSpec` and `Partial`).
+    pub pure fn require_strong_specs(self) Result[Bool, KernelErr]
+        ensures match result {
+        Ok(_) => self.functions.len() > 0 && self.survived == 0
+            && self.unknown == 0 && self.skipped == 0
+        Err(_) => true
+    }
+    {
+        if self.functions.len() == 0 {
+            return Err(KernelErr.new(InvalidInput, "require-strong-specs failed: no audited functions"))
+        }
+        if self.survived > 0 || self.unknown > 0 || self.skipped > 0
+            || self.spec_strength.tag() != SpecMutateStrength.Strong.tag()
+        {
+            return Err(
+                KernelErr.new(
+                    InvalidInput,
+                    "require-strong-specs failed: overall spec strength is `" ++ self.spec_strength.label() ++ "`"
+                )
+            )
+        }
+        var i = 0
+        while i < self.functions.len()
+            invariant self.functions.len() > 0 && self.survived == 0 && self.unknown == 0 && self.skipped == 0
+        {
+            let f = self.functions[i]
+            if f.spec_strength.tag() != SpecMutateStrength.Strong.tag() {
+                return Err(
+                    KernelErr.new(
+                        InvalidInput,
+                        "require-strong-specs failed: `" ++ f.fn_name ++ "` has strength `"
+                        ++ f.spec_strength.label() ++ "`"
+                    )
+                )
+            }
+            i = step_inc(i)
+        }
+        Ok(true)
     }
 
     pub pure fn render_table(self) Text {
@@ -308,7 +400,7 @@ impl SpecMutateReport {
             let f = self.functions[i]
             let factive = sum2_capped(f.killed, f.survived)
             tb.push("  [")
-            tb.push(f.strength.label())
+            tb.push(f.spec_strength.label())
             tb.push("] ")
             tb.push(f.fn_name)
             tb.push(": ")
@@ -318,7 +410,17 @@ impl SpecMutateReport {
             tb.push(" killed (")
             tb.push(format_pct(f.score_pct))
             tb.push(")")
-            if f.strength == ContractStrength.Weak {
+            if f.equivalent > 0 {
+                tb.push(" [equiv=")
+                tb.push(text.from_int(f.equivalent))
+                tb.push("]")
+            }
+            if f.unknown > 0 {
+                tb.push(" [unknown=")
+                tb.push(text.from_int(f.unknown))
+                tb.push("]")
+            }
+            if f.spec_strength == SpecMutateStrength.WeakSpec {
                 tb.push(" — weak/under-specified `ensures` contract!")
             }
             tb.push("\n")
@@ -357,11 +459,14 @@ impl SpecMutateReport {
                 json.JsonValue.object()
                 .set("fn_name", json.JStr(f.fn_name))
                 .set("killed", json.JInt(f.killed))
+                .set("equivalent", json.JInt(f.equivalent))
                 .set("survived", json.JInt(f.survived))
                 .set("skipped", json.JInt(f.skipped))
+                .set("unknown", json.JInt(f.unknown))
                 .set("score_pct_tenths", json.JInt(f.score_pct.raw()))
                 .set("score_pct", json.JStr(format_pct(f.score_pct)))
                 .set("strength", json.JStr(f.strength.slug()))
+                .set("spec_strength", json.JStr(f.spec_strength.slug()))
             )
             i = step_inc(i)
         }
@@ -389,10 +494,13 @@ impl SpecMutateReport {
         .set("target", json.JStr(self.target))
         .set("total_mutants", json.JInt(self.total_mutants))
         .set("killed", json.JInt(self.killed))
+        .set("equivalent", json.JInt(self.equivalent))
         .set("survived", json.JInt(self.survived))
         .set("skipped", json.JInt(self.skipped))
+        .set("unknown", json.JInt(self.unknown))
         .set("score_pct_tenths", json.JInt(self.score_pct.raw()))
         .set("score_pct", json.JStr(format_pct(self.score_pct)))
+        .set("spec_strength", json.JStr(self.spec_strength.slug()))
         .set("has_weak_specs", json.JBool(self.has_weak_specs()))
         .set("functions", json.JArr(f_arr))
         .set("outcomes", json.JArr(o_arr))

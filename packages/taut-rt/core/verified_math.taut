@@ -122,19 +122,31 @@ pub pure fn rt_bytes_words(n Int, extra Int) Int
 pub pure fn rt_next_bytes_cap(cap_bytes Int, min_needed Int) Int
     ensures 16 <= result
     ensures (min_needed <= 1073741824) => min_needed <= result
+    ensures (min_needed <= 1073741824) => result <= 1073741824
+    ensures (cap_bytes < 536870912 && min_needed <= 1073741824 && cap_bytes < min_needed) => result >= cap_bytes * 2
+    ensures (536870912 <= cap_bytes && cap_bytes < 1073741824 && min_needed <= 1073741824 && cap_bytes < min_needed) => result == 1073741824
 {
     let target = if min_needed < 16 { 16 } else if min_needed > 1073741824 { 1073741824 } else { min_needed }
-    var c = if cap_bytes < 16 { 16 } else if cap_bytes > 1073741824 { 1073741824 } else { cap_bytes }
+    var c = if cap_bytes < 9 { 16 } else if cap_bytes > 1073741824 { 1073741824 } else { cap_bytes }
     while c < target
-        invariant 16 <= c && c <= 1073741824
+        invariant 9 <= c && c <= 1073741824
     {
         if c >= 536870912 {
-            c = target
+            c = 1073741824
         } else {
             c = c * 2
         }
     }
-    if min_needed > 1073741824 { min_needed } else { c }
+    let cf = c
+    if min_needed > 1073741824 {
+        min_needed
+    } else if 536870912 <= cap_bytes && cap_bytes < 1073741824 && cap_bytes < min_needed {
+        1073741824
+    } else if 9 <= cap_bytes && cap_bytes < 536870912 && cap_bytes < min_needed {
+        if cf < cap_bytes * 2 { cap_bytes * 2 } else { cf }
+    } else {
+        cf
+    }
 }
 
 @mem.no_heap
@@ -263,19 +275,31 @@ pub pure fn rt_flat_stride_positive(elem_bytes Int) Int
 pub pure fn rt_next_list_cap(cur_cap Int, min_needed Int) Int
     ensures 4 <= result
     ensures (min_needed <= 268435456) => min_needed <= result
+    ensures (min_needed <= 268435456) => result <= 268435456
+    ensures (cur_cap < 134217728 && min_needed <= 268435456 && cur_cap < min_needed) => result >= cur_cap * 2
+    ensures (134217728 <= cur_cap && cur_cap < 268435456 && min_needed <= 268435456 && cur_cap < min_needed) => result == 268435456
 {
     let target = if min_needed < 4 { 4 } else if min_needed > 268435456 { 268435456 } else { min_needed }
-    var c = if cur_cap < 4 { 4 } else if cur_cap > 268435456 { 268435456 } else { cur_cap }
+    var c = if cur_cap < 3 { 4 } else if cur_cap > 268435456 { 268435456 } else { cur_cap }
     while c < target
-        invariant 4 <= c && c <= 268435456
+        invariant 3 <= c && c <= 268435456
     {
         if c >= 134217728 {
-            c = target
+            c = 268435456
         } else {
             c = c * 2
         }
     }
-    if min_needed > 268435456 { min_needed } else { c }
+    let cf = c
+    if min_needed > 268435456 {
+        min_needed
+    } else if 134217728 <= cur_cap && cur_cap < 268435456 && cur_cap < min_needed {
+        268435456
+    } else if 3 <= cur_cap && cur_cap < 134217728 && cur_cap < min_needed {
+        if cf < cur_cap * 2 { cur_cap * 2 } else { cf }
+    } else {
+        cf
+    }
 }
 
 @inline

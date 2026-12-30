@@ -178,78 +178,91 @@ pub pure fn null_trace_buf_ptr() TraceBufPtr {
 }
 
 impl VirtAddr {
+    @inline
     @mem.no_heap
     @verify.checkfree
     pub pure fn is_null(self) Bool {
         self.raw() == 0usize
     }
 
+    @inline
     @mem.no_heap
     @verify.checkfree
     pub pure fn from_mut_cvoid(p MutPtr[CVoid]) VirtAddr {
         VirtAddr.from(p.as(USize))
     }
 
+    @inline
     @mem.no_heap
     @verify.checkfree
     pub pure fn from_const_cvoid(p Ptr[CVoid]) VirtAddr {
         VirtAddr.from(p.as(USize))
     }
 
+    @inline
     @mem.no_heap
     @verify.checkfree
     pub pure fn as_mut_cvoid(self) MutPtr[CVoid] {
         self.raw().as(MutPtr[CVoid])
     }
 
+    @inline
     @mem.no_heap
     @verify.checkfree
     pub pure fn as_const_cvoid(self) Ptr[CVoid] {
         self.raw().as(Ptr[CVoid])
     }
 
+    @inline
     @mem.no_heap
     @verify.checkfree
     pub pure fn as_mut_i64(self) MutPtr[Int] {
         self.raw().as(MutPtr[Int])
     }
 
+    @inline
     @mem.no_heap
     @verify.checkfree
     pub pure fn as_ptr_i64(self) Ptr[Int] {
         self.raw().as(Ptr[Int])
     }
 
+    @inline
     @mem.no_heap
     @verify.checkfree
     pub pure fn as_mut_u64(self) MutPtr[UInt64] {
         self.raw().as(MutPtr[UInt64])
     }
 
+    @inline
     @mem.no_heap
     @verify.checkfree
     pub pure fn as_ptr_u64(self) Ptr[UInt64] {
         self.raw().as(Ptr[UInt64])
     }
 
+    @inline
     @mem.no_heap
     @verify.checkfree
     pub pure fn as_mut_u8(self) MutPtr[UInt8] {
         self.raw().as(MutPtr[UInt8])
     }
 
+    @inline
     @mem.no_heap
     @verify.checkfree
     pub pure fn as_ptr_u8(self) Ptr[UInt8] {
         self.raw().as(Ptr[UInt8])
     }
 
+    @inline
     @mem.no_heap
     @verify.checkfree
     pub pure fn add_bytes(self, delta USize) VirtAddr {
         VirtAddr.from(self.raw().wrapping_add(delta))
     }
 
+    @inline
     @mem.no_heap
     @verify.checkfree
     pub pure fn add_offset(self, delta Int) VirtAddr {
@@ -257,54 +270,76 @@ impl VirtAddr {
         VirtAddr.from(self.raw().wrapping_add(d))
     }
 
+    @inline
     @mem.no_heap
     pub fn read_i64(self) Int {
         unsafe { self.as_ptr_i64().read() }
     }
 
+    @inline
     @mem.no_heap
     pub fn write_i64(self, val Int) {
         unsafe { self.as_mut_i64().write(val) }
     }
 
+    @inline
     @mem.no_heap
     pub fn read_u64(self) UInt64 {
         unsafe { self.as_ptr_u64().read() }
     }
 
+    @inline
     @mem.no_heap
     pub fn write_u64(self, val UInt64) {
         unsafe { self.as_mut_u64().write(val) }
     }
 
+    @inline
     @mem.no_heap
     pub fn read_u32(self) UInt32 {
         unsafe { self.raw().as(Ptr[UInt32]).read() }
     }
 
+    @inline
     @mem.no_heap
     pub fn write_u32(self, val UInt32) {
         unsafe { self.raw().as(MutPtr[UInt32]).write(val) }
     }
 
+    @inline
     @mem.no_heap
     pub fn read_u8(self) UInt8 {
         unsafe { self.as_ptr_u8().read() }
     }
 
+    @inline
     @mem.no_heap
     pub fn write_u8(self, val UInt8) {
         unsafe { self.as_mut_u8().write(val) }
     }
 
+    @inline
     @mem.no_heap
     pub fn atomic_load_i64(self) Int {
         unsafe { atomic_load_raw(self.as_mut_i64(), 1) }
     }
 
+    @inline
     @mem.no_heap
     pub fn atomic_store_i64(self, val Int) {
         unsafe { discard atomic_store_raw(self.as_mut_i64(), val, 2) }
+    }
+
+    @inline
+    @mem.no_heap
+    pub fn atomic_load_relaxed_i64(self) Int {
+        unsafe { atomic_load_raw(self.as_mut_i64(), 0) }
+    }
+
+    @inline
+    @mem.no_heap
+    pub fn atomic_store_relaxed_i64(self, val Int) {
+        unsafe { discard atomic_store_raw(self.as_mut_i64(), val, 0) }
     }
 }
 

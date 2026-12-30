@@ -1,11 +1,13 @@
 // packages/taut-kernel/spec_mutate.taut
 // Pure-Taut S1 Anti-Vacuity Specification Mutation Engine (`taut check --spec-mutate`, `D-75`).
-// Deterministically mutates bodies of `ensures`-bearing functions across 5 canonical operators:
-//   1. BoundaryFlip  (`<` <-> `<=`, `>` <-> `>=`)
-//   2. ArithOpFlip   (`+` <-> `-`)
-//   3. ConstPerturb  (`0 -> (-1)`, `k -> k + 1`)
-//   4. CondNegate    (`if c {` -> `if !(c) {`)
-//   5. ReturnPerturb (`return e` / tail `e` -> `(e) + 1`, `(e) - 1`, or `!(e)` for Bool)
+// Deterministically mutates bodies of `ensures`-bearing functions across 7 canonical operators:
+//   1. BoundaryFlip     (`<` <-> `<=`, `>` <-> `>=`)
+//   2. ArithOpFlip      (`+` <-> `-`)
+//   3. ConstPerturb     (`0 -> (-1)`, `k -> k + 1`)
+//   4. CondNegate       (`if c {` -> `if !(c) {`)
+//   5. ReturnPerturb    (`return e` / tail `e` -> `(e) + 1`, `(e) - 1`, or `!(e)` for Bool)
+//   6. StmtDelete       (delete a non-return side-effecting / assignment / swap statement)
+//   7. ElementOverwrite (overwrite `a[i] = expr` / `a.set(i, expr)` / `a.field = expr` with `0`)
 // Never mutates `requires`/`ensures`/`invariant`/`decreases`/`assert`/`ghost`/`proof`/comments/strings.
 
 import std.encoding.json
@@ -29,14 +31,17 @@ pub type LineNo = Int where self >= 1
 @ffi.repr(UInt8)
 @derive(Eq)
 pub enum MutationOpKind {
-    BoundaryFlip  = 0
-    ArithOpFlip   = 1
-    ConstPerturb  = 2
-    CondNegate    = 3
-    ReturnPerturb = 4
+    BoundaryFlip     = 0
+    ArithOpFlip      = 1
+    ConstPerturb     = 2
+    CondNegate       = 3
+    ReturnPerturb    = 4
+    StmtDelete       = 5
+    ElementOverwrite = 6
 }
 
 impl MutationOpKind {
+    @deny(wildcard_match)
     pub pure fn slug(self) Text {
         match self {
             BoundaryFlip => "boundary_flip"
@@ -44,6 +49,8 @@ impl MutationOpKind {
             ConstPerturb => "const_perturb"
             CondNegate => "cond_negate"
             ReturnPerturb => "return_perturb"
+            StmtDelete => "stmt_delete"
+            ElementOverwrite => "elem_overwrite"
         }
     }
 
@@ -58,6 +65,10 @@ impl MutationOpKind {
             Some(MutationOpKind.CondNegate)
         } else if s == "return_perturb" {
             Some(MutationOpKind.ReturnPerturb)
+        } else if s == "stmt_delete" {
+            Some(MutationOpKind.StmtDelete)
+        } else if s == "elem_overwrite" {
+            Some(MutationOpKind.ElementOverwrite)
         } else {
             None
         }
@@ -67,17 +78,22 @@ impl MutationOpKind {
 @ffi.repr(UInt8)
 @derive(Eq)
 pub enum MutantVerdict {
-    Killed          = 0
-    Survived        = 1
-    SkippedParseErr = 2
+    Killed            = 0
+    Survived          = 1
+    SkippedParseErr   = 2
+    Equivalent        = 3
+    UnknownFailClosed = 4
 }
 
 impl MutantVerdict {
+    @deny(wildcard_match)
     pub pure fn slug(self) Text {
         match self {
             Killed => "killed"
             Survived => "survived"
             SkippedParseErr => "parse_error"
+            Equivalent => "equivalent"
+            UnknownFailClosed => "unknown_fail_closed"
         }
     }
 
@@ -88,8 +104,63 @@ impl MutantVerdict {
             Some(MutantVerdict.Survived)
         } else if s == "parse_error" {
             Some(MutantVerdict.SkippedParseErr)
+        } else if s == "equivalent" {
+            Some(MutantVerdict.Equivalent)
+        } else if s == "unknown_fail_closed" {
+            Some(MutantVerdict.UnknownFailClosed)
         } else {
             None
+        }
+    }
+}
+
+@ffi.repr(UInt8)
+@derive(Eq)
+pub enum SpecMutateStrength {
+    Strong   = 0
+    Partial  = 1
+    WeakSpec = 2
+}
+
+impl SpecMutateStrength {
+    @deny(wildcard_match)
+    pub pure fn label(self) Text {
+        match self {
+            Strong => "STRONG"
+            Partial => "PARTIAL"
+            WeakSpec => "WEAK SPEC"
+        }
+    }
+
+    @deny(wildcard_match)
+    pub pure fn slug(self) Text {
+        match self {
+            Strong => "strong"
+            Partial => "partial"
+            WeakSpec => "weak_spec"
+        }
+    }
+
+    pub pure fn is_strong(self) Bool {
+        self == SpecMutateStrength.Strong
+    }
+
+    /// Fail-closed monotonic classification:
+    ///   - Any surviving non-equivalent mutant -> `WeakSpec`
+    ///   - Else empty or any unknown/error/skipped mutant -> `Partial`
+    ///   - Else (all mutants killed or formally equivalent) -> `Strong`
+    pub pure fn classify(total Int, killed Int, equiv Int, survived Int, unknown Int) SpecMutateStrength
+        requires total >= 0 && killed >= 0 && equiv >= 0 && survived >= 0 && unknown >= 0
+        ensures survived > 0 => result == SpecMutateStrength.WeakSpec
+        ensures (survived == 0 && (total == 0 || unknown > 0)) => result == SpecMutateStrength.Partial
+        ensures (survived == 0 && total > 0 && unknown == 0) => result == SpecMutateStrength.Strong
+    {
+        if survived > 0 {
+            SpecMutateStrength.WeakSpec
+        } else if total == 0 || unknown > 0 {
+            SpecMutateStrength.Partial
+        } else {
+            SpecMutateStrength.Strong
         }
     }
 }
@@ -383,12 +454,15 @@ pure fn parse_small_uint(s Text) Option[Int] {
 
 record FnBodySpan {
     pub fn_name         Text
+    pub decl_start      Int
+    pub contract_start  Int
     pub body_start      Int
     pub body_end        Int
     pub body_start_line Int
     pub ret_is_int      Bool
     pub ret_is_bool     Bool
-    where body_start >= 0 && body_end >= body_start && body_start_line >= 1
+    where decl_start >= 0 && contract_start >= decl_start && body_start >= contract_start
+        && body_end >= body_start && body_start_line >= 1
 }
 
 /// Returns `true` if the token immediately following a balanced `{ ... }` block inside a
@@ -586,8 +660,16 @@ pure fn find_ensures_fn_bodies(src Text) List[FnBodySpan] {
                     let body_end = if after_body > found_brace { step_dec(after_body) } else { found_brace }
                     if has_ensures && !is_test && !is_skip && body_end > found_brace {
                         let bstart_line = if cur_line >= 1 { cur_line } else { 1 }
+                        let d_start = if p >= 0 && p <= found_brace { p } else { found_brace }
+                        let c_start = if after_params >= d_start && after_params <= found_brace {
+                            after_params
+                        } else {
+                            d_start
+                        }
                         out.push(FnBodySpan {
                                 fn_name,
+                                decl_start = d_start,
+                                contract_start = c_start,
                                 body_start = found_brace,
                                 body_end,
                                 body_start_line = bstart_line,
@@ -697,112 +779,9 @@ pure fn text_contains_word(s Text, target Text) Bool {
     false
 }
 
-/// Finds the final tail expression span `(start, end, line)` inside a function body if the
-/// last non-empty, non-comment statement is a plain expression (not `let`/`var`/`if`/`while`/`for`/`match`/`return`/`assert`).
-pure fn find_tail_expr_span(src Text, span FnBodySpan) Option[(Int, Int, Int)] {
-    let body_lo = step_inc(span.body_start)
-    let body_hi = span.body_end
-    if body_lo >= body_hi {
-        return None
-    }
-    // Trim trailing whitespace & comments backwards line by line
-    var end = body_hi
-    while end > body_lo
-        invariant end >= body_lo && end <= body_hi
-    {
-        let prev = step_dec(end)
-        if is_ws(src.byte_at(prev)) {
-            end = prev
-        } else {
-            break
-        }
-    }
-    if end <= body_lo {
-        return None
-    }
-    // Find start of the last line inside the body
-    var line_start = end
-    while line_start > body_lo
-        invariant line_start >= body_lo && line_start <= end
-    {
-        let prev = step_dec(line_start)
-        if src.byte_at(prev) == 10 {
-            break
-        }
-        line_start = prev
-    }
-    // Strip trailing inline `//` comment on the last line
-    let end_no_comment = find_line_end(src, line_start, end)
-    let (ts, te) = trim_ascii_slice(src, line_start, end_no_comment)
-    if ts >= te {
-        return None
-    }
-    let b0 = src.byte_at(ts)
-    // Skip comments, closing braces, or structured statements
-    if b0 == 47 || b0 == 125 || b0 == 123 {
-        return None
-    }
-    if is_ident_start(b0) {
-        let we = read_word_end(src, ts)
-        let first_w = safe_slice(src, ts, we)
-        if first_w == "let" || first_w == "var" || first_w == "if" || first_w == "while"
-            || first_w == "for" || first_w == "match" || first_w == "return" || first_w == "assert"
-            || first_w == "assume" || first_w == "break" || first_w == "continue" || first_w == "ghost"
-            || first_w == "proof"
-        {
-            return None
-        }
-    }
-    // Ensure balanced parens/brackets on the single-line tail expression and no trailing `=` assignment
-    var k = if ts >= 0 { ts } else { 0 }
-    var pdepth = 0
-    var bdepth = 0
-    while k < te
-        invariant k >= 0 && pdepth >= 0 && bdepth >= 0
-    {
-        let (nk, _) = skip_comment_or_string(src, k)
-        if nk > k {
-            k = nk
-            continue
-        }
-        let c = src.byte_at(k)
-        if c == 40 {
-            pdepth = step_inc(pdepth)
-        } else if c == 41 {
-            if pdepth <= 0 {
-                return None
-            }
-            pdepth = step_dec(pdepth)
-        } else if c == 91 {
-            bdepth = step_inc(bdepth)
-        } else if c == 93 {
-            if bdepth <= 0 {
-                return None
-            }
-            bdepth = step_dec(bdepth)
-        } else if c == 123 || c == 125 {
-            return None
-        } else if c == 61 && pdepth == 0 && bdepth == 0 {
-            // Reject `x = y` assignment (not `==`, `!=`, `<=`, `>=`)
-            let prev_c = safe_byte(src, if k > 0 { step_dec(k) } else { -1 })
-            let next_c = safe_byte(src, step_inc(k))
-            if next_c != 61 && prev_c != 61 && prev_c != 33 && prev_c != 60 && prev_c != 62 {
-                return None
-            }
-        }
-        k = step_inc(k)
-    }
-    if pdepth != 0 || bdepth != 0 {
-        return None
-    }
-    let tail_line = sum2_capped(span.body_start_line, count_newlines_range(src, span.body_start, ts))
-    let safe_line = if tail_line >= 1 { tail_line } else { 1 }
-    Some((ts, te, safe_line))
-}
-
 impl SpecMutator {
     pub pure fn new() SpecMutator {
-        SpecMutator { max_mutants_per_fn = 16 }
+        SpecMutator { max_mutants_per_fn = 24 }
     }
 
     pub pure fn with_cap(cap Int) SpecMutator
@@ -824,6 +803,13 @@ impl SpecMutator {
         var next_id = start_id
         var emitted = 0
         let cap = self.max_mutants_per_fn
+        // Operators 6 & 7: `ElementOverwrite` + `StmtDelete` emitted first so container/sort
+        // mutation operators are never starved by scalar literal/operator perturbations.
+        let (nid_after_cs, em_after_cs) = emit_stmt_delete_and_elem_overwrite(
+            file, src, span, next_id, emitted, cap, out
+        )
+        next_id = if nid_after_cs >= 1 { nid_after_cs } else { 1 }
+        emitted = if em_after_cs >= 0 { em_after_cs } else { 0 }
         let end = span.body_end
         var p = step_inc(span.body_start)
         var line = span.body_start_line
