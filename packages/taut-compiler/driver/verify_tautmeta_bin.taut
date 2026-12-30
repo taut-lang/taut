@@ -1180,14 +1180,15 @@ impl TautMetaCovCache {
         (None, false)
     }
 
-    /// Computes stable per-target-path + verification-policy pointer key for previous-package incremental replay.
+    /// Computes policy-scoped per-target-path pointer key for previous-package function-body incremental replay.
     pure fn latest_pkg_pointer_key(target_path Text, target_key Text, policy_scope Text) Text {
         crypto.crypto_sha256_hex(
             "tmbin-latest-v2|" ++ loader.PathUtil.normalize(target_path) ++ "|" ++ target_key ++ "|" ++ policy_scope
         )
     }
 
-    /// Loads the previous sealed `.tautmeta.bin` bundle matching BOTH `target_path` AND `policy_scope`.
+    /// Loads the previous sealed `.tautmeta.bin` bundle for `target_path` under the exact same policy scope
+    /// (`strict_overflow`, `max_z3_per_fn`, `ext_dep_sha`, `pkg_emb_sha` incl. `no_runtime` & Lean pins).
     pub fn load_latest_prev_bundle(
         tautmeta_dir Text,
         target_path Text,
@@ -1207,7 +1208,7 @@ impl TautMetaCovCache {
         }
     }
 
-    /// Atomically persists BOTH `<pkg_key>.tautmeta.bin` AND `latest_<path_policy_hash>.tautmeta.bin`.
+    /// Atomically persists BOTH `<pkg_key>.tautmeta.bin` AND policy-scoped `latest_<path_policy_hash>.tautmeta.bin`.
     pub fn store_pkg_tautmeta_bin(
         tautmeta_dir Text,
         target_path Text,

@@ -10081,3 +10081,179 @@ pub pure fn mlp_graph(a T2D, w1 T2D, b1 T2D, w2 T2D, b2 T2D) T2D {
     let r_gbu = PureVerifier.check_source(gpu_bad_unsafe, false)
     testing.assert_true(!r_gbu.ok && r_gbu.has_code(DiagCode.E0414), "NEG 2b: unsafe inside @gpu.graph MUST fail closed with E0414")
 }
+
+@test
+fn test_d89_main_return_contract_and_for_range_hoist() {
+    // 1. Positive: all 4 canonical hosted `main()` return signatures PASS
+    let m_unit = "fn main() {\n    let x = 1\n    discard x\n}\n"
+    let m_unit_exp = "fn main() Unit {\n    ()\n}\n"
+    let m_int = "fn main() Int {\n    0\n}\n"
+    let m_i32 = "fn main() Int32 {\n    0i32\n}\n"
+    let m_res_unit = "pure fn step(ok Bool) Result[Int, Text] {\n    if ok { Ok(1) } else { Err(\"fail\") }\n}\nfn main() Result[Unit, Text] {\n    let v = step(true)?\n    discard v\n    Ok(())\n}\n"
+    let m_res_int = "pub record AppErr { pub code Int }\nimpl AppErr {\n    pub pure fn to_text(self) Text { \"err\" }\n}\nfn main() Result[Int, AppErr] {\n    Ok(42)\n}\n"
+    testing.assert_true(PureVerifier.check_source(m_unit, false).ok, "fn main() (Unit) MUST pass")
+    testing.assert_true(PureVerifier.check_source(m_unit_exp, false).ok, "fn main() Unit MUST pass")
+    testing.assert_true(PureVerifier.check_source(m_int, false).ok, "fn main() Int MUST pass")
+    testing.assert_true(PureVerifier.check_source(m_i32, false).ok, "fn main() Int32 MUST pass")
+    testing.assert_true(PureVerifier.check_source(m_res_unit, false).ok, "fn main() Result[Unit, Text] MUST pass")
+    testing.assert_true(PureVerifier.check_source(m_res_int, false).ok, "fn main() Result[Int, AppErr] MUST pass")
+
+    // 2. Negative: unsupported top-level `main()` return types fail closed with E0205
+    let bad_float = "fn main() Float { 3.14 }\n"
+    let bad_text = "fn main() Text { \"hello\" }\n"
+    let bad_bool = "fn main() Bool { true }\n"
+    let bad_opt = "fn main() Option[Int] { Some(1) }\n"
+    let bad_list = "fn main() List[Int] { [1, 2] }\n"
+    let bad_res_txt = "fn main() Result[Text, Text] { Ok(\"hi\") }\n"
+    let bad_res_rec = "pub record Payload { pub x Int }\nfn main() Result[Payload, Text] { Ok(Payload { x = 1 }) }\n"
+    let rf = PureVerifier.check_source(bad_float, false)
+    let rt = PureVerifier.check_source(bad_text, false)
+    let rb = PureVerifier.check_source(bad_bool, false)
+    let ro = PureVerifier.check_source(bad_opt, false)
+    let rl = PureVerifier.check_source(bad_list, false)
+    let rrt = PureVerifier.check_source(bad_res_txt, false)
+    let rrr = PureVerifier.check_source(bad_res_rec, false)
+    testing.assert_true(!rf.ok && rf.has_code(DiagCode.E0205), "fn main() Float MUST fail closed with E0205")
+    testing.assert_true(!rt.ok && rt.has_code(DiagCode.E0205), "fn main() Text MUST fail closed with E0205")
+    testing.assert_true(!rb.ok && rb.has_code(DiagCode.E0205), "fn main() Bool MUST fail closed with E0205")
+    testing.assert_true(!ro.ok && ro.has_code(DiagCode.E0205), "fn main() Option[Int] MUST fail closed with E0205")
+    testing.assert_true(!rl.ok && rl.has_code(DiagCode.E0205), "fn main() List[Int] MUST fail closed with E0205")
+    testing.assert_true(!rrt.ok && rrt.has_code(DiagCode.E0205), "fn main() Result[Text, Text] MUST fail closed with E0205")
+    testing.assert_true(!rrr.ok && rrr.has_code(DiagCode.E0205), "fn main() Result[Payload, Text] MUST fail closed with E0205")
+
+    // 3. Freestanding / `--no-runtime`: accept Unit/Int, reject Result[...] fail-closed with E0205
+    let fs_opts = VerifyOptions.default().with_no_runtime(true)
+    match syntax.Parser.parse_source(m_unit) {
+        Ok(p) => { testing.assert_true(PureVerifier.check_parsed_with_options(p, m_unit, fs_opts).ok, "freestanding fn main() MUST pass") }
+        Err(_) => { testing.assert_true(false, "parse m_unit") }
+    }
+    match syntax.Parser.parse_source(m_int) {
+        Ok(p) => { testing.assert_true(PureVerifier.check_parsed_with_options(p, m_int, fs_opts).ok, "freestanding fn main() Int MUST pass") }
+        Err(_) => { testing.assert_true(false, "parse m_int") }
+    }
+    match syntax.Parser.parse_source(m_res_unit) {
+        Ok(p) => {
+            let rfs1 = PureVerifier.check_parsed_with_options(p, m_res_unit, fs_opts)
+            testing.assert_true(!rfs1.ok && rfs1.has_code(DiagCode.E0205), "freestanding Result[Unit, Text] main() MUST fail closed with E0205")
+        }
+        Err(_) => { testing.assert_true(false, "parse m_res_unit") }
+    }
+    match syntax.Parser.parse_source(m_res_int) {
+        Ok(p) => {
+            let rfs2 = PureVerifier.check_parsed_with_options(p, m_res_int, fs_opts)
+            testing.assert_true(!rfs2.ok && rfs2.has_code(DiagCode.E0205), "freestanding Result[Int, AppErr] main() MUST fail closed with E0205")
+        }
+        Err(_) => { testing.assert_true(false, "parse m_res_int") }
+    }
+
+    // 4. Non-entry `main` (impl method, trait method, extern fn) MUST NOT be rejected
+    let non_entry = """
+pub record Runner { pub x Int }
+impl Runner {
+    pub pure fn main(self) Float { 1.5 }
+}
+pub trait Entry {
+    pure fn main(self) Text
+}
+extern "C" {
+    fn main() Float
+}
+"""
+    testing.assert_true(PureVerifier.check_source(non_entry, false).ok, "impl/trait/extern main MUST NOT be rejected")
+
+    // 5. Inline `for i in 0..v.len_u8()` range-bound postcondition hoisting (positive + negative controls)
+    let for_pos = """
+pub record ByteView { pub byte_len Int }
+impl ByteView {
+    pub pure fn len_u8(self) Int
+        requires self.byte_len >= 0
+        ensures result >= 0 && result == self.byte_len
+    {
+        self.byte_len
+    }
+
+    pub pure fn get_u8(self, idx Int) Int
+        requires self.byte_len >= 0 && idx >= 0 && idx < self.byte_len
+        ensures result >= 0
+    {
+        idx
+    }
+}
+pub pure fn scan_sum(v ByteView) Int
+    requires v.byte_len >= 0 && v.byte_len <= 100
+    ensures result >= 0
+{
+    var acc = 0
+    for i in 0..v.len_u8() {
+        let b = v.get_u8(i)
+        if acc <= 1000000 && b <= 1000 {
+            acc = acc + b
+        }
+    }
+    acc
+}
+"""
+    testing.assert_true(PureVerifier.check_source(for_pos, false).ok, "for i in 0..v.len_u8() MUST hoist ensures and verify v.get_u8(i)")
+
+    let for_neg_incl = """
+pub record ByteView { pub byte_len Int }
+impl ByteView {
+    pub pure fn len_u8(self) Int
+        requires self.byte_len >= 0
+        ensures result >= 0 && result == self.byte_len
+    {
+        self.byte_len
+    }
+
+    pub pure fn get_u8(self, idx Int) Int
+        requires self.byte_len >= 0 && idx >= 0 && idx < self.byte_len
+        ensures result >= 0
+    {
+        idx
+    }
+}
+pub pure fn bad_incl(v ByteView) Int
+    requires v.byte_len >= 0 && v.byte_len <= 100
+{
+    var acc = 0
+    for i in 0..=v.len_u8() {
+        let b = v.get_u8(i)
+        if acc <= 1000000 && b <= 1000 { acc = acc + b }
+    }
+    acc
+}
+"""
+    testing.assert_true(!PureVerifier.check_source(for_neg_incl, false).ok, "inclusive 0..=v.len_u8() MUST NOT hoist strict < bound")
+
+    let for_neg_mut = """
+pub record ByteView { pub byte_len Int }
+impl ByteView {
+    pub pure fn len_u8(self) Int
+        requires self.byte_len >= 0
+        ensures result >= 0 && result == self.byte_len
+    {
+        self.byte_len
+    }
+
+    pub pure fn get_u8(self, idx Int) Int
+        requires self.byte_len >= 0 && idx >= 0 && idx < self.byte_len
+        ensures result >= 0
+    {
+        idx
+    }
+}
+pub pure fn bad_mut(v0 ByteView) Int
+    requires v0.byte_len >= 0 && v0.byte_len <= 100
+{
+    var v = v0
+    var acc = 0
+    for i in 0..v.len_u8() {
+        v.byte_len = 0
+        let b = v.get_u8(i)
+        if acc <= 1000000 && b <= 1000 { acc = acc + b }
+    }
+    acc
+}
+"""
+    testing.assert_true(!PureVerifier.check_source(for_neg_mut, false).ok, "mutating v.byte_len inside loop MUST invalidate hoisted bound")
+}

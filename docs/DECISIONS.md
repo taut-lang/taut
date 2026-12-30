@@ -1051,3 +1051,16 @@
 - **Package / Directory Policy Enforcement Gate (`taut.toml`)**:
   - `taut.toml` supports directory-scoped mandatory policy gates (`[[policy]]` with `paths = [...]` and `enforce = ["mem.no_heap", "mem.no_cow", "verify.checkfree", ...]`) operating in **enforcement mode** (never silent attribute injection): every `.taut` file matching `paths` MUST explicitly declare or satisfy the enforced attributes (via `@file(...)` or per-function attributes), failing closed at compile time if any file or function omits them.
   - Under `A-06`, `@file(...)` and `[[policy]]` land in Pure-Taut `tautc` (`>= v0.8`) for immediate downstream adoption (`keel`, `taut-rt-core`, etc.), while `packages/taut-compiler/` itself adopts `@file(...)` only after a controlled rolling bootstrap seed upgrade.
+
+### D-89 · Unified 4-Signature `main()` Return Contract & Inline `for`-Range Bound Hoisting
+- **Zero New Lexer Hard Keywords (`D-01` Locked at 35) & Closed `@ffi.repr(UInt8)` Classification (`H22`)**:
+  - Top-level executable `fn main()` return types are classified exhaustively (zero `_ =>` wildcards) into `MainReturnKind`:
+    1. `fn main()` / `fn main() Unit` (`MainUnit`): hosted and freestanding C `main` returns exit code `0i32`.
+    2. `fn main() Int` / `Int64` / `Int32` (`MainInt`): hosted and freestanding C `main` returns `code.as(Int32)`.
+    3. `fn main() Result[Unit, E]` (`MainResultUnit`, hosted only): user `main` lowers to `__taut_user_main()`; synthesized hosted C `main(argc, argv) -> i32` exits `0` on `Ok(())`, prints `error: <msg>\n` to `stderr` (`Text` payload directly, otherwise `to_text`/`display`/`message`/`name`/scalar formatting, else `error: main returned Err\n`) and exits `1` on `Err(e)`, and Perceus-drops `Result` and all temporary error strings (`live_objects == 0`) prior to `TAUT_PRINT_STATS=1` reporting.
+    4. `fn main() Result[Int, E]` / `Result[Int32, E]` (`MainResultInt`, hosted only): exits `code.as(Int32)` on `Ok(code)` and prints diagnostic to `stderr` + exits `1` on `Err(e)` with `live_objects == 0`.
+  - Any other top-level executable `main()` return type (`Float`, `Text`, `Bool`, `Option[T]`, `List[T]`, records/enums/nominal `type`s, `Result[Text, E]`, etc.) fails closed at compile time with **`E0205`** in `verify/` and at MIR/KBC emission.
+  - Freestanding / `--no-runtime` builds accept strictly `fn main()` (`Unit`) and `fn main() Int`/`Int32`, failing closed with **`E0205`** and KBC emission error on `Result[...]` `main()`. Methods named `main` (`impl`/`trait`), `extern fn main`, `@test`, `@ffi.export`, and `ghost`/`proof` declarations are exempt.
+- **Inline `for i in lo..expr.method()` Range-Bound Postcondition Hoisting**:
+  - Stage-3 L0 (`verify/l0_for_hoist.taut`) hoists verified pure callee `ensures` relational bounds (`hi - target <= d`) and container-length bounds (`eq_len`/`le_len`) from `for` loop upper bounds directly into the loop index scope (shifting by `-1` strictly for exclusive `..` ranges, preserving `d` for inclusive `..=`, and invalidating whenever the loop body write set conflicts with `target`).
+  - Both contracts are machine-checked with `0 sorry` in [`proofs/lean4/MainReturnContractSoundness.lean`](../proofs/lean4/MainReturnContractSoundness.lean).

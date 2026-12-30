@@ -216,6 +216,7 @@ impl KbcEmitter {
             let bs = em.emit_module_for_target_with_simd_ext(m, opts.target_triple, simd_ext_level)?
             return Ok(bs)
         }
+        discard m.validate_main_for_kbc_emit(opts.target_c_main, true)?
         let bs = emit_freestanding_module_ext(m, opts, simd_ext_level)?
         Ok(bs)
     }

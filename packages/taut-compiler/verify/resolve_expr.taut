@@ -521,12 +521,21 @@ impl Resolver {
             if en.cond.is_some() { discard self.check_expr(arena, owner, en.cond, v_inc(depth)) }
             res = lt
         } else if en.kind.tag() == syntax.ExprKind.ExTuple.tag() {
-            var ti = 0
-            while ti < en.args.len() {
-                discard self.check_expr(arena, owner, en.args[ti], v_inc(depth))
-                ti = v_inc(ti)
+            if en.args.len() == 0 {
+                res = self.types.ty_unit()
+            } else {
+                var ti = 0
+                while ti < en.args.len() {
+                    discard self.check_expr(arena, owner, en.args[ti], v_inc(depth))
+                    ti = v_inc(ti)
+                }
+                res = self.types.intern_compound(
+                    TyKind.TyTuple,
+                    "Tuple",
+                    self.types.ty_unknown(),
+                    self.types.ty_unknown()
+                )
             }
-            res = self.types.intern_compound(TyKind.TyTuple, "Tuple", self.types.ty_unknown(), self.types.ty_unknown())
         } else if en.kind.match(
             syntax.ExprKind.ExRange | syntax.ExprKind.ExPackBits | syntax.ExprKind.ExUnsafe | syntax.ExprKind.ExComptime
         ) {
@@ -1280,27 +1289,6 @@ impl Resolver {
         }
         if pk == syntax.PatKind.PatOr.tag() && pn.sub_pats.len() > 0 {
             self.bind_pattern(arena, sc, pn.sub_pats[0], expected_ty, v_inc(depth))
-        }
-    }
-
-    pure fn check_let_else_pat(
-        inout self,
-        arena syntax.AstArena,
-        sc ScopeId,
-        pid syntax.PatId,
-        scrut_id SemTypeId,
-        sp syntax.Span
-    ) {
-        let scrut_t = self.types.get(scrut_id)
-        var dummy_cov List[Text] = []
-        var dummy_wild = false
-        self.check_match_arm_pat(arena, sc, pid, scrut_id, scrut_t, sp, dummy_cov, dummy_wild, 0)
-    }
-
-    pure fn enum_has_variant(self, ename Text, vname Text) Bool {
-        match self.types.find_enum(ename) {
-            Some(ei) => list_has_text(ei.variants, vname)
-            None => false
         }
     }
 }

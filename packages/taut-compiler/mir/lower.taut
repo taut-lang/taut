@@ -24,73 +24,8 @@ pub record LocalScopeEntry {
     pub lid  MirLocalId
 }
 
-@ffi.repr(UInt8)
-pub enum MirProvedFlag {
-    MpfNsw = 1
-    MpfNuw = 2
-    MpfDivNz = 4
-    MpfDivNoOvf = 8
-    MpfBounds = 16
-    MpfShift = 32
-    MpfCast = 64
-}
-
-impl MirProvedFlag {
-    pub pure fn bit(self) Int
-        ensures result >= 0 && result <= 255
-    {
-        self.tag().as(Int)
-    }
-}
-
-@ffi.repr(UInt8)
-pub enum MirCallHintKind {
-    MchNone = 0
-    MchDirect = 1
-    MchStatic = 2
-    MchInstance = 3
-    MchEnumCtor = 4
-    MchBuiltin = 5
-}
-
-impl MirCallHintKind {
-    pub pure fn code(self) Int
-        ensures result >= 0 && result <= 255
-    {
-        self.tag().as(Int)
-    }
-}
-
-pub record MirExprTypeHint {
-    pub expr_id syntax.ExprId
-    pub ty      MirType
-}
-
-pub record MirProvedSiteHint {
-    pub expr_id syntax.ExprId
-    pub flags   Int
-}
-
-pub record MirResolvedCallHint {
-    pub expr_id    syntax.ExprId
-    pub kind_tag   Int
-    pub target     Text
-    pub owner_type Text
-}
-
-pub record MirLowerConfig {
-    pub ptr_bits        Int
-    pub has_hir         Bool
-    pub record_prov     Bool
-    pub expr_hints      List[MirExprTypeHint]
-    pub proved_sites    List[MirProvedSiteHint]
-    pub resolved_calls  List[MirResolvedCallHint]
-    pub call_bindings   List[MirCallBindingHint]
-    pub embed_blobs     List[MirEmbedBlob]
-    pub prune_roots     List[Text]
-    pub extern_fn_names List[Text]
-    pub fn_escape_hints List[MirFnEscapeHint]
-}
+// `MirProvedFlag`, `MirCallHintKind`, `MirExprTypeHint`, `MirProvedSiteHint`,
+// `MirResolvedCallHint`, and `MirLowerConfig` live in `main_return.taut`.
 
 pub record AstLowerer {
     pub arena           syntax.AstArena
@@ -111,6 +46,7 @@ pub record AstLowerer {
     pub ptr_bits        Int
     pub has_hir         Bool
     pub record_prov     Bool
+    pub hosted_c_main   Bool
     pub expr_hints      List[MirType]
     pub proved_masks    List[Int]
     pub call_kinds      List[Int]
@@ -208,6 +144,7 @@ impl AstLowerer {
             ptr_bits = pbits
             has_hir = cfg.has_hir
             record_prov = cfg.record_prov
+            hosted_c_main = cfg.hosted_c_main
             expr_hints = dense_hints
             proved_masks = dense_proved
             call_kinds = dense_ckinds

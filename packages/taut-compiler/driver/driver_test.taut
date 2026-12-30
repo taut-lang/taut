@@ -2740,3 +2740,50 @@ pub fn bad_wrap_extern(x Int) { ext_side_effect(x) }
     assert cov_bad.total_fns == 4 && cov_bad.auto_proved == 0 && cov_bad.needs_proof == 4
         && cov_bad.require_full_coverage().is_err()
 }
+
+@test
+fn test_d89_driver_main_return_contract_pipeline() {
+    let ok_ru = """
+pure fn divide_ok(a Int, b Int) Result[Int, Text]
+    requires b != 0 && a >= 0 && a <= 100 && b >= 1 && b <= 100
+    ensures match result { Ok(v) => v >= 0, Err(_) => true }
+{
+    Ok(a / b)
+}
+fn main() Result[Unit, Text] {
+    let q = divide_ok(10, 2)?
+    discard q
+    Ok(())
+}
+"""
+    assert CompilerPipeline.compile_source_to_kbc("d89_drv_ru", ok_ru, false, false).is_ok()
+
+    let ok_ri = """
+pub record CliErr { pub code Int }
+impl CliErr {
+    pub pure fn to_text(self) Text { "cli error" }
+}
+fn main() Result[Int, CliErr] {
+    Ok(42)
+}
+"""
+    assert CompilerPipeline.compile_source_to_kbc("d89_drv_ri", ok_ri, false, false).is_ok()
+
+    // Negative controls: Float, Text, and Result[Text, Text] fail closed in driver verify gate
+    assert CompilerPipeline.compile_source_to_kbc("d89_drv_bf", "fn main() Float { 1.0 }\n", false, false).is_err()
+    assert CompilerPipeline.compile_source_to_kbc("d89_drv_bt", "fn main() Text { \"x\" }\n", false, false).is_err()
+    assert CompilerPipeline.compile_source_to_kbc(
+        "d89_drv_brt",
+        "fn main() Result[Text, Text] { Ok(\"x\") }\n",
+        false,
+        false
+    ).is_err()
+
+    // Freestanding `--no-runtime` rejects `Result` `main()` fail-closed while accepting `Unit` and `Int`
+    assert CompilerPipeline.compile_source_to_kbc_full_with_embeds(
+        "d89_drv_fs_ru", ok_ru, false, 0, false, "", false, true, []
+    ).is_err()
+    assert CompilerPipeline.compile_source_to_kbc_full_with_embeds(
+        "d89_drv_fs_ok", "fn main() Int { 0 }\n", false, 0, false, "", false, true, []
+    ).is_ok()
+}

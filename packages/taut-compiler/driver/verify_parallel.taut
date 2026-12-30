@@ -551,6 +551,7 @@ impl VerifyParallelRunner {
         .set("strict_overflow", json.JBool(vopts.strict_overflow))
         .set("max_z3_per_fn", json.JInt(vopts.max_z3_per_fn))
         .set("ptr_width_bits", json.JInt(vopts.ptr_width_bits))
+        .set("no_runtime", json.JBool(vopts.no_runtime))
         .set("dep_prefix_end_line", json.JInt(dep_prefix_end_line))
         .set("num_shards", json.JInt(num_shards))
         .set("embed_lens", json.JArr(emb_arr))
@@ -687,6 +688,7 @@ impl VerifyParallelRunner {
         let strict_ov = jv.get_bool("strict_overflow") ?? false
         let max_z3 = jv.get_int("max_z3_per_fn") ?? 0
         let ptr_bits = jv.get_int("ptr_width_bits") ?? 64
+        let no_rt = jv.get_bool("no_runtime") ?? false
         let dep_end_line = jv.get_int("dep_prefix_end_line") ?? 0
         let num_shards = jv.get_int("num_shards") ?? 1
         let pre_ens = VerifyParallelRunner.jarr_to_texts(jv, "pre_verified_ensures") ?? []
@@ -731,7 +733,11 @@ impl VerifyParallelRunner {
         }
         let (norm_p, _) = tv.FileAttrNormalizer.normalize_parsed(parsed)
         let base_vo = if strict_ov { tv.VerifyOptions.strict() } else { tv.VerifyOptions.default() }
-        let vopts = base_vo.with_max_z3_per_fn(max_z3).with_ptr_width_bits(ptr_bits).with_embed_lens(emb_lens)
+        let vopts = base_vo
+        .with_max_z3_per_fn(max_z3)
+        .with_ptr_width_bits(ptr_bits)
+        .with_embed_lens(emb_lens)
+        .with_no_runtime(no_rt)
         let outs = VerifyParallelRunner.run_single_shard_pure(
             norm_p, exp_src, vopts, pre_ens, pre_trap, dep_frames, dep_end_line, uncached, shard_id, num_shards
         )
@@ -957,6 +963,7 @@ impl VerifyParallelRunner {
         .with_max_z3_per_fn(opts.max_z3_per_fn)
         .with_ptr_width_bits(eff_ptr)
         .with_embed_lens(EmbedAssetResolver.to_verify_lens(embeds))
+        .with_no_runtime(opts.no_runtime)
 
         let cache_dir = VerifyFineCache.resolve_cache_dir(opts)
         let has_std_proof = syntax.CursorContextExtractor.program_imports_std_proof(norm_p.arena, norm_p.program)

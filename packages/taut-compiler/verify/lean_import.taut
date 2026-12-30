@@ -351,6 +351,7 @@ impl VerifyOptions {
             embed_lens = self.embed_lens
             lean_pkgs = pkgs
             is_defining_std_proof_pkg = self.is_defining_std_proof_pkg
+            no_runtime = self.no_runtime
         }
     }
 }

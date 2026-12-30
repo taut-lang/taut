@@ -37,6 +37,7 @@ impl MirLowerConfig {
             prune_roots = []
             extern_fn_names = []
             fn_escape_hints = []
+            hosted_c_main = true
         }
     }
 
@@ -56,6 +57,7 @@ impl MirLowerConfig {
                 prune_roots = []
                 extern_fn_names = []
                 fn_escape_hints = []
+                hosted_c_main = true
             }
         }
         MirLowerConfig {
@@ -70,6 +72,7 @@ impl MirLowerConfig {
             prune_roots = []
             extern_fn_names = []
             fn_escape_hints = []
+            hosted_c_main = true
         }
     }
 }

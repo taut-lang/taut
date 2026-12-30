@@ -1,0 +1,477 @@
+// packages/taut-compiler/verify/main_return.taut
+// Unified 4-Signature `main()` Return Contract (`D-89`), `VerifyOptions`, & `@embed` Audit.
+// Zero `taut_kernel`/`BigInt`/OS dependencies (`H25` self-hostable) & zero `_ =>` wildcards (`H22`).
+// Certified by `proofs/lean4/MainReturnContractSoundness.lean` (`0 sorry`).
+
+import std.ffi
+import std.text
+import taut_compiler.syntax
+
+/// Pre-resolved `@embed("<rel_path>")` const byte-length entry for L0 bounds-check elimination.
+pub record EmbedLenEntry {
+    pub name     Text
+    pub byte_len Int
+}
+
+/// Verification pipeline options (`max_z3_per_fn == 0` disables budget gating; `ptr_width_bits` in `{32, 64}`).
+pub record VerifyOptions {
+    pub strict_overflow          Bool
+    pub max_z3_per_fn            Int
+    pub ptr_width_bits           Int
+    pub embed_lens               List[EmbedLenEntry]
+    pub lean_pkgs                List[LeanPkgInput]
+    pub is_defining_std_proof_pkg Bool
+    pub no_runtime               Bool
+}
+
+impl VerifyOptions {
+    pub pure fn default() VerifyOptions {
+        VerifyOptions {
+            strict_overflow = false
+            max_z3_per_fn = 0
+            ptr_width_bits = 64
+            embed_lens = []
+            lean_pkgs = []
+            is_defining_std_proof_pkg = false
+            no_runtime = false
+        }
+    }
+
+    pub pure fn strict() VerifyOptions {
+        VerifyOptions {
+            strict_overflow = true
+            max_z3_per_fn = 0
+            ptr_width_bits = 64
+            embed_lens = []
+            lean_pkgs = []
+            is_defining_std_proof_pkg = false
+            no_runtime = false
+        }
+    }
+
+    pub pure fn with_max_z3_per_fn(self, limit Int) VerifyOptions
+        ensures result.max_z3_per_fn >= 0
+    {
+        VerifyOptions {
+            strict_overflow = self.strict_overflow
+            max_z3_per_fn = if limit < 0 { 0 } else { limit }
+            ptr_width_bits = self.ptr_width_bits
+            embed_lens = self.embed_lens
+            lean_pkgs = self.lean_pkgs
+            is_defining_std_proof_pkg = self.is_defining_std_proof_pkg
+            no_runtime = self.no_runtime
+        }
+    }
+
+    pub pure fn with_ptr_width_bits(self, bits Int) VerifyOptions
+        ensures result.ptr_width_bits == 32 || result.ptr_width_bits == 64
+    {
+        if bits == 32 {
+            return VerifyOptions {
+                strict_overflow = self.strict_overflow
+                max_z3_per_fn = self.max_z3_per_fn
+                ptr_width_bits = 32
+                embed_lens = self.embed_lens
+                lean_pkgs = self.lean_pkgs
+                is_defining_std_proof_pkg = self.is_defining_std_proof_pkg
+                no_runtime = self.no_runtime
+            }
+        }
+        VerifyOptions {
+            strict_overflow = self.strict_overflow
+            max_z3_per_fn = self.max_z3_per_fn
+            ptr_width_bits = 64
+            embed_lens = self.embed_lens
+            lean_pkgs = self.lean_pkgs
+            is_defining_std_proof_pkg = self.is_defining_std_proof_pkg
+            no_runtime = self.no_runtime
+        }
+    }
+
+    pub pure fn with_embed_lens(self, lens List[EmbedLenEntry]) VerifyOptions {
+        VerifyOptions {
+            strict_overflow = self.strict_overflow
+            max_z3_per_fn = self.max_z3_per_fn
+            ptr_width_bits = self.ptr_width_bits
+            embed_lens = lens
+            lean_pkgs = self.lean_pkgs
+            is_defining_std_proof_pkg = self.is_defining_std_proof_pkg
+            no_runtime = self.no_runtime
+        }
+    }
+
+    pub pure fn with_defining_std_proof_pkg(self, flag Bool) VerifyOptions
+        ensures result.is_defining_std_proof_pkg == flag
+    {
+        VerifyOptions {
+            strict_overflow = self.strict_overflow
+            max_z3_per_fn = self.max_z3_per_fn
+            ptr_width_bits = self.ptr_width_bits
+            embed_lens = self.embed_lens
+            lean_pkgs = self.lean_pkgs
+            is_defining_std_proof_pkg = flag
+            no_runtime = self.no_runtime
+        }
+    }
+
+    pub pure fn with_no_runtime(self, no_runtime Bool) VerifyOptions
+        ensures result.no_runtime == no_runtime
+    {
+        VerifyOptions {
+            strict_overflow = self.strict_overflow
+            max_z3_per_fn = self.max_z3_per_fn
+            ptr_width_bits = self.ptr_width_bits
+            embed_lens = self.embed_lens
+            lean_pkgs = self.lean_pkgs
+            is_defining_std_proof_pkg = self.is_defining_std_proof_pkg
+            no_runtime = no_runtime
+        }
+    }
+}
+
+impl L0Verifier {
+    pub pure fn with_max_z3_per_fn(inout self, limit Int)
+        ensures self.max_z3_per_fn >= 0
+    {
+        self.max_z3_per_fn = if limit < 0 { 0 } else { limit }
+    }
+
+    pure fn with_target_ptr_width(inout self, bits Int) {
+        self.ptr_width_bits = if bits == 32 { 32 } else { 64 }
+    }
+
+    pub pure fn with_embed_lens(inout self, lens List[EmbedLenEntry])
+        ensures self.embed_lens.len() == lens.len()
+    {
+        self.embed_lens = lens
+    }
+
+    pure fn audit_embed_attrs(inout self, arena syntax.AstArena, prog syntax.ProgramNode) {
+        var i = 0
+        while i < prog.decls.len()
+            invariant i >= 0
+        {
+            match arena_get_decl(arena, prog.decls[i]) {
+                Some(d) => {
+                    var ai = 0
+                    while ai < d.attrs.len()
+                        invariant ai >= 0
+                    {
+                        let a = d.attrs[ai]
+                        if a.path.match("embed" | "embed_file") {
+                            if d.kind.tag() != syntax.DeclKind.DkConst.tag() {
+                                self.add_diag(
+                                    DiagCode.E0414,
+                                    "`@" ++ a.path ++ "` is only permitted on top-level `const` declarations",
+                                    "declare `@embed(\"rel/path\") const DATA Span[UInt8]`",
+                                    a.span
+                                )
+                            } else if a.args.len() != 1 {
+                                self.add_diag(
+                                    DiagCode.E0414,
+                                    "`@" ++ a.path ++ "` requires exactly one relative string literal path",
+                                    "pass a safe relative path literal such as `@embed(\"assets/data.bin\")`",
+                                    a.span
+                                )
+                            } else {
+                                match arena_get_expr(arena, a.args[0]) {
+                                    Some(en) => if en.kind.tag() != syntax.ExprKind.ExStr.tag()
+                                        || !verify_embed_rel_path_safe(en.text) {
+                                        self.add_diag(
+                                            DiagCode.E0414,
+                                            "unsafe or malformed `@" ++ a.path ++ "` path `" ++ en.text
+                                            ++ "` (absolute paths, backslashes, and `..` traversal are forbidden)",
+                                            "use a normalized relative path inside the declaring package directory",
+                                            en.span
+                                        )
+                                    }
+                                    None => {
+                                        self.add_diag(
+                                            DiagCode.E0414,
+                                            "malformed `@" ++ a.path ++ "` path argument",
+                                            "",
+                                            a.span
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                        ai = v_inc(ai)
+                    }
+                }
+                None => {}
+            }
+            i = v_inc(i)
+        }
+    }
+
+    pure fn seed_embed_lens_in_env(self, inout env L0Env) {
+        var i = 0
+        while i < self.embed_lens.len()
+            invariant i >= 0
+        {
+            let e = self.embed_lens[i]
+            if !e.name.is_empty() && e.byte_len >= 0 {
+                env.set_len(e.name, Interval.point(e.byte_len))
+            }
+            i = v_inc(i)
+        }
+    }
+}
+
+// ============================================================================
+// Unified 4-Signature `main()` Return Contract (`D-89`)
+// ============================================================================
+
+/// Closed classification of top-level executable `fn main()` return types (0 `_ =>` wildcards).
+@ffi.repr(UInt8)
+@derive(Eq)
+pub enum MainReturnKind {
+    MainUnit       = 0
+    MainInt        = 1
+    MainResultUnit = 2
+    MainResultInt  = 3
+    MainInvalid    = 4
+}
+
+impl MainReturnKind {
+    pub pure fn is_valid_hosted(self) Bool
+        ensures result == (self.tag() <= 3u8)
+    {
+        match self {
+            MainReturnKind.MainUnit | MainReturnKind.MainInt | MainReturnKind.MainResultUnit
+                | MainReturnKind.MainResultInt => true
+            MainReturnKind.MainInvalid => false
+        }
+    }
+
+    pub pure fn is_valid_freestanding(self) Bool
+        ensures result == (self.tag() <= 1u8)
+    {
+        match self {
+            MainReturnKind.MainUnit | MainReturnKind.MainInt => true
+            MainReturnKind.MainResultUnit | MainReturnKind.MainResultInt | MainReturnKind.MainInvalid => false
+        }
+    }
+
+    pub pure fn is_result_mode(self) Bool
+        ensures result == (self.tag() == 2u8 || self.tag() == 3u8)
+    {
+        match self {
+            MainReturnKind.MainResultUnit | MainReturnKind.MainResultInt => true
+            MainReturnKind.MainUnit | MainReturnKind.MainInt | MainReturnKind.MainInvalid => false
+        }
+    }
+
+    pub pure fn is_valid_for_mode(self, hosted Bool) Bool
+        ensures hosted => result == (self.tag() <= 3u8)
+        ensures !hosted => result == (self.tag() <= 1u8)
+    {
+        if hosted { self.is_valid_hosted() } else { self.is_valid_freestanding() }
+    }
+
+    pub pure fn label(self) Text {
+        match self {
+            MainReturnKind.MainUnit => "Unit"
+            MainReturnKind.MainInt => "Int"
+            MainReturnKind.MainResultUnit => "Result[Unit, E]"
+            MainReturnKind.MainResultInt => "Result[Int, E]"
+            MainReturnKind.MainInvalid => "Invalid"
+        }
+    }
+}
+
+impl TypeTable {
+    /// Exhaustive classifier (0 `_ =>` wildcards) mapping a resolved `SemTypeId` to `MainReturnKind`.
+    pub pure fn main_return_kind(self, ret_tid SemTypeId) MainReturnKind
+        ensures result.tag() <= 4u8
+    {
+        let t = self.get(ret_tid)
+        match t.kind {
+            TyKind.TyUnit => MainReturnKind.MainUnit
+            TyKind.TyInt | TyKind.TyInt32 | TyKind.TyInt64 => {
+                if t.name == "ISize" { MainReturnKind.MainInvalid } else { MainReturnKind.MainInt }
+            }
+            TyKind.TyResult => {
+                let ok_t = self.get(t.elem)
+                match ok_t.kind {
+                    TyKind.TyUnit => MainReturnKind.MainResultUnit
+                    TyKind.TyInt | TyKind.TyInt32 | TyKind.TyInt64 => {
+                        if ok_t.name == "ISize" { MainReturnKind.MainInvalid } else { MainReturnKind.MainResultInt }
+                    }
+                    TyKind.TyUnknown | TyKind.TyBool | TyKind.TyInt8 | TyKind.TyInt16 | TyKind.TyUInt8
+                        | TyKind.TyUInt16 | TyKind.TyUInt32 | TyKind.TyUInt64 | TyKind.TyFloat | TyKind.TyFloat32
+                        | TyKind.TyText | TyKind.TyBytes | TyKind.TyList | TyKind.TyOption | TyKind.TyResult
+                        | TyKind.TyRecord | TyKind.TyEnum | TyKind.TyDistinct | TyKind.TyFn | TyKind.TyTuple
+                        | TyKind.TyError | TyKind.TyDyn => MainReturnKind.MainInvalid
+                }
+            }
+            TyKind.TyUnknown | TyKind.TyBool | TyKind.TyInt8 | TyKind.TyInt16 | TyKind.TyUInt8
+                | TyKind.TyUInt16 | TyKind.TyUInt32 | TyKind.TyUInt64 | TyKind.TyFloat | TyKind.TyFloat32
+                | TyKind.TyText | TyKind.TyBytes | TyKind.TyList | TyKind.TyOption | TyKind.TyRecord
+                | TyKind.TyEnum | TyKind.TyDistinct | TyKind.TyFn | TyKind.TyTuple | TyKind.TyError
+                | TyKind.TyDyn => MainReturnKind.MainInvalid
+        }
+    }
+}
+
+/// Formats a human-readable type label for `E0205` `main()` diagnostics from AST or `TypeTable`.
+pure fn format_main_ret_type_name(
+    arena syntax.AstArena,
+    types TypeTable,
+    ret_ast syntax.TypeId,
+    ret_tid SemTypeId,
+    depth Int
+) Text
+    ensures result.len() >= 0
+{
+    if depth > 16 { return "Any" }
+    if ret_ast.is_some() {
+        let idx = ret_ast.raw() - 1
+        if idx >= 0 && idx < arena.types.len() {
+            let tn = arena.types[idx]
+            if tn.kind.tag() == syntax.TypeKind.TyNamed.tag() && !tn.name.is_empty() {
+                if tn.name == "Result" && tn.args.len() >= 2 {
+                    let ok_n = format_main_ret_type_name(
+                        arena,
+                        types,
+                        tn.args[0],
+                        types.get(ret_tid).elem,
+                        v_inc(depth)
+                    )
+                    let err_n = format_main_ret_type_name(
+                        arena,
+                        types,
+                        tn.args[1],
+                        types.get(ret_tid).extra,
+                        v_inc(depth)
+                    )
+                    return "Result[" ++ ok_n ++ ", " ++ err_n ++ "]"
+                }
+                if tn.args.len() == 1 {
+                    let a0 = format_main_ret_type_name(arena, types, tn.args[0], types.get(ret_tid).elem, v_inc(depth))
+                    return tn.name ++ "[" ++ a0 ++ "]"
+                }
+                return tn.name
+            }
+            if tn.kind.tag() == syntax.TypeKind.TyTuple.tag() {
+                if tn.args.len() == 0 { return "()" }
+                return "Tuple"
+            }
+        }
+    }
+    let t = types.get(ret_tid)
+    if t.name.is_empty() { "Any" } else { t.name }
+}
+
+pure fn ast_type_is_empty_unit_tuple(arena syntax.AstArena, tid syntax.TypeId) Bool {
+    if !tid.is_some() { return false }
+    let idx = tid.raw() - 1
+    if idx < 0 || idx >= arena.types.len() { return false }
+    let tn = arena.types[idx]
+    tn.kind.tag() == syntax.TypeKind.TyTuple.tag() && tn.args.len() == 0
+}
+
+/// Classifies a top-level `fn main()` declaration, handling omitted return type and `()`/`Result[(), E]`.
+pub pure fn classify_main_return_decl(
+    arena syntax.AstArena,
+    types TypeTable,
+    d syntax.DeclNode,
+    sig_ret_tid SemTypeId
+) MainReturnKind
+    ensures result.tag() <= 4u8
+{
+    if !d.ret_ty.is_some() {
+        return MainReturnKind.MainUnit
+    }
+    if ast_type_is_empty_unit_tuple(arena, d.ret_ty) {
+        return MainReturnKind.MainUnit
+    }
+    let idx = d.ret_ty.raw() - 1
+    if idx >= 0 && idx < arena.types.len() {
+        let tn = arena.types[idx]
+        if tn.kind.tag() == syntax.TypeKind.TyNamed.tag() && tn.name == "Result" && tn.args.len() >= 2 {
+            if ast_type_is_empty_unit_tuple(arena, tn.args[0]) {
+                return MainReturnKind.MainResultUnit
+            }
+        }
+    }
+    types.main_return_kind(sig_ret_tid)
+}
+
+pub record MainReturnValidator {}
+
+impl MainReturnValidator {
+    pure fn find_fn_ret_ty_for_decl(types TypeTable, did syntax.DeclId) Option[SemTypeId] {
+        var i = 0
+        while i < types.fns.len()
+            invariant i >= 0
+        {
+            if types.fns[i].decl_id.raw() == did.raw() {
+                return Some(types.fns[i].ret_ty)
+            }
+            i = v_inc(i)
+        }
+        None
+    }
+
+    /// Validates top-level executable `fn main()` return types against the 4-signature contract (`D-89`).
+    /// Never rejects methods named `main` (`impl`/`trait`), `extern fn main`, `@test`, or `ghost`/`proof` fns.
+    pub pure fn check_program(
+        arena syntax.AstArena,
+        prog syntax.ProgramNode,
+        types TypeTable,
+        hosted Bool,
+        inout diags List[Diag]
+    )
+        ensures diags.len() >= old(diags.len())
+    {
+        var i = 0
+        while i < prog.decls.len()
+            invariant i >= 0 && diags.len() >= old(diags.len())
+        {
+            let did = prog.decls[i]
+            match arena_get_decl(arena, did) {
+                Some(d) => {
+                    if d.kind.tag() == syntax.DeclKind.DkFn.tag()
+                        && d.name == "main"
+                        && !d.is_ghost
+                        && !d.is_proof
+                        && !attrs_has(d.attrs, "test")
+                        && !attrs_has(d.attrs, "ffi.export") {
+                        let sig_ret = match MainReturnValidator.find_fn_ret_ty_for_decl(types, did) {
+                            Some(rt) => rt
+                            None => if d.ret_ty.is_some() {
+                                types.lookup_ast_type(arena, d.ret_ty, 0)
+                            } else {
+                                types.ty_unit()
+                            }
+                        }
+                        let kind = classify_main_return_decl(arena, types, d, sig_ret)
+                        if !kind.is_valid_for_mode(hosted) {
+                            let rname = format_main_ret_type_name(arena, types, d.ret_ty, sig_ret, 0)
+                            if !hosted && kind.is_result_mode() {
+                                diags.push(Diag.new(
+                                        DiagCode.E0205,
+                                        "freestanding/`--no-runtime` `main()` cannot return `" ++ rname
+                                        ++ "` (requires hosted `stderr` runtime)",
+                                        "use `fn main()` or `fn main() Int` in freestanding/`--no-runtime` mode",
+                                        d.span
+                                ))
+                            } else {
+                                diags.push(Diag.new(
+                                        DiagCode.E0205,
+                                        "invalid return type `" ++ rname ++ "` for top-level `main()`",
+                                        "valid `main()` return types are `fn main()`, `fn main() Int` (or `Int32`), `fn main() Result[Unit, E]`, and `fn main() Result[Int, E]`",
+                                        d.span
+                                ))
+                            }
+                        }
+                    }
+                }
+                None => {}
+            }
+            i = v_inc(i)
+        }
+    }
+}

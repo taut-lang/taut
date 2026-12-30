@@ -388,6 +388,7 @@ impl CompilerPipeline {
             .with_max_z3_per_fn(max_z3_per_fn)
             .with_ptr_width_bits(ptr_bits)
             .with_embed_lens(EmbedAssetResolver.to_verify_lens(embeds))
+            .with_no_runtime(no_runtime)
             let rep = taut_verify_pure.PureVerifier.check_parsed_with_options(parsed, expanded_src, vopts)
             prof.mark("verify_total")
             hir = rep.hir
@@ -416,7 +417,9 @@ impl CompilerPipeline {
             }
             if !is_lib_mode { taut_roots.push("main") }
         }
-        var m = CompilerPipeline.lower_parsed_with_hir_for_kbc(mod_name, parsed, hir, ptr_bits, embeds, taut_roots)?
+        var m = CompilerPipeline.lower_parsed_with_hir_for_kbc_hosted(
+            mod_name, parsed, hir, ptr_bits, embeds, taut_roots, !is_lib_mode && !no_runtime
+        )?
         prof.mark("mir_lower")
         if ffi_renames.len() > 0 { LibArtifactLinker.apply_ffi_export_renames(m, ffi_renames) }
         if no_runtime && ffi_renames.len() > 0 {

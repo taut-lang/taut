@@ -952,7 +952,9 @@ impl CompilerPipeline {
             }
             if !is_lib_mode { taut_roots.push("main") }
         }
-        var m = CompilerPipeline.lower_parsed_with_hir_for_kbc(mod_name, parsed, hir, ptr_bits, bp.embeds, taut_roots)?
+        var m = CompilerPipeline.lower_parsed_with_hir_for_kbc_hosted(
+            mod_name, parsed, hir, ptr_bits, bp.embeds, taut_roots, !is_lib_mode && !opts.no_runtime
+        )?
         if ffi_renames.len() > 0 { LibArtifactLinker.apply_ffi_export_renames(m, ffi_renames) }
         if opts.no_runtime && ffi_renames.len() > 0 {
             var roots List[Text] = []

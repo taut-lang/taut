@@ -1177,9 +1177,13 @@ impl AstLowerer {
         Ok(true)
     }
 
-    /// Prunes unreachable functions/blobs when `prune_roots` is active, then validates SSA invariants.
+    /// Prunes unreachable functions/blobs when `prune_roots` is active, wraps hosted `Result` `main()`,
+    /// and validates SSA invariants fail-closed.
     pure fn finalize_module_ssa(inout self, prune_roots List[Text]) Result[MirModule, Text] {
         self.module.rebuild_indexes()
+        if self.hosted_c_main {
+            discard self.module.wrap_hosted_result_main()?
+        }
         if prune_roots.len() > 0 {
             self.module.prune_unreachable_from_roots(prune_roots)
         }

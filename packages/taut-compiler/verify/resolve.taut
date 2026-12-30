@@ -1133,6 +1133,27 @@ impl Resolver {
             i = v_inc(i)
         }
     }
+
+    pure fn check_let_else_pat(
+        inout self,
+        arena syntax.AstArena,
+        sc ScopeId,
+        pid syntax.PatId,
+        scrut_id SemTypeId,
+        sp syntax.Span
+    ) {
+        let scrut_t = self.types.get(scrut_id)
+        var dummy_cov List[Text] = []
+        var dummy_wild = false
+        self.check_match_arm_pat(arena, sc, pid, scrut_id, scrut_t, sp, dummy_cov, dummy_wild, 0)
+    }
+
+    pure fn enum_has_variant(self, ename Text, vname Text) Bool {
+        match self.types.find_enum(ename) {
+            Some(ei) => list_has_text(ei.variants, vname)
+            None => false
+        }
+    }
 }
 
 pure fn unquote_str_lit(raw Text) Text {

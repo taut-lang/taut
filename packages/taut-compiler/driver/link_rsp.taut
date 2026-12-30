@@ -199,6 +199,91 @@ impl CompilerPipeline {
         CompilerPipeline.lower_parsed_with_hir_full(mod_name, parsed, hir, ptr_bits, embeds, [])
     }
 
+    /// Translates full `VerifiedHir` (all expr types, resolved calls/methods, and verified proved-safe
+    /// sites) into a single-source-of-truth `MirLowerConfig` (`IR-1D`, fail-closed on `ExprId(0)`).
+    pure fn build_mir_lower_config(hir taut_verify_pure.VerifiedHir, ptr_bits Int) mir.MirLowerConfig {
+        var hints List[mir.MirExprTypeHint] = []
+        var i = 0
+        while i < hir.expr_types.len()
+            invariant i >= 0
+        {
+            let entry = hir.expr_types[i]
+            if entry.expr_id.is_some() {
+                let mty = CompilerPipeline.mir_type_from_sem_ty(hir.types, entry.ty_id, ptr_bits, 0)
+                if mty.kind.tag() != mir.MirTypeKind.MtUnit.tag() {
+                    hints.push(mir.MirExprTypeHint { expr_id = entry.expr_id, ty = mty })
+                }
+            }
+            i = d_inc(i)
+        }
+        var psites List[mir.MirProvedSiteHint] = []
+        if !hir.has_sorry_taint {
+            var pi = 0
+            while pi < hir.proved_sites.len()
+                invariant pi >= 0
+            {
+                let ps = hir.proved_sites[pi]
+                let bit = CompilerPipeline.mir_proved_bit_from_kind(ps.kind)
+                if ps.expr_id.is_some() && bit != 0 {
+                    psites.push(mir.MirProvedSiteHint { expr_id = ps.expr_id, flags = bit })
+                }
+                pi = d_inc(pi)
+            }
+        }
+        var rcalls List[mir.MirResolvedCallHint] = []
+        var ci = 0
+        while ci < hir.resolved_calls.len()
+            invariant ci >= 0
+        {
+            let rc = hir.resolved_calls[ci]
+            let ktag = CompilerPipeline.mir_call_kind_from_hir(rc.kind)
+            if rc.expr_id.is_some() && ktag != mir.MirCallHintKind.MchNone.code() {
+                rcalls.push(mir.MirResolvedCallHint {
+                        expr_id = rc.expr_id
+                        kind_tag = ktag
+                        target = rc.target
+                        owner_type = rc.owner_type
+                })
+            }
+            ci = d_inc(ci)
+        }
+        var cbinds List[mir.MirCallBindingHint] = []
+        var cbi = 0
+        while cbi < hir.call_bindings.len()
+            invariant cbi >= 0
+        {
+            let cb = hir.call_bindings[cbi]
+            if cb.expr_id.is_some() {
+                cbinds.push(mir.MirCallBindingHint {
+                        expr_id = cb.expr_id
+                        eval_order = cb.eval_order
+                        slot_map = cb.slot_map
+                        default_eval_order = cb.default_eval_order
+                        pack_slot = cb.pack_slot
+                        pack_indices = cb.pack_indices
+                        decl_id = cb.decl_id
+                })
+            }
+            cbi = d_inc(cbi)
+        }
+        let has_hir = hints.len() > 0 || psites.len() > 0 || rcalls.len() > 0 || cbinds.len() > 0
+            || hir.frames.len() > 0 || hir.effects.len() > 0
+        mir.MirLowerConfig {
+            ptr_bits = if ptr_bits == 32 { 32 } else { 64 }
+            has_hir = has_hir
+            record_prov = true
+            expr_hints = hints
+            proved_sites = psites
+            resolved_calls = rcalls
+            call_bindings = cbinds
+            embed_blobs = []
+            prune_roots = []
+            extern_fn_names = []
+            fn_escape_hints = d84_build_mir_escape_hints(hir)
+            hosted_c_main = true
+        }
+    }
+
     pure fn lower_parsed_with_hir_for_kbc(
         mod_name Text,
         parsed syntax.ParseOutput,
@@ -207,7 +292,30 @@ impl CompilerPipeline {
         embeds List[mir.MirEmbedBlob],
         prune_roots List[Text]
     ) Result[mir.MirModule, Text] {
-        CompilerPipeline.lower_parsed_with_hir_mode(mod_name, parsed, hir, ptr_bits, embeds, prune_roots, false)
+        CompilerPipeline.lower_parsed_with_hir_mode_hosted(
+            mod_name,
+            parsed,
+            hir,
+            ptr_bits,
+            embeds,
+            prune_roots,
+            false,
+            true
+        )
+    }
+
+    pure fn lower_parsed_with_hir_for_kbc_hosted(
+        mod_name Text,
+        parsed syntax.ParseOutput,
+        hir taut_verify_pure.VerifiedHir,
+        ptr_bits Int,
+        embeds List[mir.MirEmbedBlob],
+        prune_roots List[Text],
+        hosted_c_main Bool
+    ) Result[mir.MirModule, Text] {
+        CompilerPipeline.lower_parsed_with_hir_mode_hosted(
+            mod_name, parsed, hir, ptr_bits, embeds, prune_roots, false, hosted_c_main
+        )
     }
 
     pure fn lower_parsed_with_hir_mode(
@@ -219,10 +327,26 @@ impl CompilerPipeline {
         prune_roots List[Text],
         record_prov Bool
     ) Result[mir.MirModule, Text] {
+        CompilerPipeline.lower_parsed_with_hir_mode_hosted(
+            mod_name, parsed, hir, ptr_bits, embeds, prune_roots, record_prov, true
+        )
+    }
+
+    pure fn lower_parsed_with_hir_mode_hosted(
+        mod_name Text,
+        parsed syntax.ParseOutput,
+        hir taut_verify_pure.VerifiedHir,
+        ptr_bits Int,
+        embeds List[mir.MirEmbedBlob],
+        prune_roots List[Text],
+        record_prov Bool,
+        hosted_c_main Bool
+    ) Result[mir.MirModule, Text] {
         var cfg = CompilerPipeline.build_mir_lower_config(hir, ptr_bits)
         cfg.record_prov = record_prov
         cfg.embed_blobs = embeds
         cfg.prune_roots = prune_roots
+        cfg.hosted_c_main = hosted_c_main
         let erased_prog = Layer3ReceiptHelper.erase_proof_decls_for_mir(parsed.arena, parsed.program)
         var m = match mir.AstLowerer.lower_program_with_config(mod_name, parsed.arena, erased_prog, cfg) {
             Ok(mm) => mm
@@ -266,6 +390,7 @@ impl CompilerPipeline {
         var cfg = mir.MirLowerConfig.for_target(ptr_bits)
         cfg.record_prov = false
         cfg.embed_blobs = bp.embeds
+        cfg.hosted_c_main = !opts.lib_kind.is_lib() && !opts.no_runtime
         let erased_prog = Layer3ReceiptHelper.erase_proof_decls_for_mir(parsed.arena, parsed.program)
         var m = match mir.AstLowerer.lower_program_with_config(mod_name, parsed.arena, erased_prog, cfg) {
             Ok(mm) => mm

@@ -94,6 +94,7 @@ impl KbcEmitter {
         if m.ptr_bits != 32 && m.ptr_bits != 64 {
             return Err("KBC emit fail-closed: unsupported MIR pointer width")
         }
+        discard m.validate_main_for_kbc_emit(self.target_c_main, false)?
         let user_nf = m.funcs.len()
         var user_save = -1
         var user_argc = -1

@@ -750,7 +750,8 @@ impl VerifyFineCache {
             ""
         }
         let lp_sha = if !tautmeta_dir.is_empty() { compute_lean_pins_digest(target_path, parsed) } else { "" }
-        let pkg_emb_sha = if lp_sha.is_empty() { embed_sha } else { embed_sha ++ "|lp=" ++ lp_sha }
+        let pkg_emb_base = if lp_sha.is_empty() { embed_sha } else { embed_sha ++ "|lp=" ++ lp_sha }
+        let pkg_emb_sha = if opts.no_runtime { pkg_emb_base ++ "|nrt=1" } else { pkg_emb_base }
         let pkg_key = if !tautmeta_dir.is_empty() {
             VerifyFineCache.pkg_tautmeta_key(
                 target_key, opts.strict_overflow, opts.max_z3_per_fn, ext_dep_sha, pkg_emb_sha, exp_src_sha

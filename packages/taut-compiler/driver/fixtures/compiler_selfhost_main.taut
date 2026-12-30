@@ -78,6 +78,7 @@ import "../../mir/kbc_pkg_merge.taut"
 import "../../mir/derive_tier_plan.taut"
 import "../../mir/derive_lower.taut"
 import "../../mir/derive_emit.taut"
+import "../../mir/main_return.taut"
 import "../../mir/lower.taut"
 import "../../mir/mir_embed.taut"
 import "../../mir/lower_call_bind.taut"
@@ -95,6 +96,7 @@ import "../../mir/d84_dyn_closure.taut"
 import "../../mir/d84_escape_promo.taut"
 import "../../mir/d84_stack_list_promo.taut"
 import "../../verify/types.taut"
+import "../../verify/main_return.taut"
 import "../../verify/file_attrs.taut"
 import "../../verify/dep_elab_types.taut"
 import "../../verify/sorry_taint.taut"
@@ -127,6 +129,7 @@ import "../../verify/l0_float_eval.taut"
 import "../../verify/l0_float_finite.taut"
 import "../../verify/l0_scope.taut"
 import "../../verify/l0_ast_effects.taut"
+import "../../verify/l0_for_hoist.taut"
 import "../../verify/l0_loops.taut"
 import "../../verify/l0_loop_narrow.taut"
 import "../../verify/l0_loop_invs.taut"
@@ -574,6 +577,7 @@ pub fn main() Int {
         prune_roots = []
         extern_fn_names = []
         fn_escape_hints = m_escs
+        hosted_c_main = true
     }
     var m = match AstLowerer.lower_program_with_config("stage2_demo", parsed.arena, parsed.program, m_cfg) {
         Ok(mm) => mm
