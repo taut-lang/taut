@@ -110,14 +110,16 @@ pub comptime fn verify_compact_hdr_abi_layout() {
 impl VirtAddr {
     @inline
     @mem.no_heap
+    @lean_model("proofs/lean4/PerceusCompactHdr16Soundness.lean#thm_rc4_compact_hdr16_master_soundness")
     pub fn read_usize(self) USize {
-        unsafe { self.raw().as(Ptr[USize]).read() }
+        self.read_i64().wrapping_as(USize)
     }
 
     @inline
     @mem.no_heap
+    @lean_model("proofs/lean4/PerceusCompactHdr16Soundness.lean#thm_rc4_compact_hdr16_master_soundness")
     pub fn write_usize(self, val USize) {
-        unsafe { self.raw().as(MutPtr[USize]).write(val) }
+        self.write_i64(val.wrapping_as(Int))
     }
 }
 

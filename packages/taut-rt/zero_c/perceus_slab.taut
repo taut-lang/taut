@@ -296,6 +296,7 @@ fn slab_dir_unregister(page_base VirtAddr) {
 
 /// Wait-free 100% UB-free check whether `ptr` resides inside a live 64 KiB L1 slab page.
 @mem.no_heap
+@lean_model("proofs/lean4/PerceusSlabBiasedRcSoundness.lean#thm_free_dispatch_equivalent_to_ideal_directory")
 fn slab_dir_contains_addr(ptr VirtAddr) Bool {
     if ptr.is_null() {
         return false
@@ -316,8 +317,7 @@ fn slab_dir_contains_addr(ptr VirtAddr) Bool {
         invariant 0 <= step && step <= DIR_SLOTS_COUNT
     {
         let idx = (h0 + step) % DIR_SLOTS_COUNT
-        let slot_p = dir.add_offset(idx * 8).as_mut_i64()
-        let v = unsafe { atomic_load_raw(slot_p, 1) }
+        let v = dir.add_offset(idx * 8).atomic_load_i64()
         if v == 0 {
             return false
         }
