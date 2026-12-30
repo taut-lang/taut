@@ -740,6 +740,12 @@ impl Parser {
                 && (nxt.text == "requires" || nxt.text == "ensures" || nxt.text == "decreases") {
                 self.skip_newlines()
                 let kw = self.bump()
+                var pre_cname = ""
+                if kw.text == "requires" && self.at(TokKind.Ident) && self.peek_offset(1).is_kind(TokKind.Colon) {
+                    let htok = self.bump()
+                    discard self.bump()
+                    pre_cname = htok.text
+                }
                 let prev_nsl = self.no_struct_lit
                 let prev_req_as = self.allow_top_requires_as
                 self.no_struct_lit = true
@@ -749,10 +755,17 @@ impl Parser {
                 self.allow_top_requires_as = prev_req_as
                 match expr_res {
                     Ok(e) => {
-                        var cname = ""
+                        var cname = pre_cname
                         if kw.text == "requires" && self.at(TokKind.KwAs) {
-                            discard self.bump()
+                            let as_tok = self.bump()
                             let htok = self.expect_ident()?
+                            if !cname.is_empty() {
+                                return Err(SyntaxError.new(
+                                        "E0014",
+                                        "duplicate hypothesis name on `requires` clause (`" ++ cname ++ "` and `" ++ htok.text ++ "`)",
+                                        as_tok.span
+                                ))
+                            }
                             cname = htok.text
                         }
                         clauses.push(e)

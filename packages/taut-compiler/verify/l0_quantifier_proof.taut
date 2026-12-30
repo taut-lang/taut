@@ -1227,17 +1227,7 @@ pure fn ptac_omega_proves(hyps List[D85Hyp], target Text) Bool {
     let tgt = syntax.d85_strip_parens(target)
     var hles List[LinExpr] = []; var hi = 0
     while hi < hyps.len() {
-        let hp = syntax.d85_strip_parens(hyps[hi].prop)
-        match ptac_cmp_to_le_zero(hp) {
-            Some(hl) => hles.push(hl)
-            None => match ptac_eq_to_lin_pair(hp) {
-                Some((a, b)) => {
-                    match a.sub(b) { Some(d) => hles.push(d), None => {} }
-                    match b.sub(a) { Some(d) => hles.push(d), None => {} }
-                }
-                None => {}
-            }
-        }
+        ptac_collect_conjunct_hles(hyps[hi].prop, hles)
         hi = v_inc(hi)
     }
     match ptac_eq_to_lin_pair(tgt) {

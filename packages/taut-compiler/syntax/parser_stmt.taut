@@ -1069,7 +1069,10 @@ impl D85TacticPolicy {
             let did = prog.decls[di]; let didx = did.raw() - 1
             if did.is_some() && didx >= 0 && didx < arena.decls.len() {
                 let d = arena.decls[didx]
-                if d.kind.tag() == DeclKind.DkFn.tag() { self.check_stmts_walk(arena, d.body, errs, 0) }
+                if d.kind.tag() == DeclKind.DkFn.tag() {
+                    self.check_flat_proof_fn_stmts(arena, d, errs)
+                    self.check_stmts_walk(arena, d.body, errs, 0)
+                }
                 else if d.kind.tag() == DeclKind.DkConst.tag() && d.expr.is_some() {
                     self.check_expr_walk(arena, d.expr, errs, 0)
                 }
@@ -1078,7 +1081,9 @@ impl D85TacticPolicy {
                     while mi < d.methods.len() {
                         let mdid = d.methods[mi]; let midx = mdid.raw() - 1
                         if mdid.is_some() && midx >= 0 && midx < arena.decls.len() {
-                            self.check_stmts_walk(arena, arena.decls[midx].body, errs, 0)
+                            let md = arena.decls[midx]
+                            self.check_flat_proof_fn_stmts(arena, md, errs)
+                            self.check_stmts_walk(arena, md.body, errs, 0)
                         }
                         mi = step_inc(mi)
                     }

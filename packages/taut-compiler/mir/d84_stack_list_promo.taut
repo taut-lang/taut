@@ -461,6 +461,9 @@ pure fn build_os_random_bytes(rt KbcRtSyms, os_rt KbcOsSyms) KbcFnBuf {
     discard fb.emit(K_OP_STORE, K_FLAG_NONE, K_TY_VOID, 1, nul_p, nul8, MK_A0_A1_VID)
     let meta = fb.const_int(K_TY_I64, KBC_OBJ_META_BYTES)
     fb.emit_buf_hdr40(hdr, meta, v_got, cap, dat)
+    if rt.rc_stat_alloc_idx >= 0 {
+        discard fb.emit_call(rt.rc_stat_alloc_idx, K_TY_VOID, [])
+    }
     fb.emit_ret([hdr])
     fb
 }

@@ -238,3 +238,124 @@ fn test_rt_next_list_cap_amortized_o1_def313() {
     testing.assert_eq_int(bcopied, 1073741808, "bytes total copied == 2^30 - 16")
     testing.assert_true(bcopied <= 2 * 1073741824, "bytes amortized O(1) total copy bound <= 2 * MAX_BYTES_CAP")
 }
+
+@test
+fn test_def314_zero_plus1_realloc_and_zero_silent_clamp() {
+    // 1. `rt_checked_bytes_words`: valid [0..1 GiB], exact 1 GiB, negative, > 1 GiB, Int.MAX, invalid extra
+    testing.assert_eq_int(rt_checked_bytes_words(0, 0), 1, "0 bytes + 0 extra -> 1 word")
+    testing.assert_eq_int(rt_checked_bytes_words(0, 1), 1, "0 bytes + 1 extra -> 1 word")
+    testing.assert_eq_int(rt_checked_bytes_words(1, 0), 1, "1 byte -> 1 word")
+    testing.assert_eq_int(rt_checked_bytes_words(8, 0), 1, "8 bytes -> 1 word")
+    testing.assert_eq_int(rt_checked_bytes_words(9, 0), 2, "9 bytes -> 2 words")
+    testing.assert_eq_int(rt_checked_bytes_words(1073741824, 0), 134217728, "exact 1 GiB -> 134217728 words")
+    testing.assert_eq_int(rt_checked_bytes_words(1073741824, 1), 134217729, "exact 1 GiB + NUL -> 134217729 words")
+    testing.assert_eq_int(rt_checked_bytes_words(1073741824, 8), 134217729, "exact 1 GiB + 8 -> 134217729 words")
+    testing.assert_true(
+        rt_checked_bytes_words(1073741824, 1) * 8 >= 1073741825,
+        "1 GiB + NUL word allocation covers 1 GiB + 1 bytes"
+    )
+    // Negative controls & fail-closed rejections (NO silent downward clamp!)
+    testing.assert_eq_int(rt_checked_bytes_words(-1, 0), -1, "negative n fails closed")
+    testing.assert_eq_int(rt_checked_bytes_words(1073741825, 0), -1, "1 GiB + 1 fails closed (no silent clamp!)")
+    testing.assert_eq_int(rt_checked_bytes_words(1073741825, 1), -1, "1 GiB + 1 (+NUL) fails closed")
+    testing.assert_eq_int(rt_checked_bytes_words(9223372036854775807, 0), -1, "Int.MAX fails closed")
+    testing.assert_eq_int(rt_checked_bytes_words(0, -1), -1, "negative extra fails closed")
+    testing.assert_eq_int(rt_checked_bytes_words(0, 9), -1, "extra > 8 fails closed")
+    // Negative control demonstrating old `rt_bytes_words` silent clamp OOB bug (`DEF-314a`):
+    testing.assert_true(
+        rt_bytes_words(1073741825, 0) * 8 < 1073741825,
+        "negative control: legacy rt_bytes_words silently clamped 1 GiB + 1 down to 1 GiB"
+    )
+
+    // 2. `rt_checked_add_bounded`: exact addition in range, fail-closed on negative / overflow / > limit
+    testing.assert_eq_int(rt_checked_add_bounded(0, 0, 1073741824), 0, "0 + 0 == 0")
+    testing.assert_eq_int(
+        rt_checked_add_bounded(536870912, 536870912, 1073741824),
+        1073741824,
+        "512 MiB + 512 MiB == 1 GiB"
+    )
+    testing.assert_eq_int(rt_checked_add_bounded(1073741824, 0, 1073741824), 1073741824, "1 GiB + 0 == 1 GiB")
+    testing.assert_eq_int(rt_checked_add_bounded(1073741824, 1, 1073741824), -1, "1 GiB + 1 fails closed")
+    testing.assert_eq_int(
+        rt_checked_add_bounded(9223372036854775807, 1, 1073741824),
+        -1,
+        "Int.MAX + 1 fails closed without overflow"
+    )
+    testing.assert_eq_int(rt_checked_add_bounded(-1, 1, 1073741824), -1, "negative lhs fails closed")
+    testing.assert_eq_int(rt_checked_add_bounded(1, -1, 1073741824), -1, "negative rhs fails closed")
+    testing.assert_eq_int(rt_checked_add_bounded(268435456, 1, 268435456), -1, "MAX_LIST_CAP + 1 fails closed")
+
+    // 3. `rt_checked_next_bytes_cap`: full 27-step doubling ladder, jump-to-MAX, fail-closed > 1 GiB & < 0
+    testing.assert_eq_int(rt_checked_next_bytes_cap(0, 1), 16, "checked bytes 0 -> 16")
+    testing.assert_eq_int(rt_checked_next_bytes_cap(9, 10), 18, "checked bytes 9 -> 18")
+    testing.assert_eq_int(rt_checked_next_bytes_cap(536870911, 536870912), 1073741822, "checked bytes 512M-1 -> 1G-2")
+    testing.assert_eq_int(rt_checked_next_bytes_cap(536870912, 536870913), 1073741824, "checked bytes 512M -> 1G")
+    testing.assert_eq_int(rt_checked_next_bytes_cap(1073741823, 1073741824), 1073741824, "checked bytes 1G-1 -> 1G")
+    testing.assert_eq_int(rt_checked_next_bytes_cap(1073741824, 1073741824), 1073741824, "checked bytes 1G steady")
+    testing.assert_eq_int(
+        rt_checked_next_bytes_cap(1073741824, 1073741825),
+        -1,
+        "checked bytes > 1G fails closed (ZERO +1 realloc!)"
+    )
+    testing.assert_eq_int(rt_checked_next_bytes_cap(16, -1), -1, "checked bytes negative min_needed fails closed")
+    testing.assert_eq_int(rt_checked_next_bytes_cap(16, 9223372036854775807), -1, "checked bytes Int.MAX fails closed")
+
+    var bcap = 0
+    var breallocs = 0
+    while bcap < 1073741824 {
+        let nxt = rt_checked_next_bytes_cap(bcap, bcap + 1)
+        testing.assert_true(nxt > bcap, "checked bytes strict progress")
+        testing.assert_true(nxt != bcap + 1, "ZERO +1 realloc across entire bytes ladder")
+        testing.assert_true(nxt == 1073741824 || nxt >= bcap * 2, "checked bytes geometric invariant")
+        let words = rt_checked_bytes_words(nxt, 0)
+        testing.assert_true(words >= 1 && words * 8 >= nxt, "checked_bytes_words covers every ladder step")
+        bcap = nxt
+        breallocs += 1
+    }
+    testing.assert_eq_int(breallocs, 27, "checked bytes exact 27-step doubling ladder to 1 GiB")
+    testing.assert_eq_int(rt_checked_next_bytes_cap(bcap, bcap + 1), -1, "step 28 past 1 GiB fails closed (-1)")
+
+    // 4. `rt_checked_next_list_cap`: full 27-step doubling ladder, jump-to-MAX, fail-closed > 256M & < 0
+    testing.assert_eq_int(rt_checked_next_list_cap(0, 1), 4, "checked list 0 -> 4")
+    testing.assert_eq_int(rt_checked_next_list_cap(3, 4), 6, "checked list 3 -> 6")
+    testing.assert_eq_int(rt_checked_next_list_cap(134217727, 134217728), 268435454, "checked list 128M-1 -> 256M-2")
+    testing.assert_eq_int(rt_checked_next_list_cap(134217728, 134217729), 268435456, "checked list 128M -> 256M")
+    testing.assert_eq_int(rt_checked_next_list_cap(268435455, 268435456), 268435456, "checked list 256M-1 -> 256M")
+    testing.assert_eq_int(rt_checked_next_list_cap(268435456, 268435456), 268435456, "checked list 256M steady")
+    testing.assert_eq_int(
+        rt_checked_next_list_cap(268435456, 268435457),
+        -1,
+        "checked list > 256M fails closed (ZERO +1 realloc!)"
+    )
+    testing.assert_eq_int(rt_checked_next_list_cap(4, -1), -1, "checked list negative min_needed fails closed")
+    testing.assert_eq_int(rt_checked_next_list_cap(4, 9223372036854775807), -1, "checked list Int.MAX fails closed")
+
+    var lcap = 0
+    var lreallocs = 0
+    while lcap < 268435456 {
+        let nxt = rt_checked_next_list_cap(lcap, lcap + 1)
+        testing.assert_true(nxt > lcap, "checked list strict progress")
+        testing.assert_true(nxt != lcap + 1, "ZERO +1 realloc across entire list ladder")
+        testing.assert_true(nxt == 268435456 || nxt >= lcap * 2, "checked list geometric invariant")
+        let bytes = rt_checked_alloc_bytes(40, nxt, 8)
+        testing.assert_true(bytes == 40 + nxt * 8, "checked_alloc_bytes accepts every list ladder step")
+        lcap = nxt
+        lreallocs += 1
+    }
+    testing.assert_eq_int(lreallocs, 27, "checked list exact 27-step doubling ladder to 256M")
+    testing.assert_eq_int(rt_checked_next_list_cap(lcap, lcap + 1), -1, "step 28 past 256M fails closed (-1)")
+
+    // 5. CoW-slack boundary near MAX_CAP must NOT falsely abort valid pushes (`DEF-314c` / `DEF-314a`)
+    let cow_list_need = if 268435453 <= 268435456 - 4 { 268435453 + 4 } else { 268435453 + 1 }
+    testing.assert_eq_int(
+        rt_checked_next_list_cap(0, cow_list_need),
+        268435456,
+        "list CoW near 256M succeeds without false abort"
+    )
+    let cow_bytes_need = if 1073741820 <= 1073741808 { 1073741820 + 16 } else { 1073741820 + 1 }
+    testing.assert_eq_int(
+        rt_checked_next_bytes_cap(0, cow_bytes_need),
+        1073741824,
+        "bytes CoW near 1 GiB succeeds without false abort"
+    )
+}

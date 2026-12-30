@@ -1,0 +1,634 @@
+// packages/taut-compiler/mir/lower_import_qual.taut
+// Stage-3 MIR Package-Qualified Import Alias Resolution, Fail-Closed Qualifier Validation,
+// Generic Default-Type Parameter Binding, and Perceus RC Stats KBC Runtime Helpers.
+// Certified by `proofs/lean4/Stage3GpuImportLoweringSoundness.lean` (`0 sorry`).
+
+import std.text
+import taut_compiler.syntax
+
+/// Registered module-level import alias (`import pkg.sub [as alias]`) on `AstLowerer`.
+pub record MirImportAlias {
+    pub alias    Text
+    pub mod_path Text
+    pub is_std   Bool
+}
+
+/// Active default generic type parameter binding (`Tensor2D[DType = Float32]`) during decl registration.
+pub record MirTypeParamDefault {
+    pub name Text
+    pub ty   MirType
+}
+
+/// Extracts the default unqualified alias from a dotted module path (`taut_gpu.tensor` -> `tensor`).
+pub pure fn mir_import_default_alias(mod_path Text) Text
+    ensures mod_path.len() == 0 => result.len() == 0
+{
+    let n = mod_path.len()
+    if n == 0 {
+        return mod_path
+    }
+    var last_dot = -1
+    var i = 0
+    while i < n
+        invariant i >= 0 && i <= n
+    {
+        if mod_path.byte_at(i) == b'.' {
+            last_dot = i
+        }
+        i = i + 1
+    }
+    if last_dot >= 0 && last_dot + 1 < n {
+        mod_path[last_dot + 1..n]
+    } else if last_dot < 0 {
+        mod_path
+    } else {
+        ""
+    }
+}
+
+/// Computes the effective module qualifier alias introduced by a `DkImport` declaration.
+/// Returns `""` for non-imports, relative string path imports, wildcard (`.*`), or selective (`{...}`) imports.
+pub pure fn mir_import_decl_alias(d syntax.DeclNode) Text
+    ensures d.name.len() == 0 => result.len() == 0
+{
+    if d.name.len() == 0 {
+        return d.name
+    }
+    if d.kind.tag() != syntax.DeclKind.DkImport.tag() {
+        return ""
+    }
+    let mp = d.name
+    if mp.is_empty() || mp.starts_with("./") || mp.starts_with("../") || mp.ends_with(".taut") {
+        return ""
+    }
+    if mp.contains("{") || mp.ends_with(".*") {
+        return ""
+    }
+    if !d.target_name.is_empty() {
+        return d.target_name
+    }
+    mir_import_default_alias(mp)
+}
+
+/// Canonical injective symbol mangling key (`mod_path::sym_name`) for cross-package resolution.
+pub pure fn mir_mangle_canonical_sym(mod_path Text, sym_name Text) Text
+    ensures (mod_path.len() == 0 && sym_name.len() == 0) => result.len() == 0
+{
+    let mn = mod_path.len()
+    let sn = sym_name.len()
+    if mn == 0 && sn == 0 {
+        return mod_path
+    }
+    if mn == 0 {
+        sym_name
+    } else {
+        mod_path ++ "::" ++ sym_name
+    }
+}
+
+/// Returns `true` for implicit built-in `std` shim qualifiers accepted in standalone MIR unit tests.
+pub pure fn mir_is_builtin_std_qual(qual Text) Bool {
+    qual.match(
+        "text" | "math" | "io" | "fs" | "env" | "process" | "json" | "crypto" | "os" | "testing" | "time" | "net"
+        | "bytes" | "ffi" | "verify" | "simd" | "types" | "alloc" | "mem" | "sync" | "atomic"
+    )
+}
+
+/// Returns `true` when `tname` is a 1-arg parameterized refinement alias (`Positive[T]`, `NonNegative[T]`, `Finite[T]`).
+pub pure fn mir_is_refinement_wrapper(tname Text) Bool {
+    let base = mir_import_default_alias(tname)
+    base.match("Positive" | "NonNegative" | "Finite" | "NonZero" | "Bounded" | "NonEmpty")
+}
+
+/// Returns `true` when `name` is a built-in scalar/container static type name (not a module qualifier).
+pure fn mir_is_builtin_type_name(name Text) Bool {
+    name.match(
+        "Int" | "Int8" | "Int16" | "Int32" | "Int64" | "ISize" | "UInt8" | "UInt16" | "UInt32" | "UInt64"
+        | "USize" | "Byte" | "Bool" | "Float" | "Float32" | "Float64" | "Float16" | "BFloat16" | "Text"
+        | "CStr" | "Bytes" | "TextBuilder" | "List" | "Map" | "Option" | "Result" | "Instant" | "Env"
+        | "Args" | "Process" | "JsonValue" | "Crypto" | "V128" | "Float32x4" | "Float64x2" | "Int32x4"
+        | "Int64x2" | "UInt8x16" | "RawPtr" | "Ptr" | "Span" | "MutSpan" | "CVoid" | "CChar" | "CInt"
+    )
+}
+
+impl AstLowerer {
+    /// Registers a `DkImport` module alias fail-closed (idempotent on same `mod_path`, rejects collisions).
+    pub pure fn register_import_alias(inout self, d syntax.DeclNode) Result[Bool, Text]
+        ensures self.import_aliases.len() >= old(self.import_aliases.len())
+    {
+        let al = mir_import_decl_alias(d)
+        if al.is_empty() {
+            return Ok(true)
+        }
+        let mp = d.name
+        let prev_i = self.find_import_alias(al)
+        if prev_i >= 0 && prev_i < self.import_aliases.len() {
+            let prev_mp = self.import_aliases[prev_i].mod_path
+            if prev_mp == mp {
+                return Ok(true)
+            }
+            return Err(
+                "MIR lower fail-closed: ambiguous import alias `" ++ al
+                ++ "` binds both `" ++ prev_mp ++ "` and `" ++ mp ++ "`"
+            )
+        }
+        self.import_aliases.push(MirImportAlias {
+                alias = al
+                mod_path = mp
+                is_std = mp == "std" || mp.starts_with("std.")
+        })
+        Ok(true)
+    }
+
+    /// Finds the index of `qual` in `self.import_aliases`, or `-1` if unbound.
+    pub pure fn find_import_alias(self, qual Text) Int
+        ensures result >= -1 && result < self.import_aliases.len()
+    {
+        var i = 0
+        while i < self.import_aliases.len()
+            invariant i >= 0
+        {
+            if self.import_aliases[i].alias == qual {
+                return i
+            }
+            i = mir_inc(i)
+        }
+        -1
+    }
+
+    /// Returns `true` iff `qual` is a registered import alias not shadowed by a local variable.
+    pub pure fn is_import_alias(self, qual Text) Bool {
+        self.find_local(qual) < 0 && self.find_import_alias(qual) >= 0
+    }
+
+    /// Returns `true` iff `qual` resolves to exact module path `target_mod`.
+    pub pure fn import_alias_is_mod(self, qual Text, target_mod Text) Bool
+        ensures result => self.import_aliases.len() > 0
+    {
+        if self.import_aliases.len() <= 0 || self.find_local(qual) >= 0 {
+            return false
+        }
+        let idx = self.find_import_alias(qual)
+        idx >= 0 && idx < self.import_aliases.len() && self.import_aliases[idx].mod_path == target_mod
+    }
+
+    /// Validates that `qual` is an active non-shadowed import alias (fail-closed otherwise).
+    pub pure fn require_import_qualifier(self, qual Text, ctx Text) Result[Text, Text] {
+        if self.find_local(qual) >= 0 {
+            return Err(
+                "MIR lower fail-closed: module qualifier `" ++ qual
+                ++ "` is shadowed by a local binding in " ++ ctx
+            )
+        }
+        let idx = self.find_import_alias(qual)
+        if idx >= 0 && idx < self.import_aliases.len() {
+            return Ok(self.import_aliases[idx].mod_path)
+        }
+        Err("MIR lower fail-closed: unbound module qualifier `" ++ qual ++ "` in " ++ ctx)
+    }
+
+    /// Populates `self.type_param_defaults` from a generic record's default type parameters
+    /// (e.g. `Tensor2D[DType = Float32]` -> `DType := Float32`).
+    pure fn push_record_default_type_params(inout self, d syntax.DeclNode) {
+        self.type_param_defaults = []
+        var gi = 0
+        while gi < d.generic_params.len()
+            invariant gi >= 0
+        {
+            let gp = d.generic_params[gi]
+            if gp.has_def && gp.def_type.is_some() && !gp.name.is_empty() {
+                let dty = self.resolve_type_id(gp.def_type, 0)
+                self.type_param_defaults.push(MirTypeParamDefault { name = gp.name, ty = dty })
+            }
+            gi = mir_inc(gi)
+        }
+    }
+
+    /// Looks up an active default generic type parameter binding (`DType` -> `Float32`).
+    pure fn lookup_type_param_default(self, name Text) Option[MirType] {
+        var i = 0
+        while i < self.type_param_defaults.len()
+            invariant i >= 0
+        {
+            if self.type_param_defaults[i].name == name {
+                return Some(self.type_param_defaults[i].ty)
+            }
+            i = mir_inc(i)
+        }
+        None
+    }
+
+    /// Validates an optional module qualifier on a record literal (`tensor.Tensor2D { ... }`) fail-closed.
+    pure fn validate_record_lit_qualifier(self, e syntax.ExprNode) Result[Bool, Text] {
+        if e.text.is_empty() || !e.lhs.is_some() {
+            return Ok(true)
+        }
+        let lidx = e.lhs.raw() - 1
+        if lidx < 0 || lidx >= self.arena.exprs.len() {
+            return Ok(true)
+        }
+        let ln = self.arena.exprs[lidx]
+        if ln.kind.tag() == syntax.ExprKind.ExIdent.tag() && ln.text != e.text {
+            if !self.is_import_alias(ln.text) && !mir_is_builtin_std_qual(ln.text) {
+                return Err(
+                    "MIR lower fail-closed: unbound module qualifier `" ++ ln.text
+                    ++ "` in record literal `" ++ ln.text ++ "." ++ e.text ++ "`"
+                )
+            }
+        }
+        Ok(true)
+    }
+
+    /// Emits a zero-payload enum value for `(ei, vi)`.
+    pure fn emit_unit_enum_val(inout self, ei Int, vi Int) Result[MirValId, Text] {
+        if ei < 0 || ei >= self.module.enums.len() {
+            return Err("MIR lower fail-closed: enum index out of range")
+        }
+        let ed = self.module.enums[ei]
+        if vi < 0 || vi >= ed.variant_tags.len() {
+            return Err("MIR lower fail-closed: enum variant index out of range on `" ++ ed.name ++ "`")
+        }
+        let ety = MirType.enum_ty(ed.name, 2)
+        let dst = self.fresh_val(ety)
+        var ins = MirInst.make(dst, MirOpKind.OpEnumNew, ety)
+        ins.imm_int = ed.variant_tags[vi]
+        ins.imm_str = ed.name
+        self.emit_inst(ins)
+        Ok(dst)
+    }
+
+    /// Lowers qualified unit enum accesses (`Enum.Variant`, `pkg.Enum.Variant`) and qualified
+    /// module constants (`pkg.CONST`), failing closed on unbound qualifiers or unknown variants.
+    pure fn try_lower_qualified_field(inout self, e syntax.ExprNode, depth Int) Result[Option[MirValId], Text] {
+        if !e.lhs.is_some() {
+            return Ok(None)
+        }
+        let lidx = e.lhs.raw() - 1
+        if lidx < 0 || lidx >= self.arena.exprs.len() {
+            return Ok(None)
+        }
+        let ln = self.arena.exprs[lidx]
+        if ln.kind.tag() == syntax.ExprKind.ExIdent.tag() {
+            if self.find_local(ln.text) >= 0 || self.find_const(ln.text) >= 0 {
+                return Ok(None)
+            }
+            if self.module.find_enum(ln.text) >= 0 {
+                let (ei, vi) = self.find_enum_variant(ln.text, e.text)
+                if ei >= 0 && vi >= 0 {
+                    return Ok(Some(self.emit_unit_enum_val(ei, vi)?))
+                }
+                return Err(
+                    "MIR lower fail-closed: unknown variant `" ++ e.text
+                    ++ "` on enum `" ++ ln.text ++ "`"
+                )
+            }
+            if self.is_import_alias(ln.text) || mir_is_builtin_std_qual(ln.text) {
+                let (ei, vi) = self.find_enum_variant("", e.text)
+                if ei >= 0 && vi >= 0 {
+                    return Ok(Some(self.emit_unit_enum_val(ei, vi)?))
+                }
+                let cidx = self.find_const(e.text)
+                if cidx >= 0 && cidx < self.consts.len() {
+                    let cb = self.consts[cidx]
+                    return Ok(Some(self.lower_const_binding(cb, depth)?))
+                }
+            }
+            return Ok(None)
+        }
+        if ln.kind.tag() == syntax.ExprKind.ExField.tag() && ln.lhs.is_some() {
+            let bidx = ln.lhs.raw() - 1
+            if bidx >= 0 && bidx < self.arena.exprs.len() {
+                let bn = self.arena.exprs[bidx]
+                if bn.kind.tag() == syntax.ExprKind.ExIdent.tag()
+                    && self.find_local(bn.text) < 0 && self.find_const(bn.text) < 0 {
+                    let is_known_qual = self.is_import_alias(bn.text) || mir_is_builtin_std_qual(bn.text)
+                    if is_known_qual {
+                        let (ei, vi) = self.find_enum_variant(ln.text, e.text)
+                        if ei >= 0 && vi >= 0 {
+                            return Ok(Some(self.emit_unit_enum_val(ei, vi)?))
+                        }
+                        return Err(
+                            "MIR lower fail-closed: unknown qualified enum variant `"
+                            ++ bn.text ++ "." ++ ln.text ++ "." ++ e.text ++ "`"
+                        )
+                    }
+                    if self.module.find_enum(ln.text) >= 0 {
+                        return Err(
+                            "MIR lower fail-closed: unbound module qualifier `" ++ bn.text
+                            ++ "` in `" ++ bn.text ++ "." ++ ln.text ++ "." ++ e.text ++ "`"
+                        )
+                    }
+                }
+            }
+        }
+        Ok(None)
+    }
+
+    /// Returns `true` when `name` is a registered type/record/enum/distinct/bitfield or built-in type.
+    pure fn is_known_type_or_static_target(self, name Text) Bool {
+        mir_is_builtin_type_name(name)
+            || self.module.find_record(name) >= 0
+            || self.module.find_enum(name) >= 0
+            || self.module.find_distinct(name) >= 0
+            || self.find_bitfield_def(name) >= 0
+    }
+
+    /// Classifies an `ExField` receiver inside `ExMethodCall` (`a.b.method(...)`):
+    /// - Returns `Ok(true)` iff `a` is a validated module import alias (`pkg.Type.method(...)` / `pkg.Enum.Variant(...)`).
+    /// - Returns `Ok(false)` when `a` is a local/const, a known type/enum (`Enum.Variant.method(...)`), or a nested
+    ///   receiver (`pkg.Enum.Variant.method(...)`), allowing normal instance-method lowering on `a.b`.
+    /// - Returns `Err(...)` fail-closed when `a` is an unbound identifier used as a module qualifier.
+    pure fn validate_three_seg_call_qualifier(self, ln syntax.ExprNode, method Text) Result[Bool, Text] {
+        if !ln.lhs.is_some() {
+            return Ok(false)
+        }
+        let bidx = ln.lhs.raw() - 1
+        if bidx < 0 || bidx >= self.arena.exprs.len() {
+            return Ok(false)
+        }
+        let bn = self.arena.exprs[bidx]
+        if bn.kind.tag() != syntax.ExprKind.ExIdent.tag() {
+            return Ok(false)
+        }
+        if self.find_local(bn.text) >= 0 || self.find_const(bn.text) >= 0
+            || self.is_known_type_or_static_target(bn.text) {
+            return Ok(false)
+        }
+        if self.is_import_alias(bn.text) || mir_is_builtin_std_qual(bn.text) {
+            return Ok(true)
+        }
+        Err(
+            "MIR lower fail-closed: unbound module qualifier `" ++ bn.text
+            ++ "` in `" ++ bn.text ++ "." ++ ln.text ++ "." ++ method ++ "`"
+        )
+    }
+
+    /// Extracts a validated `@gpu.graph` callee function name from either unqualified `ExCall`
+    /// or package-qualified `ExMethodCall` (`tensor.tensor2d_matmul(...)`).
+    /// Unbound module qualifiers return `""` (refusing fusion fail-closed!).
+    pure fn gpu_extract_call_name(self, e syntax.ExprNode) Text {
+        if e.kind.tag() == syntax.ExprKind.ExCall.tag() {
+            return self.gpu_callee_base_name(e.lhs)
+        }
+        if e.kind.tag() == syntax.ExprKind.ExMethodCall.tag() && e.lhs.is_some() {
+            let lidx = e.lhs.raw() - 1
+            if lidx >= 0 && lidx < self.arena.exprs.len() {
+                let ln = self.arena.exprs[lidx]
+                if ln.kind.tag() == syntax.ExprKind.ExIdent.tag() && self.is_import_alias(ln.text) {
+                    return e.text
+                }
+            }
+        }
+        ""
+    }
+
+    /// Resolves `(enum_idx, variant_idx)` from qualified `pkg.Enum.Var` / `Enum.Var` or unqualified `Var`.
+    pub pure fn find_enum_variant(self, enum_hint Text, var_name Text) (Int, Int)
+        ensures result.0 >= -1 && result.1 >= -1
+    {
+        // Split `var_name` on `.` so `E.V` and `pkg.E.V` extract `(enum_part, variant_part)`
+        var last_dot = -1
+        var prev_dot = -1
+        var si = 0
+        while si < var_name.len() {
+            if var_name.byte_at(si) == b'.' {
+                prev_dot = last_dot
+                last_dot = si
+            }
+            si = mir_inc(si)
+        }
+        var v_only = var_name
+        var e_from_var = ""
+        if last_dot >= 0 && mir_inc(last_dot) < var_name.len() {
+            v_only = var_name[mir_inc(last_dot)..var_name.len()]
+            if prev_dot >= 0 && mir_inc(prev_dot) < last_dot {
+                e_from_var = var_name[mir_inc(prev_dot)..last_dot]
+            } else if last_dot > 0 {
+                e_from_var = var_name[0..last_dot]
+            }
+        }
+        // Normalize optional module-qualified `enum_hint` (`pkg.E` -> `E`)
+        var h_last_dot = -1
+        var hi = 0
+        while hi < enum_hint.len() {
+            if enum_hint.byte_at(hi) == b'.' {
+                h_last_dot = hi
+            }
+            hi = mir_inc(hi)
+        }
+        let h_short = if h_last_dot >= 0 && mir_inc(h_last_dot) < enum_hint.len() {
+            enum_hint[mir_inc(h_last_dot)..enum_hint.len()]
+        } else {
+            enum_hint
+        }
+        // Fail closed when explicit hint and qualified prefix disagree
+        if !h_short.is_empty() && !e_from_var.is_empty() && h_short != e_from_var {
+            return (-1, -1)
+        }
+        let eff_hint = if !h_short.is_empty() { h_short } else { e_from_var }
+        var ei = 0
+        while ei < self.module.enums.len()
+            invariant ei >= 0
+        {
+            let ed = self.module.enums[ei]
+            if eff_hint.is_empty() || ed.name == eff_hint {
+                var vi = 0
+                while vi < ed.variant_names.len()
+                    invariant vi >= 0
+                {
+                    if ed.variant_names[vi] == v_only {
+                        return (ei, vi)
+                    }
+                    vi = mir_inc(vi)
+                }
+            }
+            ei = mir_inc(ei)
+        }
+        (-1, -1)
+    }
+}
+
+// ============================================================================
+// Perceus RC Live-Object Accounting & `TAUT_PRINT_STATS=1` KBC Runtime Helpers
+// ============================================================================
+// Layout of mutable `.data` blob `__mir_cli_args` (40 bytes, align 8):
+//   off  0: argc         (i64)
+//   off  8: argv         (ptr)
+//   off 16: allocs       (i64)
+//   off 24: live_objects (i64)
+//   off 32: cow_clones   (i64)
+
+/// Emits compile-time expanded `putchar` calls for a short ASCII literal string (0 extra `.rodata` blobs).
+pure fn kbc_emit_putchar_lit(inout fb KbcFnBuf, putchar_idx Int, s Text) {
+    var i = 0
+    while i < s.len()
+        invariant i >= 0
+    {
+        let ch32 = fb.const_int(K_TY_I32, s.byte_at(i))
+        discard fb.emit_call(putchar_idx, K_TY_I32, [ch32])
+        i = mir_inc(i)
+    }
+}
+
+/// Increments `allocs` (+16) and `live_objects` (+24) in `__mir_cli_args` on every heap RC allocation.
+pure fn build_rc_stat_alloc_helper(cli_args_blob Int, is_wasi Bool) KbcFnBuf {
+    var fb = KbcFnBuf.new_defined("__mir_rc_stat_alloc", [], [])
+    if is_wasi || cli_args_blob < 0 {
+        fb.emit_ret([])
+        return fb
+    }
+    let base = fb.emit(K_OP_SYM_ADDR, K_FLAG_NONE, K_TY_PTR, cli_args_blob, 0, 0, MK_RAW)
+    let one = fb.const_int(K_TY_I64, 1)
+    let o16 = fb.const_int(K_TY_I64, 16)
+    let o24 = fb.const_int(K_TY_I64, 24)
+    let p_al = fb.emit(K_OP_PTR_ADD, K_FLAG_NONE, K_TY_PTR, 0, base, o16, MK_A0_A1_VID)
+    let p_lv = fb.emit(K_OP_PTR_ADD, K_FLAG_NONE, K_TY_PTR, 0, base, o24, MK_A0_A1_VID)
+    let cur_al = fb.emit(K_OP_LOAD, K_FLAG_NONE, K_TY_I64, 8, p_al, 0, MK_A0_VID)
+    let cur_lv = fb.emit(K_OP_LOAD, K_FLAG_NONE, K_TY_I64, 8, p_lv, 0, MK_A0_VID)
+    let nxt_al = fb.emit(K_OP_ADD, K_FLAG_NONE, K_TY_I64, 0, cur_al, one, MK_A0_A1_VID)
+    let nxt_lv = fb.emit(K_OP_ADD, K_FLAG_NONE, K_TY_I64, 0, cur_lv, one, MK_A0_A1_VID)
+    discard fb.emit(K_OP_STORE, K_FLAG_NONE, K_TY_VOID, 8, p_al, nxt_al, MK_A0_A1_VID)
+    discard fb.emit(K_OP_STORE, K_FLAG_NONE, K_TY_VOID, 8, p_lv, nxt_lv, MK_A0_A1_VID)
+    fb.emit_ret([])
+    fb
+}
+
+/// Increments `allocs` (+16), `live_objects` (+24), and `cow_clones` (+32) on a CoW heap clone.
+pure fn build_rc_stat_cow_helper(cli_args_blob Int, is_wasi Bool) KbcFnBuf {
+    var fb = KbcFnBuf.new_defined("__mir_rc_stat_cow", [], [])
+    if is_wasi || cli_args_blob < 0 {
+        fb.emit_ret([])
+        return fb
+    }
+    let base = fb.emit(K_OP_SYM_ADDR, K_FLAG_NONE, K_TY_PTR, cli_args_blob, 0, 0, MK_RAW)
+    let one = fb.const_int(K_TY_I64, 1)
+    let o16 = fb.const_int(K_TY_I64, 16)
+    let o24 = fb.const_int(K_TY_I64, 24)
+    let o32 = fb.const_int(K_TY_I64, 32)
+    let p_al = fb.emit(K_OP_PTR_ADD, K_FLAG_NONE, K_TY_PTR, 0, base, o16, MK_A0_A1_VID)
+    let p_lv = fb.emit(K_OP_PTR_ADD, K_FLAG_NONE, K_TY_PTR, 0, base, o24, MK_A0_A1_VID)
+    let p_cw = fb.emit(K_OP_PTR_ADD, K_FLAG_NONE, K_TY_PTR, 0, base, o32, MK_A0_A1_VID)
+    let cur_al = fb.emit(K_OP_LOAD, K_FLAG_NONE, K_TY_I64, 8, p_al, 0, MK_A0_VID)
+    let cur_lv = fb.emit(K_OP_LOAD, K_FLAG_NONE, K_TY_I64, 8, p_lv, 0, MK_A0_VID)
+    let cur_cw = fb.emit(K_OP_LOAD, K_FLAG_NONE, K_TY_I64, 8, p_cw, 0, MK_A0_VID)
+    let nxt_al = fb.emit(K_OP_ADD, K_FLAG_NONE, K_TY_I64, 0, cur_al, one, MK_A0_A1_VID)
+    let nxt_lv = fb.emit(K_OP_ADD, K_FLAG_NONE, K_TY_I64, 0, cur_lv, one, MK_A0_A1_VID)
+    let nxt_cw = fb.emit(K_OP_ADD, K_FLAG_NONE, K_TY_I64, 0, cur_cw, one, MK_A0_A1_VID)
+    discard fb.emit(K_OP_STORE, K_FLAG_NONE, K_TY_VOID, 8, p_al, nxt_al, MK_A0_A1_VID)
+    discard fb.emit(K_OP_STORE, K_FLAG_NONE, K_TY_VOID, 8, p_lv, nxt_lv, MK_A0_A1_VID)
+    discard fb.emit(K_OP_STORE, K_FLAG_NONE, K_TY_VOID, 8, p_cw, nxt_cw, MK_A0_A1_VID)
+    fb.emit_ret([])
+    fb
+}
+
+/// Decrements `live_objects` (+24) in `__mir_cli_args` right before freeing a heap RC object.
+pure fn build_rc_stat_free_helper(cli_args_blob Int, is_wasi Bool) KbcFnBuf {
+    var fb = KbcFnBuf.new_defined("__mir_rc_stat_free", [], [])
+    if is_wasi || cli_args_blob < 0 {
+        fb.emit_ret([])
+        return fb
+    }
+    let base = fb.emit(K_OP_SYM_ADDR, K_FLAG_NONE, K_TY_PTR, cli_args_blob, 0, 0, MK_RAW)
+    let one = fb.const_int(K_TY_I64, 1)
+    let o24 = fb.const_int(K_TY_I64, 24)
+    let p_lv = fb.emit(K_OP_PTR_ADD, K_FLAG_NONE, K_TY_PTR, 0, base, o24, MK_A0_A1_VID)
+    let cur_lv = fb.emit(K_OP_LOAD, K_FLAG_NONE, K_TY_I64, 8, p_lv, 0, MK_A0_VID)
+    let nxt_lv = fb.emit(K_OP_SUB, K_FLAG_NONE, K_TY_I64, 0, cur_lv, one, MK_A0_A1_VID)
+    discard fb.emit(K_OP_STORE, K_FLAG_NONE, K_TY_VOID, 8, p_lv, nxt_lv, MK_A0_A1_VID)
+    fb.emit_ret([])
+    fb
+}
+
+/// Prints Stage-0-parity `main() => <ret>` and `Perceus/Async stats: ...` when `TAUT_PRINT_STATS`
+/// is set and non-zero (strictly zero heap allocation during stats reporting!).
+pure fn build_maybe_print_stats_helper(
+    cli_args_blob Int,
+    getenv_idx Int,
+    putchar_idx Int,
+    print_int_idx Int,
+    is_wasi Bool
+) KbcFnBuf {
+    var fb = KbcFnBuf.new_defined("__mir_maybe_print_stats", [K_TY_I64], [])
+    if is_wasi || cli_args_blob < 0 || getenv_idx < 0 {
+        fb.emit_ret([])
+        return fb
+    }
+    let v_ret = 0
+    let bb_chk_b = fb.alloc_bb()
+    let bb_print = fb.alloc_bb()
+    let bb_ret = fb.alloc_bb()
+
+    let key_slot = fb.emit(K_OP_STACK_SLOT, K_FLAG_NOESCAPE, K_TY_PTR, 0, 24, 8, MK_RAW)
+    let key_str = "TAUT_PRINT_STATS"
+    var ki = 0
+    while ki < key_str.len()
+        invariant ki >= 0
+    {
+        let ko = fb.const_int(K_TY_I64, ki)
+        let kp = fb.emit(K_OP_PTR_ADD, K_FLAG_NONE, K_TY_PTR, 0, key_slot, ko, MK_A0_A1_VID)
+        let kb = fb.const_int(K_TY_I8, key_str.byte_at(ki))
+        discard fb.emit(K_OP_STORE, K_FLAG_NONE, K_TY_VOID, 1, kp, kb, MK_A0_A1_VID)
+        ki = mir_inc(ki)
+    }
+    let knul_o = fb.const_int(K_TY_I64, key_str.len())
+    let knul_p = fb.emit(K_OP_PTR_ADD, K_FLAG_NONE, K_TY_PTR, 0, key_slot, knul_o, MK_A0_A1_VID)
+    let z8 = fb.const_int(K_TY_I8, 0)
+    discard fb.emit(K_OP_STORE, K_FLAG_NONE, K_TY_VOID, 1, knul_p, z8, MK_A0_A1_VID)
+
+    let env_p = fb.emit_call(getenv_idx, K_TY_PTR, [key_slot])
+    let zero = fb.const_int(K_TY_I64, 0)
+    let env64 = fb.emit(K_OP_BITCAST, K_FLAG_NONE, K_TY_I64, 0, env_p, 0, MK_A0_VID)
+    let is_null = fb.emit(K_OP_ICMP, K_FLAG_NONE, K_TY_I1, K_ICMP_EQ, env64, zero, MK_A0_A1_VID)
+    fb.emit_br(is_null, bb_ret, [], bb_chk_b, [])
+
+    fb.switch_to(bb_chk_b)
+    let b0 = fb.emit(K_OP_LOAD, K_FLAG_NONE, K_TY_I8, 1, env_p, 0, MK_A0_VID)
+    let b0_64 = fb.emit(K_OP_ZEXT, K_FLAG_NONE, K_TY_I64, 0, b0, 0, MK_A0_VID)
+    let is_empty = fb.emit(K_OP_ICMP, K_FLAG_NONE, K_TY_I1, K_ICMP_EQ, b0_64, zero, MK_A0_A1_VID)
+    let ch0 = fb.const_int(K_TY_I64, 48)
+    let is_zero = fb.emit(K_OP_ICMP, K_FLAG_NONE, K_TY_I1, K_ICMP_EQ, b0_64, ch0, MK_A0_A1_VID)
+    let skip = fb.emit(K_OP_OR, K_FLAG_NONE, K_TY_I1, 0, is_empty, is_zero, MK_A0_A1_VID)
+    fb.emit_br(skip, bb_ret, [], bb_print, [])
+
+    fb.switch_to(bb_print)
+    let one = fb.const_int(K_TY_I64, 1)
+    let base = fb.emit(K_OP_SYM_ADDR, K_FLAG_NONE, K_TY_PTR, cli_args_blob, 0, 0, MK_RAW)
+    let o16 = fb.const_int(K_TY_I64, 16)
+    let o24 = fb.const_int(K_TY_I64, 24)
+    let o32 = fb.const_int(K_TY_I64, 32)
+    let p_al = fb.emit(K_OP_PTR_ADD, K_FLAG_NONE, K_TY_PTR, 0, base, o16, MK_A0_A1_VID)
+    let p_lv = fb.emit(K_OP_PTR_ADD, K_FLAG_NONE, K_TY_PTR, 0, base, o24, MK_A0_A1_VID)
+    let p_cw = fb.emit(K_OP_PTR_ADD, K_FLAG_NONE, K_TY_PTR, 0, base, o32, MK_A0_A1_VID)
+    let al_v = fb.emit(K_OP_LOAD, K_FLAG_NONE, K_TY_I64, 8, p_al, 0, MK_A0_VID)
+    let lv_v = fb.emit(K_OP_LOAD, K_FLAG_NONE, K_TY_I64, 8, p_lv, 0, MK_A0_VID)
+    let cw_v = fb.emit(K_OP_LOAD, K_FLAG_NONE, K_TY_I64, 8, p_cw, 0, MK_A0_VID)
+    kbc_emit_putchar_lit(fb, putchar_idx, "main() => ")
+    discard fb.emit_call(print_int_idx, K_TY_VOID, [v_ret, one])
+    kbc_emit_putchar_lit(fb, putchar_idx, "Perceus/Async stats: allocs=")
+    discard fb.emit_call(print_int_idx, K_TY_VOID, [al_v, zero])
+    kbc_emit_putchar_lit(fb, putchar_idx, ", unique_reuse_hits=0, cow_clones=")
+    discard fb.emit_call(print_int_idx, K_TY_VOID, [cw_v, zero])
+    kbc_emit_putchar_lit(fb, putchar_idx, ", live_objects=")
+    discard fb.emit_call(print_int_idx, K_TY_VOID, [lv_v, zero])
+    kbc_emit_putchar_lit(fb, putchar_idx, ", async_polls=0, async_suspends=0\n")
+    fb.emit_ret([])
+
+    fb.switch_to(bb_ret)
+    fb.emit_ret([])
+    fb
+}
+
+impl KbcFnBuf {
+    /// Emits a CFG-valid inline trap (`br i1 1, trap_bb, cont_bb; trap_bb: trap; cont_bb:`)
+    /// so `K_OP_TRAP` is always a block terminator and `cont_bb` stays strictly dominated for any
+    /// trailing MIR instructions and the MIR block's original terminator.
+    pure fn emit_inline_trap(inout self) {
+        let trap_bb = self.alloc_bb()
+        let cont_bb = self.alloc_bb()
+        let one_i1 = self.const_int(K_TY_I1, 1)
+        self.emit_br(one_i1, trap_bb, [], cont_bb, [])
+        self.switch_to(trap_bb)
+        discard self.emit(K_OP_TRAP, K_FLAG_NONE, K_TY_VOID, 0, 0, 0, MK_RAW)
+        self.switch_to(cont_bb)
+    }
+}

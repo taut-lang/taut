@@ -784,6 +784,26 @@ impl ProjectLoader {
     pub fn load_project(root_dir Text, std_override Text, include_tests Bool) LoadedProject
         ensures result.modules.len() <= 512
     {
+        ProjectLoader.load_project_with_entry(root_dir, "", std_override, include_tests)
+    }
+
+    /// Loads a standalone `.taut` entry file (e.g. `examples/gpu/linear_relu.taut`) rooted under
+    /// an enclosing `[workspace]`, seeding ONLY `entry_file` (never sibling files) while resolving
+    /// all transitive workspace-member, dependency, and `std.*` imports.
+    pub fn load_single_file_project(entry_file Text, std_override Text) LoadedProject
+        ensures result.modules.len() <= 512
+    {
+        ProjectLoader.load_project_with_entry(entry_file, entry_file, std_override, false)
+    }
+
+    fn load_project_with_entry(
+        root_dir Text,
+        single_entry_file Text,
+        std_override Text,
+        include_tests Bool
+    ) LoadedProject
+        ensures result.modules.len() <= 512
+    {
         let norm_in = PathUtil.normalize(root_dir)
         let norm_root = if fs.is_file(norm_in) { PathUtil.parent_dir(norm_in) } else { norm_in }
         let abs_norm_root = ManifestParser.resolve_abs_dir(norm_root, env.Env.cwd())
@@ -806,7 +826,21 @@ impl ProjectLoader {
                     seed_rel_key = ManifestParser.rel_submod_key(anc_m.root_dir, abs_norm_root)
                     anc_m
                 }
-                Ok(None) => PackageManifest.empty(PathUtil.file_name(norm_root).replace_all("-", "_"), norm_root)
+                Ok(None) => {
+                    if !single_entry_file.is_empty() {
+                        match ManifestParser.find_enclosing_workspace_manifest(norm_root) {
+                            Ok(Some(ws_m)) => ws_m
+                            Ok(None) => PackageManifest.empty(PathUtil.file_name(norm_root).replace_all("-", "_"), norm_root)
+                            Err(e) => {
+                                root_manifest_ok = false
+                                errors.push(e)
+                                PackageManifest.empty(PathUtil.file_name(norm_root), norm_root)
+                            }
+                        }
+                    } else {
+                        PackageManifest.empty(PathUtil.file_name(norm_root).replace_all("-", "_"), norm_root)
+                    }
+                }
                 Err(e) => {
                     root_manifest_ok = false
                     errors.push(e)
@@ -849,11 +883,14 @@ impl ProjectLoader {
             kdi = sat_inc(kdi)
         }
 
-        // Seed worklist: for `[workspace]`, ONLY discover declared workspace members (do NOT
-        // rediscover the entire workspace root or unlisted directories!).
+        // Seed worklist: for standalone single-file entry, seed ONLY that exact file;
+        // for `[workspace]`, ONLY discover declared workspace members (never unlisted directories!).
         var seed_keys List[Text] = []
         var seed_dirs List[Text] = []
-        if manifest.members.len() > 0 {
+        if !single_entry_file.is_empty() {
+            seed_keys.push(manifest.name.replace_all("-", "_"))
+            seed_dirs.push(PathUtil.normalize(single_entry_file))
+        } else if manifest.members.len() > 0 {
             var mi_ws = 0
             while mi_ws < ws_manifests.len() {
                 let wm = ws_manifests[mi_ws]
@@ -945,7 +982,11 @@ impl ProjectLoader {
             }
             var lmod = LoadedModule.new(mid, pid, resolved_key, mdir, morigin)
             let is_local = morigin.tag() == DepOrigin.OriginLocal.tag()
-            let tfiles = ProjectLoader.list_module_taut_files(mdir, include_tests && is_local)
+            let tfiles = if fs.is_file(mdir) {
+                [mdir]
+            } else {
+                ProjectLoader.list_module_taut_files(mdir, include_tests && is_local)
+            }
             var dep_raw List[Text] = []
 
             var fi = 0

@@ -192,8 +192,8 @@ impl AstLowerer {
                     let last_i = n_inst - 1
                     let li_node = self.cur_fn.blocks[bidx].insts[last_i]
                     if li_node.dst.raw() == rhs.raw()
-                        && li_node.op.tag() == MirOpKind.OpListNew.tag()
-                        && li_node.args.len() == 0 {
+                        && ((li_node.op.tag() == MirOpKind.OpListNew.tag() && li_node.args.len() == 0)
+                        || li_node.op.tag() == MirOpKind.OpListFilled.tag()) {
                         self.cur_fn.blocks[bidx].insts[last_i].ty = ty
                         if rhs.raw() >= 0 && rhs.raw() < self.val_tys.len() {
                             self.val_tys[rhs.raw()] = ty

@@ -165,6 +165,23 @@ pure fn gpu_v_resolve_binding(
     }
 }
 
+pure fn gpu_v_call_name(arena syntax.AstArena, en syntax.ExprNode) Text {
+    if en.kind.tag() == syntax.ExprKind.ExCall.tag() {
+        return gpu_v_callee_name(arena, en.lhs)
+    }
+    if en.kind.tag() == syntax.ExprKind.ExMethodCall.tag() {
+        match arena_get_expr(arena, en.lhs) {
+            Some(ln) => {
+                if ln.kind.tag() == syntax.ExprKind.ExIdent.tag() {
+                    return en.text
+                }
+            }
+            None => {}
+        }
+    }
+    ""
+}
+
 pure fn gpu_v_match_matmul(
     arena syntax.AstArena,
     eid syntax.ExprId,
@@ -179,8 +196,9 @@ pure fn gpu_v_match_matmul(
                 && en.bin_op.tag() == syntax.BinOpKind.BinMatMul.tag() {
                 return (true, en.lhs, en.rhs)
             }
-            if en.kind.tag() == syntax.ExprKind.ExCall.tag() && en.args.len() == 2 {
-                if gpu_v_callee_name(arena, en.lhs).match("tensor2d_matmul" | "tg_matmul") {
+            let cname = gpu_v_call_name(arena, en)
+            if !cname.is_empty() && en.args.len() == 2 {
+                if cname.match("tensor2d_matmul" | "tg_matmul") {
                     return (true, en.args[0], en.args[1])
                 }
             }
@@ -208,8 +226,8 @@ pure fn gpu_v_match_linear_relu(
         Some(n) => n
         None => { return (false, syntax.ExprId.none(), syntax.ExprId.none(), syntax.ExprId.none()) }
     }
-    if en.kind.tag() == syntax.ExprKind.ExCall.tag() {
-        let cname = gpu_v_callee_name(arena, en.lhs)
+    let cname = gpu_v_call_name(arena, en)
+    if !cname.is_empty() {
         if cname == "tensor2d_add_relu" && en.args.len() == 2 {
             let (ok_mm, a_e, w_e) = gpu_v_match_matmul(arena, en.args[0], bnames, bexprs, v_inc(depth))
             if ok_mm {
@@ -220,8 +238,9 @@ pure fn gpu_v_match_linear_relu(
             let inner = gpu_v_resolve_binding(arena, en.args[0], bnames, bexprs, v_inc(depth))
             match arena_get_expr(arena, inner) {
                 Some(ie) => {
-                    if ie.kind.tag() == syntax.ExprKind.ExCall.tag() && ie.args.len() == 2 {
-                        if gpu_v_callee_name(arena, ie.lhs).match("tg_add" | "tensor2d_add") {
+                    let iname = gpu_v_call_name(arena, ie)
+                    if !iname.is_empty() && ie.args.len() == 2 {
+                        if iname.match("tg_add" | "tensor2d_add") {
                             let (ok_mm, a_e, w_e) = gpu_v_match_matmul(arena, ie.args[0], bnames, bexprs, v_inc(depth))
                             if ok_mm {
                                 return (true, a_e, w_e, ie.args[1])

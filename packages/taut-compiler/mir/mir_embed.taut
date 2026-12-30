@@ -1159,7 +1159,7 @@ pure fn mir_ast_collect_fn_sig_refs(arena syntax.AstArena, d syntax.DeclNode, in
 
 impl AstLowerer {
     pure fn is_unsupported_scalar_name(tname Text) Bool {
-        tname.match("Int128" | "UInt128" | "Float16" | "BFloat16")
+        tname.match("Int128" | "UInt128")
     }
 
     pure fn validate_type_id_supported(self, tid syntax.TypeId) Result[Bool, Text] {

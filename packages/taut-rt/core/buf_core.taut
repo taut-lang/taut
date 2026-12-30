@@ -34,18 +34,34 @@ fn rt_buf_grow(b BufHandle, need Int) {
         let old_data = b.read_data()
         let old_len = b.read_len()
         let old_cap = b.read_cap()
+        if need < 0 {
+            rt_abort_abi()
+            return
+        }
         let min_need = if need < 1 { 1 } else { need }
-        let nc = rt_next_bytes_cap(old_cap, min_need)
+        let nc = rt_checked_next_bytes_cap(old_cap, min_need)
+        if nc < 0 {
+            rt_abort_abi()
+            return
+        }
         let inline_addr = b.inline_addr()
         if old_data == inline_addr {
-            let heap = malloc(nc.as(USize))
-            if old_len > 0 {
-                discard memcpy(heap, inline_addr.as_cvoid(), old_len.as(USize))
+            let heap = RawAddr.from(malloc(nc.as(USize)).as(Int))
+            if heap.is_null() {
+                rt_abort_abi()
+                return
             }
-            b.write_data(RawAddr.from(heap.as(Int)))
+            if old_len > 0 {
+                discard memcpy(heap.as_mut_cvoid(), inline_addr.as_cvoid(), old_len.as(USize))
+            }
+            b.write_data(heap)
         } else {
-            let grown = realloc(old_data.as_mut_cvoid(), nc.as(USize))
-            b.write_data(RawAddr.from(grown.as(Int)))
+            let grown = RawAddr.from(realloc(old_data.as_mut_cvoid(), nc.as(USize)).as(Int))
+            if grown.is_null() {
+                rt_abort_abi()
+                return
+            }
+            b.write_data(grown)
         }
         b.write_cap(nc)
     }
@@ -100,7 +116,11 @@ pub fn rt_buf_push_str(h_raw Int, s_raw Int) Int {
         let n = s.read_len()
         let cur_len = h.read_len()
         if n > 0 {
-            let need = cur_len + n
+            let need = rt_checked_add_bounded(cur_len, n, 1073741824)
+            if need < 0 {
+                rt_abort_abi()
+                return 0
+            }
             let cur_cap = h.read_cap()
             if need > cur_cap {
                 rt_buf_grow(h, need)
@@ -127,7 +147,11 @@ pub fn rt_buf_push_slice(h_raw Int, s_raw Int, start Int, end Int) Int {
         let cur_len = h.read_len()
         if en > st {
             let n = en - st
-            let need = cur_len + n
+            let need = rt_checked_add_bounded(cur_len, n, 1073741824)
+            if need < 0 {
+                rt_abort_abi()
+                return 0
+            }
             let cur_cap = h.read_cap()
             if need > cur_cap {
                 rt_buf_grow(h, need)
@@ -157,7 +181,11 @@ pub fn rt_buf_push_byte(h_raw Int, byte_val Int) Int {
     if h.is_null() { return 0 }
     unsafe {
         let cur_len = h.read_len()
-        let need = cur_len + 1
+        let need = rt_checked_add_bounded(cur_len, 1, 1073741824)
+        if need < 0 {
+            rt_abort_abi()
+            return 0
+        }
         let cur_cap = h.read_cap()
         if need > cur_cap {
             rt_buf_grow(h, need)
@@ -175,7 +203,11 @@ fn rt_buf_push_int_into(scratch MutPtr[UInt8], h BufHandle, v Int) Int {
     let n = 24 - start
     unsafe {
         let cur_len = h.read_len()
-        let need = cur_len + n
+        let need = rt_checked_add_bounded(cur_len, n, 1073741824)
+        if need < 0 {
+            rt_abort_abi()
+            return 0
+        }
         let cur_cap = h.read_cap()
         if need > cur_cap {
             rt_buf_grow(h, need)

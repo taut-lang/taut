@@ -241,6 +241,28 @@ fn cov_resolve_import_files_ext(
                         found = true
                     }
                 }
+                if !found && man.members.len() > 0 {
+                    match loader.ProjectLoader.expand_workspace_member_dirs(man.root_dir, man.members) {
+                        Ok(mdirs) => {
+                            var mi = 0
+                            while mi < mdirs.len() && !found
+                                invariant mi >= 0
+                            {
+                                let md = mdirs[mi]
+                                let mb = loader.PathUtil.file_name(md).replace_all("-", "_")
+                                if mb == head {
+                                    let fs_mem = cov_probe_module_files(md, tail_rel)
+                                    if fs_mem.len() > 0 {
+                                        res = CovImportFiles { files = fs_mem, is_ext = true }
+                                        found = true
+                                    }
+                                }
+                                mi = d_inc(mi)
+                            }
+                        }
+                        Err(_) => {}
+                    }
+                }
             }
             None => {}
         }
@@ -535,6 +557,160 @@ pub fn ws_entry_uses_enclosing_package(norm_p Text, pdir Text) Result[Bool, Text
         i = d_inc(i)
     }
     Ok(false)
+}
+
+/// Checks if a standalone `.taut` file (no sibling `taut.toml`, not inside a non-workspace `[package]`)
+/// sits inside an enclosing `[workspace]` (`taut.toml` with `members`) AND imports workspace/dep modules.
+pub fn ws_entry_uses_enclosing_workspace(norm_p Text, pdir Text) Result[Bool, Text]
+    ensures match result { Ok(_) => true, Err(_) => norm_p.len() > 0 && pdir.len() > 0 }
+{
+    if norm_p.len() == 0 || pdir.len() == 0 {
+        return Ok(false)
+    }
+    match loader.ManifestParser.find_enclosing_workspace_manifest(pdir) {
+        Ok(Some(_)) => {}
+        Ok(None) => { return Ok(false) }
+        Err(e) => { return Err(e.display()) }
+    }
+    let src = match fs.read(norm_p) {
+        Ok(s) => s
+        Err(e) => { return Err("failed to read `" ++ norm_p ++ "`: " ++ e.message()) }
+    }
+    let parsed = syntax.Parser.parse_source_with_recovery(src)
+    let imps = loader.ImportNormalizer.extract_imports(parsed.arena, parsed.program)
+    var i = 0
+    while i < imps.len() {
+        let mk = imps[i].module_key
+        if !mk.is_empty() && !mk.starts_with("std.") && mk != "std"
+            && !mk.starts_with("./") && !mk.starts_with("../") && !mk.ends_with(".taut") {
+            return Ok(true)
+        }
+        i = d_inc(i)
+    }
+    Ok(false)
+}
+
+/// Extracts `@ffi.c_src("<rel>")` (resolved relative to `file_path`'s directory) and
+/// `@ffi.link("lib" | lib = "..." | framework = "...")` attributes from a parsed `.taut` file.
+pub pure fn ws_collect_ffi_build_attrs(
+    file_path Text,
+    arena syntax.AstArena,
+    prog syntax.ProgramNode,
+    inout c_srcs List[Text],
+    inout link_libs List[Text],
+    inout link_frameworks List[Text]
+)
+    ensures c_srcs.len() >= old(c_srcs.len())
+    ensures link_libs.len() >= old(link_libs.len())
+    ensures link_frameworks.len() >= old(link_frameworks.len())
+{
+    let base_dir = loader.PathUtil.parent_dir(loader.PathUtil.normalize(file_path))
+    var di = 0
+    while di < prog.decls.len()
+        invariant di >= 0 && c_srcs.len() >= old(c_srcs.len()) && link_libs.len() >= old(link_libs.len())
+        && link_frameworks.len() >= old(link_frameworks.len())
+    {
+        let did = prog.decls[di].raw()
+        if did > 0 && did <= arena.decls.len() {
+            let d = arena.decls[did - 1]
+            var ai = 0
+            while ai < d.attrs.len()
+                invariant ai >= 0 && c_srcs.len() >= old(c_srcs.len()) && link_libs.len() >= old(link_libs.len())
+                && link_frameworks.len() >= old(link_frameworks.len())
+            {
+                let a = d.attrs[ai]
+                if a.path == "ffi.c_src" && a.args.len() >= 1 {
+                    let aid = a.args[0].raw()
+                    if aid > 0 && aid <= arena.exprs.len() {
+                        let ae = arena.exprs[aid - 1]
+                        if ae.kind.tag() == syntax.ExprKind.ExStr.tag() && !ae.text.is_empty() {
+                            let resolved = if ae.text.starts_with("/") || base_dir.is_empty() {
+                                loader.PathUtil.normalize(ae.text)
+                            } else {
+                                loader.PathUtil.normalize(loader.PathUtil.join(base_dir, ae.text))
+                            }
+                            if !resolved.is_empty() && !cov_has_text(c_srcs, resolved) {
+                                c_srcs.push(resolved)
+                            }
+                        }
+                    }
+                } else if a.path == "ffi.link" {
+                    var ki = 0
+                    while ki < a.args.len()
+                        invariant ki >= 0 && c_srcs.len() >= old(c_srcs.len())
+                        && link_libs.len() >= old(link_libs.len())
+                        && link_frameworks.len() >= old(link_frameworks.len())
+                    {
+                        let aid = a.args[ki].raw()
+                        if aid > 0 && aid <= arena.exprs.len() {
+                            let ae = arena.exprs[aid - 1]
+                            if ae.kind.tag() == syntax.ExprKind.ExStr.tag() && !ae.text.is_empty() {
+                                let anm = if ki < a.arg_names.len() { a.arg_names[ki] } else { "" }
+                                if anm == "framework" {
+                                    if !cov_has_text(link_frameworks, ae.text) {
+                                        link_frameworks.push(ae.text)
+                                    }
+                                } else if anm.is_empty() || anm == "lib" || anm == "name" {
+                                    if !cov_has_text(link_libs, ae.text) {
+                                        link_libs.push(ae.text)
+                                    }
+                                }
+                            }
+                        }
+                        ki = d_inc(ki)
+                    }
+                }
+                ai = d_inc(ai)
+            }
+        }
+        di = d_inc(di)
+    }
+}
+
+impl BundledPackage {
+    pub pure fn ffi_attrs(self) FfiBuildAttrs {
+        FfiBuildAttrs {
+            c_srcs = self.c_srcs
+            link_libs = self.link_libs
+            link_frameworks = self.link_frameworks
+        }
+    }
+}
+
+impl CompanionBuildHelper {
+    /// Appends post-object `-L`, `-l`, macOS `-framework`, and Linux companion `-ldl -lpthread` flags.
+    pure fn append_post_obj_link_flags_for_target(
+        inout cc_args List[Text],
+        target Text,
+        opts CompileOptions
+    ) {
+        var di = 0
+        while di < opts.link_dirs.len() {
+            cc_args.push("-L" ++ opts.link_dirs[di])
+            di = d_inc(di)
+        }
+        var li = 0
+        var has_dl = false
+        var has_pthread = false
+        while li < opts.link_libs.len() {
+            let lb = opts.link_libs[li]
+            if lb == "dl" { has_dl = true }
+            if lb == "pthread" { has_pthread = true }
+            cc_args.push("-l" ++ lb)
+            li = d_inc(li)
+        }
+        if target.ends_with("-macos") {
+            var fi = 0
+            while fi < opts.link_frameworks.len() {
+                cc_args.push("-framework")
+                cc_args.push(opts.link_frameworks[fi])
+                fi = d_inc(fi)
+            }
+        } else if target.ends_with("-linux") && opts.c_srcs.len() > 0 {
+            if !has_dl { cc_args.push("-ldl") }
+            if !has_pthread { cc_args.push("-lpthread") }
+        }
+    }
 }
 
 /// Extracts imported symbol names from selective `import mod.{A, B, C}` (handles multiline + trailing commas).

@@ -11,8 +11,9 @@ const TAG_LIST Int = 4
 const HDR_SIZE Int = 40
 const MAX_LIST_CAP Int = 268435456
 
-// Verified flat-tag, growth, and overflow-safe byte-sizing helpers (`rt_is_flat_tag`,
-// `rt_flat_pad_words`, `rt_next_list_cap`, `rt_checked_alloc_bytes`) live in `verified_math.taut`.
+// Verified flat-tag, fail-closed growth, and overflow-safe byte-sizing helpers (`rt_is_flat_tag`,
+// `rt_flat_pad_words`, `rt_checked_add_bounded`, `rt_checked_next_list_cap`,
+// `rt_checked_alloc_bytes`) live in `verified_math.taut`.
 
 @mem.no_heap
 @ffi.export("taut_list_push")
@@ -23,34 +24,54 @@ pub fn rt_list_push(obj ObjPtr, val Int) Int {
         return f
     }
     let old_len = obj.read_len()
+    let new_len = rt_checked_add_bounded(old_len, 1, MAX_LIST_CAP)
+    if new_len < 0 {
+        rt_abort_abi()
+        return 0
+    }
     let old_cap = obj.read_cap()
     let raw_rc = obj.read_rc()
     let is_uniq = if raw_rc.raw() == 1 { true } else { unsafe { taut_rc_is_unique_abi(obj) } != 0 }
     if is_uniq && old_len < old_cap {
         obj.slot_addr(old_len).wr_i64(val)
-        obj.write_len(old_len + 1)
+        obj.write_len(new_len)
         rt_rc_stat_reuse_abi()
         return obj.raw()
     }
     let mask = obj.read_mask()
     let new_cap = if old_len >= old_cap {
-        rt_next_list_cap(old_cap, old_len + 1)
+        rt_checked_next_list_cap(old_cap, new_len)
     } else {
-        rt_next_list_cap(0, old_len + 4)
+        let cow_need = if old_len <= MAX_LIST_CAP - 4 { old_len + 4 } else { new_len }
+        rt_checked_next_list_cap(0, cow_need)
+    }
+    if new_cap < 0 {
+        rt_abort_abi()
+        return 0
+    }
+    let bytes = rt_checked_alloc_bytes(HDR_SIZE, new_cap, 8)
+    if bytes < 0 {
+        rt_abort_abi()
+        return 0
     }
     if is_uniq && rt_rc_can_realloc_abi(obj) != 0 {
-        let bytes = rt_checked_alloc_bytes(HDR_SIZE, new_cap, 8)
-        if bytes < 0 { rt_abort_abi() }
         let grown = ObjPtr.from(unsafe { realloc(obj.addr().as_mut_cvoid(), bytes.as!(USize)).as(Int) })
-        if grown.is_null() { rt_abort_abi() }
+        if grown.is_null() {
+            rt_abort_abi()
+            return 0
+        }
         grown.write_cap(new_cap)
         grown.slot_addr(old_len).wr_i64(val)
-        grown.write_len(old_len + 1)
+        grown.write_len(new_len)
         rt_rc_stat_reuse_abi()
         return grown.raw()
     }
     let fp = ObjPtr.from(rt_rc_alloc(TAG_LIST, new_cap))
-    fp.write_len(old_len + 1)
+    if fp.is_null() {
+        rt_abort_abi()
+        return 0
+    }
+    fp.write_len(new_len)
     fp.write_mask(mask)
     var i = 0
     while i < old_len {
@@ -76,10 +97,18 @@ pub fn rt_list_push(obj ObjPtr, val Int) Int {
 @ffi.export("taut_list_f32_filled")
 pub fn rt_list_f32_filled(len_arg Int) Int {
     let n = if len_arg < 0 { 0 } else { len_arg }
+    if rt_checked_alloc_bytes(HDR_SIZE, n, 4) < 0 {
+        rt_abort_abi()
+        return 0
+    }
     let total_bytes = n * 4
     let w = (total_bytes + 7) / 8
     let words = if w < 2 { 2 } else { w }
     let fresh = unsafe { taut_rc_alloc_raw_abi(TAG_LIST_FLAT_4, n.as(ISize), words) }
+    if fresh.is_null() {
+        rt_abort_abi()
+        return 0
+    }
     if total_bytes > 0 {
         unsafe { discard memset(fresh.payload().as_mut_cvoid(), 0i32, total_bytes.as(USize)) }
     }
@@ -91,7 +120,15 @@ pub fn rt_list_f32_filled(len_arg Int) Int {
 pub fn rt_list_filled(len_arg Int, init_val Int, elem_is_rc Int) Int {
     let n = if len_arg < 0 { 0 } else { len_arg }
     let cap = if n < 1 { 1 } else { n }
+    if rt_checked_alloc_bytes(HDR_SIZE, cap, 8) < 0 {
+        rt_abort_abi()
+        return 0
+    }
     let fresh = unsafe { taut_rc_alloc_raw_abi(TAG_LIST, n.as(ISize), cap) }
+    if fresh.is_null() {
+        rt_abort_abi()
+        return 0
+    }
     if elem_is_rc != 0 {
         fresh.write_mask(RC_MASK_ALL)
         if init_val != 0 && n > 0 {
@@ -127,11 +164,20 @@ pub fn rt_flat_list_filled(len_arg Int, elem_bytes Int, init_ptr RawAddr) Int {
     let stride = rt_flat_stride_positive(elem_bytes)
     let tag = rt_flat_tag_for_stride(stride)
     let pad = rt_flat_pad_words(tag)
+    if rt_checked_alloc_bytes(HDR_SIZE + pad * 8, n, stride) < 0 {
+        rt_abort_abi()
+        return 0
+    }
     let total_bytes = n * stride
     let w = (total_bytes + 7) / 8
     let words = if w < 4 { 4 } else { w }
     unsafe {
-        let fresh = taut_rc_alloc_raw_abi(tag, n.as(ISize), words).raw()
+        let fresh_obj = taut_rc_alloc_raw_abi(tag, n.as(ISize), words)
+        if fresh_obj.is_null() {
+            rt_abort_abi()
+            return 0
+        }
+        let fresh = fresh_obj.raw()
         let dst = fresh + OFF_FIELDS + pad * 8
         if init_ptr.is_null() {
             if total_bytes > 0 {
@@ -165,6 +211,11 @@ pub fn rt_flat_list_push(obj ObjPtr, elem_bytes Int, val_ptr RawAddr) Int {
             taut_rc_dec(obj)
             return rt_flat_list_filled(1, stride, val_ptr)
         }
+        let new_len = rt_checked_add_bounded(old_len, 1, MAX_LIST_CAP)
+        if new_len < 0 {
+            rt_abort_abi()
+            return 0
+        }
         let old_cap_words = ptr_read((ptr + OFF_CAP).as(Ptr[Int]))
         let cap_elems = (old_cap_words * 8) / stride
         let raw_rc = ptr_read(ptr.as(Ptr[Int]))
@@ -175,27 +226,47 @@ pub fn rt_flat_list_push(obj ObjPtr, elem_bytes Int, val_ptr RawAddr) Int {
                 let dst = ptr + OFF_FIELDS + pad * 8 + old_len * stride
                 discard memcpy(dst.as(MutPtr[CVoid]), val_ptr.as_cvoid(), stride.as(USize))
             }
-            ptr_write((ptr + OFF_LEN).as(MutPtr[Int]), old_len + 1)
+            ptr_write((ptr + OFF_LEN).as(MutPtr[Int]), new_len)
             return ptr
         }
-        var new_elems = if old_len >= cap_elems { cap_elems * 2 } else { old_len + 4 }
-        if new_elems < old_len + 1 { new_elems = old_len + 1 }
-        if new_elems < 4 { new_elems = 4 }
+        let new_elems = if old_len >= cap_elems {
+            rt_checked_next_list_cap(cap_elems, new_len)
+        } else {
+            let cow_need = if old_len <= MAX_LIST_CAP - 4 { old_len + 4 } else { new_len }
+            rt_checked_next_list_cap(0, cow_need)
+        }
+        if new_elems < 0 {
+            rt_abort_abi()
+            return 0
+        }
+        if rt_checked_alloc_bytes(HDR_SIZE + pad * 8, new_elems, stride) < 0 {
+            rt_abort_abi()
+            return 0
+        }
         var new_words = (new_elems * stride + 7) / 8
         if new_words < 4 { new_words = 4 }
         if is_uniq && pad == 0 && rt_rc_can_realloc_abi(obj) != 0 {
-            let grown = realloc(ptr.as(MutPtr[CVoid]), (HDR_SIZE + new_words * 8).as!(USize)).as(Int)
-            if grown == 0 { rt_abort_abi() }
+            let grown_obj = ObjPtr.from(realloc(ptr.as(MutPtr[CVoid]), (HDR_SIZE + new_words * 8).as!(USize)).as(Int))
+            if grown_obj.is_null() {
+                rt_abort_abi()
+                return 0
+            }
+            let grown = grown_obj.raw()
             ptr_write((grown + OFF_CAP).as(MutPtr[Int]), new_words)
             if !val_ptr.is_null() {
                 let dst = grown + OFF_FIELDS + old_len * stride
                 discard memcpy(dst.as(MutPtr[CVoid]), val_ptr.as_cvoid(), stride.as(USize))
             }
-            ptr_write((grown + OFF_LEN).as(MutPtr[Int]), old_len + 1)
+            ptr_write((grown + OFF_LEN).as(MutPtr[Int]), new_len)
             rt_rc_stat_reuse_abi()
             return grown
         }
-        let fresh = taut_rc_alloc_raw_abi(tag, (old_len + 1).as(ISize), new_words).raw()
+        let fresh_obj = taut_rc_alloc_raw_abi(tag, new_len.as(ISize), new_words)
+        if fresh_obj.is_null() {
+            rt_abort_abi()
+            return 0
+        }
+        let fresh = fresh_obj.raw()
         let fdst = fresh + OFF_FIELDS + pad * 8
         if old_len > 0 {
             discard memcpy(
@@ -222,13 +293,23 @@ pub fn rt_flat_list_push(obj ObjPtr, elem_bytes Int, val_ptr RawAddr) Int {
 pub fn rt_flat_pod_list_filled(len_arg Int, elem_bytes Int, init_ptr RawAddr) Int {
     let n = if len_arg < 0 { 0 } else { len_arg }
     let stride = if elem_bytes <= 0 { 8 } else { elem_bytes }
+    let check_elems = if n < 4 { 4 } else { n }
+    if rt_checked_alloc_bytes(HDR_SIZE + 24, check_elems, stride) < 0 {
+        rt_abort_abi()
+        return 0
+    }
     let total_bytes = n * stride
     var words = (total_bytes + 7) / 8
     var min_words = (4 * stride + 7) / 8
     if min_words < 4 { min_words = 4 }
     if words < min_words { words = min_words }
     unsafe {
-        let fresh = taut_rc_alloc_raw_abi(TAG_LIST_FLAT_POD, n.as(ISize), words).raw()
+        let fresh_obj = taut_rc_alloc_raw_abi(TAG_LIST_FLAT_POD, n.as(ISize), words)
+        if fresh_obj.is_null() {
+            rt_abort_abi()
+            return 0
+        }
+        let fresh = fresh_obj.raw()
         ptr_write((fresh + OFF_FIELDS).as(MutPtr[Int]), stride)
         let dst = fresh + OFF_FIELDS + 24
         if init_ptr.is_null() {
@@ -261,6 +342,11 @@ pub fn rt_flat_pod_list_push(obj ObjPtr, elem_bytes Int, val_ptr RawAddr) Int {
             taut_rc_dec(obj)
             return rt_flat_pod_list_filled(1, stride, val_ptr)
         }
+        let new_len = rt_checked_add_bounded(old_len, 1, MAX_LIST_CAP)
+        if new_len < 0 {
+            rt_abort_abi()
+            return 0
+        }
         let old_cap_words = ptr_read((ptr + OFF_CAP).as(Ptr[Int]))
         let cap_elems = (old_cap_words * 8) / stride
         let raw_rc = ptr_read(ptr.as(Ptr[Int]))
@@ -271,27 +357,47 @@ pub fn rt_flat_pod_list_push(obj ObjPtr, elem_bytes Int, val_ptr RawAddr) Int {
                 let dst = ptr + OFF_FIELDS + 24 + old_len * stride
                 discard memcpy(dst.as(MutPtr[CVoid]), val_ptr.as_cvoid(), stride.as(USize))
             }
-            ptr_write((ptr + OFF_LEN).as(MutPtr[Int]), old_len + 1)
+            ptr_write((ptr + OFF_LEN).as(MutPtr[Int]), new_len)
             return ptr
         }
-        var new_elems = if old_len >= cap_elems { cap_elems * 2 } else { old_len + 4 }
-        if new_elems < old_len + 1 { new_elems = old_len + 1 }
-        if new_elems < 4 { new_elems = 4 }
+        let new_elems = if old_len >= cap_elems {
+            rt_checked_next_list_cap(cap_elems, new_len)
+        } else {
+            let cow_need = if old_len <= MAX_LIST_CAP - 4 { old_len + 4 } else { new_len }
+            rt_checked_next_list_cap(0, cow_need)
+        }
+        if new_elems < 0 {
+            rt_abort_abi()
+            return 0
+        }
+        if rt_checked_alloc_bytes(HDR_SIZE + 24, new_elems, stride) < 0 {
+            rt_abort_abi()
+            return 0
+        }
         var new_words = (new_elems * stride + 7) / 8
         if new_words < 4 { new_words = 4 }
         if is_uniq && rt_rc_can_realloc_abi(obj) != 0 {
-            let grown = realloc(ptr.as(MutPtr[CVoid]), (HDR_SIZE + (new_words + 3) * 8).as!(USize)).as(Int)
-            if grown == 0 { rt_abort_abi() }
+            let grown_obj = ObjPtr.from(realloc(ptr.as(MutPtr[CVoid]), (HDR_SIZE + (new_words + 3) * 8).as!(USize)).as(Int))
+            if grown_obj.is_null() {
+                rt_abort_abi()
+                return 0
+            }
+            let grown = grown_obj.raw()
             ptr_write((grown + OFF_CAP).as(MutPtr[Int]), new_words)
             if !val_ptr.is_null() {
                 let dst = grown + OFF_FIELDS + 24 + old_len * stride
                 discard memcpy(dst.as(MutPtr[CVoid]), val_ptr.as_cvoid(), stride.as(USize))
             }
-            ptr_write((grown + OFF_LEN).as(MutPtr[Int]), old_len + 1)
+            ptr_write((grown + OFF_LEN).as(MutPtr[Int]), new_len)
             rt_rc_stat_reuse_abi()
             return grown
         }
-        let fresh = taut_rc_alloc_raw_abi(TAG_LIST_FLAT_POD, (old_len + 1).as(ISize), new_words).raw()
+        let fresh_obj = taut_rc_alloc_raw_abi(TAG_LIST_FLAT_POD, new_len.as(ISize), new_words)
+        if fresh_obj.is_null() {
+            rt_abort_abi()
+            return 0
+        }
+        let fresh = fresh_obj.raw()
         ptr_write((fresh + OFF_FIELDS).as(MutPtr[Int]), stride)
         let fdst = fresh + OFF_FIELDS + 24
         if old_len > 0 {
@@ -400,10 +506,19 @@ pub fn rt_list_extend(dst Int, src Int) Int {
             if src_flat {
                 let stride = rt_list_elem_stride(src)
                 let pad = rt_flat_pad_words(src_tag)
+                if rt_checked_alloc_bytes(HDR_SIZE + pad * 8, slen, stride) < 0 {
+                    rt_abort_abi()
+                    return 0
+                }
                 let total_bytes = slen * stride
                 var words = (total_bytes + 7) / 8
                 if words < 4 { words = 4 }
-                let fresh = taut_rc_alloc_raw_abi(src_tag, slen.as(ISize), words).raw()
+                let fresh_obj = taut_rc_alloc_raw_abi(src_tag, slen.as(ISize), words)
+                if fresh_obj.is_null() {
+                    rt_abort_abi()
+                    return 0
+                }
+                let fresh = fresh_obj.raw()
                 if src_tag == TAG_LIST_FLAT_POD {
                     ptr_write((fresh + OFF_FIELDS).as(MutPtr[Int]), stride)
                 }
@@ -416,8 +531,17 @@ pub fn rt_list_extend(dst Int, src Int) Int {
                 return fresh
             }
             let cap = if slen < 4 { 4 } else { slen }
+            if rt_checked_alloc_bytes(HDR_SIZE, cap, 8) < 0 {
+                rt_abort_abi()
+                return 0
+            }
             let smask = ptr_read((src + OFF_MASK).as(Ptr[Int]))
-            let fresh = taut_rc_alloc_raw_abi(TAG_LIST, slen.as(ISize), cap).raw()
+            let fresh_obj = taut_rc_alloc_raw_abi(TAG_LIST, slen.as(ISize), cap)
+            if fresh_obj.is_null() {
+                rt_abort_abi()
+                return 0
+            }
+            let fresh = fresh_obj.raw()
             ptr_write((fresh + OFF_MASK).as(MutPtr[Int]), smask)
             discard memcpy(
                 (fresh + OFF_FIELDS).as(MutPtr[CVoid]),
@@ -437,7 +561,11 @@ pub fn rt_list_extend(dst Int, src Int) Int {
         }
 
         let old_len = ptr_read((dst + OFF_LEN).as(Ptr[Int]))
-        let new_len = old_len + slen
+        let new_len = rt_checked_add_bounded(old_len, slen, MAX_LIST_CAP)
+        if new_len < 0 {
+            rt_abort_abi()
+            return 0
+        }
         let self_extend = dst == src
         let is_uniq = taut_rc_is_unique_abi(ObjPtr.from(dst)) != 0
 
@@ -459,15 +587,25 @@ pub fn rt_list_extend(dst Int, src Int) Int {
                 rt_rc_stat_reuse_abi()
                 return dst
             }
-            var new_elems = cap_elems * 2
-            if new_elems < new_len { new_elems = new_len }
-            if new_elems < 4 { new_elems = 4 }
+            let new_elems = rt_checked_next_list_cap(cap_elems, new_len)
+            if new_elems < 0 {
+                rt_abort_abi()
+                return 0
+            }
+            if rt_checked_alloc_bytes(HDR_SIZE + pad * 8, new_elems, stride) < 0 {
+                rt_abort_abi()
+                return 0
+            }
             var new_words = (new_elems * stride + 7) / 8
             if new_words < 4 { new_words = 4 }
             if is_uniq && dst_tag != TAG_LIST_FLAT_16 && dst_tag != TAG_LIST_FLAT_32
                 && rt_rc_can_realloc_abi(ObjPtr.from(dst)) != 0 {
-                let grown = realloc(dst.as(MutPtr[CVoid]), (HDR_SIZE + (new_words + pad) * 8).as!(USize)).as(Int)
-                if grown == 0 { rt_abort_abi() }
+                let grown_obj = ObjPtr.from(realloc(dst.as(MutPtr[CVoid]), (HDR_SIZE + (new_words + pad) * 8).as!(USize)).as(Int))
+                if grown_obj.is_null() {
+                    rt_abort_abi()
+                    return 0
+                }
+                let grown = grown_obj.raw()
                 ptr_write((grown + OFF_CAP).as(MutPtr[Int]), new_words)
                 let src_obj = if self_extend { grown } else { src }
                 let dptr = grown + OFF_FIELDS + pad * 8
@@ -481,7 +619,12 @@ pub fn rt_list_extend(dst Int, src Int) Int {
                 rt_rc_stat_reuse_abi()
                 return grown
             }
-            let fresh = taut_rc_alloc_raw_abi(dst_tag, new_len.as(ISize), new_words).raw()
+            let fresh_obj = taut_rc_alloc_raw_abi(dst_tag, new_len.as(ISize), new_words)
+            if fresh_obj.is_null() {
+                rt_abort_abi()
+                return 0
+            }
+            let fresh = fresh_obj.raw()
             if dst_tag == TAG_LIST_FLAT_POD {
                 ptr_write((fresh + OFF_FIELDS).as(MutPtr[Int]), stride)
             }
@@ -521,12 +664,23 @@ pub fn rt_list_extend(dst Int, src Int) Int {
             rt_rc_stat_reuse_abi()
             return dst
         }
-        let new_cap = rt_next_list_cap(old_cap, new_len)
+        let new_cap = rt_checked_next_list_cap(old_cap, new_len)
+        if new_cap < 0 {
+            rt_abort_abi()
+            return 0
+        }
+        let bytes = rt_checked_alloc_bytes(HDR_SIZE, new_cap, 8)
+        if bytes < 0 {
+            rt_abort_abi()
+            return 0
+        }
         if is_uniq && rt_rc_can_realloc_abi(ObjPtr.from(dst)) != 0 {
-            let bytes = rt_checked_alloc_bytes(HDR_SIZE, new_cap, 8)
-            if bytes < 0 { rt_abort_abi() }
-            let grown = realloc(dst.as(MutPtr[CVoid]), bytes.as!(USize)).as(Int)
-            if grown == 0 { rt_abort_abi() }
+            let grown_obj = ObjPtr.from(realloc(dst.as(MutPtr[CVoid]), bytes.as!(USize)).as(Int))
+            if grown_obj.is_null() {
+                rt_abort_abi()
+                return 0
+            }
+            let grown = grown_obj.raw()
             ptr_write((grown + OFF_CAP).as(MutPtr[Int]), new_cap)
             ptr_write((grown + OFF_MASK).as(MutPtr[Int]), mask)
             let src_obj = if self_extend { grown } else { src }
@@ -541,7 +695,12 @@ pub fn rt_list_extend(dst Int, src Int) Int {
             rt_rc_stat_reuse_abi()
             return grown
         }
-        let fp = rt_rc_alloc(TAG_LIST, new_cap)
+        let fp_obj = ObjPtr.from(rt_rc_alloc(TAG_LIST, new_cap))
+        if fp_obj.is_null() {
+            rt_abort_abi()
+            return 0
+        }
+        let fp = fp_obj.raw()
         ptr_write((fp + OFF_LEN).as(MutPtr[Int]), new_len)
         ptr_write((fp + OFF_MASK).as(MutPtr[Int]), mask)
         var i = 0
@@ -583,10 +742,19 @@ pub fn rt_list_slice(obj ObjPtr, start Int, end Int) Int {
         if rt_is_flat_tag(tag) {
             let stride = rt_list_elem_stride(ptr)
             let pad = rt_flat_pad_words(tag)
+            if rt_checked_alloc_bytes(HDR_SIZE + pad * 8, slen, stride) < 0 {
+                rt_abort_abi()
+                return 0
+            }
             let total_bytes = slen * stride
             var words = (total_bytes + 7) / 8
             if words < 4 { words = 4 }
-            let fresh = taut_rc_alloc_raw_abi(tag, slen.as(ISize), words).raw()
+            let fresh_obj = taut_rc_alloc_raw_abi(tag, slen.as(ISize), words)
+            if fresh_obj.is_null() {
+                rt_abort_abi()
+                return 0
+            }
+            let fresh = fresh_obj.raw()
             if tag == TAG_LIST_FLAT_POD {
                 ptr_write((fresh + OFF_FIELDS).as(MutPtr[Int]), stride)
             }
@@ -600,8 +768,17 @@ pub fn rt_list_slice(obj ObjPtr, start Int, end Int) Int {
             return fresh
         }
         let cap = if slen < 4 { 4 } else { slen }
+        if rt_checked_alloc_bytes(HDR_SIZE, cap, 8) < 0 {
+            rt_abort_abi()
+            return 0
+        }
         let mask = ptr_read((ptr + OFF_MASK).as(Ptr[Int]))
-        let fresh = taut_rc_alloc_raw_abi(TAG_LIST, slen.as(ISize), cap).raw()
+        let fresh_obj = taut_rc_alloc_raw_abi(TAG_LIST, slen.as(ISize), cap)
+        if fresh_obj.is_null() {
+            rt_abort_abi()
+            return 0
+        }
+        let fresh = fresh_obj.raw()
         ptr_write((fresh + OFF_MASK).as(MutPtr[Int]), mask)
         if slen > 0 {
             discard memcpy(

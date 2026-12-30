@@ -995,3 +995,395 @@ pub fn test_d85_fail_closed_negative_controls_e0750_e0751_and_erasure() {
     // 8. 0-byte runtime erasure invariant on `StProof`
     testing.assert_true(syntax.StmtKind.StProof.is_erased_spec(), "StProof MUST be 0-byte erased at runtime")
 }
+
+@test
+pub fn test_flat_proof_fn_auto_scoped_positive_and_backwards_compat_parity() {
+    // 1. Canonical flat `proof fn` bodies with auto-scoped params, `requires` (colon, `as`, positional),
+    //    Peano induction, multi-lemma rewriting, propositional logic, opaque `reveal`, AND explicit
+    //    `forall` / `==>` goal `intro(...)`!
+    let flat_suite = """
+import std.proof
+
+@verify.opaque
+pub pure fn secret_id_flat(x Int) Int { x + 0 }
+
+pub proof fn zero_add_flat(n Int)
+    ensures 0 + n == n
+{
+    refl()
+}
+
+pub proof fn add_zero_flat(n Int)
+    ensures n + 0 == n
+{
+    induction(n)
+    refl()
+    rewrite(ih)
+    refl()
+}
+
+pub proof fn add_zero_omega_flat(n Int)
+    ensures n + 0 == n
+{
+    omega()
+}
+
+pub proof fn mul_zero_left_flat(n Int)
+    ensures 0 * n == 0
+{
+    refl()
+}
+
+pub proof fn one_plus_one_flat()
+    ensures 1 + 1 == 2
+{
+    refl()
+}
+
+pub proof fn peano_add_succ_flat(a Int, b Int)
+    ensures a + succ(b) == succ(a + b)
+{
+    induction(a)
+    refl()
+    rewrite(ih)
+    refl()
+}
+
+pub proof fn peano_add_comm_flat(a Int, b Int)
+    ensures a + b == b + a
+{
+    induction(a)
+    rewrite(add_zero_flat)
+    refl()
+    rewrite(ih)
+    rewrite(peano_add_succ_flat)
+    refl()
+}
+
+pub proof fn eq_sym_colon_flat(a Int, b Int)
+    requires h: a == b
+    ensures b == a
+{
+    sym()
+    exact(h)
+}
+
+pub proof fn eq_sym_as_flat(a Int, b Int)
+    requires a == b as hab
+    ensures b == a
+{
+    sym()
+    exact(hab)
+}
+
+pub proof fn eq_sym_positional_flat(a Int, b Int)
+    requires a == b
+    ensures b == a
+{
+    sym()
+    exact(h0)
+}
+
+pub proof fn eq_trans_flat(a Int, b Int, c Int)
+    requires h1: a == b
+    requires h2: b == c
+    ensures a == c
+{
+    rewrite(h1)
+    exact(h2)
+}
+
+pub proof fn le_trans_flat(a Int, b Int, c Int)
+    requires a <= b
+    requires b <= c
+    ensures a <= c
+{
+    omega()
+}
+
+pub proof fn majority_quorum_flat(n Int, q1 Int, q2 Int)
+    requires n > 0
+    requires 2 * q1 > n
+    requires 2 * q2 > n
+    ensures q1 + q2 > n
+{
+    omega()
+}
+
+pub proof fn identity_prop_flat[P](h P) P {
+    assumption()
+}
+
+pub proof fn modus_ponens_flat[P, Q](hp P, f fn(P) Q) Q {
+    apply(f)
+    exact(hp)
+}
+
+pub proof fn and_comm_flat[P, Q](h And[P, Q]) And[Q, P] {
+    cases(h)
+    split()
+    exact(hr)
+    exact(hl)
+}
+
+pub proof fn or_comm_flat[P, Q](h Or[P, Q]) Or[Q, P] {
+    cases(h)
+    right()
+    assumption()
+    left()
+    assumption()
+}
+
+pub proof fn reveal_opaque_flat(x Int)
+    ensures secret_id_flat(x) == x + 0
+{
+    reveal(secret_id_flat)
+    refl()
+}
+
+pub proof fn explicit_imp_goal_flat(a Int, b Int)
+    ensures a == b ==> b == a
+{
+    intro(hab)
+    sym()
+    exact(hab)
+}
+
+pub proof fn explicit_forall_goal_flat(n Int)
+    ensures forall k Int { 0 + k == k }
+{
+    intro(k)
+    refl()
+}
+
+pub proof fn explicit_forall_alpha_flat(n Int)
+    ensures forall k Int { 0 + k == k }
+{
+    intro(m)
+    refl()
+}
+"""
+    let r_flat = ProofStepGate.check_source_d85_strict(flat_suite, false)
+    testing.assert_true(r_flat.ok, "flat proof fn suite MUST verify cleanly: " ++ PureVerifier.format_human(r_flat))
+
+    // 2. Smooth backwards compatibility: BOTH legacy wrapped `proof fn { proof { intro(n); ... } }`
+    //    AND auto-scoped wrapped `proof fn { proof { induction(n); ... } }` AND ordinary runtime `fn`
+    //    with local `proof { ... }` / `assert ... by { ... }` pass cleanly!
+    let compat_src = """
+import std.proof
+
+pub proof fn add_zero_legacy_wrapped(n Int)
+    ensures n + 0 == n
+{
+    proof {
+        intro(n)
+        induction(n)
+        refl()
+        rewrite(ih)
+        refl()
+    }
+}
+
+pub proof fn add_zero_unwrapped_style(n Int)
+    ensures n + 0 == n
+{
+    proof {
+        induction(n)
+        refl()
+        rewrite(ih)
+        refl()
+    }
+}
+
+pub pure fn runtime_with_local_proof(x Int) Int
+    requires x >= 0 && x <= 100
+    ensures x >= 0
+{
+    proof {
+        omega()
+    }
+    assert x + 0 == x by {
+        simp()
+    }
+    x
+}
+
+pub pure fn runtime_with_assert_by_result(x Int) Int
+    requires x >= 0 && x <= 100
+    ensures result >= 0
+{
+    assert x + 0 == x by {
+        simp()
+    }
+    x
+}
+"""
+    let r_compat = ProofStepGate.check_source_d85_strict(compat_src, false)
+    testing.assert_true(r_compat.ok, "backwards-compatible wrapped proof fn & runtime local proof block MUST pass: " ++ PureVerifier.format_human(r_compat))
+
+    // 3. Direct parity check: flat vs wrapped classification & step IR equality
+    let flat_one = "import std.proof\npub proof fn add_zero(n Int)\n    ensures n + 0 == n\n{\n    induction(n)\n    refl()\n    rewrite(ih)\n    refl()\n}\n"
+    let wrap_one = "import std.proof\npub proof fn add_zero(n Int)\n    ensures n + 0 == n\n{\n    proof {\n        induction(n)\n        refl()\n        rewrite(ih)\n        refl()\n    }\n}\n"
+    let pf = match syntax.Parser.parse_source_d85_strict(flat_one) { Ok(p) => p, Err(_) => { assert false; return } }
+    let pw = match syntax.Parser.parse_source_d85_strict(wrap_one) { Ok(p) => p, Err(_) => { assert false; return } }
+    let df = pf.arena.decls[pf.program.decls[1].raw() - 1]
+    let dw = pw.arena.decls[pw.program.decls[1].raw() - 1]
+    testing.assert_eq(
+        D85TacticStep.classify_proof_fn_body(pf.arena, pf.program, df).tag().as(Int),
+        ProofFnBodyKind.PfbFlatTacticBody.tag().as(Int),
+        "flat proof fn must classify as PfbFlatTacticBody"
+    )
+    testing.assert_eq(
+        D85TacticStep.classify_proof_fn_body(pw.arena, pw.program, dw).tag().as(Int),
+        ProofFnBodyKind.PfbWrappedProofBlock.tag().as(Int),
+        "wrapped proof fn must classify as PfbWrappedProofBlock"
+    )
+    let sf = D85TacticStep.extract_from_stmts(pf.arena, df.body)
+    let sw = D85TacticStep.extract_from_proof_block(pw.arena, pw.arena.stmts[dw.body[0].raw() - 1])
+    testing.assert_eq(sf.len(), sw.len(), "flat and unwrapped proof fn must produce identical step counts")
+    testing.assert_eq(sf.len(), 4, "add_zero flat proof fn has 4 tactic steps")
+}
+
+@test
+pub fn test_flat_proof_fn_fail_closed_negative_controls() {
+    // NEG 1: Flat `proof fn` missing `import std.proof` -> `E0750`
+    let no_imp = "pub proof fn no_imp_flat(n Int)\n    ensures 0 + n == n\n{\n    refl()\n}\n"
+    let r_ni = PureVerifier.check_source(no_imp, false)
+    testing.assert_true(!r_ni.ok && r_ni.has_code(DiagCode.E0750), "FLAT NEG 1: missing import std.proof MUST emit E0750")
+
+    // NEG 2a: Incomplete flat `proof fn` leaving step subgoal open -> `E0751`
+    let inc_ind = "import std.proof\npub proof fn inc_flat(n Int)\n    ensures n + 0 == n\n{\n    induction(n)\n    refl()\n}\n"
+    let r_inc = ProofStepGate.check_source_d85_strict(inc_ind, false)
+    testing.assert_true(!r_inc.ok && r_inc.has_code(DiagCode.E0751), "FLAT NEG 2a: incomplete flat proof fn MUST emit E0751")
+
+    // NEG 2b: Non-definitional `refl()` on `n + 0 == n` in flat `proof fn` -> `E0751`
+    let bad_refl = "import std.proof\npub proof fn bad_refl_flat(n Int)\n    ensures n + 0 == n\n{\n    refl()\n}\n"
+    let r_br = ProofStepGate.check_source_d85_strict(bad_refl, false)
+    testing.assert_true(!r_br.ok && r_br.has_code(DiagCode.E0751), "FLAT NEG 2b: non-definitional refl() MUST emit E0751")
+
+    // NEG 2c: Unsound propositional `exact(h)` (`h : P`, target `Q`) in flat `proof fn` -> `E0751`
+    let bad_prop = "import std.proof\npub proof fn unsound_flat[P, Q](h P) Q {\n    exact(h)\n}\n"
+    let r_bp = ProofStepGate.check_source_d85_strict(bad_prop, false)
+    testing.assert_true(!r_bp.ok && r_bp.has_code(DiagCode.E0751), "FLAT NEG 2c: unsound exact(h) MUST emit E0751")
+
+    // NEG 2d: Unknown tactic in flat `proof fn` -> `E0751`
+    let bad_unk = "import std.proof\npub proof fn unk_flat(n Int)\n    ensures n == n\n{\n    magic_tactic()\n}\n"
+    let r_bu = ProofStepGate.check_source_d85_strict(bad_unk, false)
+    testing.assert_true(!r_bu.ok && r_bu.has_code(DiagCode.E0751), "FLAT NEG 2d: unknown tactic MUST emit E0751")
+
+    // NEG 2e: `sorry()` inside flat `proof fn` -> `E0751` + direct taint
+    let bad_sry = "import std.proof\npub proof fn hole_flat(n Int)\n    ensures n == n\n{\n    sorry()\n}\n"
+    let r_bs = ProofStepGate.check_source_d85_strict(bad_sry, false)
+    testing.assert_true(!r_bs.ok && r_bs.has_code(DiagCode.E0751) && r_bs.sorry_taint.is_direct("hole_flat"), "FLAT NEG 2e: sorry() in flat proof fn MUST emit E0751 + direct taint")
+
+    // NEG 3a: Runtime non-ghost statement call to flat `proof fn` -> `E0703`
+    let rt_stmt_call = """
+import std.proof
+
+pub proof fn zero_add_erased(n Int)
+    ensures 0 + n == n
+{
+    refl()
+}
+
+pub fn bad_rt_caller(n Int) Int {
+    zero_add_erased(n)
+    n
+}
+"""
+    let r_rt1 = ProofStepGate.check_source_d85_strict(rt_stmt_call, false)
+    testing.assert_true(!r_rt1.ok && r_rt1.has_code(DiagCode.E0703), "FLAT NEG 3a: runtime statement call to proof fn MUST emit E0703")
+
+    // NEG 3b: Runtime `let` binding from flat `proof fn` -> `E0703`
+    let rt_let_call = """
+import std.proof
+
+pub proof fn zero_add_erased2(n Int)
+    ensures 0 + n == n
+{
+    refl()
+}
+
+pub fn bad_rt_let(n Int) Int {
+    let x = zero_add_erased2(n)
+    n
+}
+"""
+    let r_rt2 = ProofStepGate.check_source_d85_strict(rt_let_call, false)
+    testing.assert_true(!r_rt2.ok && r_rt2.has_code(DiagCode.E0703), "FLAT NEG 3b: runtime let call to proof fn MUST emit E0703")
+
+    // NEG 4a: Shadowed parameter capture attack (`ensures forall k Int { n == k }` with `intro(n); refl()`) -> `E0751`!
+    let cap_attack = """
+import std.proof
+
+pub proof fn capture_attack(n Int)
+    ensures forall k Int { n == k }
+{
+    intro(n)
+    refl()
+}
+"""
+    let r_cap = ProofStepGate.check_source_d85_strict(cap_attack, false)
+    testing.assert_true(!r_cap.ok && r_cap.has_code(DiagCode.E0751), "FLAT NEG 4a: shadowed param capture attack MUST fail closed with E0751")
+
+    // NEG 4b: Inner-binder capture attack (`forall x Int { forall y Int { x == y } }` with `intro(y); intro(z); refl()`) -> `E0751`!
+    let inner_cap = """
+import std.proof
+
+pub proof fn inner_capture_attack()
+    ensures forall x Int { forall y Int { x == y } }
+{
+    intro(y)
+    intro(z)
+    refl()
+}
+"""
+    let r_icap = ProofStepGate.check_source_d85_strict(inner_cap, false)
+    testing.assert_true(!r_icap.ok && r_icap.has_code(DiagCode.E0751), "FLAT NEG 4b: inner-binder capture attack MUST fail closed with E0751")
+
+    // NEG 4c: Named `requires n: ...` colliding with parameter `n` -> `E0751`!
+    let req_shadow = """
+import std.proof
+
+pub proof fn shadowed_req(n Int)
+    requires n: n == n
+    ensures n == n
+{
+    refl()
+}
+"""
+    let r_rsh = ProofStepGate.check_source_d85_strict(req_shadow, false)
+    testing.assert_true(!r_rsh.ok && r_rsh.has_code(DiagCode.E0751), "FLAT NEG 4c: shadowed requires binder MUST fail closed with E0751")
+
+    // NEG 4d: Redundant `intro(n)` in flat `proof fn` where `n` is already auto-scoped -> `E0751`!
+    let red_intro = """
+import std.proof
+
+pub proof fn redundant_intro(n Int)
+    ensures 0 + n == n
+{
+    intro(n)
+    refl()
+}
+"""
+    let r_ri = ProofStepGate.check_source_d85_strict(red_intro, false)
+    testing.assert_true(!r_ri.ok && r_ri.has_code(DiagCode.E0751), "FLAT NEG 4d: redundant intro(n) in flat proof fn MUST fail closed with E0751")
+
+    // NEG 5: Ordinary runtime `fn` still requires `proof { ... }` for proof tactics (bare `refl()` rejected `E0751`)!
+    let ord_bare = """
+import std.proof
+
+pub fn ordinary_unwrapped(n Int)
+    ensures 0 + n == n
+{
+    refl()
+}
+"""
+    let r_ob = ProofStepGate.check_source_d85_strict(ord_bare, false)
+    testing.assert_true(!r_ob.ok && r_ob.has_code(DiagCode.E0751), "FLAT NEG 5: ordinary fn with bare tactic outside proof { ... } MUST fail closed with E0751")
+
+    // NEG 6: Bare legacy identifier tactic inside flat `proof fn` rejected with `E0459` in strict mode
+    let bare_ident = "import std.proof\npub proof fn bare_flat(n Int)\n    ensures 0 + n == n\n{\n    refl\n}\n"
+    let r_bi = ProofStepGate.check_source_d85_strict(bare_ident, false)
+    testing.assert_true(!r_bi.ok && r_bi.diagnostics.len() >= 1 && r_bi.diagnostics[0].message.contains("E0459"), "FLAT NEG 6: bare ident tactic in flat proof fn MUST emit E0459 in strict mode")
+}

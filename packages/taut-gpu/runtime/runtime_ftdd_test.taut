@@ -1,0 +1,94 @@
+// packages/taut-gpu/runtime/runtime_ftdd_test.taut
+// FTDD regression & policy-state-machine tests for `packages/taut-gpu/runtime/runtime.taut`
+// covering `graph_transport`, `graph_add_relu_{row,dense}`, `gpu_run_linear_relu`,
+// `gpu_auto_linear_relu`, `gpu_run_mlp`, and `gpu_auto_mlp` (`live=0`).
+
+import taut_gpu.tensor
+
+@test
+fn test_ftdd_graph_transport_and_add_relu_helpers() {
+    let xs List[Float32] = [-2.5f32, 0.0f32, 3.25f32, 16.0f32]
+    let ys = graph_transport(xs)
+    assert ys.len() == 4
+    assert ys[0] == -2.5 && ys[1] == 0.0 && ys[2] == 3.25 && ys[3] == 16.0
+
+    let empty List[Float32] = []
+    assert graph_transport(empty).len() == 0
+
+    let a = tensor.tensor2d_from_data(2, 2, [-2.0f32, 3.0f32, 1.0f32, -5.0f32])
+    let row_b = tensor.tensor2d_from_data(1, 2, [1.5f32, 2.0f32])
+    let dense_b = tensor.tensor2d_from_data(2, 2, [3.0f32, -10.0f32, -2.0f32, 8.0f32])
+
+    let out_row = graph_add_relu_row(a, row_b)
+    assert out_row.rows == 2 && out_row.cols == 2 && out_row.data.len() == 4
+    assert out_row.data[0] == 0.0f32 && out_row.data[1] == 5.0f32
+    assert out_row.data[2] == 2.5f32 && out_row.data[3] == 0.0f32
+
+    let out_dense = graph_add_relu_dense(a, dense_b)
+    assert out_dense.rows == 2 && out_dense.cols == 2 && out_dense.data.len() == 4
+    assert out_dense.data[0] == 1.0f32 && out_dense.data[1] == 0.0f32
+    assert out_dense.data[2] == 0.0f32 && out_dense.data[3] == 3.0f32
+}
+
+@test
+fn test_ftdd_gpu_linear_relu_and_mlp_non_square_width_parity() {
+    // Regression 6 (`gpu_auto_mlp` / `gpu_run_mlp` non-square hidden vs output width):
+    // Layer 1 outputs `[2, 2]`, Layer 2 outputs `[2, 3]` (`w.cols = 2 != w2.cols = 3`).
+    // Verifies exact `[2, 3]` output shape & numerical parity across `CpuOnly`,
+    // `AllowCpuFallback`, and `gpu_auto_mlp` for BOTH broadcast and dense biases!
+    let a = tensor.tensor2d_from_data(2, 3, [1.0f32, -2.0f32, 0.5f32, 4.0f32, 1.0f32, -1.0f32])
+    let w = tensor.tensor2d_from_data(3, 2, [2.0f32, -1.0f32, 3.0f32, 0.5f32, 4.0f32, 2.0f32])
+    let bias_row = tensor.tensor2d_from_data(1, 2, [1.0f32, 2.0f32])
+    let bias_dense = tensor.tensor2d_from_data(2, 2, [1.0f32, 2.0f32, 1.0f32, 2.0f32])
+    let w2 = tensor.tensor2d_from_data(2, 3, [1.0f32, 0.5f32, -2.0f32, 3.0f32, -1.0f32, 1.0f32])
+    let bias2_row = tensor.tensor2d_from_data(1, 3, [1.0f32, -2.0f32, 2.0f32])
+    let bias2_dense = tensor.tensor2d_from_data(2, 3, [1.0f32, -2.0f32, 2.0f32, 1.0f32, -2.0f32, 2.0f32])
+
+    // 1. Single-layer `gpu_run_linear_relu` (CpuOnly + AllowCpuFallback) & `gpu_auto_linear_relu`
+    let lin_cpu = match gpu_run_linear_relu(a, w, bias_row, CpuOnly) {
+        Ok(run) => {
+            assert run.trace.fused_passes == 0
+            assert (match run.trace.actual_backend { CpuBackend => true MetalBackend | CudaBackend => false })
+            assert run.trace.fallback_reason == "CPU requested"
+            run.output
+        }
+        Err(_) => {
+            assert false
+            tensor.tensor2d_zeros(2, 2)
+        }
+    }
+    let lin_auto = gpu_auto_linear_relu(a, w, bias_dense)
+    assert lin_cpu.rows == 2 && lin_cpu.cols == 2 && lin_cpu.data.len() == 4
+    assert lin_auto.rows == 2 && lin_auto.cols == 2 && lin_auto.data.len() == 4
+    var i = 0
+    while i < 4 {
+        assert lin_cpu.data[i] == lin_auto.data[i]
+        i += 1
+    }
+
+    // 2. Two-layer non-square MLP (`[2, 3] @ [3, 2] @ [2, 3] -> [2, 3]`)
+    let expected List[Float32] = [4.0f32, 0.0f32, 3.0f32, 9.0f32, 2.0f32, 0.0f32]
+    let mlp_cpu = match gpu_run_mlp(a, w, bias_row, w2, bias2_row, CpuOnly) {
+        Ok(run) => {
+            assert run.trace.fused_passes == 0
+            assert (match run.trace.actual_backend { CpuBackend => true MetalBackend | CudaBackend => false })
+            run.output
+        }
+        Err(_) => {
+            assert false
+            tensor.tensor2d_zeros(2, 3)
+        }
+    }
+    let mlp_auto_row = gpu_auto_mlp(a, w, bias_row, w2, bias2_row)
+    let mlp_auto_dense = gpu_auto_mlp(a, w, bias_dense, w2, bias2_dense)
+    assert mlp_cpu.rows == 2 && mlp_cpu.cols == 3 && mlp_cpu.data.len() == 6
+    assert mlp_auto_row.rows == 2 && mlp_auto_row.cols == 3 && mlp_auto_row.data.len() == 6
+    assert mlp_auto_dense.rows == 2 && mlp_auto_dense.cols == 3 && mlp_auto_dense.data.len() == 6
+    var j = 0
+    while j < 6 {
+        assert mlp_cpu.data[j] == expected[j]
+        assert mlp_auto_row.data[j] == expected[j]
+        assert mlp_auto_dense.data[j] == expected[j]
+        j += 1
+    }
+}

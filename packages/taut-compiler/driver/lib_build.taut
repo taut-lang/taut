@@ -934,7 +934,7 @@ impl LibArtifactLinker {
                 cc_args.push(c_objs[ci])
                 ci = d_inc(ci)
             }
-            CompanionBuildHelper.append_post_obj_link_flags(cc_args, opts)
+            CompanionBuildHelper.append_post_obj_link_flags_for_target(cc_args, target, opts)
             cc_args.push("-o")
             cc_args.push(out_bin)
             let link_res = match LinkRspHelper.spawn_cc_link(cc_bin, cc_args, target, aux_dir) {
@@ -993,7 +993,7 @@ impl LibArtifactLinker {
                 cc_args.push(c_objs[ci])
                 ci = d_inc(ci)
             }
-            CompanionBuildHelper.append_post_obj_link_flags(cc_args, opts)
+            CompanionBuildHelper.append_post_obj_link_flags_for_target(cc_args, target, opts)
             cc_args.push("-o")
             cc_args.push(out_bin)
             let link_res = match LinkRspHelper.spawn_cc_link(cc_bin, cc_args, target, aux_dir) {

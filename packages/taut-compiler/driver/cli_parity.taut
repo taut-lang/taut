@@ -107,6 +107,14 @@ impl CompanionBuildHelper {
             if !in_dir.is_empty() && in_dir != c_dir && fs.is_dir(in_dir) {
                 cc_args.push("-I" ++ in_dir)
             }
+            if c_path.ends_with(".m") {
+                if is_mac {
+                    cc_args.push("-fobjc-arc")
+                } else {
+                    cc_args.push("-x")
+                    cc_args.push("c")
+                }
+            }
             cc_args.push(c_path)
             cc_args.push("-o")
             cc_args.push(c_obj)
@@ -177,16 +185,7 @@ impl CompanionBuildHelper {
 
     /// Appends post-object linker search paths (`-L<dir>`) and libraries (`-l<lib>`).
     pure fn append_post_obj_link_flags(inout cc_args List[Text], opts CompileOptions) {
-        var di = 0
-        while di < opts.link_dirs.len() {
-            cc_args.push("-L" ++ opts.link_dirs[di])
-            di = d_inc(di)
-        }
-        var li = 0
-        while li < opts.link_libs.len() {
-            cc_args.push("-l" ++ opts.link_libs[li])
-            li = d_inc(li)
-        }
+        CompanionBuildHelper.append_post_obj_link_flags_for_target(cc_args, "", opts)
     }
 
     /// Strips symbols from a built executable or shared library when `--strip` is requested.

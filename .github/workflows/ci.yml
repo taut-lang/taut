@@ -655,6 +655,11 @@ jobs:
       - name: Setup Frozen Taut Stage-0 Seed (SHA-256 verified)
         id: stage0
         uses: ./.github/actions/setup-stage0
+      - name: Setup Prebuilt Kova Backend (scoped to Stage-3 `tautc` GPU cutover)
+        id: kova
+        uses: ./.github/actions/setup-kova
+        with:
+          export-env: 'false'
       - name: Configure `TAUT_CACHE_DIR`
         shell: bash
         run: |
@@ -667,6 +672,13 @@ jobs:
           key: taut-cache-v4-linux-gpu-${{ steps.stage0.outputs.stage0-cache-key }}-${{ hashFiles('std/**/*.taut', 'packages/taut-gpu/**/*.taut', 'tests/gpu/**/*.taut', 'tests/targets/**/*.taut') }}
           restore-keys: |
             taut-cache-v4-linux-gpu-${{ steps.stage0.outputs.stage0-cache-key }}-
+      - name: Cache Linux Stage-3 `tautc` build cache (parallel GPU cutover)
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/taut-cache-tautc
+          key: taut-cache-v4-linux-gpu-tautc-${{ steps.stage0.outputs.stage0-cache-key }}-${{ hashFiles('std/**/*.taut', 'packages/taut-compiler/**/*.taut', 'packages/taut-kernel/**/*.taut') }}
+          restore-keys: |
+            taut-cache-v4-linux-gpu-tautc-${{ steps.stage0.outputs.stage0-cache-key }}-
       - name: Cache IREE Python virtualenv (3.14.0)
         uses: actions/cache@v4
         with:
@@ -712,27 +724,50 @@ jobs:
           ./target/release/taut build "$RUNNER_TEMP/half.taut" -o "$RUNNER_TEMP/half" --emit-webgpu "$RUNNER_TEMP/half.mjs"
           deno run --unstable-webgpu --allow-read tests/gpu/webgpu_half.js "file://$RUNNER_TEMP/half.mjs"
           deno run --unstable-webgpu --allow-read tests/gpu/managed_dispatch.js "file://$RUNNER_TEMP/bounded.mjs"
-      - name: Execute Wasm, Vulkan and StableHLO regressions
+      - name: Execute Wasm, Vulkan and StableHLO regressions (and build Stage-3 `tautc` in parallel)
         shell: bash
         env:
           WASI_SYSROOT: /usr
         run: |
-          if [ ! -x "$RUNNER_TEMP/iree/bin/iree-compile" ] || ! "$RUNNER_TEMP/iree/bin/python" -c "import iree.compiler, iree.runtime" >/dev/null 2>&1; then
-            rm -rf "$RUNNER_TEMP/iree"
-            python3 -m venv "$RUNNER_TEMP/iree"
-            "$RUNNER_TEMP/iree/bin/pip" install -q iree-base-compiler==3.14.0 iree-base-runtime==3.14.0
-          fi
-          export PATH="$RUNNER_TEMP/iree/bin:$PATH"
-          drivers=(/usr/share/vulkan/icd.d/lvp_icd*.json)
-          XDG_RUNTIME_DIR="$(mktemp -d)"
-          export VK_DRIVER_FILES="${drivers[0]}" XDG_RUNTIME_DIR
-          python3 tests/gpu/dense_stages.py --iree
-          bash tests/gpu/check_cross_target.sh
-          bash tests/targets/check_riscv64.sh
-          bash tests/targets/check_freestanding.sh
-          REQUIRE_RUNTIME_EXEC=1 bash tests/targets/check_all_targets.sh
-      - name: Execute one- and two-layer graphs through Cranelift and LLVM
-        run: python3 tests/gpu/check_mlp.py --expect cpu
+          (
+            set -euo pipefail
+            export KOVA_BIN="${{ steps.kova.outputs.kova-bin }}"
+            export KOVA_LIBKOVA="${{ steps.kova.outputs.libkova-path }}"
+            export TAUT_LIBKOVA="${{ steps.kova.outputs.libkova-path }}"
+            export TAUT_CACHE_DIR="$RUNNER_TEMP/taut-cache-tautc"
+            mkdir -p "$TAUT_CACHE_DIR"
+            ./target/release/taut build --backend kova --opt O2 packages/taut-compiler/driver/cli.taut -o "$RUNNER_TEMP/tautc"
+          ) > "$RUNNER_TEMP/linux_tautc_build.log" 2>&1 &
+          pid_tautc=$!
+
+          rc_reg=0
+          (
+            set -euo pipefail
+            if [ ! -x "$RUNNER_TEMP/iree/bin/iree-compile" ] || ! "$RUNNER_TEMP/iree/bin/python" -c "import iree.compiler, iree.runtime" >/dev/null 2>&1; then
+              rm -rf "$RUNNER_TEMP/iree"
+              python3 -m venv "$RUNNER_TEMP/iree"
+              "$RUNNER_TEMP/iree/bin/pip" install -q iree-base-compiler==3.14.0 iree-base-runtime==3.14.0
+            fi
+            export PATH="$RUNNER_TEMP/iree/bin:$PATH"
+            drivers=(/usr/share/vulkan/icd.d/lvp_icd*.json)
+            XDG_RUNTIME_DIR="$(mktemp -d)"
+            export VK_DRIVER_FILES="${drivers[0]}" XDG_RUNTIME_DIR
+            python3 tests/gpu/dense_stages.py --iree
+            bash tests/gpu/check_cross_target.sh
+            bash tests/targets/check_riscv64.sh
+            bash tests/targets/check_freestanding.sh
+            REQUIRE_RUNTIME_EXEC=1 bash tests/targets/check_all_targets.sh
+          ) || rc_reg=$?
+
+          rc_tautc=0
+          wait "$pid_tautc" || rc_tautc=$?
+          echo "=== Linux Stage-3 tautc Build (rc=$rc_tautc) ==="
+          cat "$RUNNER_TEMP/linux_tautc_build.log"
+          [ "$rc_reg" -eq 0 ] && [ "$rc_tautc" -eq 0 ]
+      - name: Execute one- and two-layer GPU graphs natively through Stage-3 `tautc`
+        env:
+          KOVA_BIN: ${{ steps.kova.outputs.kova-bin }}
+        run: python3 tests/gpu/check_mlp.py --taut "$RUNNER_TEMP/tautc" --expect cpu
       - name: Check tensor reference results in JIT and LLVM AOT
         env:
           TAUT_PRINT_STATS: "1"
@@ -1384,7 +1419,6 @@ jobs:
             ./target/release/taut build tests/gpu/metal_qkv.taut -o "$RUNNER_TEMP/qkv" --emit-msl "$RUNNER_TEMP/qkv.metal"
             python3 tests/gpu/dense_stages.py --metal
             swift tests/gpu/metal_qkv.swift "$RUNNER_TEMP/qkv.metal" || test "$?" -eq 77
-            python3 tests/gpu/check_mlp.py --expect auto
             clang -O2 -fobjc-arc -Wall -Wextra -Werror -c packages/taut-desktop/webview_macos.m -o "$RUNNER_TEMP/webview_macos.o"
             clang -O2 -fobjc-arc -Wall -Wextra -Werror -c packages/taut-gpu/metal/metal_hal.m -o "$RUNNER_TEMP/metal_hal.o"
           ) || rc_metal=$?
@@ -1393,6 +1427,11 @@ jobs:
           wait "$pid_rt" || rc_rt=$?
           echo "=== macOS Pure-Taut Runtime & Standalone tautc Self-Test (rc=$rc_rt) ==="
           cat "$RUNNER_TEMP/macos_rt_tautc.log"
+
+          rc_mlp=0
+          if [ "$rc_rt" -eq 0 ] && [ "$rc_metal" -eq 0 ]; then
+            KOVA_BIN="${{ steps.kova.outputs.kova-bin }}" python3 tests/gpu/check_mlp.py --taut "$RUNNER_TEMP/tautc" --expect auto || rc_mlp=$?
+          fi
 
           python3 - "$RUNNER_TEMP/taut-cache-metal" "$RUNNER_TEMP/taut-cache" <<'PY'
           import os, shutil, sys
@@ -1414,7 +1453,7 @@ jobs:
               shutil.rmtree(src_root, ignore_errors=True)
           PY
 
-          [ "$rc_rt" -eq 0 ] && [ "$rc_metal" -eq 0 ]
+          [ "$rc_rt" -eq 0 ] && [ "$rc_metal" -eq 0 ] && [ "$rc_mlp" -eq 0 ]
       - name: Save early warm `TAUT_CACHE_DIR` checkpoint
         if: steps.taut_cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
@@ -1561,8 +1600,7 @@ jobs:
             python3 tests/gpu/dense_stages.py --metal
             swift tests/gpu/metal_qkv.swift "$RUNNER_TEMP/qkv.metal" || test "$?" -eq 77
 
-            # 2. MLP, tensor reference, snapshot & C-ABI shim suites
-            python3 tests/gpu/check_mlp.py --expect auto
+            # 2. Tensor reference, snapshot & C-ABI shim suites (MLP graphs run natively on Stage-3 `tautc` below)
             for fixture in linear_precision host_elementwise host_rmsnorm scalar_math wasm_precision; do
               source_file="tests/gpu/$fixture.taut"
               ./target/release/taut run "$source_file" | tee "$RUNNER_TEMP/$fixture-jit.log"
@@ -1689,6 +1727,7 @@ jobs:
           PY
 
           [ "$rc_rt" -eq 0 ] && [ "$rc_suites" -eq 0 ]
+          KOVA_BIN="${{ steps.kova.outputs.kova-bin }}" python3 tests/gpu/check_mlp.py --taut "$RUNNER_TEMP/tautc" --expect auto
       - name: Save final `TAUT_CACHE_DIR`
         if: steps.taut_cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4

@@ -161,6 +161,7 @@ pub enum MirIntrinKind {
     MiFceil = 114
     MiFtrunc = 115
     MiFrint = 116
+    MiListDataPtr = 117
 }
 
 impl MirIntrinKind {
@@ -258,6 +259,7 @@ impl MirIntrinKind {
             114 => Some(MirIntrinKind.MiFceil)
             115 => Some(MirIntrinKind.MiFtrunc)
             116 => Some(MirIntrinKind.MiFrint)
+            117 => Some(MirIntrinKind.MiListDataPtr)
             _ => None
         }
     }
@@ -276,7 +278,8 @@ impl MirIntrinKind {
                 | MirIntrinKind.MiBitClz | MirIntrinKind.MiBitCtz | MirIntrinKind.MiBitPopcnt
                 | MirIntrinKind.MiBitRev | MirIntrinKind.MiBitBswap | MirIntrinKind.MiFsqrt
                 | MirIntrinKind.MiFsqrtNonneg | MirIntrinKind.MiFabs | MirIntrinKind.MiFfloor
-                | MirIntrinKind.MiFceil | MirIntrinKind.MiFtrunc | MirIntrinKind.MiFrint => 1
+                | MirIntrinKind.MiFceil | MirIntrinKind.MiFtrunc | MirIntrinKind.MiFrint
+                | MirIntrinKind.MiListDataPtr => 1
             MirIntrinKind.MiSimdF32x4Load | MirIntrinKind.MiSimdF32x4Lane | MirIntrinKind.MiSimdF32x4Add
                 | MirIntrinKind.MiSimdF32x4Sub | MirIntrinKind.MiSimdF32x4Mul | MirIntrinKind.MiSimdF32x4Div
                 | MirIntrinKind.MiSimdF32x4Min | MirIntrinKind.MiSimdF32x4Max | MirIntrinKind.MiSimdF32x4Dot
@@ -342,7 +345,7 @@ impl MirIntrinKind {
                 | MirIntrinKind.MiBitRev | MirIntrinKind.MiBitBswap | MirIntrinKind.MiBitRotl
                 | MirIntrinKind.MiBitRotr | MirIntrinKind.MiFsqrt | MirIntrinKind.MiFsqrtNonneg
                 | MirIntrinKind.MiFabs | MirIntrinKind.MiFfloor | MirIntrinKind.MiFceil
-                | MirIntrinKind.MiFtrunc | MirIntrinKind.MiFrint => false
+                | MirIntrinKind.MiFtrunc | MirIntrinKind.MiFrint | MirIntrinKind.MiListDataPtr => false
         }
     }
 
@@ -353,7 +356,7 @@ impl MirIntrinKind {
                 | MirIntrinKind.MiSimdBytesCmpgtMask16 | MirIntrinKind.MiSimdF32x4Load
                 | MirIntrinKind.MiSimdF32x4Store
                 | MirIntrinKind.MiSimdF64x2Load | MirIntrinKind.MiSimdU8x16LoadBytes
-                | MirIntrinKind.MiSimdU8x16StoreBytes => false
+                | MirIntrinKind.MiSimdU8x16StoreBytes | MirIntrinKind.MiListDataPtr => false
             MirIntrinKind.MiSimdF32x4New | MirIntrinKind.MiSimdF32x4Splat | MirIntrinKind.MiSimdF32x4Lane
                 | MirIntrinKind.MiSimdF32x4Add | MirIntrinKind.MiSimdF32x4Sub | MirIntrinKind.MiSimdF32x4Mul
                 | MirIntrinKind.MiSimdF32x4Div | MirIntrinKind.MiSimdF32x4Min | MirIntrinKind.MiSimdF32x4Max
@@ -393,7 +396,7 @@ impl MirIntrinKind {
         match self {
             MirIntrinKind.MiBitClz | MirIntrinKind.MiBitCtz | MirIntrinKind.MiBitPopcnt | MirIntrinKind.MiBitRev
                 | MirIntrinKind.MiBitBswap | MirIntrinKind.MiBitRotl | MirIntrinKind.MiBitRotr
-                | MirIntrinKind.MiF32SelectGt => false
+                | MirIntrinKind.MiF32SelectGt | MirIntrinKind.MiListDataPtr => false
             MirIntrinKind.MiSimdBytesCmpeqMask16 | MirIntrinKind.MiSimdBytesCmpltMask16
                 | MirIntrinKind.MiSimdBytesCmpgtMask16 | MirIntrinKind.MiSimdF32x4New
                 | MirIntrinKind.MiSimdF32x4Splat | MirIntrinKind.MiSimdF32x4Load | MirIntrinKind.MiSimdF32x4Lane
@@ -692,6 +695,10 @@ impl MirModule {
                 ins.cow_guard == MirCowGuard.CgNone && t0.is_float() && rty.is_float()
                     && t0.is_float32() == rty.is_float32()
             }
+            MirIntrinKind.MiListDataPtr => {
+                ins.cow_guard == MirCowGuard.CgNone && t0.kind.tag() == MirTypeKind.MtList.tag()
+                    && mir_intrin_is_raw_ptr(rty)
+            }
         }
         if !ok {
             return Err(
@@ -768,7 +775,7 @@ impl MirModule {
 }
 
 /// Formats any signed 64-bit integer (including `i64::MIN`) to a negative-offset RC-managed `Text` string.
-pure fn build_text_from_int_helper(malloc_idx Int, memcpy_idx Int) KbcFnBuf {
+pure fn build_text_from_int_helper(malloc_idx Int, memcpy_idx Int, rc_stat_alloc_idx Int) KbcFnBuf {
     var fb = KbcFnBuf.new_defined("__mir_text_from_int", [K_TY_I64], [K_TY_PTR])
     let v_n = 0
     let bb_zero = fb.alloc_bb()
@@ -843,14 +850,14 @@ pure fn build_text_from_int_helper(malloc_idx Int, memcpy_idx Int) KbcFnBuf {
     fb.switch_to(bb_emit)
     let nlen = fb.emit(K_OP_SUB, K_FLAG_NONE, K_TY_I64, 0, sz32, v_start_pos, MK_A0_A1_VID)
     let src_p = fb.emit(K_OP_PTR_ADD, K_FLAG_NONE, K_TY_PTR, 0, buf, v_start_pos, MK_A0_A1_VID)
-    let out = mir_txt_emit_alloc_hdr16(fb, malloc_idx, nlen)
+    let out = mir_txt_emit_alloc_hdr16(fb, malloc_idx, rc_stat_alloc_idx, nlen)
     discard fb.emit_call(memcpy_idx, K_TY_PTR, [out, src_p, nlen])
     fb.emit_ret([out])
     fb
 }
 
 /// Returns a fresh negative-offset RC-managed substring `s[lo..hi]` clamped to `0 <= lo <= hi`.
-pure fn build_text_slice_helper(malloc_idx Int, memcpy_idx Int) KbcFnBuf {
+pure fn build_text_slice_helper(malloc_idx Int, memcpy_idx Int, rc_stat_alloc_idx Int) KbcFnBuf {
     var fb = KbcFnBuf.new_defined("__mir_text_slice", [K_TY_PTR, K_TY_I64, K_TY_I64], [K_TY_PTR])
     let v_str = 0
     let v_lo = 1
@@ -869,7 +876,7 @@ pure fn build_text_slice_helper(malloc_idx Int, memcpy_idx Int) KbcFnBuf {
     let n = fb.emit(K_OP_SUB, K_FLAG_NONE, K_TY_I64, 0, hi_c, lo_c, MK_A0_A1_VID)
     let one = fb.const_int(K_TY_I64, 1)
     let sz = fb.emit(K_OP_ADD, K_FLAG_NONE, K_TY_I64, 0, n, one, MK_A0_A1_VID)
-    let out = mir_txt_emit_alloc_hdr16(fb, malloc_idx, sz)
+    let out = mir_txt_emit_alloc_hdr16(fb, malloc_idx, rc_stat_alloc_idx, sz)
     let src_p = fb.emit(K_OP_PTR_ADD, K_FLAG_NONE, K_TY_PTR, 0, v_str, lo_c, MK_A0_A1_VID)
     discard fb.emit_call(memcpy_idx, K_TY_PTR, [out, src_p, n])
     let nul_p = fb.emit(K_OP_PTR_ADD, K_FLAG_NONE, K_TY_PTR, 0, out, n, MK_A0_A1_VID)
@@ -880,7 +887,7 @@ pure fn build_text_slice_helper(malloc_idx Int, memcpy_idx Int) KbcFnBuf {
 }
 
 /// Materializes a negative-offset RC-managed `Text` copy from a `TextBuilder`.
-pure fn build_tb_finish_helper(malloc_idx Int, memcpy_idx Int) KbcFnBuf {
+pure fn build_tb_finish_helper(malloc_idx Int, memcpy_idx Int, rc_stat_alloc_idx Int) KbcFnBuf {
     var fb = KbcFnBuf.new_defined("__mir_tb_finish", [K_TY_PTR], [K_TY_PTR])
     let v_tb = 0
     let bb_copy = fb.alloc_bb()
@@ -894,7 +901,7 @@ pure fn build_tb_finish_helper(malloc_idx Int, memcpy_idx Int) KbcFnBuf {
     let dat = fb.emit(K_OP_LOAD, K_FLAG_NONE, K_TY_PTR, 8, p_dat, 0, MK_A0_VID)
     let one = fb.const_int(K_TY_I64, 1)
     let sz = fb.emit(K_OP_ADD, K_FLAG_NONE, K_TY_I64, 0, cur_len, one, MK_A0_A1_VID)
-    let out = mir_txt_emit_alloc_hdr16(fb, malloc_idx, sz)
+    let out = mir_txt_emit_alloc_hdr16(fb, malloc_idx, rc_stat_alloc_idx, sz)
     let has_bytes = fb.emit(K_OP_ICMP, K_FLAG_NONE, K_TY_I1, K_ICMP_SGT, cur_len, zero, MK_A0_A1_VID)
     fb.emit_br(has_bytes, bb_copy, [], bb_nul, [])
     fb.switch_to(bb_copy)
@@ -913,7 +920,8 @@ pure fn build_rec_cow_unique_helper(
     malloc_idx Int,
     memcpy_idx Int,
     rc_inc_idx Int,
-    text_rc_inc_idx Int
+    text_rc_inc_idx Int,
+    rc_stat_cow_idx Int
 ) KbcFnBuf {
     var fb = KbcFnBuf.new_defined("__mir_rec_cow_unique", [K_TY_PTR], [K_TY_PTR])
     let v_p = 0
@@ -970,6 +978,9 @@ pure fn build_rec_cow_unique_helper(
     let extra_tm = fb.emit_select(K_TY_I64, has_tm, off16, zero)
     let tot = fb.emit(K_OP_ADD, K_FLAG_NONE, K_TY_I64, 0, base_tot, extra_tm, MK_A0_A1_VID)
     let np = fb.emit_call(malloc_idx, K_TY_PTR, [tot])
+    if rc_stat_cow_idx >= 0 {
+        discard fb.emit_call(rc_stat_cow_idx, K_TY_VOID, [])
+    }
     discard fb.emit_call(memcpy_idx, K_TY_PTR, [np, v_p, tot])
     discard fb.emit(K_OP_STORE, K_FLAG_NONE, K_TY_VOID, 8, np, one, MK_A0_A1_VID)
     let p_mlo = fb.emit(K_OP_PTR_ADD, K_FLAG_NONE, K_TY_PTR, 0, v_p, off16, MK_A0_A1_VID)
@@ -1079,7 +1090,7 @@ pure fn build_os_argv_at(cli_args_blob Int, empty_blob Int, rt KbcRtSyms) KbcFnB
     let boff = fb.emit(K_OP_MUL, K_FLAG_NONE, K_TY_I64, 0, 0, off8, MK_A0_A1_VID)
     let slot = fb.emit(K_OP_PTR_ADD, K_FLAG_NONE, K_TY_PTR, 0, argv, boff, MK_A0_A1_VID)
     let sp = fb.emit(K_OP_LOAD, K_FLAG_NONE, K_TY_PTR, 8, slot, 0, MK_A0_VID)
-    let cp = mir_txt_emit_copy_cstr(fb, rt.strlen_idx, rt.malloc_idx, rt.memcpy_idx, sp)
+    let cp = mir_txt_emit_copy_cstr(fb, rt.strlen_idx, rt.malloc_idx, rt.memcpy_idx, rt.rc_stat_alloc_idx, sp)
     fb.emit_ret([cp])
     fb.switch_to(bb_oob)
     let emp_raw = fb.emit(K_OP_SYM_ADDR, K_FLAG_NONE, K_TY_PTR, empty_blob, 0, 0, MK_RAW)
@@ -1099,7 +1110,7 @@ pure fn build_os_getenv_val(getenv_idx Int, empty_blob Int, rt KbcRtSyms) KbcFnB
     let nz = fb.emit(K_OP_ICMP, K_FLAG_NONE, K_TY_I1, K_ICMP_NE, p64, zero, MK_A0_A1_VID)
     fb.emit_br(nz, bb_ok, [], bb_nil, [])
     fb.switch_to(bb_ok)
-    let cp = mir_txt_emit_copy_cstr(fb, rt.strlen_idx, rt.malloc_idx, rt.memcpy_idx, p)
+    let cp = mir_txt_emit_copy_cstr(fb, rt.strlen_idx, rt.malloc_idx, rt.memcpy_idx, rt.rc_stat_alloc_idx, p)
     fb.emit_ret([cp])
     fb.switch_to(bb_nil)
     let emp_raw = fb.emit(K_OP_SYM_ADDR, K_FLAG_NONE, K_TY_PTR, empty_blob, 0, 0, MK_RAW)
@@ -1109,12 +1120,12 @@ pure fn build_os_getenv_val(getenv_idx Int, empty_blob Int, rt KbcRtSyms) KbcFnB
     fb
 }
 
-pure fn build_os_getcwd(malloc_idx Int, getcwd_idx Int) KbcFnBuf {
+pure fn build_os_getcwd(malloc_idx Int, getcwd_idx Int, rc_stat_alloc_idx Int) KbcFnBuf {
     var fb = KbcFnBuf.new_defined("__mir_os_getcwd", [], [K_TY_PTR])
     let bb_nil = fb.alloc_bb()
     let bb_ret = fb.alloc_bb()
     let sz = fb.const_int(K_TY_I64, 4096)
-    let buf = mir_txt_emit_alloc_hdr16(fb, malloc_idx, sz)
+    let buf = mir_txt_emit_alloc_hdr16(fb, malloc_idx, rc_stat_alloc_idx, sz)
     let res = fb.emit_call(getcwd_idx, K_TY_PTR, [buf, sz])
     let r64 = fb.emit(K_OP_BITCAST, K_FLAG_NONE, K_TY_I64, 0, res, 0, MK_A0_VID)
     let zero = fb.const_int(K_TY_I64, 0)

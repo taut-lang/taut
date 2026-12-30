@@ -1202,53 +1202,7 @@ impl D85TacticStep {
             }
             return out
         }
-        var si = 0
-        while si < st.body.len() {
-            match arena_get_stmt(arena, st.body[si]) {
-                Some(inner) => match inner.kind {
-                    syntax.StmtKind.StExpr => match arena_get_expr(arena, inner.expr) {
-                        Some(en) => if en.kind.tag() == syntax.ExprKind.ExIdent.tag() {
-                            out.push(D85TacticStep.make(D85TacticOp.parse_name(en.text), en.text, [], [], true, en.span))
-                        } else {
-                            match p2_extract_call_name_args(arena, inner.expr) {
-                                Some((cname, cargs)) => {
-                                    var atxts List[Text] = []
-                                    var ai = 0
-                                    while ai < cargs.len() {
-                                        atxts.push(syntax.SyntaxFmt.expr_to_text(arena, cargs[ai]).trim())
-                                        ai = v_inc(ai)
-                                    }
-                                    out.push(D85TacticStep.make(D85TacticOp.parse_name(cname), cname, atxts, cargs, false, en.span))
-                                }
-                                None => out.push(D85TacticStep.make(D85TacticOp.D85Unknown, syntax.SyntaxFmt.expr_to_text(arena, inner.expr), [], [], false, inner.span))
-                            }
-                        }
-                        None => {}
-                    }
-                    syntax.StmtKind.StProof => if inner.label == "calc" {
-                        var cargs List[Text] = []
-                        if inner.expr.is_some() { cargs.push(syntax.SyntaxFmt.expr_to_text(arena, inner.expr).trim()) }
-                        var ei = 0
-                        while ei < inner.body.len() {
-                            match arena_get_stmt(arena, inner.body[ei]) {
-                                Some(es) => if es.expr.is_some() { cargs.push(syntax.SyntaxFmt.expr_to_text(arena, es.expr).trim()) }
-                                None => {}
-                            }
-                            ei = v_inc(ei)
-                        }
-                        out.push(D85TacticStep.make(D85TacticOp.D85Calc, "calc", cargs, [], false, inner.span))
-                    }
-                    syntax.StmtKind.StLet | syntax.StmtKind.StVar | syntax.StmtKind.StAssert
-                        | syntax.StmtKind.StGhost | syntax.StmtKind.StAssign | syntax.StmtKind.StReturn
-                        | syntax.StmtKind.StWhile | syntax.StmtKind.StFor | syntax.StmtKind.StBreak
-                        | syntax.StmtKind.StContinue | syntax.StmtKind.StDefer | syntax.StmtKind.StDiscard
-                        | syntax.StmtKind.StPhase | syntax.StmtKind.StDecl => {}
-                }
-                None => {}
-            }
-            si = v_inc(si)
-        }
-        out
+        D85TacticStep.extract_from_stmts(arena, st.body)
     }
 }
 

@@ -21,12 +21,15 @@ pub record CovFileSpan {
 }
 
 pub record BundledPackage {
-    pub pkg_name       Text
-    pub files_bundled  Int
-    pub modules_loaded Int
-    pub source         Text
-    pub embeds         List[mir.MirEmbedBlob]
-    pub file_spans     List[CovFileSpan]
+    pub pkg_name        Text
+    pub files_bundled   Int
+    pub modules_loaded  Int
+    pub source          Text
+    pub embeds          List[mir.MirEmbedBlob]
+    pub file_spans      List[CovFileSpan]
+    pub c_srcs          List[Text]
+    pub link_libs       List[Text]
+    pub link_frameworks List[Text]
 }
 
 record ModSymEntry {
@@ -967,11 +970,30 @@ impl CompilerPipeline {
             if bp.files_bundled < 1 { return Err("error[E0101]: empty bundle") }
             return Ok(bp)
         }
+        if (include_tests || !fname.ends_with("_test.taut"))
+            && ws_entry_uses_enclosing_workspace(norm_p, pdir)? {
+            let proj = loader.ProjectLoader.load_single_file_project(norm_p, std_override)
+            let bp = CompilerPipeline.bundle_from_loaded_project(proj, pdir, norm_p)?
+            if bp.files_bundled < 1 { return Err("error[E0101]: empty bundle") }
+            return Ok(bp)
+        }
         let (src, embeds) = CompilerPipeline.bundle_source_with_local_imports_and_embeds(path)?
         let pol_errs = loader.ManifestParser.check_file_enclosing_policies_path(norm_p)
         if pol_errs.len() > 0 {
             return Err(pol_errs[0].display())
         }
+        var solo_c_srcs List[Text] = []
+        var solo_link_libs List[Text] = []
+        var solo_link_fws List[Text] = []
+        let solo_parsed = syntax.Parser.parse_source_with_recovery(src)
+        ws_collect_ffi_build_attrs(
+            norm_p,
+            solo_parsed.arena,
+            solo_parsed.program,
+            solo_c_srcs,
+            solo_link_libs,
+            solo_link_fws
+        )
         Ok(BundledPackage {
                 pkg_name = CompilerPipeline.module_name_from_path(path)
                 files_bundled = 1
@@ -979,6 +1001,9 @@ impl CompilerPipeline {
                 source = src
                 embeds = embeds
                 file_spans = []
+                c_srcs = solo_c_srcs
+                link_libs = solo_link_libs
+                link_frameworks = solo_link_fws
         })
     }
 
@@ -1039,6 +1064,9 @@ impl CompilerPipeline {
         var ordered_file_mods List[Text] = []
         var sym_tbl = WsSymTable.new()
         var all_embeds List[mir.MirEmbedBlob] = []
+        var all_c_srcs List[Text] = []
+        var all_link_libs List[Text] = []
+        var all_link_fws List[Text] = []
         var oi = 0
         while oi < proj.topo_order.len() {
             let mid = proj.topo_order[oi].raw()
@@ -1054,6 +1082,14 @@ impl CompilerPipeline {
                             let lf = proj.files[fid]
                             let fembeds = EmbedAssetResolver.collect_from_file(lf.path, lf.arena, lf.program)?
                             discard EmbedAssetResolver.merge_unique(all_embeds, fembeds)?
+                            ws_collect_ffi_build_attrs(
+                                lf.path,
+                                lf.arena,
+                                lf.program,
+                                all_c_srcs,
+                                all_link_libs,
+                                all_link_fws
+                            )
                             sym_tbl.collect_file_top_level_syms(entry_mod_key, lm.key, lf.arena, lf.program)?
                             ordered_file_ids.push(fid)
                             ordered_file_mods.push(lm.key)
@@ -1189,6 +1225,9 @@ impl CompilerPipeline {
                 source = b.finish()
                 embeds = all_embeds
                 file_spans = file_spans
+                c_srcs = all_c_srcs
+                link_libs = all_link_libs
+                link_frameworks = all_link_fws
         })
     }
 }

@@ -867,7 +867,7 @@ impl KbcFnBuf {
             }
             MirOpKind.OpLocalAddr => Ok((kbc_map_v(loc_slots, ins.local_id.raw()), K_TY_PTR))
             MirOpKind.OpTrap => {
-                discard self.emit(K_OP_TRAP, K_FLAG_NONE, K_TY_VOID, 0, 0, 0, MK_RAW)
+                self.emit_inline_trap()
                 Ok((0, K_TY_I32))
             }
             MirOpKind.OpCall => {
@@ -1082,7 +1082,11 @@ pure fn mir_txt_emit_alloc_record(
         promo_slot
     } else {
         let sz_v = fb.const_int(K_TY_I64, alloc_bytes)
-        fb.emit_call(rt.malloc_idx, K_TY_PTR, [sz_v])
+        let p_rv = fb.emit_call(rt.malloc_idx, K_TY_PTR, [sz_v])
+        if rt.rc_stat_alloc_idx >= 0 {
+            discard fb.emit_call(rt.rc_stat_alloc_idx, K_TY_VOID, [])
+        }
+        p_rv
     }
     var mask_lo = 0u64
     var mask_hi = 0u64

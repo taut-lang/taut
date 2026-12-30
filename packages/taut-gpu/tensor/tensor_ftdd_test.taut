@@ -1,0 +1,208 @@
+// packages/taut-gpu/tensor/tensor_ftdd_test.taut
+// FTDD regression & adversarial negative-control test suite locking all 5 tensor/graph_ops
+// bug fixes (`tg_scale`, `tg_rmsnorm`, `_tg_gqa_attention_impl`, `tg_adamw_step`, `tg_cross_entropy`)
+// plus core dense/broadcast/conv/scan/transpose/QKV contracts (`live=0`).
+
+pure fn near_f64(got Float, want Float, tol Float) Bool {
+    let d = got - want
+    d >= -tol && d <= tol
+}
+
+@test
+fn test_ftdd_tg_scale_extreme_and_nonfinite_factors() {
+    // Regression 1 (`tg_scale`): Float64 factors outside Float32 range or NaN MUST NOT trap
+    // on `.as!(Float32)` narrowing, while preserving exact IEEE-754 scaling behavior.
+    let x = tensor2d_from_data(1, 3, [2.0f32, -4.0f32, 0.0f32])
+    let normal = tg_scale(x, 0.5)
+    assert normal.rows == 1 && normal.cols == 3 && normal.data.len() == 3
+    assert near_f64(normal.data[0].as(Float), 1.0, 0.0001)
+    assert near_f64(normal.data[1].as(Float), -2.0, 0.0001)
+    assert normal.data[2] == 0.0f32
+
+    let huge = tg_scale(x, 1.0e300)
+    assert huge.rows == 1 && huge.cols == 3 && huge.data.len() == 3
+    assert !is_finite(huge.data[0].as(Float))
+    assert !is_finite(huge.data[1].as(Float))
+
+    let nan_val = 0.0 / 0.0
+    let nan_scaled = tg_scale(x, nan_val)
+    assert nan_scaled.data[0].as(Float).is_nan()
+    assert nan_scaled.data[1].as(Float).is_nan()
+
+    // Float64 keeps full precision without Float32 narrowing.
+    let wide = tensor2d_of(1, 1, [3.0])
+    let wide_scaled = tg_scale(wide, 1.000000059604644775390625)
+    assert near_f64(wide_scaled.data[0], 3.0000001788139343, 0.000000000001)
+}
+
+@test
+fn test_ftdd_tg_rmsnorm_narrow_overflow_and_nan_no_trap() {
+    // Regression 2 (`tg_rmsnorm`): Narrow Float32 accumulation directly computes `inv_f32`
+    // without redundant Float32 -> Float64 -> Float32 narrowing traps on NaN / +Inf / 1e20.
+    let huge = tensor2d_from_data(1, 2, [1.0e20f32, -1.0e20f32])
+    let w = tensor2d_from_data(1, 2, [2.0f32, 0.5f32])
+    let out_huge = tg_rmsnorm(huge, w)
+    assert out_huge.rows == 1 && out_huge.cols == 2 && out_huge.data.len() == 2
+    assert out_huge.data[0] == 0.0f32 && out_huge.data[1] == 0.0f32
+
+    let nan_f32 = (0.0 / 0.0).as!(Float32)
+    let inf_f32 = (1.0 / 0.0).as!(Float32)
+    let mixed = tensor2d_from_data(2, 2, [nan_f32, 1.0f32, inf_f32, 2.0f32])
+    let out_mixed = tg_rmsnorm(mixed, w)
+    assert out_mixed.rows == 2 && out_mixed.cols == 2 && out_mixed.data.len() == 4
+    assert out_mixed.data[0].as(Float).is_nan()
+    assert out_mixed.data[1].as(Float).is_nan()
+    assert out_mixed.data[2].as(Float).is_nan()
+    assert out_mixed.data[3] == 0.0f32
+}
+
+@test
+fn test_ftdd_tg_gqa_and_paged_attention_strict_causality() {
+    // Regression 3 (`_tg_gqa_attention_impl` / `tg_gqa_attention` / `tg_paged_attention`):
+    // `dq = 4, dk = 2` (`group_size = 2 >= 1`), `s = 3`; mutating future KV token `t = 2`
+    // MUST NOT leak into causal outputs for rows `0` and `1`.
+    let q = tensor2d_from_data(
+        3,
+        4,
+        [
+            1.0f32, 0.0f32, 0.0f32, 1.0f32,
+            0.5f32, 0.5f32, 1.0f32, 0.0f32,
+            0.0f32, 1.0f32, 0.5f32, 0.5f32,
+        ],
+    )
+    let k1 = tensor2d_from_data(3, 2, [1.0f32, 0.0f32, 0.0f32, 1.0f32, 1.0f32, 1.0f32])
+    let v1 = tensor2d_from_data(3, 2, [10.0f32, 20.0f32, 30.0f32, 40.0f32, 50.0f32, 60.0f32])
+    let k2 = tensor2d_from_data(3, 2, [1.0f32, 0.0f32, 0.0f32, 1.0f32, -9.0f32, 9.0f32])
+    let v2 = tensor2d_from_data(3, 2, [10.0f32, 20.0f32, 30.0f32, 40.0f32, 999.0f32, -999.0f32])
+
+    let out1 = tg_gqa_attention(q, k1, v1)
+    let out2 = tg_gqa_attention(q, k2, v2)
+    let paged = tg_paged_attention(q, k1, v1)
+    assert out1.rows == 3 && out1.cols == 4 && out1.data.len() == 12
+
+    // Strict causal non-leakage on rows 0 and 1 (indices 0..8)
+    var i = 0
+    while i < 8 {
+        assert near_f64(out1.data[i].as(Float), out2.data[i].as(Float), 0.00001)
+        i += 1
+    }
+    // Row 0 sees only token 0 -> exact copy of v[0] across both query head groups
+    assert near_f64(out1.data[0].as(Float), 10.0, 0.0001)
+    assert near_f64(out1.data[1].as(Float), 20.0, 0.0001)
+    assert near_f64(out1.data[2].as(Float), 10.0, 0.0001)
+    assert near_f64(out1.data[3].as(Float), 20.0, 0.0001)
+    // Exact equivalence between `tg_paged_attention` and `tg_gqa_attention`
+    var j = 0
+    while j < 12 {
+        assert near_f64(out1.data[j].as(Float), paged.data[j].as(Float), 0.000001)
+        j += 1
+    }
+}
+
+@test
+fn test_ftdd_tg_adamw_step_clamps_negative_second_moment() {
+    // Regression 4 (`tg_adamw_step`): Negative second-moment `v` entries MUST be clamped
+    // to `0.0` before `sqrt_nonnegative_float` so updates remain finite (zero NaN).
+    let param = tensor2d_from_data(1, 4, [1.0f32, 2.0f32, -3.0f32, 4.0f32])
+    let grad = tensor2d_from_data(1, 4, [0.0f32, 0.0f32, 1.0f32, -1.0f32])
+    let m = tensor2d_from_data(1, 4, [0.0f32, 0.1f32, 0.2f32, -0.2f32])
+    let bad_v = tensor2d_from_data(1, 4, [-4.0f32, -0.5f32, -10.0f32, 1.0f32])
+
+    let upd = tg_adamw_step(param, grad, m, bad_v)
+    assert upd.rows == 1 && upd.cols == 4 && upd.data.len() == 4
+    var i = 0
+    while i < 4 {
+        assert is_finite(upd.data[i].as(Float))
+        i += 1
+    }
+    // Index 0: grad=0, m=0 -> pure decoupled weight decay `1.0 * 0.99999`
+    assert near_f64(upd.data[0].as(Float), 0.99999, 0.0001)
+}
+
+@test
+fn test_ftdd_tg_cross_entropy_nonfinite_and_oob_target_guard() {
+    // Regression 5 (`tg_cross_entropy`): NaN, +Inf, negative, and out-of-range targets MUST
+    // map to `-1` sentinel (no float-to-int trap, pure softmax row sum = 1.0), while valid
+    // target class subtracts `1.0` (row sum = 0.0).
+    let logits = tensor2d_from_data(
+        5,
+        3,
+        [
+            0.0f32, 0.0f32, 0.0f32,
+            1.0f32, 2.0f32, 3.0f32,
+            0.5f32, -0.5f32, 0.0f32,
+            -1.0f32, 0.0f32, 1.0f32,
+            2.0f32, 2.0f32, 2.0f32,
+        ],
+    )
+    let nan_f32 = (0.0 / 0.0).as!(Float32)
+    let inf_f32 = (1.0 / 0.0).as!(Float32)
+    let targets = tensor2d_from_data(5, 1, [1.0f32, nan_f32, inf_f32, -5.0f32, 99.0f32])
+
+    let grad = tg_cross_entropy(logits, targets)
+    assert grad.rows == 5 && grad.cols == 3 && grad.data.len() == 15
+
+    // Row 0 (valid target = 1): softmax=[1/3, 1/3, 1/3], grad=[1/3, -2/3, 1/3], sum = 0.0
+    let s0 = grad.data[0].as(Float) + grad.data[1].as(Float) + grad.data[2].as(Float)
+    assert near_f64(s0, 0.0, 0.0001)
+    assert grad.data[1].as(Float) < -0.6
+
+    // Rows 1..4 (NaN, +Inf, -5, 99): all finite, ignored target (-1), row sums == 1.0
+    var r = 1
+    while r < 5 {
+        let base = r * 3
+        let g0 = grad.data[base].as(Float)
+        let g1 = grad.data[base + 1].as(Float)
+        let g2 = grad.data[base + 2].as(Float)
+        assert is_finite(g0) && is_finite(g1) && is_finite(g2)
+        assert near_f64(g0 + g1 + g2, 1.0, 0.0001)
+        r += 1
+    }
+}
+
+@test
+fn test_ftdd_hoisted_broadcast_qkv_transpose_conv3x3_and_scan() {
+    // 1. Hoisted Tensor2D.{add, sub, mul} dense + 1-row broadcast parity
+    let a = tensor2d_from_data(2, 2, [1.0f32, 2.0f32, 3.0f32, 4.0f32])
+    let row = tensor2d_from_data(1, 2, [10.0f32, 20.0f32])
+    let s_add = a.add(row)
+    let s_sub = a.sub(row)
+    let s_mul = a.mul(row)
+    assert s_add.data[0] == 11.0f32 && s_add.data[3] == 24.0f32
+    assert s_sub.data[0] == -9.0f32 && s_sub.data[3] == -16.0f32
+    assert s_mul.data[0] == 10.0f32 && s_mul.data[3] == 80.0f32
+
+    // 2. `tg_transpose` involution (`[2, 3] -> [3, 2] -> [2, 3]`)
+    let m23 = tensor2d_from_data(2, 3, [1.0f32, 2.0f32, 3.0f32, 4.0f32, 5.0f32, 6.0f32])
+    let m32 = tg_transpose(m23)
+    assert m32.rows == 3 && m32.cols == 2 && m32.data[1] == 4.0f32
+    let m23_back = tg_transpose(m32)
+    assert m23_back.rows == 2 && m23_back.cols == 3 && m23_back.data[5] == 6.0f32
+
+    // 3. `tg_qkv_proj`: horizontal 3-way projection `[1, 2] @ [2, 2]x3 -> [1, 6]`
+    let x12 = tensor2d_from_data(1, 2, [2.0f32, 3.0f32])
+    let wq = tensor2d_from_data(2, 2, [1.0f32, 0.0f32, 0.0f32, 1.0f32])
+    let wk = tensor2d_from_data(2, 2, [2.0f32, 0.0f32, 0.0f32, 2.0f32])
+    let wv = tensor2d_from_data(2, 2, [3.0f32, 0.0f32, 0.0f32, 3.0f32])
+    let qkv = tg_qkv_proj(x12, wq, wk, wv)
+    assert qkv.rows == 1 && qkv.cols == 6 && qkv.data.len() == 6
+    assert qkv.data[0] == 2.0f32 && qkv.data[2] == 4.0f32 && qkv.data[4] == 6.0f32
+    assert qkv.data[5] == 9.0f32
+
+    // 4. `tg_scan`: row-wise associative prefix scan `h_t = a_t * h_{t-1} + b_t`
+    let sa = tensor2d_from_data(1, 3, [2.0f32, 2.0f32, 2.0f32])
+    let sb = tensor2d_from_data(1, 3, [1.0f32, 3.0f32, 5.0f32])
+    let scan_out = tg_scan(sa, sb)
+    assert scan_out.data[0] == 1.0f32 && scan_out.data[1] == 5.0f32 && scan_out.data[2] == 15.0f32
+
+    // 5. `tg_conv2d_3x3`: 2x2x1 input with center-only identity kernel (kslot 4 = 1.0)
+    let img = tensor2d_from_data(4, 1, [1.0f32, 2.0f32, 3.0f32, 4.0f32])
+    let ker = tensor2d_from_data(
+        9,
+        1,
+        [0.0f32, 0.0f32, 0.0f32, 0.0f32, 1.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32],
+    )
+    let conv = tg_conv2d_3x3(img, ker, 2, 2)
+    assert conv.rows == 4 && conv.cols == 1 && conv.data.len() == 4
+    assert conv.data[0] == 1.0f32 && conv.data[1] == 2.0f32 && conv.data[2] == 3.0f32 && conv.data[3] == 4.0f32
+}

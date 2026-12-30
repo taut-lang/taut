@@ -157,7 +157,7 @@ impl KbcOsSyms {
                     rt.malloc_idx, rt.memcpy_idx, rt.strlen_idx, rt.free_idx, self.read_idx, self.fopen_idx
             ))
         } else {
-            fbs.push(KbcFnBuf.new_extern("getenv", [K_TY_PTR], [K_TY_PTR]))
+            fbs.push(KbcFnBuf.new_extern("__mir_os_getenv_unused", [K_TY_PTR], [K_TY_PTR]))
         }
         fbs.push(KbcFnBuf.new_extern("getcwd", [K_TY_PTR, K_TY_I64], [K_TY_PTR]))
         fbs.push(KbcFnBuf.new_extern("pipe", [K_TY_PTR], [K_TY_I32]))
@@ -175,7 +175,7 @@ impl KbcOsSyms {
         if is_wasi {
             fbs.push(KbcFnBuf.new_extern("__mir_os_drain_fd_stub", [K_TY_I32], [K_TY_PTR]))
         } else {
-            fbs.push(build_os_drain_fd_helper(rt.malloc_idx, rt.realloc_idx, self.read_idx, self.close_idx))
+            fbs.push(build_os_drain_fd_helper(rt.malloc_idx, rt.realloc_idx, self.read_idx, self.close_idx, rt.rc_stat_alloc_idx))
         }
         fbs.push(KbcFnBuf.new_extern("rename", [K_TY_PTR, K_TY_PTR], [K_TY_I32]))
     }
@@ -311,14 +311,14 @@ pure fn kbc_build_tb_push_str_fast(strlen_idx Int, realloc_idx Int, memcpy_idx I
     fb
 }
 
-/// Appends mutable `.data` `@__mir_cli_args` (`{ argc: i64, argv: ptr }`, 16 bytes, align 8).
+/// Appends mutable `.data` `@__mir_cli_args` (`{ argc, argv, allocs, live_objects, cow_clones }`, 40 bytes, align 8).
 pure fn kbc_append_cli_args_blob(inout kbc Bytes) Result[Bool, Text] {
-    // Mutable `.data` (`DataKind.Data = 1`, align 8 -> `(1 << 16) | 8 = 65544`), 16 zero bytes
+    // Mutable `.data` (`DataKind.Data = 1`, align 8 -> `(1 << 16) | 8 = 65544`), 40 zero bytes
     discard kbc_push_lp_checked(kbc, "__mir_cli_args", "kbc os cli_args sym")?
     discard kbc_push_u32_le_checked(kbc, 65544, "kbc os cli_args kind_align")?
-    discard kbc_push_u32_le_checked(kbc, 16, "kbc os cli_args len")?
+    discard kbc_push_u32_le_checked(kbc, 40, "kbc os cli_args len")?
     var zi = 0
-    while zi < 16 {
+    while zi < 40 {
         kbc.push(0u8)
         zi = mir_inc(zi)
     }
@@ -676,12 +676,13 @@ pure fn kbc_emit_os_helper_for_target(
                 build_os_write_fd(rt.strlen_idx, os_rt.write_idx)
         })
     }
-    if name == "__mir_os_read_fd" { return Ok(build_os_read_fd(rt.malloc_idx, os_rt.read_idx)) }
+    let eff_getenv = if is_wasi { os_rt.getenv_idx } else { rt.getenv_idx }
+    if name == "__mir_os_read_fd" { return Ok(build_os_read_fd(rt.malloc_idx, os_rt.read_idx, rt.rc_stat_alloc_idx)) }
     if name == "__mir_os_argc" { return Ok(build_os_argc(os_rt.cli_args_blob)) }
     if name == "__mir_os_argv_at" { return Ok(build_os_argv_at(os_rt.cli_args_blob, os_rt.empty_str_blob, rt)) }
-    if name == "__mir_os_getenv_has" { return Ok(build_os_getenv_has(os_rt.getenv_idx)) }
-    if name == "__mir_os_getenv_val" { return Ok(build_os_getenv_val(os_rt.getenv_idx, os_rt.empty_str_blob, rt)) }
-    if name == "__mir_os_getcwd" { return Ok(build_os_getcwd(rt.malloc_idx, os_rt.getcwd_idx)) }
+    if name == "__mir_os_getenv_has" { return Ok(build_os_getenv_has(eff_getenv)) }
+    if name == "__mir_os_getenv_val" { return Ok(build_os_getenv_val(eff_getenv, os_rt.empty_str_blob, rt)) }
+    if name == "__mir_os_getcwd" { return Ok(build_os_getcwd(rt.malloc_idx, os_rt.getcwd_idx, rt.rc_stat_alloc_idx)) }
     if name == "__mir_os_is_dir" { return Ok(build_os_is_dir(os_rt.opendir_idx, os_rt.closedir_idx)) }
     if name == "__mir_os_is_file" { return Ok(build_os_is_file(os_rt)) }
     if name == "__mir_os_mkdir" { return Ok(build_os_mkdir(os_rt.mkdir_idx)) }
@@ -699,7 +700,13 @@ pure fn kbc_emit_os_helper_for_target(
 }
 
 /// Drains a POSIX file descriptor into a freshly allocated negative-offset RC-managed `Text` and closes `fd`.
-pure fn build_os_drain_fd_helper(malloc_idx Int, realloc_idx Int, read_idx Int, close_idx Int) KbcFnBuf {
+pure fn build_os_drain_fd_helper(
+    malloc_idx Int,
+    realloc_idx Int,
+    read_idx Int,
+    close_idx Int,
+    rc_stat_alloc_idx Int
+) KbcFnBuf {
     var fb = KbcFnBuf.new_defined("__mir_os_drain_fd", [K_TY_I32], [K_TY_PTR])
     let v_fd = 0
     let bb_loop = fb.alloc_bb()
@@ -716,6 +723,9 @@ pure fn build_os_drain_fd_helper(malloc_idx Int, realloc_idx Int, read_idx Int, 
     let init_cap = fb.const_int(K_TY_I64, 4096)
     let init_tot = fb.const_int(K_TY_I64, 4112)
     let init_raw = fb.emit_call(malloc_idx, K_TY_PTR, [init_tot])
+    if rc_stat_alloc_idx >= 0 {
+        discard fb.emit_call(rc_stat_alloc_idx, K_TY_VOID, [])
+    }
     let one = fb.const_int(K_TY_I64, 1)
     let off8 = fb.const_int(K_TY_I64, 8)
     let meta = fb.const_int(K_TY_I64, KBC_OBJ_META_TEXT)
@@ -765,7 +775,7 @@ pure fn build_os_write_fd(strlen_idx Int, write_idx Int) KbcFnBuf {
     fb
 }
 
-pure fn build_os_read_fd(malloc_idx Int, read_idx Int) KbcFnBuf {
+pure fn build_os_read_fd(malloc_idx Int, read_idx Int, rc_stat_alloc_idx Int) KbcFnBuf {
     var fb = KbcFnBuf.new_defined("__mir_os_read_fd", [K_TY_I64, K_TY_I64], [K_TY_PTR])
     let bb_rd = fb.alloc_bb()
     let bb_fin = fb.alloc_bb()
@@ -779,7 +789,7 @@ pure fn build_os_read_fd(malloc_idx Int, read_idx Int) KbcFnBuf {
 
     fb.switch_to(bb_rd)
     let sz = fb.emit(K_OP_ADD, K_FLAG_NONE, K_TY_I64, 0, v_cap, one, MK_A0_A1_VID)
-    let buf = mir_txt_emit_alloc_hdr16(fb, malloc_idx, sz)
+    let buf = mir_txt_emit_alloc_hdr16(fb, malloc_idx, rc_stat_alloc_idx, sz)
     let fd32 = fb.emit(K_OP_TRUNC, K_FLAG_NONE, K_TY_I32, 0, 0, 0, MK_A0_VID)
     let got = fb.emit_call(read_idx, K_TY_I64, [fd32, buf, v_cap])
     let neg = fb.emit(K_OP_ICMP, K_FLAG_NONE, K_TY_I1, K_ICMP_SLT, got, zero, MK_A0_A1_VID)
@@ -959,6 +969,9 @@ pure fn build_os_read_file_bytes(rt KbcRtSyms, os_rt KbcOsSyms) KbcFnBuf {
     discard fb.emit(K_OP_STORE, K_FLAG_NONE, K_TY_VOID, 8, p_len, v_got, MK_A0_A1_VID)
     discard fb.emit(K_OP_STORE, K_FLAG_NONE, K_TY_VOID, 8, p_cap, alloc_cap, MK_A0_A1_VID)
     discard fb.emit(K_OP_STORE, K_FLAG_NONE, K_TY_VOID, 8, p_dat, dat, MK_A0_A1_VID)
+    if rt.rc_stat_alloc_idx >= 0 {
+        discard fb.emit_call(rt.rc_stat_alloc_idx, K_TY_VOID, [])
+    }
     discard fb.emit(K_OP_STORE, K_FLAG_NONE, K_TY_VOID, 8, 1, one, MK_A0_A1_VID)
     fb.emit_ret([hdr])
     fb
@@ -1097,7 +1110,7 @@ pure fn build_os_read_dir(rt KbcRtSyms, os_rt KbcOsSyms) KbcFnBuf {
     fb.switch_to(bb_push)
     let nlen = fb.emit_call(rt.strlen_idx, K_TY_I64, [np])
     let nsz = fb.emit(K_OP_ADD, K_FLAG_NONE, K_TY_I64, 0, nlen, one, MK_A0_A1_VID)
-    let cp = mir_txt_emit_alloc_hdr16(fb, rt.malloc_idx, nsz)
+    let cp = mir_txt_emit_alloc_hdr16(fb, rt.malloc_idx, rt.rc_stat_alloc_idx, nsz)
     discard fb.emit_call(rt.memcpy_idx, K_TY_PTR, [cp, np, nsz])
     let cp64 = fb.emit(K_OP_BITCAST, K_FLAG_NONE, K_TY_I64, 0, cp, 0, MK_A0_VID)
     discard fb.emit_call(rt.list_push_idx, K_TY_VOID, [lst, cp64, txt_fl])

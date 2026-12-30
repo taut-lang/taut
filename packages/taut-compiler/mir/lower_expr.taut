@@ -711,6 +711,7 @@ impl AstLowerer {
     }
 
     pure fn lower_record_lit_expr(inout self, e syntax.ExprNode, depth Int) Result[MirValId, Text] {
+        discard self.validate_record_lit_qualifier(e)?
         var rname = e.text
         if rname.is_empty() && e.lhs.is_some() {
             let lidx = e.lhs.raw() - 1
@@ -776,53 +777,7 @@ impl AstLowerer {
 
     pure fn lower_field_expr(inout self, e syntax.ExprNode, depth Int) Result[MirValId, Text] {
         // Check qualified unit enum variant `Enum.Variant` / `mod.Enum.Variant` or module constant `mod.CONST`
-        if e.lhs.is_some() {
-            let lidx = e.lhs.raw() - 1
-            if lidx >= 0 && lidx < self.arena.exprs.len() {
-                let ln = self.arena.exprs[lidx]
-                if ln.kind.tag() == syntax.ExprKind.ExIdent.tag() {
-                    let ev0 = self.find_enum_variant(ln.text, e.text)
-                    let (ei, vi) = if ev0.0 < 0 && self.find_local(ln.text) < 0 && self.module.find_enum(ln.text) < 0 {
-                        self.find_enum_variant("", e.text)
-                    } else {
-                        ev0
-                    }
-                    if ei >= 0 && ei < self.module.enums.len() && vi >= 0 {
-                        let ed = self.module.enums[ei]
-                        if vi < ed.variant_tags.len() {
-                            let ety = MirType.enum_ty(ed.name, 2)
-                            let dst = self.fresh_val(ety)
-                            var ins = MirInst.make(dst, MirOpKind.OpEnumNew, ety)
-                            ins.imm_int = ed.variant_tags[vi]
-                            ins.imm_str = ed.name
-                            self.emit_inst(ins)
-                            return Ok(dst)
-                        }
-                    }
-                    if self.find_local(ln.text) < 0 {
-                        let cidx = self.find_const(e.text)
-                        if cidx >= 0 && cidx < self.consts.len() {
-                            let cb = self.consts[cidx]
-                            return self.lower_const_binding(cb, depth)
-                        }
-                    }
-                } else if ln.kind.tag() == syntax.ExprKind.ExField.tag() {
-                    let (ei, vi) = self.find_enum_variant(ln.text, e.text)
-                    if ei >= 0 && ei < self.module.enums.len() && vi >= 0 {
-                        let ed = self.module.enums[ei]
-                        if vi < ed.variant_tags.len() {
-                            let ety = MirType.enum_ty(ed.name, 2)
-                            let dst = self.fresh_val(ety)
-                            var ins = MirInst.make(dst, MirOpKind.OpEnumNew, ety)
-                            ins.imm_int = ed.variant_tags[vi]
-                            ins.imm_str = ed.name
-                            self.emit_inst(ins)
-                            return Ok(dst)
-                        }
-                    }
-                }
-            }
-        }
+        match self.try_lower_qualified_field(e, depth)? { Some(qv) => { return Ok(qv) }, None => {} }
         let base_v = self.lower_expr(e.lhs, mir_inc(depth))?
         let rty = self.val_type(base_v)
         match self.try_lower_bitfield_field_get(base_v, e.text) { Some(v) => { return Ok(v) }, None => {} }
@@ -911,8 +866,9 @@ impl AstLowerer {
                 match self.try_lower_embed_len_expr(e.args[0]) { Some(v) => { return Ok(v) }, None => {} }
             }
             if cname.match(
-                "len" | "list_filled" | "byte_at" | "panic" | "unreachable" | "buf_new" | "buf_push_byte"
-                | "buf_push_str" | "buf_push_int" | "buf_finish" | "block_on" | "yield_val" | "is_prime" | "print" | "println"
+                "len" | "list_filled" | "byte_at" | "panic" | "unreachable" | "tg_host_unsupported"
+                | "buf_new" | "buf_push_byte" | "buf_push_str" | "buf_push_int" | "buf_finish"
+                | "block_on" | "yield_val" | "is_prime" | "print" | "println"
             ) {
                 let arg_vals = self.lower_expr_list(e.args, depth)?
                 if cname == "len" && arg_vals.len() == 1 {
@@ -936,7 +892,7 @@ impl AstLowerer {
                     self.emit_inst(ins)
                     return Ok(dst)
                 }
-                if cname == "panic" || cname == "unreachable" {
+                if cname.match("panic" | "unreachable" | "tg_host_unsupported") {
                     self.emit_inst(MirInst.make(MirValId.none(), MirOpKind.OpTrap, MirType.unit()))
                     self.emit_term(MirTerm.unreachable_term())
                     return Ok(self.emit_const_unit())
@@ -1005,7 +961,7 @@ impl AstLowerer {
                         let op = if aty.kind.tag() == MirTypeKind.MtText.tag() { MirOpKind.OpPrintStr } else { MirOpKind.OpPrintInt }
                         var pins = MirInst.make(MirValId.none(), op, MirType.unit())
                         pins.a0 = av
-                        pins.imm_int = if cname == "println" { 1 } else { 0 }
+                        pins.imm_int = 1
                         self.emit_inst(pins)
                     }
                     return Ok(self.emit_const_unit())
@@ -1128,7 +1084,8 @@ impl AstLowerer {
                         )?
                         return self.emit_direct_call(static_name, sargs)
                     }
-                    if self.module.find_func(e.text) >= 0 {
+                    let is_mod_qual = self.is_import_alias(ln.text) || mir_is_builtin_std_qual(ln.text)
+                    if is_mod_qual && self.module.find_func(e.text) >= 0 {
                         let fargs = self.lower_bound_call_args_for_func(
                             eid,
                             e.text,
@@ -1140,13 +1097,20 @@ impl AstLowerer {
                         )?
                         return self.emit_direct_call(e.text, fargs)
                     }
+                    if !is_mod_qual && !self.is_known_type_or_static_target(ln.text)
+                        && self.find_const(ln.text) < 0 && self.module.find_func(e.text) >= 0 {
+                        return Err(
+                            "MIR lower fail-closed: unbound module qualifier `" ++ ln.text
+                            ++ "` in call `" ++ ln.text ++ "." ++ e.text ++ "`"
+                        )
+                    }
                     let arg_vals = self.lower_expr_list(e.args, depth)?
                     let bv = self.try_lower_builtin_static(ln.text, e.text, arg_vals, depth)?
                     if bv.is_some() {
                         return Ok(bv)
                     }
                     let ev1 = self.find_enum_variant(ln.text, e.text)
-                    let (ei, vi) = if ev1.0 < 0 && self.module.find_enum(ln.text) < 0 {
+                    let (ei, vi) = if ev1.0 < 0 && is_mod_qual && self.module.find_enum(ln.text) < 0 {
                         self.find_enum_variant("", e.text)
                     } else {
                         ev1
@@ -1186,36 +1150,38 @@ impl AstLowerer {
                     }
                 } else if ln.kind.tag() == syntax.ExprKind.ExField.tag()
                     && self.infer_place_type(e.lhs, 0).kind.tag() == MirTypeKind.MtUnit.tag() {
-                    let static_name_q = self.find_method_func(ln.text, e.text, 0)?
-                    if !static_name_q.is_empty() {
-                        let sargs_q = self.lower_bound_call_args_for_func(
-                            eid,
-                            static_name_q,
-                            e.args,
-                            e.arg_names,
-                            0,
-                            None,
-                            depth
-                        )?
-                        return self.emit_direct_call(static_name_q, sargs_q)
-                    }
-                    let arg_vals_q = self.lower_expr_list(e.args, depth)?
-                    let bv_q = self.try_lower_builtin_static(ln.text, e.text, arg_vals_q, depth)?
-                    if bv_q.is_some() {
-                        return Ok(bv_q)
-                    }
-                    let (ei, vi) = self.find_enum_variant(ln.text, e.text)
-                    if ei >= 0 && ei < self.module.enums.len() && vi >= 0 {
-                        let ed = self.module.enums[ei]
-                        if vi < ed.variant_tags.len() {
-                            let ety = MirType.enum_ty(ed.name, 2)
-                            let dst = self.fresh_val(ety)
-                            var eins = MirInst.make(dst, MirOpKind.OpEnumNew, ety)
-                            eins.imm_int = ed.variant_tags[vi]
-                            eins.imm_str = ed.name
-                            eins.args = arg_vals_q
-                            self.emit_inst(eins)
-                            return Ok(dst)
+                    if self.validate_three_seg_call_qualifier(ln, e.text)? {
+                        let static_name_q = self.find_method_func(ln.text, e.text, 0)?
+                        if !static_name_q.is_empty() {
+                            let sargs_q = self.lower_bound_call_args_for_func(
+                                eid,
+                                static_name_q,
+                                e.args,
+                                e.arg_names,
+                                0,
+                                None,
+                                depth
+                            )?
+                            return self.emit_direct_call(static_name_q, sargs_q)
+                        }
+                        let arg_vals_q = self.lower_expr_list(e.args, depth)?
+                        let bv_q = self.try_lower_builtin_static(ln.text, e.text, arg_vals_q, depth)?
+                        if bv_q.is_some() {
+                            return Ok(bv_q)
+                        }
+                        let (ei, vi) = self.find_enum_variant(ln.text, e.text)
+                        if ei >= 0 && ei < self.module.enums.len() && vi >= 0 {
+                            let ed = self.module.enums[ei]
+                            if vi < ed.variant_tags.len() {
+                                let ety = MirType.enum_ty(ed.name, 2)
+                                let dst = self.fresh_val(ety)
+                                var eins = MirInst.make(dst, MirOpKind.OpEnumNew, ety)
+                                eins.imm_int = ed.variant_tags[vi]
+                                eins.imm_str = ed.name
+                                eins.args = arg_vals_q
+                                self.emit_inst(eins)
+                                return Ok(dst)
+                            }
                         }
                     }
                 }

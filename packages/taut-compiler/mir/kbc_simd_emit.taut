@@ -1092,10 +1092,18 @@ pure fn kbc_verify_mir_wire_intrin_tags() Result[Int, Text] {
 
 /// Allocates `16 + payload_sz` bytes, initializes `[rc = 1, meta = KBC_OBJ_META_TEXT]` at offset `0..15`,
 /// and returns the C-ABI payload pointer `base + 16` (`ptr - 16 == base`).
-pure fn mir_txt_emit_alloc_hdr16(inout fb KbcFnBuf, malloc_idx Int, payload_sz Int) Int {
+pure fn mir_txt_emit_alloc_hdr16(
+    inout fb KbcFnBuf,
+    malloc_idx Int,
+    rc_stat_alloc_idx Int,
+    payload_sz Int
+) Int {
     let c16 = fb.const_int(K_TY_I64, 16)
     let tot = fb.emit(K_OP_ADD, K_FLAG_NONE, K_TY_I64, 0, payload_sz, c16, MK_A0_A1_VID)
     let raw = fb.emit_call(malloc_idx, K_TY_PTR, [tot])
+    if rc_stat_alloc_idx >= 0 {
+        discard fb.emit_call(rc_stat_alloc_idx, K_TY_VOID, [])
+    }
     let one = fb.const_int(K_TY_I64, 1)
     let off8 = fb.const_int(K_TY_I64, 8)
     let meta = fb.const_int(K_TY_I64, KBC_OBJ_META_TEXT)
@@ -1111,12 +1119,13 @@ pure fn mir_txt_emit_copy_cstr(
     strlen_idx Int,
     malloc_idx Int,
     memcpy_idx Int,
+    rc_stat_alloc_idx Int,
     cstr_p Int
 ) Int {
     let slen = fb.emit_call(strlen_idx, K_TY_I64, [cstr_p])
     let one = fb.const_int(K_TY_I64, 1)
     let sz = fb.emit(K_OP_ADD, K_FLAG_NONE, K_TY_I64, 0, slen, one, MK_A0_A1_VID)
-    let out = mir_txt_emit_alloc_hdr16(fb, malloc_idx, sz)
+    let out = mir_txt_emit_alloc_hdr16(fb, malloc_idx, rc_stat_alloc_idx, sz)
     discard fb.emit_call(memcpy_idx, K_TY_PTR, [out, cstr_p, sz])
     out
 }
@@ -1178,7 +1187,7 @@ pure fn mir_txt_build_rc_inc_helper() KbcFnBuf {
 
 /// Null-safe negative-offset reference-count decrement for `MtText` (`ptr - 16`):
 /// immortal `.rodata` (`rc <= 0`) is a no-op; heap `rc > 1` decrements; `rc == 1` stores `0` and calls `free(ptr - 16)`.
-pure fn mir_txt_build_rc_dec_helper(free_idx Int) KbcFnBuf {
+pure fn mir_txt_build_rc_dec_helper(free_idx Int, rc_stat_free_idx Int) KbcFnBuf {
     var fb = KbcFnBuf.new_defined("__mir_text_rc_dec", [K_TY_PTR], [])
     let v_p = 0
     let bb_chk = fb.alloc_bb()
@@ -1210,6 +1219,9 @@ pure fn mir_txt_build_rc_dec_helper(free_idx Int) KbcFnBuf {
 
     fb.switch_to(bb_free)
     discard fb.emit(K_OP_STORE, K_FLAG_NONE, K_TY_VOID, 8, hdr, zero, MK_A0_A1_VID)
+    if rc_stat_free_idx >= 0 {
+        discard fb.emit_call(rc_stat_free_idx, K_TY_VOID, [])
+    }
     discard fb.emit_call(free_idx, K_TY_VOID, [hdr])
     fb.emit_ret([])
 

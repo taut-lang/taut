@@ -3,45 +3,71 @@ import taut_gpu.tensor
 import taut_nn.gpu
 
 @gpu.graph
+@verify.lean("proofs/lean4/Stage3GpuImportLoweringSoundness.lean#linearReluLayer_preserves_postcondition")
 pub fn layer(a tensor.Tensor2D, b tensor.Tensor2D, bias tensor.Tensor2D) tensor.Tensor2D
     requires a.rows <= 4096 && a.cols <= 4096 && b.cols <= 4096
     requires a.cols == b.rows && bias.rows == a.rows && bias.cols == b.cols
-    requires len(a.data) == a.rows * a.cols && len(b.data) == b.rows * b.cols
-    requires len(bias.data) == bias.rows * bias.cols
+    requires a.data.len() == a.rows * a.cols && b.data.len() == b.rows * b.cols
+    requires bias.data.len() == bias.rows * bias.cols
+    ensures result.rows == a.rows && result.cols == b.cols && result.data.len() == a.rows * b.cols
 {
     let product = tensor.tensor2d_matmul(a, b)
     tensor.tensor2d_add_relu(product, bias)
 }
 
-pub fn main() Int {
-    let a = tensor.tensor2d_from_data(2, 3, [1.0f32, -2.0f32, 0.5f32, 4.0f32, 1.0f32, -1.0f32])
-    let b = tensor.tensor2d_from_data(3, 2, [2.0f32, -1.0f32, 3.0f32, 0.5f32, 4.0f32, 2.0f32])
-    let bias = tensor.tensor2d_from_data(2, 2, [1.0f32, 2.0f32, 0.25f32, 1.0f32])
+pub fn main() Int
+    ensures result == 0 || result == 1
+{
+    let a_data List[Float32] = [1.0f32, -2.0f32, 0.5f32, 4.0f32, 1.0f32, -1.0f32]
+    let b_data List[Float32] = [2.0f32, -1.0f32, 3.0f32, 0.5f32, 4.0f32, 2.0f32]
+    let bias_data List[Float32] = [1.0f32, 2.0f32, 0.25f32, 1.0f32]
+    if a_data.len() != 6 || b_data.len() != 6 || bias_data.len() != 4 { return 1 }
+    let a = tensor.tensor2d_from_data(2, 3, a_data)
+    let b = tensor.tensor2d_from_data(3, 2, b_data)
+    let bias = tensor.tensor2d_from_data(2, 2, bias_data)
+    if a.rows != 2 || a.cols != 3 || b.rows != 3 || b.cols != 2 || bias.rows != 2 || bias.cols != 2
+        || a.data.len() != 6 || b.data.len() != 6 || bias.data.len() != 4 {
+        return 1
+    }
     let output = layer(a, b, bias)
     let backend = match runtime.gpu_last_linear_relu_trace() {
         Some(trace) => match trace.actual_backend {
-            MetalBackend => if trace.fused_passes == 1 && trace.fallback_reason == "" { 1 } else { -1 }
-            CudaBackend => if trace.fused_passes == 1 { 2 } else { -1 }
-            CpuBackend => if trace.fused_passes == 0 && len(trace.fallback_reason) > 0 { 0 } else { -1 }
+            runtime.GraphBackend.MetalBackend => if trace.fused_passes == 1
+                && trace.fallback_reason == "" { 1 } else { -1 }
+            runtime.GraphBackend.CudaBackend => if trace.fused_passes == 1 { 2 } else { -1 }
+            runtime.GraphBackend.CpuBackend => if trace.fused_passes == 0
+                && trace.fallback_reason.len() > 0 { 0 } else { -1 }
         }
         None => -1
     }
-    let correct = match runtime.gpu_run_linear_relu(a,b,bias,CpuOnly) {
+    let correct = match runtime.gpu_run_linear_relu(a, b, bias, runtime.FallbackPolicy.CpuOnly) {
         Err(_) => false
         Ok(cpu) => {
-            var i = 0
-            var ok = true
             let expected List[Float32] = [0.0f32, 1.0f32, 7.25f32, 0.0f32]
-            while i < 4 {
-                if output.data[i] != expected[i] || cpu.output.data[i] != expected[i] { ok = false }
-                i += 1
+            if output.data.len() != 4 || cpu.output.data.len() != 4 || expected.len() != 4 {
+                false
+            } else {
+                var i = 0
+                var ok = true
+                while i < 4
+                    invariant i >= 0 && output.data.len() == 4 && cpu.output.data.len() == 4 && expected.len() == 4
+                {
+                    if output.data[i] != expected[i] || cpu.output.data[i] != expected[i] { ok = false }
+                    i += 1
+                }
+                ok
             }
-            ok
         }
     }
-    let strict = match runtime.gpu_run_linear_relu(a,b,bias,RequireGpu) {
-        Ok(run) => (match run.trace.actual_backend { CpuBackend => false _ => true }) && run.trace.fused_passes == 1 && backend > 0
-        Err(reason) => len(reason) > 0 && backend == 0 && (match runtime.gpu_last_linear_relu_trace() { None => true _ => false })
+    let strict = match runtime.gpu_run_linear_relu(a, b, bias, runtime.FallbackPolicy.RequireGpu) {
+        Ok(run) => (match run.trace.actual_backend {
+                runtime.GraphBackend.CpuBackend => false
+                runtime.GraphBackend.MetalBackend | runtime.GraphBackend.CudaBackend => true
+        }) && run.trace.fused_passes == 1 && backend > 0
+        Err(reason) => reason.len() > 0 && backend == 0 && (match runtime.gpu_last_linear_relu_trace() {
+                None => true
+                Some(_) => false
+        })
     }
     print(backend)
     if correct && strict && backend >= 0 { 0 } else { 1 }

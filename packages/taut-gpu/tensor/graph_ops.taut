@@ -1,0 +1,916 @@
+// packages/taut-gpu/tensor/graph_ops.taut — Declarative Dependent-Typed Tensor Dataflow Graph Primitives (`@gpu.graph`)
+//
+// Pure shape-carrying ops verified at compile time and lowered by Taut's Tensor Dataflow
+// Compiler into auto-fused StableHLO (TPU), CUDA (NVIDIA), and Metal (Apple)
+// with zero manual thread indices, zero manual SMEM, and automatic silicon-roofline scheduling.
+//
+// Host CPU execution status:
+//   - Core dense floating-point ops (`tg_matmul`, `tg_dyn_matmul`, `tg_amp_matmul`, `tg_qkv_proj`,
+//     `tg_add`, `tg_sub`, `tg_mul`, `tg_scale`, `tg_relu`, `tg_silu`, `tg_gelu`, `tg_swiglu`,
+//     `tg_rmsnorm`, `tg_layernorm`, `tg_softmax`, `tg_transpose`, `tg_adamw_step`,
+//     `tg_cross_entropy`, `tg_scan`) have deterministic pure-Taut CPU references for
+//     `Float32` / `Float` / `Float64` / `Float16` / `BFloat16`.
+//   - Non-float / quantized DTypes (`Q4_0`, `Int4`, etc.) and malformed buffers fail explicitly
+//     via `tg_host_unsupported(...)` rather than returning placeholder data.
+
+import std.math as sqrt
+import std.verify
+
+pure fn _tg_exp_f64(x Float) Float {
+    var c = x
+    if c < -40.0 { c = -40.0 }
+    if c > 40.0 { c = 40.0 }
+    let u = c * 0.0625
+    var term = 1.0
+    var sum = 1.0
+    var k = 1
+    while k <= 14 {
+        term = term * u / (k.as(Float))
+        sum = sum + term
+        k += 1
+    }
+    var r = sum * sum
+    r = r * r
+    r = r * r
+    r * r
+}
+
+pure fn _tg_sin_f64(x Float) Float {
+    let two_pi = 6.283185307179586
+    let pi = 3.141592653589793
+    var t = x
+    let turns = (t / two_pi).as!(Int)
+    t = t - (turns.as(Float)) * two_pi
+    if t > pi { t = t - two_pi }
+    if t < -pi { t = t + two_pi }
+    let t2 = t * t
+    var term = t
+    var sum = t
+    var k = 1
+    while k <= 11 {
+        let d1 = (2 * k).as(Float)
+        let d2 = (2 * k + 1).as(Float)
+        term = -term * t2 / (d1 * d2)
+        sum = sum + term
+        k += 1
+    }
+    sum
+}
+
+pure fn _tg_cos_f64(x Float) Float {
+    _tg_sin_f64(x + 1.5707963267948966)
+}
+
+@verify.lean("proofs/lean4/TautGpuTensor100Soundness.lean#thm__tg_gqa_attention_impl_contract")
+pure fn _tg_gqa_attention_impl[DType](q Tensor2D[DType], k Tensor2D[DType], v Tensor2D[DType]) Tensor2D[DType]
+    requires q.rows == k.rows && k.rows == v.rows && k.cols == v.cols && q.cols % k.cols == 0
+    requires q.data.len() == q.rows * q.cols
+    ensures result.rows == q.rows && result.cols == q.cols && result.data.len() == q.rows * q.cols
+{
+    let s = q.rows
+    let dq = q.cols
+    let dk = k.cols
+    let count = s * dq
+    var out List[DType] = list_filled(count, q.data[0])
+    comptime if (DType.type.name.match("Float32" | "Float" | "Float64" | "Float16" | "BFloat16")) {
+        let width = if dk >= 64 && dk % 64 == 0 { 64 } else { dk }
+        let group_size = dq / dk
+        if k.data.len() != s * dk || v.data.len() != s * dk || width <= 0 || group_size <= 0 {
+            tg_host_unsupported("tg_gqa_attention: invalid input length or head geometry")
+            return q
+        }
+        let n_q_heads = dq / width
+        let inv_scale = 1.0 / sqrt.sqrt_nonnegative_float(width.as(Float))
+        var scores List[Float] = list_filled(s, 0.0)
+        var weights List[Float] = list_filled(s, 0.0)
+        var row = 0
+        while row < s invariant row >= 0 && out.len() == count && scores.len() == s && weights.len() == s {
+            var head = 0
+            while head < n_q_heads invariant head >= 0 && out.len() == count && scores.len() == s
+                && weights.len() == s {
+                let qi = row * dq + head * width
+                let kv_head = head / group_size
+                let kv_off = kv_head * width
+                var max_sc = -1000000000.0
+                var t = 0
+                while t <= row invariant t >= 0 && scores.len() == s {
+                    let ki = t * dk + kv_off
+                    var dot = 0.0
+                    var j = 0
+                    while j < width invariant j >= 0 {
+                        dot = dot + (q.data[qi + j].as(Float)) * (k.data[ki + j].as(Float))
+                        j += 1
+                    }
+                    let sc = dot * inv_scale
+                    scores[t] = sc
+                    if sc > max_sc { max_sc = sc }
+                    t += 1
+                }
+                var wsum = 0.0
+                var t2 = 0
+                while t2 <= row invariant t2 >= 0 && weights.len() == s && scores.len() == s {
+                    let w = _tg_exp_f64(scores[t2] - max_sc)
+                    weights[t2] = w
+                    wsum = wsum + w
+                    t2 += 1
+                }
+                var j2 = 0
+                while j2 < width invariant j2 >= 0 && out.len() == count && weights.len() == s {
+                    var acc = 0.0
+                    var t3 = 0
+                    while t3 <= row invariant t3 >= 0 && weights.len() == s {
+                        let vi = t3 * dk + kv_off + j2
+                        acc = acc + weights[t3] * (v.data[vi].as(Float))
+                        t3 += 1
+                    }
+                    out[qi + j2] = (acc / wsum).as(DType)
+                    j2 += 1
+                }
+                head += 1
+            }
+            row += 1
+        }
+    } else { tg_host_unsupported("tg_gqa_attention") }
+    Tensor2D { rows = s, cols = dq, data = out }
+}
+
+/// Row-wise weighted RMS normalization with epsilon 1e-5. Accumulate narrow
+/// floating-point inputs in Float32 and Float64 inputs in Float64.
+@verify.lean("proofs/lean4/TautGpuTensor100Soundness.lean#thm_tg_rmsnorm_contract")
+// @allow(procedural_api)
+pub pure fn tg_rmsnorm[DType](x Tensor2D[DType], nw Tensor2D[DType]) Tensor2D[DType]
+    requires nw.rows == 1 && nw.cols == x.cols && x.data.len() == x.rows * x.cols
+    ensures result.rows == x.rows && result.cols == x.cols && result.data.len() == x.rows * x.cols
+{
+    let count = x.rows * x.cols
+    var out List[DType] = list_filled(count, x.data[0])
+    comptime if (DType.type.name.match("Float" | "Float64" | "Float32" | "Float16" | "BFloat16")) {
+        if nw.data.len() != x.cols {
+            tg_host_unsupported("tg_rmsnorm: invalid weight length")
+            return x
+        }
+        var row = 0
+        while row < x.rows invariant row >= 0 && out.len() == count {
+            let start = row * x.cols
+            var c = 0
+            comptime if (DType.type.name.match("Float" | "Float64")) {
+                var sum Float = 0.0
+                while c < x.cols invariant c >= 0 {
+                    let v = x.data[start + c].as(Float)
+                    sum += v * v
+                    c += 1
+                }
+                let mean_square = sum / (x.cols.as(Float)) + 0.00001
+                let inv = 1.0 / sqrt.sqrt_nonnegative_float(mean_square)
+                c = 0
+                while c < x.cols invariant c >= 0 && out.len() == count {
+                    out[start + c] = ((x.data[start + c].as(Float)) * inv * (nw.data[c].as(Float))).as(DType)
+                    c += 1
+                }
+            } else {
+                var sum Float32 = 0.0
+                while c < x.cols invariant c >= 0 {
+                    let v = x.data[start + c].as(Float32)
+                    sum += v * v
+                    c += 1
+                }
+                let mean_square = sum / (x.cols.as(Float32)) + 0.00001
+                let root = sqrt.sqrt_nonnegative_float(mean_square.as(Float)).as!(Float32)
+                let inv_f32 Float32 = 1.0f32 / root
+                c = 0
+                while c < x.cols invariant c >= 0 && out.len() == count {
+                    out[start + c] = ((x.data[start + c].as(Float32)) * inv_f32 * (nw.data[c].as(Float32))).as(DType)
+                    c += 1
+                }
+            }
+            row += 1
+        }
+    } else { tg_host_unsupported("tg_rmsnorm") }
+    Tensor2D { rows = x.rows, cols = x.cols, data = out }
+}
+
+/// [Host CPU: Implemented for Float32 / Float / Float64 / Float16 / BFloat16; non-float fails explicitly]
+/// Exact dense 2D matrix multiplication `C[M, N] = A[M, K] @ B[K, N]` (FP64 accumulation -> `DType`).
+@verify.lean("proofs/lean4/TautGpuTensor100Soundness.lean#thm_tg_matmul_contract")
+// @allow(procedural_api)
+pub pure fn tg_matmul[DType](a Tensor2D[DType], b Tensor2D[DType]) Tensor2D[DType]
+    requires a.cols == b.rows && a.data.len() == a.rows * a.cols && b.data.len() == b.rows * b.cols
+    ensures result.rows == a.rows && result.cols == b.cols && result.data.len() == a.rows * b.cols
+{
+    let m = a.rows
+    let k = a.cols
+    let n = b.cols
+    let total = m * n
+    var out List[DType] = list_filled(total, a.data[0])
+    comptime if (DType.type.name.match("Float32" | "Float" | "Float64" | "Float16" | "BFloat16")) {
+        var i = 0
+        while i < m invariant i >= 0 && out.len() == total {
+            var j = 0
+            while j < n invariant j >= 0 && out.len() == total {
+                var acc Float = 0.0
+                var p = 0
+                while p < k invariant p >= 0 {
+                    let av Float = a.data[i * k + p].as(Float)
+                    let bv Float = b.data[p * n + j].as(Float)
+                    acc = acc + av * bv
+                    p += 1
+                }
+                out[i * n + j] = acc.as(DType)
+                j += 1
+            }
+            i += 1
+        }
+    } else {
+        tg_host_unsupported("tg_matmul")
+    }
+    Tensor2D { rows = m, cols = n, data = out }
+}
+
+/// Mixed-precision quantized matrix multiply (`Act[M, K] @ Weight[K, N] -> Act[M, N]`).
+/// Dense floating-point / integer weights execute via exact CPU host reference; packed GPU-only
+/// superblocks (`Q4_0`, `Int4`) fail explicitly via `tg_host_unsupported("tg_qmatmul")` on CPU.
+@verify.lean("proofs/lean4/TautGpuTensor100Soundness.lean#thm_tg_qmatmul_contract")
+// @allow(procedural_api)
+pub pure fn tg_qmatmul[ActDType, WeightDType](a Tensor2D[ActDType], b Tensor2D[WeightDType]) Tensor2D[ActDType]
+    requires a.cols == b.rows && a.data.len() == a.rows * a.cols && b.data.len() == b.rows * b.cols
+    ensures result.rows == a.rows && result.cols == b.cols && result.data.len() == a.rows * b.cols
+{
+    let m = a.rows
+    let k = a.cols
+    let n = b.cols
+    let total = m * n
+    var out List[ActDType] = list_filled(total, a.data[0])
+    comptime if (
+        ActDType.type.name.match("Float32" | "Float" | "Float64" | "Float16" | "BFloat16") &&
+        WeightDType.type.name.match("Float32" | "Float" | "Float64" | "Float16" | "BFloat16" | "Int8" | "Int")
+    ) {
+        var i = 0
+        while i < m invariant i >= 0 && out.len() == total {
+            var j = 0
+            while j < n invariant j >= 0 && out.len() == total {
+                var acc = 0.0
+                var p = 0
+                while p < k invariant p >= 0 {
+                    acc = acc + (a.data[i * k + p].as(Float)) * (b.data[p * n + j].as(Float))
+                    p += 1
+                }
+                out[i * n + j] = acc.as(ActDType)
+                j += 1
+            }
+            i += 1
+        }
+    } else {
+        tg_host_unsupported("tg_qmatmul")
+    }
+    Tensor2D { rows = m, cols = n, data = out }
+}
+
+/// Declarative Rotary Position Embedding (RoPE) with exact CPU reference matching Metal/IREE shaders.
+@verify.lean("proofs/lean4/TautGpuTensor100Soundness.lean#thm_tg_rope_contract")
+// @allow(procedural_api)
+pub pure fn tg_rope[DType](x Tensor2D[DType]) Tensor2D[DType]
+    requires x.data.len() == x.rows * x.cols
+    ensures result.rows == x.rows && result.cols == x.cols && result.data.len() == x.rows * x.cols
+{
+    let rows = x.rows
+    let cols = x.cols
+    let count = rows * cols
+    var out List[DType] = list_filled(count, x.data[0])
+    comptime if (DType.type.name.match("Float32" | "Float" | "Float64" | "Float16" | "BFloat16")) {
+        let width = if cols >= 64 && cols % 64 == 0 { 64 } else { cols }
+        let ln_10000 = 9.210340371976184
+        var row = 0
+        while row < rows invariant row >= 0 && out.len() == count {
+            var head = 0
+            while head < cols invariant head >= 0 && out.len() == count {
+                var j = 0
+                while j + 1 < width invariant j >= 0 && out.len() == count {
+                    let i = row * cols + head + j
+                    let inv_freq = _tg_exp_f64(-ln_10000 * (j.as(Float)) / (width.as(Float)))
+                    let theta = (row.as(Float)) * inv_freq
+                    let c = _tg_cos_f64(theta)
+                    let s = _tg_sin_f64(theta)
+                    let a = x.data[i].as(Float)
+                    let b = x.data[i + 1].as(Float)
+                    out[i] = (a * c - b * s).as(DType)
+                    out[i + 1] = (a * s + b * c).as(DType)
+                    j += 2
+                }
+                if j < width {
+                    let idx = row * cols + head + j
+                    out[idx] = x.data[idx]
+                }
+                head += width
+            }
+            row += 1
+        }
+    } else { tg_host_unsupported("tg_rope") }
+    Tensor2D { rows, cols, data = out }
+}
+
+/// Declarative Grouped-Query Attention (GQA) with exact causal CPU reference matching GPU shaders.
+@verify.lean("proofs/lean4/TautGpuTensor100Soundness.lean#thm_tg_gqa_attention_contract")
+// @allow(procedural_api)
+pub pure fn tg_gqa_attention[DType](q Tensor2D[DType], k Tensor2D[DType], v Tensor2D[DType]) Tensor2D[DType]
+    requires q.rows == k.rows && k.rows == v.rows && k.cols == v.cols && q.cols % k.cols == 0
+    requires q.data.len() == q.rows * q.cols
+    ensures result.rows == q.rows && result.cols == q.cols && result.data.len() == q.rows * q.cols
+{
+    _tg_gqa_attention_impl(q, k, v)
+}
+
+/// Dense floating-point CPU reference for SwiGLU (`SiLU(gate) * up`).
+@verify.lean("proofs/lean4/TautGpuTensor100Soundness.lean#thm_tg_swiglu_contract")
+// @allow(procedural_api)
+pub pure fn tg_swiglu[DType](gate Tensor2D[DType], up Tensor2D[DType]) Tensor2D[DType]
+    requires gate.rows == up.rows && gate.cols == up.cols && gate.data.len() == gate.rows * gate.cols
+    ensures result.rows == gate.rows && result.cols == gate.cols && result.data.len() == gate.rows * gate.cols
+{
+    let count = gate.rows * gate.cols
+    var out List[DType] = list_filled(count, gate.data[0])
+    comptime if (DType.type.name.match("Float32" | "Float" | "Float64" | "Float16" | "BFloat16")) {
+        if up.data.len() != count {
+            tg_host_unsupported("tg_swiglu: invalid input length")
+            return gate
+        }
+        var i = 0
+        while i < count invariant i >= 0 && out.len() == count {
+            let g = gate.data[i].as(Float)
+            let silu_g = g / (1.0 + _tg_exp_f64(-g))
+            out[i] = (silu_g * (up.data[i].as(Float))).as(DType)
+            i += 1
+        }
+    } else { tg_host_unsupported("tg_swiglu") }
+    Tensor2D { rows = gate.rows, cols = gate.cols, data = out }
+}
+
+/// Dense floating-point CPU reference.
+@verify.lean("proofs/lean4/TautGpuTensor100Soundness.lean#thm_tg_add_contract")
+// @allow(procedural_api)
+pub pure fn tg_add[DType](a Tensor2D[DType], b Tensor2D[DType]) Tensor2D[DType]
+    requires (a.rows == b.rows || b.rows == 1) && a.cols == b.cols && a.data.len() == a.rows * a.cols
+    ensures result.rows == a.rows && result.cols == a.cols && result.data.len() == a.rows * a.cols
+{
+    let count = a.rows * a.cols
+    var data List[DType] = list_filled(count, a.data[0])
+    comptime if (DType.type.name.match("Float32" | "Float" | "Float64" | "Float16" | "BFloat16")) {
+        if b.data.len() != b.rows * b.cols {
+            tg_host_unsupported("tg_add: invalid input length")
+            return a
+        }
+        if b.rows == 1 {
+            let cols = b.cols
+            var i = 0
+            while i < count invariant i >= 0 && data.len() == count {
+                let j = i % cols
+                data[i] = ((a.data[i].as(Float)) + (b.data[j].as(Float))).as(DType)
+                i += 1
+            }
+        } else {
+            var i = 0
+            while i < count invariant i >= 0 && data.len() == count {
+                data[i] = ((a.data[i].as(Float)) + (b.data[i].as(Float))).as(DType)
+                i += 1
+            }
+        }
+    } else { tg_host_unsupported("tg_add") }
+    Tensor2D { rows = a.rows, cols = a.cols, data }
+}
+
+/// Dense floating-point CPU reference for elementwise multiplication.
+@verify.lean("proofs/lean4/TautGpuTensor100Soundness.lean#thm_tg_mul_contract")
+// @allow(procedural_api)
+pub pure fn tg_mul[DType](a Tensor2D[DType], b Tensor2D[DType]) Tensor2D[DType]
+    requires a.rows == b.rows && a.cols == b.cols && a.data.len() == a.rows * a.cols
+    ensures result.rows == a.rows && result.cols == a.cols && result.data.len() == a.rows * a.cols
+{
+    let count = a.rows * a.cols
+    var data List[DType] = list_filled(count, a.data[0])
+    comptime if (DType.type.name.match("Float32" | "Float" | "Float64" | "Float16" | "BFloat16")) {
+        if b.data.len() != count {
+            tg_host_unsupported("tg_mul: invalid input length")
+            return a
+        }
+        var i = 0
+        while i < count invariant i >= 0 && data.len() == count {
+            data[i] = ((a.data[i].as(Float)) * (b.data[i].as(Float))).as(DType)
+            i += 1
+        }
+    } else { tg_host_unsupported("tg_mul") }
+    Tensor2D { rows = a.rows, cols = a.cols, data }
+}
+
+/// Dense floating-point CPU reference for SiLU (`x / (1 + exp(-x))`).
+@verify.lean("proofs/lean4/TautGpuTensor100Soundness.lean#thm_tg_silu_contract")
+// @allow(procedural_api)
+pub pure fn tg_silu[DType](x Tensor2D[DType]) Tensor2D[DType]
+    requires x.data.len() == x.rows * x.cols
+    ensures result.rows == x.rows && result.cols == x.cols && result.data.len() == x.rows * x.cols
+{
+    let count = x.rows * x.cols
+    var data List[DType] = list_filled(count, x.data[0])
+    comptime if (DType.type.name.match("Float32" | "Float" | "Float64" | "Float16" | "BFloat16")) {
+        var i = 0
+        while i < count invariant i >= 0 && data.len() == count {
+            let v = x.data[i].as(Float)
+            data[i] = (v / (1.0 + _tg_exp_f64(-v))).as(DType)
+            i += 1
+        }
+    } else { tg_host_unsupported("tg_silu") }
+    Tensor2D { rows = x.rows, cols = x.cols, data }
+}
+
+/// Dense floating-point CPU reference.
+@verify.lean("proofs/lean4/TautGpuTensor100Soundness.lean#thm_tg_relu_contract")
+// @allow(procedural_api)
+pub pure fn tg_relu[DType](x Tensor2D[DType]) Tensor2D[DType]
+    requires x.data.len() == x.rows * x.cols
+    ensures result.rows == x.rows && result.cols == x.cols && result.data.len() == x.rows * x.cols
+{
+    let count = x.rows * x.cols
+    var data List[DType] = list_filled(count, x.data[0])
+    comptime if (DType.type.name.match("Float32" | "Float" | "Float64" | "Float16" | "BFloat16")) {
+        var i = 0
+        while i < count invariant i >= 0 && data.len() == count {
+            let v = x.data[i].as(Float)
+            data[i] = (if v > 0.0 { v } else { 0.0 }).as(DType)
+            i += 1
+        }
+    } else { tg_host_unsupported("tg_relu") }
+    Tensor2D { rows = x.rows, cols = x.cols, data }
+}
+
+/// Dense floating-point CPU reference for tanh-approx GELU.
+@verify.lean("proofs/lean4/TautGpuTensor100Soundness.lean#thm_tg_gelu_contract")
+// @allow(procedural_api)
+pub pure fn tg_gelu[DType](x Tensor2D[DType]) Tensor2D[DType]
+    requires x.data.len() == x.rows * x.cols
+    ensures result.rows == x.rows && result.cols == x.cols && result.data.len() == x.rows * x.cols
+{
+    let count = x.rows * x.cols
+    var data List[DType] = list_filled(count, x.data[0])
+    comptime if (DType.type.name.match("Float32" | "Float" | "Float64" | "Float16" | "BFloat16")) {
+        var i = 0
+        while i < count invariant i >= 0 && data.len() == count {
+            let v = x.data[i].as(Float)
+            let inner = 0.7978845608028654 * (v + 0.044715 * v * v * v)
+            let e2 = _tg_exp_f64(2.0 * inner)
+            let th = (e2 - 1.0) / (e2 + 1.0)
+            data[i] = (0.5 * v * (1.0 + th)).as(DType)
+            i += 1
+        }
+    } else { tg_host_unsupported("tg_gelu") }
+    Tensor2D { rows = x.rows, cols = x.cols, data }
+}
+
+/// Dense floating-point CPU reference for elementwise subtraction.
+@verify.lean("proofs/lean4/TautGpuTensor100Soundness.lean#thm_tg_sub_contract")
+// @allow(procedural_api)
+pub pure fn tg_sub[DType](a Tensor2D[DType], b Tensor2D[DType]) Tensor2D[DType]
+    requires a.rows == b.rows && a.cols == b.cols && a.data.len() == a.rows * a.cols
+    ensures result.rows == a.rows && result.cols == a.cols && result.data.len() == a.rows * a.cols
+{
+    let count = a.rows * a.cols
+    var data List[DType] = list_filled(count, a.data[0])
+    comptime if (DType.type.name.match("Float32" | "Float" | "Float64" | "Float16" | "BFloat16")) {
+        if b.data.len() != count {
+            tg_host_unsupported("tg_sub: invalid input length")
+            return a
+        }
+        var i = 0
+        while i < count invariant i >= 0 && data.len() == count {
+            data[i] = ((a.data[i].as(Float)) - (b.data[i].as(Float))).as(DType)
+            i += 1
+        }
+    } else { tg_host_unsupported("tg_sub") }
+    Tensor2D { rows = a.rows, cols = a.cols, data }
+}
+
+/// Dense floating-point CPU reference for elementwise scaling. Float64 tensors retain the full scalar precision.
+/// For narrower tensors, the factor uses the Float32 representation carried by Tile-IR.
+@verify.lean("proofs/lean4/TautGpuTensor100Soundness.lean#thm_tg_scale_contract")
+// @allow(procedural_api)
+pub pure fn tg_scale[DType](x Tensor2D[DType], factor Float) Tensor2D[DType]
+    requires x.data.len() == x.rows * x.cols
+    ensures result.rows == x.rows && result.cols == x.cols && result.data.len() == x.rows * x.cols
+{
+    let count = x.rows * x.cols
+    var data List[DType] = list_filled(count, x.data[0])
+    comptime if (DType.type.name.match("Float" | "Float64")) {
+        var i = 0
+        while i < count invariant i >= 0 && data.len() == count {
+            data[i] = ((x.data[i].as(Float)) * factor).as(DType)
+            i += 1
+        }
+    } else {
+        comptime if (DType.type.name.match("Float32" | "Float16" | "BFloat16")) {
+            let scale = factor.as!(Float32)
+            var i = 0
+            while i < count invariant i >= 0 && data.len() == count {
+                data[i] = ((x.data[i].as(Float32)) * scale).as(DType)
+                i += 1
+            }
+        } else { tg_host_unsupported("tg_scale") }
+    }
+    Tensor2D { rows = x.rows, cols = x.cols, data }
+}
+
+/// Dense floating-point CPU reference for row-wise weighted LayerNorm (`eps = 1e-5`).
+@verify.lean("proofs/lean4/TautGpuTensor100Soundness.lean#thm_tg_layernorm_contract")
+// @allow(procedural_api)
+pub pure fn tg_layernorm[DType](x Tensor2D[DType], nw Tensor2D[DType]) Tensor2D[DType]
+    requires nw.rows == 1 && nw.cols == x.cols && x.data.len() == x.rows * x.cols
+    ensures result.rows == x.rows && result.cols == x.cols && result.data.len() == x.rows * x.cols
+{
+    let count = x.rows * x.cols
+    var out List[DType] = list_filled(count, x.data[0])
+    comptime if (DType.type.name.match("Float32" | "Float" | "Float64" | "Float16" | "BFloat16")) {
+        if nw.data.len() != x.cols {
+            tg_host_unsupported("tg_layernorm: invalid weight length")
+            return x
+        }
+        var row = 0
+        while row < x.rows invariant row >= 0 && out.len() == count {
+            let start = row * x.cols
+            var c = 0
+            var mean = 0.0
+            while c < x.cols invariant c >= 0 {
+                mean = mean + (x.data[start + c].as(Float))
+                c += 1
+            }
+            mean = mean / (x.cols.as(Float))
+            c = 0
+            var var_sum = 0.0
+            while c < x.cols invariant c >= 0 {
+                let d = (x.data[start + c].as(Float)) - mean
+                var_sum = var_sum + d * d
+                c += 1
+            }
+            let inv = 1.0 / sqrt.sqrt_nonnegative_float(var_sum / (x.cols.as(Float)) + 0.00001)
+            c = 0
+            while c < x.cols invariant c >= 0 && out.len() == count {
+                let d = (x.data[start + c].as(Float)) - mean
+                out[start + c] = (d * inv * (nw.data[c].as(Float))).as(DType)
+                c += 1
+            }
+            row += 1
+        }
+    } else { tg_host_unsupported("tg_layernorm") }
+    Tensor2D { rows = x.rows, cols = x.cols, data = out }
+}
+
+/// Dense floating-point CPU reference for numerically stable row-wise Softmax.
+@verify.lean("proofs/lean4/TautGpuTensor100Soundness.lean#thm_tg_softmax_contract")
+// @allow(procedural_api)
+pub pure fn tg_softmax[DType](x Tensor2D[DType]) Tensor2D[DType]
+    requires x.data.len() == x.rows * x.cols
+    ensures result.rows == x.rows && result.cols == x.cols && result.data.len() == x.rows * x.cols
+{
+    let count = x.rows * x.cols
+    var out List[DType] = list_filled(count, x.data[0])
+    comptime if (DType.type.name.match("Float32" | "Float" | "Float64" | "Float16" | "BFloat16")) {
+        var row = 0
+        while row < x.rows invariant row >= 0 && out.len() == count {
+            let start = row * x.cols
+            var max_v = x.data[start].as(Float)
+            var c = 1
+            while c < x.cols invariant c >= 1 {
+                let v = x.data[start + c].as(Float)
+                if v > max_v { max_v = v }
+                c += 1
+            }
+            var sum_e = 0.0
+            c = 0
+            while c < x.cols invariant c >= 0 && out.len() == count {
+                let e = _tg_exp_f64((x.data[start + c].as(Float)) - max_v)
+                out[start + c] = e.as(DType)
+                sum_e = sum_e + e
+                c += 1
+            }
+            c = 0
+            while c < x.cols invariant c >= 0 && out.len() == count {
+                out[start + c] = ((out[start + c].as(Float)) / sum_e).as(DType)
+                c += 1
+            }
+            row += 1
+        }
+    } else { tg_host_unsupported("tg_softmax") }
+    Tensor2D { rows = x.rows, cols = x.cols, data = out }
+}
+
+/// Dense CPU reference for 2D Matrix Transpose (`[R, C] -> [C, R]`).
+@verify.lean("proofs/lean4/TautGpuTensor100Soundness.lean#thm_tg_transpose_contract")
+// @allow(procedural_api)
+pub pure fn tg_transpose[DType](x Tensor2D[DType]) Tensor2D[DType]
+    requires x.data.len() == x.rows * x.cols
+    ensures result.rows == x.cols && result.cols == x.rows && result.data.len() == x.rows * x.cols
+{
+    let count = x.rows * x.cols
+    var out List[DType] = list_filled(count, x.data[0])
+    var r = 0
+    while r < x.rows invariant r >= 0 && out.len() == count {
+        var c = 0
+        while c < x.cols invariant c >= 0 && out.len() == count {
+            out[c * x.rows + r] = x.data[r * x.cols + c]
+            c += 1
+        }
+        r += 1
+    }
+    Tensor2D { rows = x.cols, cols = x.rows, data = out }
+}
+
+/// Dense floating-point CPU reference for 1x1 / im2col Conv2d (`x @ w`).
+@verify.lean("proofs/lean4/TautGpuTensor100Soundness.lean#thm_tg_conv2d_contract")
+// @allow(procedural_api)
+pub pure fn tg_conv2d[DType](x Tensor2D[DType], w Tensor2D[DType]) Tensor2D[DType]
+    requires x.cols == w.rows && x.data.len() == x.rows * x.cols && w.data.len() == w.rows * w.cols
+    ensures result.rows == x.rows && result.cols == w.cols && result.data.len() == x.rows * w.cols
+{
+    tg_matmul(x, w)
+}
+
+/// Dense floating-point CPU reference for Ragged-Batch MatMul (`valid_pct` packed tokens).
+@verify.lean("proofs/lean4/TautGpuTensor100Soundness.lean#thm_tg_ragged_matmul_contract")
+// @allow(procedural_api)
+pub pure fn tg_ragged_matmul[DType](a Tensor2D[DType], b Tensor2D[DType], valid_pct Int) Tensor2D[DType]
+    requires a.cols == b.rows && a.data.len() == a.rows * a.cols && b.data.len() == b.rows * b.cols
+    ensures result.rows == a.rows && result.cols == b.cols && result.data.len() == a.rows * b.cols
+{
+    valid_pct
+    tg_matmul(a, b)
+}
+
+/// Dense floating-point CPU reference for Structured Block-Sparse MatMul.
+@verify.lean("proofs/lean4/TautGpuTensor100Soundness.lean#thm_tg_block_sparse_matmul_contract")
+// @allow(procedural_api)
+pub pure fn tg_block_sparse_matmul[DType](
+    a Tensor2D[DType],
+    b Tensor2D[DType],
+    density_pct Int,
+    block_size Int
+) Tensor2D[DType]
+    requires a.cols == b.rows && a.data.len() == a.rows * a.cols && b.data.len() == b.rows * b.cols
+    ensures result.rows == a.rows && result.cols == b.cols && result.data.len() == a.rows * b.cols
+{
+    density_pct
+    block_size
+    tg_matmul(a, b)
+}
+
+/// Dense floating-point CPU reference for Paged KV-Cache Attention (exact equivalence to GQA).
+@verify.lean("proofs/lean4/TautGpuTensor100Soundness.lean#thm_tg_paged_attention_contract")
+// @allow(procedural_api)
+pub pure fn tg_paged_attention[DType](q Tensor2D[DType], k Tensor2D[DType], v Tensor2D[DType]) Tensor2D[DType]
+    requires q.rows == k.rows && k.rows == v.rows && k.cols == v.cols && q.cols % k.cols == 0
+    requires q.data.len() == q.rows * q.cols
+    ensures result.rows == q.rows && result.cols == q.cols && result.data.len() == q.rows * q.cols
+{
+    _tg_gqa_attention_impl(q, k, v)
+}
+
+/// Dense floating-point CPU reference for horizontal 3-way QKV projection (`X @ [Wq || Wk || Wv]`).
+@verify.lean("proofs/lean4/TautGpuTensor100Soundness.lean#thm_tg_qkv_proj_contract")
+// @allow(procedural_api)
+pub pure fn tg_qkv_proj[DType](
+    x Tensor2D[DType],
+    wq Tensor2D[DType],
+    wk Tensor2D[DType],
+    wv Tensor2D[DType],
+) Tensor2D[DType]
+    requires x.cols == wq.rows && x.cols == wk.rows && x.cols == wv.rows
+    requires wq.cols == wk.cols && wk.cols == wv.cols
+    requires x.data.len() == x.rows * x.cols
+    ensures result.rows == x.rows && result.cols == wq.cols * 3 && result.data.len() == x.rows * wq.cols * 3
+{
+    let m = x.rows
+    let k = x.cols
+    let d = wq.cols
+    let out_cols = d * 3
+    let total = m * out_cols
+    var out List[DType] = list_filled(total, x.data[0])
+    comptime if (DType.type.name.match("Float32" | "Float" | "Float64" | "Float16" | "BFloat16")) {
+        if wq.data.len() != k * d || wk.data.len() != k * d || wv.data.len() != k * d {
+            tg_host_unsupported("tg_qkv_proj: invalid weight length")
+            return Tensor2D { rows = m, cols = out_cols, data = out }
+        }
+        var r = 0
+        while r < m invariant r >= 0 && out.len() == total {
+            var c = 0
+            while c < d invariant c >= 0 && out.len() == total {
+                var aq = 0.0
+                var ak = 0.0
+                var av = 0.0
+                var p = 0
+                while p < k invariant p >= 0 {
+                    let xv = x.data[r * k + p].as(Float)
+                    aq = aq + xv * (wq.data[p * d + c].as(Float))
+                    ak = ak + xv * (wk.data[p * d + c].as(Float))
+                    av = av + xv * (wv.data[p * d + c].as(Float))
+                    p += 1
+                }
+                out[r * out_cols + c] = aq.as(DType)
+                out[r * out_cols + d + c] = ak.as(DType)
+                out[r * out_cols + d * 2 + c] = av.as(DType)
+                c += 1
+            }
+            r += 1
+        }
+    } else { tg_host_unsupported("tg_qkv_proj") }
+    Tensor2D { rows = m, cols = out_cols, data = out }
+}
+
+/// Dense floating-point CPU reference for AdamW parameter update (`lr=1e-3, beta1=0.9, beta2=0.999, wd=0.01, eps=1e-8`).
+@verify.lean("proofs/lean4/TautGpuTensor100Soundness.lean#thm_tg_adamw_step_contract")
+// @allow(procedural_api)
+pub pure fn tg_adamw_step[DType](
+    param Tensor2D[DType],
+    grad Tensor2D[DType],
+    m Tensor2D[DType],
+    v Tensor2D[DType],
+) Tensor2D[DType]
+    requires param.rows == grad.rows && param.cols == grad.cols
+    requires param.rows == m.rows && param.cols == m.cols
+    requires param.rows == v.rows && param.cols == v.cols
+    requires param.data.len() == param.rows * param.cols
+    ensures result.rows == param.rows && result.cols == param.cols && result.data.len() == param.rows * param.cols
+{
+    let count = param.rows * param.cols
+    var out List[DType] = list_filled(count, param.data[0])
+    comptime if (DType.type.name.match("Float32" | "Float" | "Float64" | "Float16" | "BFloat16")) {
+        if grad.data.len() != count || m.data.len() != count || v.data.len() != count {
+            tg_host_unsupported("tg_adamw_step: invalid input length")
+            return param
+        }
+        var i = 0
+        while i < count invariant i >= 0 && out.len() == count {
+            let p_i = param.data[i].as(Float)
+            let g_i = grad.data[i].as(Float)
+            let m_i = 0.9 * (m.data[i].as(Float)) + 0.1 * g_i
+            let v_i = 0.999 * (v.data[i].as(Float)) + 0.001 * g_i * g_i
+            let v_safe = if v_i >= 0.0 { v_i } else { 0.0 }
+            let upd = p_i * 0.99999 - 0.001 * m_i / (sqrt.sqrt_nonnegative_float(v_safe) + 0.00000001)
+            out[i] = upd.as(DType)
+            i += 1
+        }
+    } else { tg_host_unsupported("tg_adamw_step") }
+    Tensor2D { rows = param.rows, cols = param.cols, data = out }
+}
+
+/// Dense floating-point CPU reference for fused Cross-Entropy backward gradient (`softmax(logits) - one_hot(target)`).
+@verify.lean("proofs/lean4/TautGpuTensor100Soundness.lean#thm_tg_cross_entropy_contract")
+// @allow(procedural_api)
+pub pure fn tg_cross_entropy[DType](
+    logits Tensor2D[DType],
+    targets Tensor2D[DType],
+) Tensor2D[DType]
+    requires logits.rows == targets.rows && targets.cols == 1 && logits.data.len() == logits.rows * logits.cols
+    ensures result.rows == logits.rows && result.cols == logits.cols && result.data.len() == logits.rows * logits.cols
+{
+    let probs = tg_softmax(logits)
+    let count = logits.rows * logits.cols
+    var out List[DType] = list_filled(count, probs.data[0])
+    comptime if (DType.type.name.match("Float32" | "Float" | "Float64" | "Float16" | "BFloat16")) {
+        if targets.data.len() != logits.rows {
+            tg_host_unsupported("tg_cross_entropy: invalid target length")
+            return logits
+        }
+        var r = 0
+        while r < logits.rows invariant r >= 0 && out.len() == count {
+            let tf = targets.data[r].as(Float)
+            let tgt = if is_finite(tf) && tf >= 0.0 && tf < (logits.cols.as(Float)) {
+                tf.as!(Int)
+            } else {
+                -1
+            }
+            var c = 0
+            while c < logits.cols invariant c >= 0 && out.len() == count {
+                let idx = r * logits.cols + c
+                let p = probs.data[idx].as(Float)
+                let d = if c == tgt { p - 1.0 } else { p }
+                out[idx] = d.as(DType)
+                c += 1
+            }
+            r += 1
+        }
+    } else { tg_host_unsupported("tg_cross_entropy") }
+    Tensor2D { rows = logits.rows, cols = logits.cols, data = out }
+}
+
+/// Dense floating-point CPU reference for fused RMSNorm + MatMul (`tg_matmul(tg_rmsnorm(x, nw), w)`).
+@verify.lean("proofs/lean4/TautGpuTensor100Soundness.lean#thm_tg_amp_matmul_contract")
+// @allow(procedural_api)
+pub pure fn tg_amp_matmul[DType](
+    x Tensor2D[DType],
+    nw Tensor2D[DType],
+    w Tensor2D[DType],
+) Tensor2D[DType]
+    requires nw.rows == 1 && nw.cols == x.cols && x.cols == w.rows
+    requires x.data.len() == x.rows * x.cols && w.data.len() == w.rows * w.cols
+    ensures result.rows == x.rows && result.cols == w.cols && result.data.len() == x.rows * w.cols
+{
+    let norm = tg_rmsnorm(x, nw)
+    tg_matmul(norm, w)
+}
+
+/// Dense floating-point CPU reference for dynamic-shape MatMul (delegates to exact `tg_matmul`).
+@verify.lean("proofs/lean4/TautGpuTensor100Soundness.lean#thm_tg_dyn_matmul_contract")
+// @allow(procedural_api)
+pub pure fn tg_dyn_matmul[DType](a Tensor2D[DType], b Tensor2D[DType]) Tensor2D[DType]
+    requires a.cols == b.rows && a.data.len() == a.rows * a.cols && b.data.len() == b.rows * b.cols
+    ensures result.rows == a.rows && result.cols == b.cols && result.data.len() == a.rows * b.cols
+{
+    tg_matmul(a, b)
+}
+
+/// Dense floating-point CPU reference for Zero-`im2col` Implicit GEMM 3x3 Same-Padded Conv2d
+/// (`x: [H*W, C_in]`, `w: [9*C_in, C_out]` -> `[H*W, C_out]`).
+@verify.lean("proofs/lean4/TautGpuTensor100Soundness.lean#thm_tg_conv2d_3x3_contract")
+// @allow(procedural_api)
+pub pure fn tg_conv2d_3x3[DType](
+    x Tensor2D[DType],
+    w Tensor2D[DType],
+    in_h Int,
+    in_w Int,
+) Tensor2D[DType]
+    requires x.rows == in_h * in_w && w.rows == x.cols * 9 && x.data.len() == x.rows * x.cols
+    ensures result.rows == x.rows && result.cols == w.cols && result.data.len() == x.rows * w.cols
+{
+    let cin = x.cols
+    let cout = w.cols
+    let total = x.rows * cout
+    var out List[DType] = list_filled(total, x.data[0])
+    comptime if (DType.type.name.match("Float32" | "Float" | "Float64" | "Float16" | "BFloat16")) {
+        if w.data.len() != w.rows * cout || in_h <= 0 || in_w <= 0 {
+            tg_host_unsupported("tg_conv2d_3x3: invalid dimensions")
+            return Tensor2D { rows = x.rows, cols = cout, data = out }
+        }
+        var oh = 0
+        while oh < in_h invariant oh >= 0 && out.len() == total {
+            var ow = 0
+            while ow < in_w invariant ow >= 0 && out.len() == total {
+                let pix = oh * in_w + ow
+                var oc = 0
+                while oc < cout invariant oc >= 0 && out.len() == total {
+                    var acc = 0.0
+                    var kh = 0
+                    while kh < 3 invariant kh >= 0 {
+                        let ih = oh + kh - 1
+                        if ih >= 0 && ih < in_h {
+                            var kw = 0
+                            while kw < 3 invariant kw >= 0 {
+                                let iw = ow + kw - 1
+                                if iw >= 0 && iw < in_w {
+                                    let kslot = kh * 3 + kw
+                                    let x_base = (ih * in_w + iw) * cin
+                                    let w_base = kslot * cin
+                                    var ic = 0
+                                    while ic < cin invariant ic >= 0 {
+                                        acc = acc + (x.data[x_base + ic].as(Float)) * (w.data[(w_base + ic) * cout + oc].as(Float))
+                                        ic += 1
+                                    }
+                                }
+                                kw += 1
+                            }
+                        }
+                        kh += 1
+                    }
+                    out[pix * cout + oc] = acc.as(DType)
+                    oc += 1
+                }
+                ow += 1
+            }
+            oh += 1
+        }
+    } else { tg_host_unsupported("tg_conv2d_3x3") }
+    Tensor2D { rows = x.rows, cols = cout, data = out }
+}
+
+/// Dense floating-point CPU reference for Associative Scan (`h_t = a_t * h_{t-1} + b_t` along columns per row).
+@verify.lean("proofs/lean4/TautGpuTensor100Soundness.lean#thm_tg_scan_contract")
+// @allow(procedural_api)
+pub pure fn tg_scan[DType](a Tensor2D[DType], b Tensor2D[DType]) Tensor2D[DType]
+    requires a.rows == b.rows && a.cols == b.cols && a.data.len() == a.rows * a.cols
+    ensures result.rows == a.rows && result.cols == a.cols && result.data.len() == a.rows * a.cols
+{
+    let count = a.rows * a.cols
+    var out List[DType] = list_filled(count, a.data[0])
+    comptime if (DType.type.name.match("Float32" | "Float" | "Float64" | "Float16" | "BFloat16")) {
+        if b.data.len() != count {
+            tg_host_unsupported("tg_scan: invalid input length")
+            return a
+        }
+        var r = 0
+        while r < a.rows invariant r >= 0 && out.len() == count {
+            var h = 0.0
+            var c = 0
+            while c < a.cols invariant c >= 0 && out.len() == count {
+                let idx = r * a.cols + c
+                h = (a.data[idx].as(Float)) * h + (b.data[idx].as(Float))
+                out[idx] = h.as(DType)
+                c += 1
+            }
+            r += 1
+        }
+    } else { tg_host_unsupported("tg_scan") }
+    Tensor2D { rows = a.rows, cols = a.cols, data = out }
+}

@@ -3,6 +3,7 @@
 // Split from `proof_steps.taut` to keep `p2_run_proof_stmts_inner` recursive-SCC stack frame <= 2048B
 // and all `verify/` modules well below the 1,300 LOC modularity line.
 
+import std.ffi
 import std.text
 import taut_compiler.syntax
 
@@ -634,5 +635,535 @@ impl L0Verifier {
             }
         }
         Ok(true)
+    }
+}
+
+/// Closed classification of a function declaration body for flat vs wrapped `proof fn` dispatch.
+@ffi.repr(UInt8)
+pub enum ProofFnBodyKind {
+    PfbNonProof = 0
+    PfbWrappedProofBlock = 1
+    PfbFlatTacticBody = 2
+    PfbStructuralBody = 3
+}
+
+impl ProofFnBodyKind {
+    pub pure fn is_tactic_body(self) Bool {
+        match self {
+            PfbWrappedProofBlock | PfbFlatTacticBody => true
+            PfbNonProof | PfbStructuralBody => false
+        }
+    }
+}
+
+impl D85TacticStep {
+    /// Normalizes a list of structured Taut AST proof statements into `List[D85TacticStep]` kernel IR.
+    pub pure fn extract_from_stmts(arena syntax.AstArena, stmts List[syntax.StmtId]) List[D85TacticStep]
+        ensures stmts.len() == 0 => result.len() == 0
+    {
+        var out List[D85TacticStep] = []
+        if stmts.len() == 0 { return out }
+        var si = 0
+        while si < stmts.len() {
+            match arena_get_stmt(arena, stmts[si]) {
+                Some(inner) => match inner.kind {
+                    syntax.StmtKind.StExpr => match arena_get_expr(arena, inner.expr) {
+                        Some(en) => if en.kind.tag() == syntax.ExprKind.ExIdent.tag() {
+                            out.push(D85TacticStep.make(D85TacticOp.parse_name(en.text), en.text, [], [], true, en.span))
+                        } else {
+                            match p2_extract_call_name_args(arena, inner.expr) {
+                                Some((cname, cargs)) => {
+                                    var atxts List[Text] = []
+                                    var ai = 0
+                                    while ai < cargs.len() {
+                                        atxts.push(syntax.SyntaxFmt.expr_to_text(arena, cargs[ai]).trim())
+                                        ai = v_inc(ai)
+                                    }
+                                    out.push(D85TacticStep.make(D85TacticOp.parse_name(cname), cname, atxts, cargs, false, en.span))
+                                }
+                                None => out.push(D85TacticStep.make(D85TacticOp.D85Unknown, syntax.SyntaxFmt.expr_to_text(arena, inner.expr), [], [], false, inner.span))
+                            }
+                        }
+                        None => {}
+                    }
+                    syntax.StmtKind.StProof => if inner.label == "calc" {
+                        var cargs List[Text] = []
+                        if inner.expr.is_some() { cargs.push(syntax.SyntaxFmt.expr_to_text(arena, inner.expr).trim()) }
+                        var ei = 0
+                        while ei < inner.body.len() {
+                            match arena_get_stmt(arena, inner.body[ei]) {
+                                Some(es) => if es.expr.is_some() { cargs.push(syntax.SyntaxFmt.expr_to_text(arena, es.expr).trim()) }
+                                None => {}
+                            }
+                            ei = v_inc(ei)
+                        }
+                        out.push(D85TacticStep.make(D85TacticOp.D85Calc, "calc", cargs, [], false, inner.span))
+                    }
+                    syntax.StmtKind.StLet | syntax.StmtKind.StVar | syntax.StmtKind.StAssert
+                        | syntax.StmtKind.StGhost | syntax.StmtKind.StAssign | syntax.StmtKind.StReturn
+                        | syntax.StmtKind.StWhile | syntax.StmtKind.StFor | syntax.StmtKind.StBreak
+                        | syntax.StmtKind.StContinue | syntax.StmtKind.StDefer | syntax.StmtKind.StDiscard
+                        | syntax.StmtKind.StPhase | syntax.StmtKind.StDecl => {}
+                }
+                None => {}
+            }
+            si = v_inc(si)
+        }
+        out
+    }
+}
+
+impl D85ProofScriptEngine {
+    pure fn apply_intro_one(g D85Subgoal, name Text) Result[D85Subgoal, Text] {
+        if d85_find_hyp(g.hyps, name).is_some() {
+            return Err("`intro(" ++ name ++ ")` failed: binder `" ++ name ++ "` shadows an existing variable or hypothesis in scope")
+        }
+        if g.forall_vars.len() > 0 {
+            let v0 = g.forall_vars[0]
+            var rest List[Text] = []
+            var i = 1
+            while i < g.forall_vars.len() {
+                rest.push(g.forall_vars[i])
+                i = v_inc(i)
+            }
+            var nt = g.target
+            var nph = g.pending_hyps
+            if name != v0 {
+                if d85_ctx_mentions_name(g.hyps, name) || syntax.d85_contains_ident(g.target, name) {
+                    return Err("`intro(" ++ name ++ ")` failed: binder `" ++ name ++ "` would capture an existing occurrence")
+                }
+                nt = syntax.d85_subst_ident(g.target, v0, name)
+                var pi = 0
+                var sub_ph List[D85Hyp] = []
+                while pi < g.pending_hyps.len() {
+                    let ph = g.pending_hyps[pi]
+                    sub_ph.push(D85Hyp { name = ph.name, prop = syntax.d85_subst_ident(ph.prop, v0, name), kind = ph.kind })
+                    pi = v_inc(pi)
+                }
+                nph = sub_ph
+            }
+            let nh = d85_push_hyp(g.hyps, D85Hyp { name = name, prop = "Int", kind = "var" })
+            return Ok(D85Subgoal { hyps = nh, target = nt, forall_vars = rest, pending_hyps = nph, revealed_fns = g.revealed_fns })
+        }
+        if g.pending_hyps.len() > 0 {
+            let ph = g.pending_hyps[0]
+            var rest List[D85Hyp] = []
+            var i = 1
+            while i < g.pending_hyps.len() {
+                rest.push(g.pending_hyps[i])
+                i = v_inc(i)
+            }
+            let nh = d85_push_hyp(g.hyps, D85Hyp { name = name, prop = ph.prop, kind = ph.kind })
+            return Ok(D85Subgoal { hyps = nh, target = g.target, forall_vars = [], pending_hyps = rest, revealed_fns = g.revealed_fns })
+        }
+        match syntax.d85_split_forall(g.target) {
+            Some((v0, ty_txt, body)) => {
+                if d85_ctx_mentions_name(g.hyps, name) {
+                    return Err("`intro(" ++ name ++ ")` failed: binder `" ++ name ++ "` collides with an existing hypothesis in scope")
+                }
+                var nbody = body
+                if name != v0 {
+                    if syntax.d85_contains_ident(body, name) {
+                        return Err("`intro(" ++ name ++ ")` failed: binder `" ++ name ++ "` would capture an occurrence inside `" ++ body ++ "`")
+                    }
+                    nbody = syntax.d85_subst_ident(body, v0, name)
+                }
+                let nh = d85_push_hyp(g.hyps, D85Hyp { name = name, prop = ty_txt, kind = "var" })
+                return Ok(D85Subgoal { hyps = nh, target = nbody, forall_vars = [], pending_hyps = [], revealed_fns = g.revealed_fns })
+            }
+            None => {}
+        }
+        match syntax.d85_split_imp(g.target) {
+            Some((ant, con)) => {
+                let hk = if syntax.d85_split_binop(ant, "==", false).is_some() { "eq" } else { "prop" }
+                let nh = d85_push_hyp(g.hyps, D85Hyp { name = name, prop = ant, kind = hk })
+                Ok(D85Subgoal { hyps = nh, target = con, forall_vars = [], pending_hyps = [], revealed_fns = g.revealed_fns })
+            }
+            None => Err("`intro(" ++ name ++ ")` failed: no binder or implication left in goal `" ++ g.target ++ "`")
+        }
+    }
+
+    pure fn execute_script_from_goal(
+        arena syntax.AstArena,
+        prog syntax.ProgramNode,
+        init_goal D85Subgoal,
+        steps List[D85TacticStep],
+        lemmas List[D85LemmaSpec]
+    ) D85ScriptOutcome
+        ensures result.ok => result.remaining_goals == 0
+    {
+        var goals List[D85Subgoal] = [init_goal]
+        var leg = false
+        var si = 0
+        while si < steps.len() {
+            let st = steps[si]
+            if st.is_legacy { leg = true }
+            if st.op.tag() == D85TacticOp.D85Sorry.tag() {
+                return D85ScriptOutcome.fail(si, goals.len(), "unfinished proof hole `sorry()`", leg, true)
+            }
+            if !st.op.arity_ok(st.args.len()) {
+                return D85ScriptOutcome.fail(
+                    si,
+                    goals.len(),
+                    "tactic `" ++ st.canonical_call_text() ++ "` invalid arity or unknown tactic",
+                    leg,
+                    false
+                )
+            }
+            if goals.len() == 0 {
+                return D85ScriptOutcome.fail(
+                    si,
+                    0,
+                    "extra tactic `" ++ st.canonical_call_text() ++ "` after all goals were already closed",
+                    leg,
+                    false
+                )
+            }
+            match D85ProofScriptEngine.step_tactic(arena, prog, goals[0], st, lemmas) {
+                Ok(rep) => { goals = d85_replace_top_goal(goals, rep) }
+                Err(msg) => { return D85ScriptOutcome.fail(si, goals.len(), msg, leg, false) }
+            }
+            si = v_inc(si)
+        }
+        if goals.len() > 0 {
+            let emsg = "incomplete proof script: " ++ text.from_int(goals.len()) ++ " remaining subgoal(s), next goal: `" ++ goals[0].target ++ "`"
+            return D85ScriptOutcome.fail(steps.len(), goals.len(), emsg, leg, false)
+        }
+        D85ScriptOutcome.pass(steps.len(), leg)
+    }
+
+    /// Executes a normalized `List[D85TacticStep]` script against declaration `d` in legacy explicit-intro mode.
+    pub pure fn execute_script(
+        arena syntax.AstArena,
+        prog syntax.ProgramNode,
+        d syntax.DeclNode,
+        steps List[D85TacticStep],
+        lemmas List[D85LemmaSpec]
+    ) D85ScriptOutcome
+        ensures result.ok => result.remaining_goals == 0
+    {
+        D85ProofScriptEngine.execute_script_from_goal(arena, prog, D85Subgoal.from_decl(arena, d), steps, lemmas)
+    }
+
+    /// Executes a normalized `List[D85TacticStep]` script against declaration `d` with auto-scoped
+    /// signature parameters and `requires` hypotheses bound in context at entry.
+    pub pure fn execute_script_auto_scoped(
+        arena syntax.AstArena,
+        prog syntax.ProgramNode,
+        d syntax.DeclNode,
+        steps List[D85TacticStep],
+        lemmas List[D85LemmaSpec]
+    ) D85ScriptOutcome
+        ensures result.ok => result.remaining_goals == 0
+    {
+        let init = D85Subgoal.from_decl_auto_scoped(arena, d)
+        if init.ok {
+            D85ProofScriptEngine.execute_script_from_goal(arena, prog, init.goal, steps, lemmas)
+        } else {
+            D85ScriptOutcome.fail(0, 1, init.error_msg, false, false)
+        }
+    }
+
+    pure fn enforce_program_policy_and_proofs(
+        arena syntax.AstArena,
+        prog syntax.ProgramNode,
+        inout diags List[Diag]
+    ) List[Text] {
+        let d85_errs = ProofStepGate.check_d85_tactic_syntax(arena, prog, syntax.D85TacticPolicy.current_default())
+        var ei = 0
+        while ei < d85_errs.len() {
+            let se = d85_errs[ei]
+            diags.push(Diag.new(DiagCode.E0001, "[" ++ se.code ++ "] " ++ se.message, "use canonical D-85 call syntax (`intro(n)`, `refl()`, `omega()`)", se.span))
+            ei = v_inc(ei)
+        }
+        D85ProofScriptEngine.verify_program_proof_blocks(arena, prog, diags)
+    }
+
+    pure fn verify_fn_proof_body(
+        arena syntax.AstArena,
+        prog syntax.ProgramNode,
+        declared_fns List[Text],
+        d syntax.DeclNode,
+        inout diags List[Diag],
+        inout proved_fns List[Text]
+    ) {
+        let lemmas = D85LemmaSpec.collect_before(arena, prog, d.name)
+        let bkind = D85TacticStep.classify_proof_fn_body_with_fns(arena, declared_fns, d)
+        match bkind {
+            ProofFnBodyKind.PfbFlatTacticBody => {
+                let steps = D85TacticStep.extract_from_stmts(arena, d.body)
+                let out = D85ProofScriptEngine.execute_script_auto_scoped(arena, prog, d, steps, lemmas)
+                if !out.ok && !out.has_sorry {
+                    let msg = "proof fn `" ++ d.name ++ "` failed: " ++ out.error_msg
+                    diags.push(Diag.new(DiagCode.E0751, msg, "discharge all goals with canonical D-85 tactics", d.span))
+                } else if out.ok && !out.has_sorry {
+                    proved_fns.push(d.name)
+                }
+            }
+            ProofFnBodyKind.PfbWrappedProofBlock => {
+                var si = 0
+                while si < d.body.len() {
+                    match arena_get_stmt(arena, d.body[si]) {
+                        Some(st) => if st.kind.tag() == syntax.StmtKind.StProof.tag() && st.label != "calc" {
+                            let steps = D85TacticStep.extract_from_proof_block(arena, st)
+                            let out = if D85Subgoal.wrapped_uses_legacy_intros(arena, d, steps) {
+                                D85ProofScriptEngine.execute_script(arena, prog, d, steps, lemmas)
+                            } else {
+                                D85ProofScriptEngine.execute_script_auto_scoped(arena, prog, d, steps, lemmas)
+                            }
+                            if !out.ok && !out.has_sorry {
+                                let msg = "proof block in `" ++ d.name ++ "` failed: " ++ out.error_msg
+                                diags.push(Diag.new(DiagCode.E0751, msg, "discharge all goals with canonical D-85 tactics", st.span))
+                            } else if out.ok && !out.has_sorry {
+                                proved_fns.push(d.name)
+                            }
+                        }
+                        None => {}
+                    }
+                    si = v_inc(si)
+                }
+            }
+            ProofFnBodyKind.PfbStructuralBody => {}
+            ProofFnBodyKind.PfbNonProof => {
+                var si = 0
+                while si < d.body.len() {
+                    match arena_get_stmt(arena, d.body[si]) {
+                        Some(st) => if st.kind.tag() == syntax.StmtKind.StProof.tag() && st.label != "calc" {
+                            let steps = D85TacticStep.extract_from_proof_block(arena, st)
+                            var run = st.body.len() == 0 && !st.name.trim().is_empty()
+                            var k = 0
+                            while !run && k < steps.len() {
+                                if steps[k].op.tag() != D85TacticOp.D85Reveal.tag()
+                                    && steps[k].op.tag() != D85TacticOp.D85Calc.tag() {
+                                    run = true
+                                }
+                                k = v_inc(k)
+                            }
+                            if run {
+                                let out = if D85Subgoal.wrapped_uses_legacy_intros(arena, d, steps) {
+                                    D85ProofScriptEngine.execute_script(arena, prog, d, steps, lemmas)
+                                } else {
+                                    D85ProofScriptEngine.execute_script_auto_scoped(arena, prog, d, steps, lemmas)
+                                }
+                                if !out.ok && !out.has_sorry {
+                                    let msg = "proof block in `" ++ d.name ++ "` failed: " ++ out.error_msg
+                                    diags.push(Diag.new(DiagCode.E0751, msg, "discharge all goals with canonical D-85 tactics", st.span))
+                                }
+                            }
+                        } else if !d.is_ghost && st.kind.tag() == syntax.StmtKind.StExpr.tag() {
+                            match p2_extract_call_name_args(arena, st.expr) {
+                                Some((cname, _)) => if syntax.d85_is_proof_only_tactic(cname)
+                                    && !list_has_text(declared_fns, cname) {
+                                    let msg = "proof tactic `" ++ cname ++ "(...)` cannot appear directly in ordinary `fn " ++ d.name ++ "`"
+                                    diags.push(Diag.new(DiagCode.E0751, msg, "wrap local tactics in `proof { ... }` or declare `proof fn`", st.span))
+                                }
+                                None => {}
+                            }
+                        }
+                        None => {}
+                    }
+                    si = v_inc(si)
+                }
+            }
+        }
+    }
+
+    pure fn verify_program_proof_blocks(
+        arena syntax.AstArena,
+        prog syntax.ProgramNode,
+        inout diags List[Diag]
+    ) List[Text] {
+        var proved_fns List[Text] = []
+        var declared_fns List[Text] = []
+        var fdi = 0
+        while fdi < prog.decls.len() {
+            match arena_get_decl(arena, prog.decls[fdi]) {
+                Some(dd) => if dd.kind.tag() == syntax.DeclKind.DkFn.tag() {
+                    declared_fns.push(dd.name)
+                }
+                None => {}
+            }
+            fdi = v_inc(fdi)
+        }
+        var di = 0
+        while di < prog.decls.len() {
+            match arena_get_decl(arena, prog.decls[di]) {
+                Some(d) => if d.kind.tag() == syntax.DeclKind.DkFn.tag() {
+                    D85ProofScriptEngine.verify_fn_proof_body(arena, prog, declared_fns, d, diags, proved_fns)
+                } else if d.kind.tag() == syntax.DeclKind.DkImpl.tag() {
+                    var mi = 0
+                    while mi < d.methods.len() {
+                        match arena_get_decl(arena, d.methods[mi]) {
+                            Some(md) => if md.kind.tag() == syntax.DeclKind.DkFn.tag() && md.is_proof {
+                                D85ProofScriptEngine.verify_fn_proof_body(
+                                    arena,
+                                    prog,
+                                    declared_fns,
+                                    md,
+                                    diags,
+                                    proved_fns
+                                )
+                            }
+                            None => {}
+                        }
+                        mi = v_inc(mi)
+                    }
+                }
+                None => {}
+            }
+            di = v_inc(di)
+        }
+        proved_fns
+    }
+
+    /// Upgrades L0-unsupported `ensures` clauses on cleanly discharged `proof fn`s to `Proved`,
+    /// preserving fail-closed `E0750`/`E0751`/`E0703`/`E0414` and `sorry()` taint diagnostics.
+    pure fn upgrade_proved_proof_fns(
+        proved_fns List[Text],
+        sorry_taint SorryTaintReport,
+        inout l0 L0Verifier,
+        inout diags List[Diag]
+    ) {
+        var dpi = 0
+        while dpi < proved_fns.len() {
+            let dp_fn = proved_fns[dpi]
+            if !sorry_taint.is_tainted(dp_fn) {
+                var upgraded_dp = false
+                var coi = 0
+                let n_co = l0.clause_outcomes.len()
+                while coi < n_co && coi < l0.clause_outcomes.len() {
+                    let co = l0.clause_outcomes[coi]
+                    if co.fn_name == dp_fn
+                        && co.kind.tag() == ClauseKind.ClauseEnsures.tag()
+                        && co.status.tag() == ClauseStatus.Unsupported.tag() {
+                        l0.clause_outcomes[coi] = ClauseOutcome {
+                            fn_name = co.fn_name
+                            kind = co.kind
+                            status = ClauseStatus.Proved
+                            detail = "discharged by D-85 proof script"
+                            line = co.line
+                        }
+                        if l0.clauses_unsupported > 0 {
+                            l0.clauses_unsupported = v_dec(l0.clauses_unsupported)
+                        }
+                        l0.clauses_proved = v_inc(l0.clauses_proved)
+                        l0.proofs.push(ProofEntry {
+                                id = ObligId.from(v_inc(l0.proofs.len()))
+                                tier = ProofTier.TierDepKernel
+                                detail = "D-85 proof script: `" ++ dp_fn ++ "`"
+                                line = co.line
+                        })
+                        upgraded_dp = true
+                    }
+                    coi = v_inc(coi)
+                }
+                if upgraded_dp {
+                    l0.mark_verified_ensures(dp_fn)
+                    let marker = "`" ++ dp_fn ++ "`"
+                    var kept List[Diag] = []
+                    var kdi = 0
+                    while kdi < diags.len() {
+                        let dd = diags[kdi]
+                        if !(dd.code.tag() == DiagCode.E0411.tag() && dd.message.contains(marker)) {
+                            kept.push(dd)
+                        }
+                        kdi = v_inc(kdi)
+                    }
+                    diags = kept
+                }
+            }
+            dpi = v_inc(dpi)
+        }
+    }
+}
+
+impl ProofStepGate {
+    /// Runs `check_std_proof_gate` and returns the names of `proof fn`s cleanly discharged by `D85ProofScriptEngine`.
+    pub pure fn check_std_proof_gate_with_proved(
+        arena syntax.AstArena,
+        prog syntax.ProgramNode,
+        inout diags List[Diag]
+    ) List[Text]
+        ensures prog.decls.len() == 0 => diags.len() == old(diags.len()) && result.len() == 0
+    {
+        var proved List[Text] = []
+        if prog.decls.len() == 0 {
+            return proved
+        }
+        let prog_arg = prog
+        if syntax.CursorContextExtractor.program_imports_std_proof(arena, prog_arg) {
+            return D85ProofScriptEngine.enforce_program_policy_and_proofs(arena, prog_arg, diags)
+        }
+        SorryTaintAnalyzer.check_ungated_sorry(arena, prog_arg, diags)
+        var di = 0
+        while di < prog.decls.len() {
+            match arena_get_decl(arena, prog.decls[di]) {
+                Some(d) => {
+                    if d.kind.tag() == syntax.DeclKind.DkFn.tag() {
+                        if d.is_proof {
+                            diags.push(Diag.new(
+                                    DiagCode.E0750,
+                                    "`proof fn " ++ d.name ++ "` requires `import std.proof`",
+                                    "add `import std.proof` at the top of this file",
+                                    d.span
+                            ))
+                        }
+                        ProofStepGate.check_stmts_proof_gate(arena, d.body, diags, 0)
+                    } else if d.kind.tag() == syntax.DeclKind.DkImpl.tag()
+                        || d.kind.tag() == syntax.DeclKind.DkTrait.tag() {
+                        var mi = 0
+                        while mi < d.methods.len() {
+                            match arena_get_decl(arena, d.methods[mi]) {
+                                Some(md) => {
+                                    if md.kind.tag() == syntax.DeclKind.DkFn.tag() {
+                                        if md.is_proof {
+                                            diags.push(Diag.new(
+                                                    DiagCode.E0750,
+                                                    "`proof fn " ++ md.name ++ "` requires `import std.proof`",
+                                                    "add `import std.proof` at the top of this file",
+                                                    md.span
+                                            ))
+                                        }
+                                        ProofStepGate.check_stmts_proof_gate(arena, md.body, diags, 0)
+                                    }
+                                }
+                                None => {}
+                            }
+                            mi = v_inc(mi)
+                        }
+                    }
+                }
+                None => {}
+            }
+            di = v_inc(di)
+        }
+        proved
+    }
+}
+
+/// Sound conjunction-elimination collector for `ptac_omega_proves`: splits `A && B`
+/// hypotheses into atomic linear inequalities (`<= 0`).
+pure fn ptac_collect_conjunct_hles(hp Text, inout hles List[LinExpr]) {
+    var work List[Text] = [syntax.d85_strip_parens(hp)]
+    var wi = 0
+    while wi < work.len() && wi < 32 {
+        let cur = syntax.d85_strip_parens(work[wi])
+        match syntax.d85_split_binop(cur, "&&", false) {
+            Some((l, r)) => {
+                work.push(l)
+                work.push(r)
+            }
+            None => match ptac_cmp_to_le_zero(cur) {
+                Some(hl) => hles.push(hl)
+                None => match ptac_eq_to_lin_pair(cur) {
+                    Some((a, b)) => {
+                        match a.sub(b) { Some(d) => hles.push(d), None => {} }
+                        match b.sub(a) { Some(d) => hles.push(d), None => {} }
+                    }
+                    None => {}
+                }
+            }
+        }
+        wi = v_inc(wi)
     }
 }

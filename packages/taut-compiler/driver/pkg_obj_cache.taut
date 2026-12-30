@@ -570,12 +570,16 @@ impl PkgObjCache {
             }
             ui = d_inc(ui)
         }
-        // Track owned defined symbol names across units (first owner wins; `taut_rt_*` owned by `cli_owner`).
+        // Track owned defined symbol names across units (first owner wins; `taut_rt_*` & RC stat helpers owned by `cli_owner`).
         var owned_syms List[Text] = []
         if cli_owner > 0 {
             owned_syms.push("taut_rt_save_args_abi")
             owned_syms.push("taut_rt_saved_argc_abi")
             owned_syms.push("taut_rt_saved_argv_abi")
+            owned_syms.push("__mir_rc_stat_alloc")
+            owned_syms.push("__mir_rc_stat_cow")
+            owned_syms.push("__mir_rc_stat_free")
+            owned_syms.push("__mir_maybe_print_stats")
         }
         var clean_units List[Bytes] = []
         ui = 0
@@ -594,6 +598,8 @@ impl PkgObjCache {
                 } else {
                     let is_cli_rt = fe.name.match(
                         "taut_rt_save_args_abi" | "taut_rt_saved_argc_abi" | "taut_rt_saved_argv_abi"
+                        | "__mir_rc_stat_alloc" | "__mir_rc_stat_cow" | "__mir_rc_stat_free"
+                        | "__mir_maybe_print_stats"
                     )
                     let already = if is_cli_rt {
                         ui != cli_owner
@@ -874,7 +880,7 @@ impl PkgObjCache {
         while ci < c_objs.len()
             invariant ci >= 0
         { cc_args.push(c_objs[ci]); ci = d_inc(ci) }
-        CompanionBuildHelper.append_post_obj_link_flags(cc_args, opts)
+        CompanionBuildHelper.append_post_obj_link_flags_for_target(cc_args, target, opts)
         cc_args.push("-o"); cc_args.push(out_bin)
         let link_res = match LinkRspHelper.spawn_cc_link(cc_bin, cc_args, target, aux_dir) {
             Ok(lr) => lr

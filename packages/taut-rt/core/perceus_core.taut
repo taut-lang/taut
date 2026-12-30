@@ -196,8 +196,12 @@ pub fn rt_rc_get_len(obj ObjPtr) Int
 @ffi.export("taut_text_new")
 pub fn rt_text_new(data_ptr RawAddr, byte_len Int) Int {
     let blen = rt_nonneg_len(byte_len)
-    let words = rt_bytes_word_count(blen, 1)
-    let obj = unsafe { taut_rc_alloc_raw_abi(TAG_TEXT, blen.as(ISize), words.raw()) }
+    let words = rt_checked_bytes_words(blen, 1)
+    if words < 0 {
+        rt_abort_abi()
+        return 0
+    }
+    let obj = unsafe { taut_rc_alloc_raw_abi(TAG_TEXT, blen.as(ISize), words) }
     if obj.is_null() { return 0 }
     let dst = obj.payload()
     if blen > 0 && !data_ptr.is_null() {
@@ -254,10 +258,14 @@ pub fn rt_text_cmp(a Int, b Int) Int {
 @ffi.export("taut_cstruct_alloc")
 pub fn rt_cstruct_alloc(byte_size Int) Int {
     let bs = rt_nonneg_len(byte_size)
-    let words = rt_bytes_word_count(bs, 0)
-    let obj = unsafe { taut_rc_alloc_raw_abi(TAG_CSTRUCT, bs.as(ISize), words.raw()) }
+    let words = rt_checked_bytes_words(bs, 0)
+    if words < 0 {
+        rt_abort_abi()
+        return 0
+    }
+    let obj = unsafe { taut_rc_alloc_raw_abi(TAG_CSTRUCT, bs.as(ISize), words) }
     if !obj.is_null() {
-        unsafe { discard memset(obj.payload().as_mut_cvoid(), 0i32, words.byte_size().as!(USize)) }
+        unsafe { discard memset(obj.payload().as_mut_cvoid(), 0i32, (words * 8).as!(USize)) }
     }
     obj.raw()
 }
@@ -270,6 +278,10 @@ pub fn rt_cstruct_alloc_aligned(byte_size Int, align Int) Int {
         return rt_cstruct_alloc(byte_size)
     }
     let bs = rt_nonneg_len(byte_size)
+    if bs > 1073741824 {
+        rt_abort_abi()
+        return 0
+    }
     let words = rt_cstruct_aligned_words(bs, a)
     let obj = unsafe { taut_rc_alloc_raw_abi(TAG_CSTRUCT_ALIGNED, bs.as(ISize), words) }
     if !obj.is_null() {
@@ -400,8 +412,16 @@ pub fn rt_rc_cow_clone_slow(obj ObjPtr) Int {
     if tag == TAG_TEXT || tag == TAG_BYTES || tag == TAG_CSTRUCT || tag == TAG_SIMD {
         rt_cow_record_abi(tag, olen, olen)
         let extra = if tag == TAG_TEXT { 1 } else { 0 }
-        let words = rt_bytes_word_count(olen, extra)
-        let fresh = unsafe { taut_rc_alloc_raw_abi(tag, olen.as(ISize), words.raw()) }
+        let words = rt_checked_bytes_words(olen, extra)
+        if words < 0 {
+            rt_abort_abi()
+            return 0
+        }
+        let fresh = unsafe { taut_rc_alloc_raw_abi(tag, olen.as(ISize), words) }
+        if fresh.is_null() {
+            rt_abort_abi()
+            return 0
+        }
         if olen > 0 {
             unsafe { discard memcpy(fresh.payload().as_mut_cvoid(), obj.payload().as_cvoid(), olen.as(USize)) }
         }
@@ -414,11 +434,19 @@ pub fn rt_rc_cow_clone_slow(obj ObjPtr) Int {
     if tag == TAG_LIST_FLAT_16 || tag == TAG_LIST_FLAT_32 || tag == TAG_LIST_FLAT_4 || tag == TAG_LIST_FLAT_2 {
         let eb = if tag == TAG_LIST_FLAT_2 { 2 } else if tag == TAG_LIST_FLAT_4 { 4 } else if tag == TAG_LIST_FLAT_16 { 16 } else { 32 }
         let pad_bytes = rt_flat_pad_words(tag) * 8
+        if rt_checked_alloc_bytes(HDR_SIZE + pad_bytes, olen, eb) < 0 {
+            rt_abort_abi()
+            return 0
+        }
         let total_bytes = olen * eb
         rt_cow_record_abi(tag, olen, total_bytes)
-        let w = rt_bytes_word_count(total_bytes, 0).raw()
+        let w = (total_bytes + 7) / 8
         let words = if w < 2 { 2 } else { w }
         let fresh = unsafe { taut_rc_alloc_raw_abi(tag, olen.as(ISize), words) }
+        if fresh.is_null() {
+            rt_abort_abi()
+            return 0
+        }
         if total_bytes > 0 {
             unsafe {
                 discard memcpy(
@@ -434,6 +462,10 @@ pub fn rt_rc_cow_clone_slow(obj ObjPtr) Int {
     if tag == TAG_LIST_FLAT_POD {
         let raw_stride = obj.payload().addr().rd_i64()
         let stride = if raw_stride > 0 { raw_stride } else { 8 }
+        if rt_checked_alloc_bytes(HDR_SIZE + 24, olen, stride) < 0 {
+            rt_abort_abi()
+            return 0
+        }
         let cur_cap = obj.read_cap()
         let data_bytes = if olen > 0 { olen * stride } else { 0 }
         let cap_bytes = if cur_cap > 0 { cur_cap * 8 } else { 0 }
@@ -443,6 +475,10 @@ pub fn rt_rc_cow_clone_slow(obj ObjPtr) Int {
         if words < 4 { words = 4 }
         rt_cow_record_abi(tag, olen, copy_bytes)
         let fresh = unsafe { taut_rc_alloc_raw_abi(TAG_LIST_FLAT_POD, olen.as(ISize), words) }
+        if fresh.is_null() {
+            rt_abort_abi()
+            return 0
+        }
         fresh.payload().addr().wr_i64(stride)
         if copy_bytes > 0 {
             unsafe {
@@ -838,9 +874,16 @@ fn rt_freeze_wl_push(
         heap_buf = nb
         wl_cap = nc
     } else if wl_len >= wl_cap {
-        let nc = if wl_cap >= 0 && wl_cap <= 536870912 { rt_wl_next_cap(wl_cap) } else { wl_cap + 256 }
-        let nb = RawAddr.from(unsafe { realloc(heap_buf.as_mut_cvoid(), (nc * 8).as!(USize)).as(Int) })
-        if nb.is_null() { rt_abort_abi() }
+        if wl_cap < 0 || wl_cap > 536870912 {
+            rt_abort_abi()
+            return
+        }
+        let nc = rt_wl_next_cap(wl_cap)
+        let nb = RawAddr.from(unsafe { realloc(heap_buf.as_mut_cvoid(), (nc * 8).as(USize)).as(Int) })
+        if nb.is_null() {
+            rt_abort_abi()
+            return
+        }
         heap_buf = nb
         wl_cap = nc
     }

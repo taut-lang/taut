@@ -118,10 +118,12 @@ pub record AstLowerer {
     pub call_owners     List[Text]
     pub call_bind_idx   List[Int]
     pub call_bind_table List[MirCallBindingHint]
-    pub fn_decl_ids     List[syntax.DeclId]
-    pub coro_xor_lhs    Text
-    pub coro_xor_rhs    Text
-    pub coro_xor_local  MirLocalId
+    pub fn_decl_ids         List[syntax.DeclId]
+    pub import_aliases      List[MirImportAlias]
+    pub type_param_defaults List[MirTypeParamDefault]
+    pub coro_xor_lhs        Text
+    pub coro_xor_rhs        Text
+    pub coro_xor_local      MirLocalId
 }
 
 impl AstLowerer {
@@ -214,6 +216,8 @@ impl AstLowerer {
             call_bind_idx = dense_cbinds
             call_bind_table = cfg.call_bindings
             fn_decl_ids = []
+            import_aliases = []
+            type_param_defaults = []
             coro_xor_lhs = ""
             coro_xor_rhs = ""
             coro_xor_local = MirLocalId.zero()
@@ -428,6 +432,7 @@ impl AstLowerer {
         if depth > 32 {
             return MirType.int64()
         }
+        match self.lookup_type_param_default(tname) { Some(dt) => { return dt }, None => {} }
         if tname == "Int" || tname == "Int64" {
             return MirType.int64()
         }
@@ -691,6 +696,9 @@ impl AstLowerer {
         if (tn.name == "Map" || tn.name.ends_with(".Map")) && tn.args.len() == 2 {
             return self.resolve_map_type_node(tn, depth)
         }
+        if mir_is_refinement_wrapper(tn.name) && tn.args.len() == 1 {
+            return self.resolve_type_id(tn.args[0], mir_inc(depth))
+        }
         match self.try_resolve_ptr_or_span_type_node(tn, depth) { Some(pt) => { return pt }, None => {} }
         match self.try_resolve_alg_type_node(tn, depth) { Some(at) => { return at }, None => {} }
         self.resolve_type_name(tn.name, 0)
@@ -865,7 +873,9 @@ impl AstLowerer {
                 let tidx = tdid.raw() - 1
                 if tidx >= 0 && tidx < self.arena.decls.len() {
                     let td = self.arena.decls[tidx]
-                    if td.kind.tag() == syntax.DeclKind.DkTypeAlias.tag() {
+                    if td.kind.tag() == syntax.DeclKind.DkImport.tag() {
+                        discard self.register_import_alias(td)?
+                    } else if td.kind.tag() == syntax.DeclKind.DkTypeAlias.tag() {
                         self.register_type_alias(td)
                     }
                 }
@@ -927,6 +937,7 @@ impl AstLowerer {
                             }
                             var fnames List[Text] = []
                             var ftys List[MirType] = []
+                            self.push_record_default_type_params(d)
                             var fi = 0
                             while fi < d.fields.len() {
                                 if !d.fields[fi].is_ghost {
@@ -935,6 +946,7 @@ impl AstLowerer {
                                 }
                                 fi = mir_inc(fi)
                             }
+                            self.type_param_defaults = []
                             let ridx = self.module.find_record(d.name)
                             if ridx >= 0 && ridx < self.module.records.len() {
                                 self.module.records[ridx] = MirRecordDef {
@@ -1342,70 +1354,5 @@ impl AstLowerer {
         } else {
             MirType.int64()
         }
-    }
-
-    /// Resolves `(enum_idx, variant_idx)` from qualified `pkg.Enum.Var` / `Enum.Var` or unqualified `Var`.
-    pub pure fn find_enum_variant(self, enum_hint Text, var_name Text) (Int, Int)
-        ensures result.0 >= -1 && result.1 >= -1
-    {
-        // Split `var_name` on `.` so `E.V` and `pkg.E.V` extract `(enum_part, variant_part)`
-        var last_dot = -1
-        var prev_dot = -1
-        var si = 0
-        while si < var_name.len() {
-            if var_name.byte_at(si) == b'.' {
-                prev_dot = last_dot
-                last_dot = si
-            }
-            si = mir_inc(si)
-        }
-        var v_only = var_name
-        var e_from_var = ""
-        if last_dot >= 0 && mir_inc(last_dot) < var_name.len() {
-            v_only = var_name[mir_inc(last_dot)..var_name.len()]
-            if prev_dot >= 0 && mir_inc(prev_dot) < last_dot {
-                e_from_var = var_name[mir_inc(prev_dot)..last_dot]
-            } else if last_dot > 0 {
-                e_from_var = var_name[0..last_dot]
-            }
-        }
-        // Normalize optional module-qualified `enum_hint` (`pkg.E` -> `E`)
-        var h_last_dot = -1
-        var hi = 0
-        while hi < enum_hint.len() {
-            if enum_hint.byte_at(hi) == b'.' {
-                h_last_dot = hi
-            }
-            hi = mir_inc(hi)
-        }
-        let h_short = if h_last_dot >= 0 && mir_inc(h_last_dot) < enum_hint.len() {
-            enum_hint[mir_inc(h_last_dot)..enum_hint.len()]
-        } else {
-            enum_hint
-        }
-        // Fail closed when explicit hint and qualified prefix disagree
-        if !h_short.is_empty() && !e_from_var.is_empty() && h_short != e_from_var {
-            return (-1, -1)
-        }
-        let eff_hint = if !h_short.is_empty() { h_short } else { e_from_var }
-        var ei = 0
-        while ei < self.module.enums.len()
-            invariant ei >= 0
-        {
-            let ed = self.module.enums[ei]
-            if eff_hint.is_empty() || ed.name == eff_hint {
-                var vi = 0
-                while vi < ed.variant_names.len()
-                    invariant vi >= 0
-                {
-                    if ed.variant_names[vi] == v_only {
-                        return (ei, vi)
-                    }
-                    vi = mir_inc(vi)
-                }
-            }
-            ei = mir_inc(ei)
-        }
-        (-1, -1)
     }
 }

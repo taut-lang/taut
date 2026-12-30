@@ -128,6 +128,41 @@ impl ManifestParser {
         }
     }
 
+    /// Finds an enclosing `[workspace]` manifest (`taut.toml` with `members`) walking upward from `dir`.
+    pub fn find_enclosing_workspace_manifest(dir Text) Result[Option[PackageManifest], LoaderError]
+        ensures match result {
+        Ok(_) => true
+        Err(_) => dir.len() > 0
+    }
+    {
+        let dn = dir.len()
+        if dn == 0 {
+            return Ok(None)
+        }
+        var cur = ManifestParser.resolve_abs_dir(dir, env.Env.cwd())
+        var steps = 0
+        while steps < 32
+            invariant steps >= 0
+        {
+            match ManifestParser.find_enclosing_dir(cur) {
+                None => { return Ok(None) }
+                Some(anc_dir) => {
+                    let m = ManifestParser.load_dir(anc_dir)?
+                    if m.members.len() > 0 {
+                        return Ok(Some(m))
+                    }
+                    let par = PathUtil.parent_dir(anc_dir)
+                    if par == anc_dir || par.is_empty() || par == "." {
+                        return Ok(None)
+                    }
+                    cur = par
+                }
+            }
+            steps = sat_inc(steps)
+        }
+        Ok(None)
+    }
+
     /// Computes dotted submodule prefix of `sub_dir` relative to `pkg_root` (e.g. `verify/cert` -> `verify.cert`).
     pub pure fn rel_submod_key(pkg_root Text, sub_dir Text) Text
         ensures (pkg_root.len() == 0 && sub_dir.len() == 0) => result.len() == 0

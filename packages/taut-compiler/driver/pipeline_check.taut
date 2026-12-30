@@ -2,10 +2,12 @@
 // Check, Lean 4 export, policy orchestration, and test entrypoints on `CompilerPipeline`
 // (split from `pipeline.taut` and `workspace_cmd.taut` per H15/S062 modularity).
 
+import std.os.env
 import std.os.fs
 import std.os.io
 import std.text
 import taut_compiler.loader
+import taut_compiler.syntax
 import taut_verify_pure
 
 impl CompilerPipeline {
@@ -355,5 +357,545 @@ impl CompilerPipeline {
             messages = out.messages
             json_body = out.json_body
         }
+    }
+}
+
+record LeanPinSpan {
+    name          Text
+    qual_name     Text
+    start_ln      Int
+    end_ln        Int
+    pin_file      Text
+    pin_thm       Text
+    is_lean_model Bool
+    is_gpu_shader Bool
+}
+
+pure fn lean_pin_decl_end_line(arena syntax.AstArena, d syntax.DeclNode, nxt_ln Int) Int
+    ensures result >= d.span.line
+{
+    let last_ln = if d.body.len() > 0 {
+        match taut_verify_pure.arena_get_stmt(arena, d.body[d.body.len() - 1]) {
+            Some(st) => if st.span.line > d.span.line { st.span.line } else { d.span.line }
+            None => d.span.line
+        }
+    } else {
+        d.span.line
+    }
+    let cand = if nxt_ln > last_ln { d_dec(nxt_ln) } else { d_add(last_ln, 4) }
+    if cand >= d.span.line { cand } else { d.span.line }
+}
+
+pure fn collect_lean_pin_spans(parsed syntax.ParseOutput) List[LeanPinSpan]
+    ensures parsed.program.decls.len() == 0 => result.len() == 0
+{
+    var out List[LeanPinSpan] = []
+    let arena = parsed.arena
+    let decls = parsed.program.decls
+    if decls.len() == 0 {
+        return out
+    }
+    var i = 0
+    while i < decls.len()
+        invariant i >= 0
+    {
+        let nxt_i = d_inc(i)
+        let nxt_ln = if nxt_i >= 0 && nxt_i < decls.len() {
+            match taut_verify_pure.arena_get_decl(arena, decls[nxt_i]) {
+                Some(nd) => nd.span.line
+                None => 0
+            }
+        } else {
+            0
+        }
+        match taut_verify_pure.arena_get_decl(arena, decls[i]) {
+            Some(d) => {
+                if d.kind.tag() == syntax.DeclKind.DkFn.tag() {
+                    let end_ln = lean_pin_decl_end_line(arena, d, nxt_ln)
+                    match cov_lean_pin(arena, d.attrs) {
+                        Some(Ok((pf, pt))) => {
+                            out.push(LeanPinSpan {
+                                    name = d.name, qual_name = d.name, start_ln = d.span.line, end_ln = end_ln
+                                    pin_file = pf, pin_thm = pt, is_lean_model = false, is_gpu_shader = false
+                            })
+                        }
+                        _ => match cov_lean_model_pin(arena, d.attrs) {
+                            Some(Ok((pf, pt))) => {
+                                let is_sh = taut_verify_pure.attrs_has(d.attrs, "gpu.kernel")
+                                    || taut_verify_pure.attrs_has(d.attrs, "gpu.device")
+                                out.push(LeanPinSpan {
+                                        name = d.name, qual_name = d.name, start_ln = d.span.line, end_ln = end_ln
+                                        pin_file = pf, pin_thm = pt, is_lean_model = true, is_gpu_shader = is_sh
+                                })
+                            }
+                            _ => {}
+                        }
+                    }
+                } else if d.kind.tag() == syntax.DeclKind.DkImpl.tag() {
+                    var mi = 0
+                    while mi < d.methods.len()
+                        invariant mi >= 0
+                    {
+                        let m_nxt_i = d_inc(mi)
+                        let m_nxt = if m_nxt_i >= 0 && m_nxt_i < d.methods.len() {
+                            match taut_verify_pure.arena_get_decl(arena, d.methods[m_nxt_i]) {
+                                Some(nd) => nd.span.line
+                                None => nxt_ln
+                            }
+                        } else {
+                            nxt_ln
+                        }
+                        match taut_verify_pure.arena_get_decl(arena, d.methods[mi]) {
+                            Some(md) => {
+                                let end_ln = lean_pin_decl_end_line(arena, md, m_nxt)
+                                let qn = d.target_name ++ "." ++ md.name
+                                match cov_lean_pin(arena, md.attrs) {
+                                    Some(Ok((pf, pt))) => {
+                                        out.push(LeanPinSpan {
+                                                name = md.name, qual_name = qn, start_ln = md.span.line, end_ln = end_ln
+                                                pin_file = pf, pin_thm = pt, is_lean_model = false, is_gpu_shader = false
+                                        })
+                                    }
+                                    _ => match cov_lean_model_pin(arena, md.attrs) {
+                                        Some(Ok((pf, pt))) => {
+                                            let is_sh = taut_verify_pure.attrs_has(md.attrs, "gpu.kernel")
+                                                || taut_verify_pure.attrs_has(md.attrs, "gpu.device")
+                                            out.push(LeanPinSpan {
+                                                    name = md.name, qual_name = qn, start_ln = md.span.line, end_ln = end_ln
+                                                    pin_file = pf, pin_thm = pt, is_lean_model = true, is_gpu_shader = is_sh
+                                            })
+                                        }
+                                        _ => {}
+                                    }
+                                }
+                            }
+                            None => {}
+                        }
+                        mi = d_inc(mi)
+                    }
+                }
+            }
+            None => {}
+        }
+        i = d_inc(i)
+    }
+    out
+}
+
+pure fn find_lean_pin_for_line(spans List[LeanPinSpan], ln Int) Int
+    ensures result >= -1 && result < spans.len()
+{
+    var i = 0
+    while i < spans.len()
+        invariant i >= 0
+    {
+        if ln >= spans[i].start_ln && ln <= spans[i].end_ln {
+            return i
+        }
+        i = d_inc(i)
+    }
+    -1
+}
+
+pure fn find_lean_pin_for_clause(spans List[LeanPinSpan], fn_name Text, ln Int) Int
+    ensures result >= -1 && result < spans.len()
+{
+    var i = 0
+    while i < spans.len()
+        invariant i >= 0
+    {
+        let sp = spans[i]
+        if (sp.qual_name == fn_name || sp.name == fn_name)
+            && (ln == 0 || (ln >= sp.start_ln && ln <= sp.end_ln)) {
+            return i
+        }
+        i = d_inc(i)
+    }
+    if ln > 0 { find_lean_pin_for_line(spans, ln) } else { -1 }
+}
+
+fn audit_lean_pin_span_cached(
+    audit_root Text,
+    fdir Text,
+    sp LeanPinSpan,
+    inout verified_keys List[Text]
+) Bool
+    ensures result => sp.pin_file.len() > 0 && sp.pin_thm.len() > 0
+{
+    if sp.pin_file.len() == 0 || sp.pin_thm.len() == 0 {
+        return false
+    }
+    let key = sp.pin_file ++ "#" ++ sp.pin_thm
+    if cov_has_text(verified_keys, key) {
+        return true
+    }
+    match ProofCoverageReporter.audit_external_lean_pin_with_strength(
+        audit_root, fdir, sp.pin_file, sp.pin_thm, sp.name
+    ) {
+        Ok(_) => {
+            verified_keys.push(key)
+            true
+        }
+        // @allow(silent_err_swallow: fail-closed boolean gate rejects invalid or unverified Lean pin)
+        Err(_) => false
+    }
+}
+
+/// Computes a content-addressed SHA-256 digest of all on-disk Lean 4 files referenced by
+/// `@verify.lean` / `@lean_model` attributes in `parsed` (empty when no Lean pins exist).
+/// Guarantees fail-closed cache invalidation on any 1-byte edit or deletion of a pinned `.lean` file.
+fn compute_lean_pins_digest(target_path Text, parsed syntax.ParseOutput) Text
+    ensures target_path.len() == 0 => result.len() == 0
+{
+    if target_path.len() == 0 {
+        return target_path
+    }
+    let spans = collect_lean_pin_spans(parsed)
+    if spans.len() == 0 {
+        return ""
+    }
+    var uniq_pins List[Text] = []
+    var i = 0
+    while i < spans.len()
+        invariant i >= 0
+    {
+        let pf = spans[i].pin_file
+        if !pf.is_empty() && !cov_has_text(uniq_pins, pf) {
+            uniq_pins.push(pf)
+        }
+        i = d_inc(i)
+    }
+    if uniq_pins.len() == 0 {
+        return ""
+    }
+    let sorted = loader.PathUtil.sort_texts(uniq_pins)
+    let fdir = cov_target_dir(target_path)
+    let audit_root = match cov_walk_up(fdir, "AGENTS.md", 10) {
+        Some(p) => loader.PathUtil.parent_dir(p)
+        None => match cov_find_enclosing_manifest(fdir) {
+            Some(m) => m.root_dir
+            None => env.Env.cwd()
+        }
+    }
+    let start = if fdir.is_empty() { audit_root } else if fdir.starts_with("/") { fdir } else { loader.PathUtil.join(audit_root, fdir) }
+    let tb = text.TextBuilder.new()
+    var pi = 0
+    while pi < sorted.len()
+        invariant pi >= 0
+    {
+        let pin = sorted[pi]
+        let cand0 = cov_walk_up(start, pin, 6) ?? loader.PathUtil.join(audit_root, pin)
+        let cand = if fs.is_file(cand0) {
+            cand0
+        } else {
+            match cov_resolve_workspace_lean_pin(audit_root, pin) {
+                Ok(wp) => wp
+                // @allow(silent_err_swallow: missing workspace Lean pin hashed as MISSING sentinel for cache invalidation)
+                Err(_) => ""
+            }
+        }
+        tb.push(pin)
+        tb.push("=")
+        if !cand.is_empty() && fs.is_file(cand) {
+            match fs.read(cand) {
+                Ok(lsrc) => { tb.push(CompilerPipeline.sha256_hex_bytes(lsrc.to_bytes())) }
+                // @allow(silent_err_swallow: unreadable Lean pin hashed as READERR sentinel for cache invalidation)
+                Err(_) => { tb.push("READERR") }
+            }
+        } else {
+            tb.push("MISSING")
+        }
+        tb.push(";")
+        pi = d_inc(pi)
+    }
+    CompilerPipeline.sha256_hex_bytes(tb.finish().to_bytes())
+}
+
+/// Strictly fail-closed per-function cache seed builder for `@verify.lean` functions that returned
+/// L0 `Unsupported` / `E0410` / `E0411` with ZERO refutations and ZERO hard safety diagnostics:
+/// live-audits the function's `@verify.lean` theorem (`0 sorry`) and emits a conservative seed
+/// (`may_trap = true`, `ensures_verified = false`, `has_safety_proof = false`) keyed under `lp_sha`.
+fn try_build_lean_certified_fn_seed(
+    target_path Text,
+    arena syntax.AstArena,
+    d syntax.DeclNode,
+    qn Text,
+    sess taut_verify_pure.IncrVerifySession,
+    refuted_before Int,
+    diags_before Int
+) Option[taut_verify_pure.CachedFnProofSeed]
+    ensures match result { Some(_) => target_path.len() > 0 && qn.len() > 0, None => true }
+{
+    if target_path.len() == 0 || qn.len() == 0 { return None }
+    if sess.l0.clauses_refuted != refuted_before { return None }
+    let (pf, pt) = match cov_lean_pin(arena, d.attrs) {
+        Some(Ok(v)) => v
+        _ => { return None }
+    }
+    var di = if diags_before >= 0 { diags_before } else { 0 }
+    while di < sess.l0.diagnostics.len()
+        invariant di >= 0
+    {
+        let dg = sess.l0.diagnostics[di]
+        if !dg.code.match(taut_verify_pure.DiagCode.E0410 | taut_verify_pure.DiagCode.E0411)
+            || dg.message.contains("refuted") {
+            return None
+        }
+        di = d_inc(di)
+    }
+    let fdir = cov_target_dir(target_path)
+    let audit_root = match cov_walk_up(fdir, "AGENTS.md", 10) {
+        Some(p) => loader.PathUtil.parent_dir(p)
+        None => match cov_find_enclosing_manifest(fdir) {
+            Some(m) => m.root_dir
+            None => env.Env.cwd()
+        }
+    }
+    match ProofCoverageReporter.audit_external_lean_pin_with_strength(audit_root, fdir, pf, pt, d.name) {
+        Ok(_) => Some(taut_verify_pure.CachedFnProofSeed {
+                fn_name = qn
+                l0_proved = 0
+                farkas_certified = 0
+                bv_certified = 0
+                clauses_proved = 0
+                l1_z3_queries = 0
+                may_trap = true
+                ensures_verified = false
+                has_safety_proof = false
+                best_tier_tag = 0
+                auto_loop_rel_lines = []
+                auto_rec_proved = false
+                proved_clause_rel_lines = []
+                proved_site_rel_pairs = []
+                float_site_rel_pairs = []
+        })
+        // @allow(silent_err_swallow: fail-closed None refuses to cache unverified or broken Lean pin)
+        Err(_) => None
+    }
+}
+
+/// Fail-closed Lean-pin discharge gate for `tautc build`/`run`/`check`:
+/// accepts a non-L0-closed `VerifyReport` ONLY when:
+///   1. `clauses_refuted == 0` and `!hir.has_sorry_taint`,
+///   2. EVERY diagnostic is strictly `E0410` or `E0411` (never refuted/parse/type/safety/linear/ghost),
+///   3. EVERY diagnostic and EVERY `Unsupported` clause lies inside a function carrying a live-audited
+///      `0-sorry` `@verify.lean` theorem (or `@lean_model` `E0410` on `@gpu.kernel`/`@gpu.device`).
+fn verify_report_certified_by_lean_pins(
+    target_path Text,
+    parsed syntax.ParseOutput,
+    rep taut_verify_pure.VerifyReport
+) Bool
+    ensures result => rep.clauses_refuted == 0 && target_path.len() > 0
+{
+    if rep.clauses_refuted != 0 || rep.hir.has_sorry_taint || target_path.len() == 0 {
+        return false
+    }
+    if rep.diagnostics.len() == 0 && rep.clauses_unsupported == 0 {
+        return false
+    }
+    let spans = collect_lean_pin_spans(parsed)
+    if spans.len() == 0 {
+        return false
+    }
+    let fdir = cov_target_dir(target_path)
+    let audit_root = match cov_walk_up(fdir, "AGENTS.md", 10) {
+        Some(p) => loader.PathUtil.parent_dir(p)
+        None => match cov_find_enclosing_manifest(fdir) {
+            Some(m) => m.root_dir
+            None => env.Env.cwd()
+        }
+    }
+    var verified_keys List[Text] = []
+    var di = 0
+    while di < rep.diagnostics.len()
+        invariant di >= 0
+    {
+        let dg = rep.diagnostics[di]
+        if !dg.code.match(taut_verify_pure.DiagCode.E0410 | taut_verify_pure.DiagCode.E0411) {
+            return false
+        }
+        if dg.message.contains("refuted") {
+            return false
+        }
+        let si = find_lean_pin_for_line(spans, dg.line)
+        if si < 0 {
+            return false
+        }
+        let sp = spans[si]
+        if sp.is_lean_model && (!sp.is_gpu_shader || dg.code.tag() != taut_verify_pure.DiagCode.E0410.tag()) {
+            return false
+        }
+        if !audit_lean_pin_span_cached(audit_root, fdir, sp, verified_keys) {
+            return false
+        }
+        di = d_inc(di)
+    }
+    var ci = 0
+    while ci < rep.clause_outcomes.len()
+        invariant ci >= 0
+    {
+        let co = rep.clause_outcomes[ci]
+        if co.status.tag() != taut_verify_pure.ClauseStatus.Proved.tag() {
+            if co.status.tag() != taut_verify_pure.ClauseStatus.Unsupported.tag() {
+                return false
+            }
+            let si = find_lean_pin_for_clause(spans, co.fn_name, co.line)
+            if si < 0 {
+                return false
+            }
+            let sp = spans[si]
+            if sp.is_lean_model {
+                return false
+            }
+            if !audit_lean_pin_span_cached(audit_root, fdir, sp, verified_keys) {
+                return false
+            }
+        }
+        ci = d_inc(ci)
+    }
+    true
+}
+
+/// Computes the 1-based end line of inlined external dependencies inside `exp_src` (0 when no deps inlined).
+fn compute_bundled_dep_end_line(
+    target Text,
+    bp BundledPackage,
+    exp_src Text,
+    target_override Text
+) Int
+    ensures result >= 0
+{
+    if bp.file_spans.len() == 0 {
+        return 0
+    }
+    let fb = bp.file_spans[0].start_byte
+    if fb <= 0 || fb >= bp.source.len() {
+        return 0
+    }
+    let entry_raw = bp.source[fb..bp.source.len()]
+    let entry_lines = match CompilerPipeline.expand_source_to_parsed_for_target(target, entry_raw, target_override) {
+        Ok((es, _)) => ws_count_newlines(es)
+        Err(_) => ws_count_newlines(entry_raw)
+    }
+    let total_lines = ws_count_newlines(exp_src)
+    if total_lines > entry_lines { total_lines - entry_lines } else { 0 }
+}
+
+/// Evaluates proof coverage policy on a bundled compilation unit:
+/// - Entry package/file (`line > dep_end_line`) is 100% strict under `FullRequired` (rejects ALL gaps incl. `UnsafeOrExtern`).
+/// - Inlined workspace dependencies (`line <= dep_end_line`) still reject ALL safe gaps (`MissingEnsures`,
+///   `NeedsInvariant`, `UnprovedObligation`, `BrokenExternalLeanPin`) fail-closed; only separately audited
+///   dependency FFI trust boundaries (`UnsafeOrExtern`) are permitted in the dependency prefix.
+fn evaluate_bundled_policy_on_parsed(
+    target Text,
+    exp_src Text,
+    parsed syntax.ParseOutput,
+    rep taut_verify_pure.VerifyReport,
+    policy CoveragePolicy,
+    skip_verify Bool,
+    dep_end_line Int
+) Result[(Option[ProofCoverageReport], ReceiptCoverageStamp, Text), Text]
+    ensures match result { Ok(_) => true, Err(_) => !skip_verify && policy.tag() == CoveragePolicy.FullRequired.tag() }
+{
+    if skip_verify || policy.tag() == CoveragePolicy.UnprovedOptOut.tag() {
+        return Ok((None, ReceiptCoverageStamp.unproved(), ProofCoverageReporter.format_unproved_warning(target)))
+    }
+    let cov = ProofCoverageReporter.analyze_parsed(target, exp_src, parsed, rep, 0)
+    var entry_fns = 0
+    var entry_gaps = 0
+    var dep_safe_gaps = 0
+    var ei = 0
+    while ei < cov.entries.len()
+        invariant ei >= 0
+    {
+        let e = cov.entries[ei]
+        if e.line > dep_end_line {
+            entry_fns = d_inc(entry_fns)
+            if e.bucket.tag() == ProofCoverageBucket.NeedsProofOrSpec.tag() {
+                entry_gaps = d_inc(entry_gaps)
+            }
+        } else if e.bucket.tag() == ProofCoverageBucket.NeedsProofOrSpec.tag()
+            && e.gap_reason.tag() != CoverageGapReason.UnsafeOrExtern.tag() {
+            dep_safe_gaps = d_inc(dep_safe_gaps)
+        }
+        ei = d_inc(ei)
+    }
+    let bundled_ok = if dep_end_line <= 0 {
+        cov.full_coverage_ok
+    } else {
+        entry_fns > 0 && entry_gaps == 0 && dep_safe_gaps == 0
+    }
+    var eff_cov = cov
+    eff_cov.full_coverage_ok = bundled_ok
+    let stamp = ReceiptCoverageStamp.from_report(policy, eff_cov)
+    if policy.tag() == CoveragePolicy.FullRequired.tag() {
+        if !bundled_ok {
+            return Err("FAIL-CLOSED full proof coverage rejected `" ++ target ++ "`:\n" ++ cov.format_gap_diagnostics())
+        }
+        return Ok((Some(eff_cov), stamp, ""))
+    }
+    Ok((Some(eff_cov), stamp, cov.format_partial_warning()))
+}
+
+/// Evaluates bundled proof-coverage policy for `VerifyFineCache.check_file_with_policy_and_profile`,
+/// failing closed on any entry gap or dependency safe gap while formatting `rep.warnings`.
+fn finalize_bundled_file_policy_outcome(
+    path Text,
+    bp BundledPackage,
+    src Text,
+    parsed syntax.ParseOutput,
+    rep taut_verify_pure.VerifyReport,
+    base CheckSummary,
+    eff_policy CoveragePolicy,
+    opts CompileOptions,
+    stats VerifyFineCacheStats,
+    prof VerifyProfileReport,
+    fv Int
+) PolicyFileCheckOutcome
+    ensures result.fns_verified >= 0
+{
+    let safe_fv = if fv < 0 { 0 } else { fv }
+    let dep_end = compute_bundled_dep_end_line(path, bp, src, opts.target_override)
+    let (cov, stamp, init_warn) = match evaluate_bundled_policy_on_parsed(
+        path, src, parsed, rep, eff_policy, opts.skip_verify, dep_end
+    ) {
+        Ok((cov_opt, st, w)) => (
+            cov_opt ?? ProofCoverageReporter.analyze_parsed(path, src, parsed, rep, 0),
+            st,
+            w
+        )
+        Err(_) => {
+            let cov0 = ProofCoverageReporter.analyze_parsed(path, src, parsed, rep, 0)
+            return PolicyFileCheckOutcome {
+                summary = ReceiptCoverageStamp.fail_summary_for_coverage(
+                    base, path, cov0, ReceiptCoverageStamp.from_report(eff_policy, cov0)
+                )
+                cov = Some(cov0)
+                warn = stats.watchdog_advisory
+                stats = stats
+                profile = prof
+                fns_verified = safe_fv
+            }
+        }
+    }
+    var warn = init_warn
+    var wi = 0
+    while wi < rep.warnings.len()
+        invariant wi >= 0
+    {
+        warn = if warn.is_empty() { rep.warnings[wi] } else { warn ++ "\n" ++ rep.warnings[wi] }
+        wi = d_inc(wi)
+    }
+    if !stats.watchdog_advisory.is_empty() {
+        if !warn.is_empty() { warn = warn ++ "\n" }
+        warn = warn ++ stats.watchdog_advisory
+    }
+    PolicyFileCheckOutcome {
+        summary = ReceiptCoverageStamp.attach_to_summary(base, stamp)
+        cov = Some(cov)
+        warn = warn
+        stats = stats
+        profile = prof
+        fns_verified = safe_fv
     }
 }
