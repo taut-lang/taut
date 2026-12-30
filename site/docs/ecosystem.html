@@ -1,0 +1,225 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <meta name="theme-color" content="#f8f7f3">
+  <script src="../theme-init.js"></script>
+  <meta name="description" content="Taut Ecosystem Architecture &amp; 10-Repo Pure-Taut Map: 26,339 0-sorry Lean 4.36.0 theorems, 9/10 repos LOCKED_100, taut std/ 2,704/2,704, unified 5-Dim D-84 benchmarks, live arenas, and domain hero cases.">
+  <title>Ecosystem Architecture &amp; 10-Repo Map — Taut Docs</title>
+  <link rel="icon" href="../mark.png" type="image/png">
+  <link rel="stylesheet" href="../style.css">
+  <script src="../site.js" defer></script>
+</head>
+<body>
+  <a class="skip-link" href="#main">Skip to content</a>
+  <header class="site-header">
+    <nav class="container topbar" aria-label="Main">
+      <a class="brand" href="../" aria-label="Taut home"><span class="brand-mark" aria-hidden="true"></span>Taut</a>
+      <ul class="nav-links">
+        <li><a class="nav-ecosystem" href="https://taut-lang.github.io/">&larr; Ecosystem</a></li>
+        <li><a href="../">Overview</a></li>
+        <li><a href="./" aria-current="page">Docs</a></li>
+        <li><a href="../guide/">Guide</a></li>
+        <li><a href="../spec/">Spec</a></li>
+        <li><a href="../cookbook/">Cookbook</a></li>
+        <li><a href="../stdlib/">Stdlib</a></li>
+        <li><a href="../taut-lean/">taut-lean</a></li>
+        <li><a href="../references/">References</a></li>
+        <li><a href="../ai-demo/">AI Demo</a></li>
+        <li><a class="nav-pill" href="../playground/">Playground</a></li>
+        <li><a class="nav-repo" href="https://github.com/taut-lang/taut">GitHub</a></li>
+      </ul>
+      <button class="nav-toggle" type="button" popovertarget="site-menu" aria-label="Open navigation menu">Menu</button>
+    </nav>
+    <div id="site-menu" class="nav-drawer" popover="auto">
+      <ul class="nav-drawer-list">
+        <li><a href="https://taut-lang.github.io/">&larr; Ecosystem</a></li>
+        <li><a href="../">Overview</a></li>
+        <li><a href="./" aria-current="page">Docs</a></li>
+        <li><a href="../guide/">Guide</a></li>
+        <li><a href="../spec/">Language Spec</a></li>
+        <li><a href="../cookbook/">Cookbook</a></li>
+        <li><a href="../stdlib/">Standard Library</a></li>
+        <li><a href="../taut-lean/">taut-lean</a></li>
+        <li><a href="../references/">References</a></li>
+        <li><a href="../ai-demo/">Live AI Demo</a></li>
+        <li><a href="../playground/">Playground</a></li>
+        <li><a href="https://github.com/taut-lang/taut">GitHub Repository</a></li>
+      </ul>
+    </div>
+  </header>
+
+  <main id="main" class="container guide-layout">
+    <aside class="guide-aside" aria-label="Ecosystem sections">
+      <nav>
+        <h2>Ecosystem Map</h2>
+        <a href="#snapshot">1. Verified 2026-12-30 Stats</a>
+        <a href="#repos">2. 10 Pure-Taut Repos</a>
+        <a href="#benchmarks">3. 5-Dim Scoreboard (D-84)</a>
+        <a href="#hero-cases">4. 7 Domain Hero Cases</a>
+        <a href="#decisions">5. Core Decisions (D-01&ndash;D-88)</a>
+        <a href="#roadmap">6. Active Roadmap</a>
+        <a href="#releases">7. Packaging &amp; Pre-1.0</a>
+      </nav>
+    </aside>
+
+    <div class="guide-content">
+      <div class="guide-intro">
+        <p class="eyebrow">Taut Docs &middot; 10-Repo Pure-Taut Ecosystem (Pre-1.0 0.x)</p>
+        <h1>Ten Pure-Taut systems repositories proving Taut in production</h1>
+        <p>Taut does not validate itself only on toy benchmarks: the Taut ecosystem builds a native compiler backend, a Lean 4 theorem prover, a C/C++ compiler, a Go compiler, a Python 3.14t No-GIL JIT, a WebAssembly VM, a verified microkernel, a math verification library, and Taut's own self-hosting compiler &mdash; all in Pure Taut.</p>
+        <div class="arena-strip" aria-label="Live public verification and benchmark dashboards">
+          <a class="arena-pill" href="https://taut-lang.github.io/taut-arena/">Live Formal Arena <code>taut-arena</code> &rarr;</a>
+          <a class="arena-pill" href="https://taut-lang.github.io/taut-leaderboards/">Live Benchmarks <code>taut-leaderboards</code> &rarr;</a>
+          <a class="arena-pill" href="https://arena.lean-lang.org/checker/taut-lean/">Lean Checker Arena <code>taut-lean</code> &rarr;</a>
+        </div>
+      </div>
+
+      <section class="guide-section" id="snapshot">
+        <h2>1. Verified <code>main</code> Snapshot (2026-12-30)</h2>
+        <p>Taut is honestly positioned as <strong>pre-1.0 (<code>0.x</code>)</strong> while maintaining strict formal and empirical gates on merged <code>main</code>:</p>
+        <div class="stats-strip" aria-label="Verified 2026-12-30 ecosystem statistics">
+          <div class="stat-box"><strong>26,339</strong><span>Merged <code>0-sorry</code> Lean 4.36.0 theorems across 10 Pure-Taut repos</span></div>
+          <div class="stat-box"><strong>9 / 10</strong><span>Ecosystem repos at full-repo <code>100.00% LOCKED_100</code></span></div>
+          <div class="stat-box"><strong>2,704 / 2,704</strong><span><code>taut</code> <code>std/</code> 100.00% verified safe &amp; <code>43/43 LOCKED_100</code></span></div>
+          <div class="stat-box"><strong>0% Rust</strong><span>Pure-Taut repository (<code>H23</code>); frozen read-only Stage-0 seed isolated in <code>taut-stage0</code></span></div>
+        </div>
+      </section>
+
+      <section class="guide-section" id="repos">
+        <h2>2. The 10 Pure-Taut Repositories</h2>
+        <div class="table-wrapper" tabindex="0" role="region" aria-label="Map of the 10 Pure-Taut ecosystem repositories">
+          <table class="data-table stack-mobile">
+            <thead>
+              <tr>
+                <th scope="col">Repository</th>
+                <th scope="col">Role</th>
+                <th scope="col">Key Engineering &amp; Formal Proof Highlights</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr class="highlight-row">
+                <td data-label="Repo"><strong><a href="https://github.com/taut-lang/taut"><code>taut</code></a></strong></td>
+                <td data-label="Role">Language, Pure-Taut Compiler, Proof Kernel, Runtime &amp; Frozen <code>std/</code></td>
+                <td data-label="Highlights">81-module genuine <code>S2 &rarr; S3</code> DDC self-hosting, <code>std/</code> 2,704/2,704 (43/43 <code>LOCKED_100</code>), <code>packages/*</code> 39/39 <code>LOCKED_100</code>, 1.06&times; faster than C across 16 benches.</td>
+              </tr>
+              <tr class="highlight-row">
+                <td data-label="Repo"><strong><a href="https://github.com/taut-lang/kova"><code>kova</code></a></strong></td>
+                <td data-label="Role">Native / Cross / Wasm Compiler Backend (KIR)</td>
+                <td data-label="Highlights"><code>0.9785&times;</code> geomean vs Clang 22.1.8 <code>-O3</code> across 6 kernels, 5.58&times; faster cold, 9.0&times; less RSS, declarative multi-arch C-ABI, 2,337+ Lean 4 theorems + <code>D-81</code> Mach-O/ELF64 leaf proofs.</td>
+              </tr>
+              <tr class="highlight-row">
+                <td data-label="Repo"><strong><a href="../taut-lean/"><code>taut-lean</code></a></strong></td>
+                <td data-label="Role">Pure-Taut Lean 4 Theorem Prover &amp; 0-Axiom Kernel</td>
+                <td data-label="Highlights">11/11 <code>--strict</code> zero-axiom parity vs Lean 4.36.0, 1.88&times;&ndash;16.2&times; faster cold, 5.2&times;&ndash;54.8&times; less RSS, 3.39 MB standalone binary vs 3.0 GB; live on <a href="https://arena.lean-lang.org/checker/taut-lean/">Lean Checker Arena</a>.</td>
+              </tr>
+              <tr>
+                <td data-label="Repo"><strong><a href="https://github.com/taut-lang/carve"><code>carve</code></a></strong></td>
+                <td data-label="Role">Pure-Taut C/C++ Compiler</td>
+                <td data-label="Highlights">Beats Apple Clang 21 across all 5 dims on 140k-LOC <code>sqlite3.c</code> (7.54 ms vs 8.12 ms, 1.95&times; cold, 658.3 KB stripped) via Kova C-ABI convergence.</td>
+              </tr>
+              <tr>
+                <td data-label="Repo"><strong><a href="https://github.com/taut-lang/pivot"><code>pivot</code></a></strong></td>
+                <td data-label="Role">Pure-Taut Python 3.14t No-GIL JIT Runtime</td>
+                <td data-label="Highlights">256&times;256 f64 matmul in 1.525 ms (3.4&times; Mojo SIMD4, 352&times; CPython, <code>deopts=0</code>) in a 3.05 MiB runtime.</td>
+              </tr>
+              <tr>
+                <td data-label="Repo"><strong><a href="https://github.com/taut-lang/keel"><code>keel</code></a></strong></td>
+                <td data-label="Role">Verified Microkernel &amp; Bare-Metal MCU OS</td>
+                <td data-label="Highlights">103.0 KB RV64 &amp; 12.5 KB MCU32 ELFs, dual-arch ELF64 Z3 leaf proofs, branded <code>@linear</code> <code>RingEpoch</code> ABA-freedom.</td>
+              </tr>
+              <tr>
+                <td data-label="Repo"><strong><a href="https://github.com/taut-lang/gantry"><code>gantry</code></a></strong></td>
+                <td data-label="Role">Pure-Taut Go Compiler</td>
+                <td data-label="Highlights">19/19 faster than Go 1.27.4 &amp; 12/17 faster than <code>llgo2 -O3</code>; 49.3 KB stripped binary (23.7&times; smaller than Go).</td>
+              </tr>
+              <tr>
+                <td data-label="Repo"><strong><a href="https://github.com/taut-lang/wasmvm"><code>wasmvm</code></a></strong></td>
+                <td data-label="Role">Pure-Taut WebAssembly VM + Kova Tier-2 JIT</td>
+                <td data-label="Highlights">53,377 iter/s CoreMark (1.43&times; Go JIT) at 3.2 MB RSS (9&times; less RAM), 82,374/82,374 Wasm spec tests, interp-vs-JIT Lean 4 equivalence.</td>
+              </tr>
+              <tr>
+                <td data-label="Repo"><strong><a href="https://github.com/taut-lang/taut-kit"><code>taut-kit</code></a></strong></td>
+                <td data-label="Role">Shared Pure-Taut KBC v1 SDK, <code>verifykit</code> &amp; <code>lint_style</code></td>
+                <td data-label="Highlights">Canonical KBC v1 wire encoder, <code>S001</code>&ndash;<code>S048</code> ecosystem style linter pinned across all 10 repos.</td>
+              </tr>
+              <tr>
+                <td data-label="Repo"><strong><a href="https://github.com/taut-lang/taut-mathlib"><code>taut-mathlib</code></a></strong></td>
+                <td data-label="Role">Verified Mathematical &amp; Physics Library</td>
+                <td data-label="Highlights">Exact <code>Real</code> / <code>Rat</code> / algebra / relativity (<code>&Lambda;&#7488; &eta; &Lambda; = &eta;</code>) &amp; numerical <code>ErrorBound</code> theorems bridging <code>exact { ... }</code> to Lean 4.36.0.</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+        <p class="muted-note mt-sm">Note: The read-only frozen Stage-0 Rust bootstrap seed lives separately in <a href="https://github.com/taut-lang/taut-stage0"><code>taut-lang/taut-stage0</code></a> (<code>v0.6.1-stage0-frozen</code>) and is fetched via SHA-256 verification only when bootstrapping from scratch.</p>
+      </section>
+
+      <section class="guide-section" id="benchmarks">
+        <h2>3. Unified 5-Dimension Benchmark Standard (<code>D-84</code>)</h2>
+        <p>Every project in the ecosystem reports apples-to-apples measurements across all five dimensions &mdash; (1) Cold compile + RSS, (2) Warm compile + RSS, (3) 1-line incremental edit + RSS, (4) Runtime performance with exact output parity, and (5) Stripped binary size + runtime RSS. Explore interactive charts on the <a href="../#benchmarks">Overview Benchmarks panel</a> or live continuous runs on <a href="https://taut-lang.github.io/taut-leaderboards/"><code>taut-leaderboards</code></a>.</p>
+      </section>
+
+      <section class="guide-section" id="hero-cases">
+        <h2>4. Seven Real-World Engineering Hero Cases</h2>
+        <p>Every domain below ships runnable, verified examples (<code>live_objects = 0</code>) documented step-by-step in our <a href="../cookbook/">Cookbook</a>:</p>
+        <ul>
+          <li><strong>FinTech &amp; ERP</strong>: Double-entry ledger conservation with <code>record ... where</code> + mandatory rollback <code>@linear Tx/FailedTx</code> (<a href="../cookbook/#business-tx">Cookbook Ch. 9</a>).</li>
+          <li><strong>Distributed &amp; Cloud</strong>: 44.5&times; lower C10K RSS &amp; 23.0&times; lower GC spike vs Go, Raft WAL persistence, and deterministic simulation testing (<a href="./memory-and-runtime.html#concurrency-c10k">Concurrency Guide</a> &middot; <a href="../cookbook/#state-machine">Cookbook Ch. 10</a>).</li>
+          <li><strong>AI, GPU &amp; Python 3.14t</strong>: 98.4% Apple MPS Metal Tile-IR FP16 GEMM, PyTorch-style static shape proofs, PEP 703 No-GIL wheels, and the <a href="../ai-demo/">83 KB Browser AI Demo</a> (<a href="../cookbook/#pytorch-nn">Cookbook Ch. 18&ndash;21</a>).</li>
+          <li><strong>Embedded &amp; Bare-Metal</strong>: <code>@mem.no_heap</code> + <code>@ffi.repr(C)</code> + linear DMA tokens targeting ESP32, Cortex-M, RV64 &amp; Wasm64 (<a href="../cookbook/#zero-gc">Cookbook Ch. 15</a> &middot; <a href="../references/#targets">32 Targets</a>).</li>
+          <li><strong>GameDev 120 FPS Zero-GC</strong>: <code>@mem.fip</code> SoA ECS physics powering the 66 KB 3D Metal + Wasm game Prism Tempo (<a href="../cookbook/#gamedev-gpui">Cookbook Ch. 16</a>).</li>
+          <li><strong>GPUI Native Desktop</strong>: 100k-line O(1) virtual scroll GPU UI with zero-NaN <code>LayoutRect</code> &amp; CoreText glyphs (<a href="../cookbook/#gamedev-gpui">Cookbook Ch. 16</a>).</li>
+          <li><strong>Formal Provers &amp; SV-COMP</strong>: <code>taut-lean</code> 11/11 strict 0-axiom parity, 26,339 0-sorry Lean 4 theorems, and 253/253 SV-COMP (<a href="./formal-verification.html">Formal Verification Guide</a>).</li>
+        </ul>
+      </section>
+
+      <section class="guide-section" id="decisions">
+        <h2>5. Architectural Decisions Overview (<code>D-01</code>&ndash;<code>D-88</code>)</h2>
+        <ul>
+          <li><strong><code>D-01</code>&ndash;<code>D-17</code> (Core &amp; Verification Foundation)</strong>: 35 hard keywords, <code>VerifiedHir</code> + typed SSA MIR, unified checked arithmetic &amp; casts, zero-dep proof kernel, Layer-2/3 0-byte erasure, pre/post-O2 translation validation, GPU static safety proofs, and completeness governance.</li>
+          <li><strong><code>D-18</code>&ndash;<code>D-28</code> (Runtime, Ergonomics &amp; Benchmarks)</strong>: M:N stackless async with <code>detach M</code>, compact POD lists, Directory-as-Package (<code>D-26</code>), <code>quote match_arms</code> + <code>pack_bits</code> (<code>D-27</code>), and SV-COMP / Mariposa formal evaluation (<code>D-28</code>).</li>
+          <li><strong><code>D-49</code>&ndash;<code>D-79</code> (MVS, Nominal Types &amp; Zero-Rust Cutover)</strong>: <code>@mem.no_cow</code>, nominal <code>type</code> (<code>D-54</code>), <code>c"..."</code>/<code>b"..."</code> (<code>D-55</code>), <code>@ffi.repr</code> enums (<code>D-60</code>), <code>@linear</code> records (<code>D-62</code>), frozen <code>std/</code> API lock (<code>D-70</code>), chained postfix ergonomics (<code>D-76</code>), <code>S001</code>&ndash;<code>S048</code> style governance (<code>D-77</code>), and Zero-Rust Pure-Taut repository lock (<code>D-79</code> / <code>H23</code>).</li>
+          <li><strong><code>D-80</code>&ndash;<code>D-88</code> (Formal Ergonomics &amp; Ecosystem Scale)</strong>: Law-carrying typeclasses (<code>D-80</code>), provable optimality &amp; <code>taut-lean</code> (<code>D-81</code>), auto-formalization stack (<code>D-82</code>), Kova declarative C-ABI (<code>D-83</code>), 5-dim benchmarks (<code>D-84</code>), canonical formal syntax (<code>D-85</code>), algebraic integers (<code>D-86</code>), unified parameter binding with bare <code>*</code> (<code>D-87</code>), and <code>@file(...)</code> / <code>taut.toml</code> policy gates (<code>D-88</code>).</li>
+        </ul>
+      </section>
+
+      <section class="guide-section" id="roadmap">
+        <h2>6. Active Roadmap Priorities</h2>
+        <ul>
+          <li><strong>Pure-Taut SSA-MIR Verification Migration</strong>: move remaining name-keyed L0 tables onto SSA <code>ValueId</code>s so aliasing/shadowing invalidation bugs are unrepresentable by construction.</li>
+          <li><strong>Zero-C11 Pure-Taut Runtime Completion</strong>: eliminate the final thin C11 glue lines across macOS, Linux, Windows, and Wasm32 freestanding PALs.</li>
+          <li><strong><code>dyn Trait</code> &amp; Closure Optimization</strong>: small-object inline dispatch, devirtualization, non-escaping zero-RC closures, and escape-driven stack/slab allocation tiers.</li>
+          <li><strong>Single-Generation Self-Host Cutover</strong>: retire Stage-0 compatibility shims cleanly as Pure-Taut <code>tautc</code> handles 100% of CI and release builds.</li>
+        </ul>
+      </section>
+
+      <section class="guide-section" id="releases">
+        <h2>7. Packaging, Distribution &amp; Pre-1.0 Policy</h2>
+        <p>Taut distributes SHA-256-verified archives for macOS (ARM64/x64), Linux (x64/ARM64/i686/ARMv7 + <code>.deb</code>/<code>.rpm</code>), and Windows (x64/ARM64/x86 MSVC), plus Homebrew (<code>taut-lang/tap/taut</code>), WinGet, Scoop, AUR, Gemfury APT/YUM, and GitHub Action <code>taut-lang/setup-taut@v1</code>. Core <code>std/</code> symbols are compatibility-checked via <code>taut api check</code> (<code>ADR-0008</code>), while Tier-2 frameworks (<code>taut-ai</code>, <code>taut-nn</code>, <code>taut-gpu</code>, <code>taut-web</code>, <code>taut-db</code>, <code>taut-desktop</code>, <code>taut-game</code>) iterate rapidly inside <code>packages/*</code>.</p>
+        <p class="mt-md">Continue reading: <a href="./compiler-and-kova.html">Compiler &amp; Kova Backend Guide &rarr;</a> &middot; <a href="./ai-agents-and-skills.html">AI Agents &amp; Skills &rarr;</a></p>
+      </section>
+    </div>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container footer-inner">
+      <a class="brand" href="../"><span class="brand-mark" aria-hidden="true"></span>Taut</a>
+      <div class="footer-links">
+        <a href="../">Overview</a>
+        <a href="./">Docs</a>
+        <a href="../guide/">Guide</a>
+        <a href="../spec/">Spec</a>
+        <a href="../cookbook/">Cookbook</a>
+        <a href="../stdlib/">Stdlib</a>
+        <a href="../taut-lean/">taut-lean</a>
+        <a href="../references/">References</a>
+        <a href="../playground/">Playground</a>
+        <a href="https://github.com/taut-lang/taut">GitHub</a>
+      </div>
+      <span>Open source under the MIT License.</span>
+    </div>
+  </footer>
+</body>
+</html>

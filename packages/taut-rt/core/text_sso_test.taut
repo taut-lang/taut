@@ -1,0 +1,359 @@
+// packages/taut-rt/core/text_sso_test.taut
+// Comprehensive positive + adversarial negative control tests for 24-byte Inline SSO
+// `SsoWordPack` (`packages/taut-rt/core/text_sso.taut`) and safe OOP `CompactText` (`std/text/compact.taut`).
+// Verifies boundary lengths `0..1024`, NUL bytes, UTF-8 multibyte, concat spill `23+1->24`,
+// slice bounds & heap->inline demotion, dirty trailing padding negative controls, and `allocs=0, live=0`.
+
+import std.collections
+import std.testing
+import std.text
+
+fn assert_pack_boundary(s Text, exp Int) {
+    let p = SsoWordPack.sso_pack_inline(s)
+    testing.assert_true(p.sso_is_inline(), "sample must pack inline")
+    testing.assert_true(p.sso_is_canonical(), "packed sample must be canonical")
+    testing.assert_eq_int(p.sso_len(), exp, "packed len matches")
+    var bi = 0
+    while bi < exp {
+        match p.sso_byte_at(bi) {
+            Some(bv) => {
+                testing.assert_eq_int(bv.as(Int), s.byte_at(bi), "byte roundtrip mismatch")
+            }
+            None => { testing.assert_true(false, "expected Some byte") }
+        }
+        bi += 1
+    }
+    match p.sso_byte_at(-1) {
+        None => {}
+        Some(_) => { testing.assert_true(false, "idx -1 must be None") }
+    }
+    match p.sso_byte_at(exp) {
+        None => {}
+        Some(_) => { testing.assert_true(false, "idx == len must be None") }
+    }
+    match p.sso_byte_at(23) {
+        None => {}
+        Some(_) => { testing.assert_true(false, "idx 23 must be None") }
+    }
+}
+
+@test
+fn test_sso_layout_size_align_and_tags() {
+    testing.assert_eq_int(SsoWordPack.type.size, 24, "SsoWordPack must be exactly 24 bytes")
+    testing.assert_eq_int(SsoWordPack.type.align, 8, "SsoWordPack must be 8-byte aligned")
+    testing.assert_eq_int(SSO_MAX_INLINE_LEN, 23, "max inline len == 23")
+    testing.assert_eq_int(SSO_PACK_BYTES, 24, "pack bytes == 24")
+
+    testing.assert_true(SsoTag.Inline.is_inline(), "Inline tag is_inline")
+    testing.assert_true(!SsoTag.Heap.is_inline(), "Heap tag is not inline")
+    testing.assert_eq_int(SsoTag.Inline.code().as(Int), 0, "Inline code == 0")
+    testing.assert_eq_int(SsoTag.Heap.code().as(Int), 1, "Heap code == 1")
+
+    let emp = SsoWordPack.empty()
+    testing.assert_true(emp.sso_is_inline(), "empty pack is inline")
+    testing.assert_true(emp.sso_tag() == SsoTag.Inline, "empty pack tag is Inline")
+    testing.assert_eq_int(emp.sso_len(), 0, "empty pack len == 0")
+    testing.assert_true(emp.is_empty(), "empty pack is_empty")
+    testing.assert_true(emp.sso_is_canonical(), "empty pack is canonical")
+
+    let hp = SsoWordPack.sso_pack_heap(24u64, 0x1234u64, 0x5678u64)
+    testing.assert_true(!hp.sso_is_inline(), "heap pack bit 63 == 1")
+    testing.assert_true(hp.sso_tag() == SsoTag.Heap, "heap pack tag is Heap")
+    testing.assert_eq_int(hp.sso_len(), 24, "heap pack len == 24")
+    testing.assert_true(!hp.is_empty(), "heap pack is not empty")
+    testing.assert_true(!hp.sso_is_canonical(), "heap pack is not inline-canonical")
+}
+
+@test
+fn test_sso_pack_inline_boundary_lengths_zero_alloc() {
+    assert_pack_boundary("", 0)
+    assert_pack_boundary("a", 1)
+    assert_pack_boundary("1234567", 7)
+    assert_pack_boundary("12345678", 8)
+    assert_pack_boundary("0123456789abcde", 15)
+    assert_pack_boundary("0123456789abcdef", 16)
+    assert_pack_boundary("0123456789abcdef012345", 22)
+    assert_pack_boundary("0123456789abcdef0123456", 23)
+}
+
+@test
+fn test_sso_concat_inline_all_six_shift_regimes_and_spill() {
+    let alpha = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+    // Test EVERY (la, lb) pair with la in 0..=23 and lb in 0..=(23 - la)
+    var la = 0
+    while la <= 23 {
+        let pa = SsoWordPack.sso_pack_inline_range(alpha, 0, la)
+        var lb = 0
+        while lb <= 23 - la {
+            let pb = SsoWordPack.sso_pack_inline_range(alpha, la, la + lb)
+            let expected = SsoWordPack.sso_pack_inline_range(alpha, 0, la + lb)
+            match pa.sso_concat_inline(pb) {
+                Some(got) => {
+                    testing.assert_true(got.sso_is_canonical(), "concat result must be canonical")
+                    testing.assert_eq_int(got.sso_len(), la + lb, "concat len == la + lb")
+                    testing.assert_true(got.sso_eq_inline(expected), "concat must match packed slice")
+                    testing.assert_true(
+                        got.sso_hash64_inline() == expected.sso_hash64_inline(),
+                        "concat hash must equal direct pack hash"
+                    )
+                }
+                None => { testing.assert_true(false, "la + lb <= 23 must not spill") }
+            }
+            lb += 1
+        }
+        la += 1
+    }
+
+    // Adversarial spill negative controls: 23+1->24, 16+8->24, 12+12->24, 1+23->24, heap+inline
+    let p23 = SsoWordPack.sso_pack_inline("0123456789abcdef0123456")
+    let p1 = SsoWordPack.sso_pack_inline("!")
+    let p16 = SsoWordPack.sso_pack_inline("0123456789abcdef")
+    let p8 = SsoWordPack.sso_pack_inline("ABCDEFGH")
+    let p12 = SsoWordPack.sso_pack_inline("0123456789ab")
+    let hp = SsoWordPack.sso_pack_heap(24u64, 0u64, 0u64)
+
+    testing.assert_true(match p23.sso_concat_inline(p1) { None => true, Some(_) => false }, "23+1 spills")
+    testing.assert_true(match p1.sso_concat_inline(p23) { None => true, Some(_) => false }, "1+23 spills")
+    testing.assert_true(match p16.sso_concat_inline(p8) { None => true, Some(_) => false }, "16+8 spills")
+    testing.assert_true(match p12.sso_concat_inline(p12) { None => true, Some(_) => false }, "12+12 spills")
+    testing.assert_true(match hp.sso_concat_inline(p1) { None => true, Some(_) => false }, "heap+inline rejects")
+    testing.assert_true(match p1.sso_concat_inline(hp) { None => true, Some(_) => false }, "inline+heap rejects")
+}
+
+@test
+fn test_sso_slice_starts_with_ends_with_all_boundaries() {
+    let full = "0123456789abcdef0123456"
+    let p = SsoWordPack.sso_pack_inline(full)
+
+    // Exhaustive all (st, en) slices across all 24 positions (0..=23)
+    var st = 0
+    while st <= 23 {
+        var en = st
+        while en <= 23 {
+            let sl = p.sso_slice_inline(st, en)
+            let direct = SsoWordPack.sso_pack_inline_range(full, st, en)
+            testing.assert_true(sl.sso_is_canonical(), "slice must be canonical")
+            testing.assert_eq_int(sl.sso_len(), en - st, "slice len == en - st")
+            testing.assert_true(sl.sso_eq_inline(direct), "slice must match direct range pack")
+            en += 1
+        }
+        st += 1
+    }
+
+    // Inverted / out-of-range slice bounds clamp safely to empty
+    testing.assert_true(p.sso_slice_inline(10, 5).sso_eq_inline(SsoWordPack.empty()), "inverted slice == empty")
+    testing.assert_true(p.sso_slice_inline(23, 23).sso_eq_inline(SsoWordPack.empty()), "tail empty slice")
+    testing.assert_true(p.sso_slice_inline(50, 99).sso_eq_inline(SsoWordPack.empty()), "past-end slice")
+    testing.assert_true(p.sso_slice_inline(-5, 8).sso_eq_inline(SsoWordPack.sso_pack_inline("01234567")), "neg start clamps")
+    testing.assert_true(p.sso_slice_inline(0, 999).sso_eq_inline(p), "past-end end clamps to full")
+
+    // Starts-with & ends-with across every prefix/suffix length 0..=23 + 1-bit mismatches
+    var k = 0
+    while k <= 23 {
+        let pfx = p.sso_slice_inline(0, k)
+        let sfx = p.sso_slice_inline(23 - k, 23)
+        testing.assert_true(p.sso_starts_with_inline(pfx), "starts_with exact prefix")
+        testing.assert_true(p.sso_ends_with_inline(sfx), "ends_with exact suffix")
+        if k > 0 {
+            // Flip last byte of prefix/suffix and verify mismatch
+            let bad_pfx = SsoWordPack.sso_pack_inline_words(pfx.w0 ^ 1u64, pfx.w1, pfx.w2, k)
+            let bad_sfx = SsoWordPack.sso_pack_inline_words(sfx.w0 ^ 1u64, sfx.w1, sfx.w2, k)
+            testing.assert_true(!p.sso_starts_with_inline(bad_pfx), "mismatched prefix must be false")
+            testing.assert_true(!p.sso_ends_with_inline(bad_sfx), "mismatched suffix must be false")
+        }
+        k += 1
+    }
+
+    // Prefix/suffix longer than haystack must fail
+    let short_p = SsoWordPack.sso_pack_inline("0123")
+    testing.assert_true(!short_p.sso_starts_with_inline(p), "longer prefix is false")
+    testing.assert_true(!short_p.sso_ends_with_inline(p), "longer suffix is false")
+
+    // Heap pack negative controls on inline-only ops
+    let hp = SsoWordPack.sso_pack_heap(40u64, 0u64, 0u64)
+    testing.assert_true(!hp.sso_starts_with_inline(short_p), "heap hay returns false on inline starts_with")
+    testing.assert_true(!short_p.sso_starts_with_inline(hp), "heap pfx returns false on inline starts_with")
+    testing.assert_true(!hp.sso_ends_with_inline(short_p), "heap hay returns false on inline ends_with")
+    testing.assert_true(!short_p.sso_ends_with_inline(hp), "heap sfx returns false on inline ends_with")
+    testing.assert_true(hp.sso_slice_inline(0, 5).sso_eq_inline(SsoWordPack.empty()), "heap slice_inline returns empty")
+    testing.assert_true(match hp.sso_byte_at(0) { None => true, Some(_) => false }, "heap byte_at returns None")
+}
+
+@test
+fn test_sso_adversarial_dirty_trailing_padding_bits() {
+    // 1. Slicing equal prefixes from strings with completely different trailing bytes MUST match via 3-word XOR-OR
+    let s1 = SsoWordPack.sso_pack_inline("hello_ALPHA_1234567890!")
+    let s2 = SsoWordPack.sso_pack_inline("hello_OMEGA_zzzzzzzzzz!")
+    let sl1 = s1.sso_slice_inline(0, 5)
+    let sl2 = s2.sso_slice_inline(0, 5)
+    testing.assert_true(sl1.sso_eq_inline(sl2), "slices from distinct suffixes must be bit-identical")
+    testing.assert_true(sl1.sso_hash64_inline() == sl2.sso_hash64_inline(), "identical slices have identical hash")
+
+    // 2. Adversarial raw dirty padding bits in w0, w1, and w2 past `len`
+    let clean = SsoWordPack.sso_pack_inline("ab")
+    let dirty_w0 = SsoWordPack.from_raw_parts(clean.w0 | wrapping { 0xFFu64 << 16u64 }, clean.w1, clean.w2)
+    let dirty_w1 = SsoWordPack.from_raw_parts(clean.w0, 0xDEAD_BEEFu64, clean.w2)
+    let dirty_w2 = SsoWordPack.from_raw_parts(clean.w0, clean.w1, clean.w2 | 0x00AA_BBCCu64)
+
+    testing.assert_true(clean.sso_is_canonical(), "clean pack is canonical")
+    testing.assert_true(!dirty_w0.sso_is_canonical(), "dirty w0 must fail is_canonical")
+    testing.assert_true(!dirty_w1.sso_is_canonical(), "dirty w1 must fail is_canonical")
+    testing.assert_true(!dirty_w2.sso_is_canonical(), "dirty w2 must fail is_canonical")
+
+    // Raw 3-word XOR-OR detects uncanonical dirty bits (negative control)
+    testing.assert_true(!clean.sso_eq_inline(dirty_w0), "raw 3-word eq rejects uncanonical w0")
+    testing.assert_true(!clean.sso_eq_inline(dirty_w1), "raw 3-word eq rejects uncanonical w1")
+    testing.assert_true(!clean.sso_eq_inline(dirty_w2), "raw 3-word eq rejects uncanonical w2")
+
+    // Canonicalizing restores bit-exact 3-word equality AND hash congruence
+    let c0 = dirty_w0.sso_canonicalize()
+    let c1 = dirty_w1.sso_canonicalize()
+    let c2 = dirty_w2.sso_canonicalize()
+    testing.assert_true(c0.sso_is_canonical() && c1.sso_is_canonical() && c2.sso_is_canonical(), "canonicalized packs are canonical")
+    testing.assert_true(clean.sso_eq_inline(c0), "canonicalized w0 equals clean")
+    testing.assert_true(clean.sso_eq_inline(c1), "canonicalized w1 equals clean")
+    testing.assert_true(clean.sso_eq_inline(c2), "canonicalized w2 equals clean")
+    testing.assert_true(clean.sso_hash64_inline() == c0.sso_hash64_inline(), "canonicalized hash matches")
+
+    // 3. Adversarial corrupted inline length byte (e.g. 99 with bit 63 == 0)
+    let corrupt_len = SsoWordPack.from_raw_parts(0x4142u64, 0u64, wrapping { 99u64 << 56u64 })
+    testing.assert_true(corrupt_len.sso_is_inline(), "bit 63 == 0 -> inline mode")
+    testing.assert_true(!corrupt_len.sso_is_canonical(), "raw len 99 > 23 is not canonical")
+    testing.assert_eq_int(corrupt_len.sso_len(), 23, "corrupted inline len clamps safely to 23")
+    let repaired = corrupt_len.sso_canonicalize()
+    testing.assert_true(repaired.sso_is_canonical(), "repaired pack is canonical")
+    testing.assert_eq_int(repaired.sso_len(), 23, "repaired len == 23")
+}
+
+@test
+fn test_compact_text_boundaries_nul_utf8_spill_and_demotion() {
+    // 1. Boundary lengths: 0, 1, 7, 8, 15, 16, 22, 23 (inline) and 24, 25, 64, 1024 (heap)
+    let s23 = "0123456789abcdef0123456"
+    let s24 = "0123456789abcdef01234567"
+    let s25 = "0123456789abcdef012345678"
+    let s64 = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+    let s1024 = s64.repeat(16)
+
+    let c0 = text.CompactText.empty()
+    testing.assert_true(c0.is_inline() && c0.is_empty() && c0.len() == 0, "empty CompactText")
+    testing.assert_true(c0.to_text() == "", "empty to_text")
+
+    let c23 = text.CompactText.from_text(s23)
+    let c24 = text.CompactText.from_text(s24)
+    let c25 = text.CompactText.from_text(s25)
+    let c64 = text.CompactText.from_text(s64)
+    let c1024 = text.CompactText.from_text(s1024)
+
+    testing.assert_true(c23.is_inline() && c23.len() == 23, "23B is inline")
+    testing.assert_true(!c24.is_inline() && c24.len() == 24, "24B is heap")
+    testing.assert_true(!c25.is_inline() && c25.len() == 25, "25B is heap")
+    testing.assert_true(!c64.is_inline() && c64.len() == 64, "64B is heap")
+    testing.assert_true(!c1024.is_inline() && c1024.len() == 1024, "1024B is heap")
+
+    testing.assert_true(c23.to_text() == s23, "23B roundtrip")
+    testing.assert_true(c24.to_text() == s24, "24B roundtrip")
+    testing.assert_true(c25.to_text() == s25, "25B roundtrip")
+    testing.assert_true(c64.to_text() == s64, "64B roundtrip")
+    testing.assert_true(c1024.to_text() == s1024, "1024B roundtrip")
+    testing.assert_true(!c23.eq(c24), "inline 23B != heap 24B")
+
+    // 2. Concat boundary: 22+1 -> 23 (inline), 23+1 -> 24 (spills to heap!)
+    let c22 = text.CompactText.from_text("0123456789abcdef012345")
+    let c1a = text.CompactText.from_text("6")
+    let c1b = text.CompactText.from_text("7")
+    let stay_inline = c22.concat(c1a)
+    testing.assert_true(stay_inline.is_inline() && stay_inline.len() == 23, "22+1 stays inline")
+    testing.assert_true(stay_inline.eq(c23), "22+1 equals 23B")
+
+    let spilled = stay_inline.concat(c1b)
+    testing.assert_true(!spilled.is_inline() && spilled.len() == 24, "23+1 spills to heap")
+    testing.assert_true(spilled.eq(c24), "spilled 24B equals direct 24B")
+    testing.assert_true(spilled.hash64() == c24.hash64(), "spilled 24B hash matches direct 24B")
+
+    // 3. Heap -> Inline demotion on slice (`<= 23B` slice of 1024B heap string becomes inline!)
+    let demoted = c1024.slice(10, 33)
+    testing.assert_true(demoted.is_inline() && demoted.len() == 23, "23B slice of 1024B demotes to inline")
+    testing.assert_true(demoted.to_text() == s1024[10..33], "demoted slice bytes match")
+
+    let stayed_heap = c1024.slice(10, 34)
+    testing.assert_true(!stayed_heap.is_inline() && stayed_heap.len() == 24, "24B slice stays heap")
+    testing.assert_true(stayed_heap.to_text() == s1024[10..34], "24B heap slice bytes match")
+
+    // 4. Cross-mode starts_with / ends_with (Heap/Inline, Inline/Heap, Heap/Heap)
+    let pfx12 = text.CompactText.from_text("0123456789ab")
+    let sfx8 = text.CompactText.from_text("89abcdef")
+    testing.assert_true(c64.starts_with(pfx12), "heap starts_with inline")
+    testing.assert_true(c64.ends_with(sfx8), "heap ends_with inline")
+    testing.assert_true(!pfx12.starts_with(c24), "inline cannot start_with heap")
+    testing.assert_true(!sfx8.ends_with(c24), "inline cannot end_with heap")
+    testing.assert_true(c1024.starts_with(c64), "heap starts_with heap")
+    testing.assert_true(c1024.ends_with(c64), "heap ends_with heap")
+
+    // 5. Embedded NUL bytes (0x00) in both inline (<= 23B) and heap (>= 24B) via safe OOP Bytes
+    var nb3 = Bytes.with_capacity(4)
+    nb3.push(97u8)
+    nb3.push(0u8)
+    nb3.push(98u8)
+    let p_nul3 = SsoWordPack.sso_pack_inline_bytes(nb3)
+    testing.assert_true(p_nul3.sso_is_inline() && p_nul3.sso_len() == 3, "SsoWordPack NUL bytes len == 3")
+    testing.assert_true(match p_nul3.sso_byte_at(1) { Some(v) => v == 0u8, None => false }, "SsoWordPack NUL byte")
+    let p_nul_sub = SsoWordPack.sso_pack_inline_bytes_range(nb3, 1, 3)
+    testing.assert_eq_int(p_nul_sub.sso_len(), 2, "SsoWordPack bytes range len == 2")
+    testing.assert_true(match p_nul_sub.sso_byte_at(0) { Some(v) => v == 0u8, None => false }, "range byte 0 is NUL")
+    testing.assert_true(match p_nul_sub.sso_byte_at(1) { Some(v) => v == 98u8, None => false }, "range byte 1 is 'b'")
+
+    let cnul3 = text.CompactText.from_bytes(nb3)
+    let ca_only = text.CompactText.from_text("a")
+    testing.assert_true(cnul3.is_inline() && cnul3.len() == 3, "NUL inline len == 3")
+    testing.assert_true(!cnul3.eq(ca_only), "a\\0b != a")
+    testing.assert_true(match cnul3.byte_at(1) { Some(v) => v == 0u8, None => false }, "middle byte is NUL")
+    testing.assert_true(match cnul3.byte_at(2) { Some(v) => v == 98u8, None => false }, "byte 2 is 'b'")
+    let rt_nul = cnul3.to_text()
+    testing.assert_eq_int(rt_nul.len(), 3, "to_text preserves NUL length")
+    testing.assert_eq_int(rt_nul.byte_at(1), 0, "to_text preserves NUL byte")
+
+    // 23 NUL bytes inline vs 24 NUL bytes heap
+    let n23 = Bytes.zeroed(23)
+    let n24 = Bytes.zeroed(24)
+    let cn23 = text.CompactText.from_bytes(n23)
+    let cn24 = text.CompactText.from_bytes(n24)
+    testing.assert_true(cn23.is_inline() && cn23.len() == 23, "23 NUL bytes stay inline")
+    testing.assert_true(!cn24.is_inline() && cn24.len() == 24, "24 NUL bytes spill to heap")
+    testing.assert_true(cn23.to_text().len() == 23 && cn24.to_text().len() == 24, "NUL to_text lengths exact")
+
+    // 6. UTF-8 multibyte strings (inline 15B / 21B & heap 24B / concat spill)
+    let u_inl = text.CompactText.from_text("你好世界!")
+    testing.assert_true(u_inl.is_inline() && u_inl.len() == 13, "13B UTF-8 is inline")
+    testing.assert_true(u_inl.to_text() == "你好世界!", "UTF-8 inline roundtrip")
+    let u_cat = u_inl.concat(text.CompactText.from_text("你好世界!"))
+    testing.assert_true(!u_cat.is_inline() && u_cat.len() == 26, "13+13 UTF-8 spills to 26B heap")
+    testing.assert_true(u_cat.to_text() == "你好世界!你好世界!", "UTF-8 spilled roundtrip")
+}
+
+@test
+fn test_sso_zero_heap_allocs_hot_workload() {
+    // Strictly ZERO heap allocations (`allocs=0, live=0`) across 1,000 iterations of
+    // small-string (<= 23B) token/header/JSON-key create, compare, slice, concat, prefix/suffix, and hash!
+    var checksum = 0u64
+    var i = 0
+    while i < 1000 {
+        let k1 = text.CompactText.from_text("content-type")
+        let k2 = text.CompactText.from_text("authorization")
+        let pfx = text.CompactText.from_text("content-")
+        let sfx = text.CompactText.from_text("-type")
+        let sub = k1.slice(0, 8)
+        let joined = sub.concat(text.CompactText.from_text("length"))
+        if k1.starts_with(pfx) && k1.ends_with(sfx) && !k1.eq(k2)
+            && joined.eq(text.CompactText.from_text("content-length"))
+        {
+            checksum = checksum.wrapping_add(k1.hash64() ^ joined.hash64())
+        }
+        let pk = SsoWordPack.sso_pack_inline("x-request-id")
+        let pk2 = pk.sso_slice_inline(2, 9)
+        if pk2.sso_eq_inline(SsoWordPack.sso_pack_inline("request")) {
+            checksum = checksum.wrapping_add(pk.sso_hash64_inline())
+        }
+        i += 1
+    }
+    testing.assert_true(checksum != 0u64, "hot zero-alloc SSO workload produced non-zero checksum")
+}

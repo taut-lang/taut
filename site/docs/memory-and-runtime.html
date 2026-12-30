@@ -1,0 +1,227 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <meta name="theme-color" content="#f8f7f3">
+  <script src="../theme-init.js"></script>
+  <meta name="description" content="Taut Memory Model &amp; Zero-GC Runtime Guide: Mutable Value Semantics (MVS), Perceus reference counting, CoW guards, @mem.no_heap/@mem.no_rc/@mem.fip/@mem.view, @linear typestates, M:N stackless async, C10K vs Go, and the Pure-Taut OS PAL.">
+  <title>Memory Model &amp; Zero-GC Runtime — Taut Docs</title>
+  <link rel="icon" href="../mark.png" type="image/png">
+  <link rel="stylesheet" href="../style.css">
+  <script src="../site.js" defer></script>
+</head>
+<body>
+  <a class="skip-link" href="#main">Skip to content</a>
+  <header class="site-header">
+    <nav class="container topbar" aria-label="Main">
+      <a class="brand" href="../" aria-label="Taut home"><span class="brand-mark" aria-hidden="true"></span>Taut</a>
+      <ul class="nav-links">
+        <li><a class="nav-ecosystem" href="https://taut-lang.github.io/">&larr; Ecosystem</a></li>
+        <li><a href="../">Overview</a></li>
+        <li><a href="./" aria-current="page">Docs</a></li>
+        <li><a href="../guide/">Guide</a></li>
+        <li><a href="../spec/">Spec</a></li>
+        <li><a href="../cookbook/">Cookbook</a></li>
+        <li><a href="../stdlib/">Stdlib</a></li>
+        <li><a href="../taut-lean/">taut-lean</a></li>
+        <li><a href="../references/">References</a></li>
+        <li><a href="../ai-demo/">AI Demo</a></li>
+        <li><a class="nav-pill" href="../playground/">Playground</a></li>
+        <li><a class="nav-repo" href="https://github.com/taut-lang/taut">GitHub</a></li>
+      </ul>
+      <button class="nav-toggle" type="button" popovertarget="site-menu" aria-label="Open navigation menu">Menu</button>
+    </nav>
+    <div id="site-menu" class="nav-drawer" popover="auto">
+      <ul class="nav-drawer-list">
+        <li><a href="https://taut-lang.github.io/">&larr; Ecosystem</a></li>
+        <li><a href="../">Overview</a></li>
+        <li><a href="./" aria-current="page">Docs</a></li>
+        <li><a href="../guide/">Guide</a></li>
+        <li><a href="../spec/">Language Spec</a></li>
+        <li><a href="../cookbook/">Cookbook</a></li>
+        <li><a href="../stdlib/">Standard Library</a></li>
+        <li><a href="../taut-lean/">taut-lean</a></li>
+        <li><a href="../references/">References</a></li>
+        <li><a href="../ai-demo/">Live AI Demo</a></li>
+        <li><a href="../playground/">Playground</a></li>
+        <li><a href="https://github.com/taut-lang/taut">GitHub Repository</a></li>
+      </ul>
+    </div>
+  </header>
+
+  <main id="main" class="container guide-layout">
+    <aside class="guide-aside" aria-label="Memory and runtime sections">
+      <nav>
+        <h2>Memory &amp; Runtime</h2>
+        <a href="#mvs-perceus">1. MVS &amp; Perceus RC</a>
+        <a href="#mem-contracts">2. Static Memory Contracts</a>
+        <a href="#borrowed-views">3. Borrowed Views (@mem.view)</a>
+        <a href="#linear-typestate">4. @linear vs RAII Drop</a>
+        <a href="#concurrency-c10k">5. M:N Async &amp; C10K vs Go</a>
+        <a href="#embedded-no-heap">6. Embedded &amp; Bare-Metal</a>
+        <a href="#fip-ecs">7. GameDev @mem.fip ECS</a>
+        <a href="#pure-taut-rt">8. Pure-Taut Runtime &amp; PAL</a>
+      </nav>
+    </aside>
+
+    <div class="guide-content">
+      <div class="guide-intro">
+        <p class="eyebrow">Taut Docs &middot; Memory Model &amp; Runtime</p>
+        <h1>Zero-GC Mutable Value Semantics with static performance contracts</h1>
+        <p>Taut eliminates both tracing-GC tail-latency spikes and viral lifetime annotations (<code>'a</code>) by combining <strong>Mutable Value Semantics (MVS)</strong>, <strong>Perceus reference counting</strong> with in-place reuse, and compile-time <code>@mem.*</code> performance contracts &mdash; proved sound end-to-end in <code>MvsCowRefinement.lean</code>.</p>
+      </div>
+
+      <section class="guide-section" id="mvs-perceus">
+        <h2>1. Mutable Value Semantics (MVS) &amp; Perceus RC</h2>
+        <p>Every record, <code>List</code>, <code>Map</code>, and <code>Bytes</code> behaves as an independent logical value:</p>
+        <ul>
+          <li><strong>No shared mutable aliasing</strong>: mutating a variable via <code>var</code> or <code>inout</code> never silently mutates another live binding.</li>
+          <li><strong>O(1) in-place fast path</strong>: when a container has reference count <code>1</code> (the common case, strengthened by <code>NodeId</code>-keyed Last-Use Move and <code>UniqueInout</code> analysis), Perceus mutates the buffer in place with <strong>0 clones</strong>.</li>
+          <li><strong>Compact POD &amp; zero-GC cyclic graphs</strong>: scalar-only records pack into contiguous flat POD arrays (e.g., <code>4 &times; Int32</code> = 16 B/elem), while cyclic structures use generational <code>Store[T]</code> / <code>CyclicGraph</code> handles &mdash; <code>4.7&times;</code> faster than Go's GC with <code>live_objects == 0</code> on exit.</li>
+          <li><strong>Mechanized soundness</strong>: <code>MvsCowRefinement.lean</code> proves that MIR/Perceus RC/CoW lowering preserves value-level MVS semantics across every execution path.</li>
+        </ul>
+      </section>
+
+      <section class="guide-section" id="mem-contracts">
+        <h2>2. Static Memory &amp; Allocation Contracts</h2>
+        <p>Because MVS uses Copy-on-Write when aliased, Taut gives systems engineers explicit compile-time guards so hot paths never allocate, clone, or run RC traffic silently:</p>
+        <div class="table-wrapper" tabindex="0" role="region" aria-label="Static memory contracts in std.mem">
+          <table class="data-table stack-mobile">
+            <thead>
+              <tr>
+                <th scope="col">Contract</th>
+                <th scope="col">Static Guarantee</th>
+                <th scope="col">Typical Use Case</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td data-label="Contract"><code>@mem.no_heap</code></td>
+                <td data-label="Guarantee">Forbids all heap allocations transitively across calls and callbacks (<code>E0701</code>).</td>
+                <td data-label="Use">Audio DSP, bare-metal firmware, interrupt handlers, <code>keel</code> microkernel.</td>
+              </tr>
+              <tr>
+                <td data-label="Contract"><code>@mem.no_cow</code></td>
+                <td data-label="Guarantee">Rejects accidental aliased Copy-on-Write clones at compile time (<code>E0704</code>) and traps loudly if triggered dynamically.</td>
+                <td data-label="Use">Compiler IR passes, VM interpreters, zero-clone hot loops.</td>
+              </tr>
+              <tr>
+                <td data-label="Contract"><code>@mem.no_rc</code></td>
+                <td data-label="Guarantee">Guarantees zero Perceus retain/release traffic on stack/scalar/<code>Span</code> kernels.</td>
+                <td data-label="Use">Inner numeric kernels, bare-metal <code>--no-runtime</code> binaries.</td>
+              </tr>
+              <tr>
+                <td data-label="Contract"><code>@mem.fip</code></td>
+                <td data-label="Guarantee">Functional-In-Place: drop-reuse pairing guarantees constant heap space across recursive/ECS transforms.</td>
+                <td data-label="Use">120 FPS game ECS ticks, functional tree rewrites.</td>
+              </tr>
+              <tr>
+                <td data-label="Contract"><code>@mem.arena</code></td>
+                <td data-label="Guarantee">Scoped bump-arena allocation (<code>ScratchArena</code>) reclaimed in O(1) at scope exit.</td>
+                <td data-label="Use">Request-scoped HTTP handlers, per-frame GPU command builders.</td>
+              </tr>
+              <tr>
+                <td data-label="Contract"><code>@file(...)</code> (<code>D-88</code>)</td>
+                <td data-label="Guarantee">Applies monotonic restrictions (<code>mem.no_heap</code>, <code>mem.no_cow</code>, <code>verify.checkfree</code>, <code>mem.max_stack(N)</code>) across an entire file or <code>taut.toml</code> directory policy.</td>
+                <td data-label="Use">Hardening entire kernel/runtime directories without per-fn repetition.</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <section class="guide-section" id="borrowed-views">
+        <h2>3. Cross-Module Borrowed Views (<code>@mem.view</code> &amp; <code>@mem.borrows</code>)</h2>
+        <p>Zero-copy parsers need to return slices pointing inside an input buffer without viral <code>'a</code> struct lifetimes across the entire codebase. Taut's compiler-checked byte views solve this with two orthogonal annotations:</p>
+        <ul>
+          <li><code>@mem.view</code> marks a record carrying a borrowed <code>Span[UInt8]</code> (its own scalar fields, like <code>SpanCursor.pos</code>, remain mutable via <code>inout self</code>).</li>
+          <li><code>@mem.borrows(buf)</code> declares single-origin borrow provenance on functions returning a <code>@mem.view</code>; the compiler rejects premature mutation or drop of <code>buf</code> while any derived view is live, and automatically allows reuse immediately after the view's last read.</li>
+        </ul>
+      </section>
+
+      <section class="guide-section" id="linear-typestate">
+        <h2>4. Linear Typestates (<code>@linear</code>) vs RAII <code>ops.Drop</code></h2>
+        <p>Choose the right resource discipline:</p>
+        <ul>
+          <li><strong><code>impl ops.Drop</code> (RAII)</strong> when there is one unambiguous default cleanup (e.g., <code>File.close()</code>, <code>TcpStream.close()</code>, <code>MutexGuard.unlock()</code>).</li>
+          <li><strong><code>@linear pub record</code> (<code>E0821</code>)</strong> when every control-flow path must make an explicit business decision (e.g., database <code>Tx.commit(self)</code> vs <code>FailedTx.rollback(self)</code>, DMA descriptor handoff, or RPC reply capability). Dropping, copying, double-consuming, or suspending across <code>.await</code> with a live linear handle (<code>E0862</code>) fails at compile time.</li>
+        </ul>
+      </section>
+
+      <section class="guide-section" id="concurrency-c10k">
+        <h2>5. Unified M:N Stackless Async &amp; C10K+ Benchmarks vs Go</h2>
+        <p>Taut executes both synchronous tasks and stackless <code>async fn</code> state machines inside a single 64-byte <code>TautTask</code> scheduled across decoupled logical processors (<code>TautP</code>) and OS threads (<code>TautM</code>), with <code>kqueue</code>/<code>epoll</code>/<code>io_uring</code>/<code>WSAPoll</code> netpolling, 0.5 ms per-P preemption, and automatic 2 ms/10 ms blocking-call <code>detach M</code>.</p>
+        <div class="table-wrapper" tabindex="0" role="region" aria-label="Taut vs Go C10K and C50K concurrency results">
+          <table class="data-table stack-mobile">
+            <thead>
+              <tr>
+                <th scope="col">Concurrency Workload</th>
+                <th scope="col" class="num-col">Taut (-O3)</th>
+                <th scope="col" class="num-col">Go 1.27</th>
+                <th scope="col">Measured Delta</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr class="highlight-row">
+                <td data-label="Workload"><strong>C10K Live HTTP/1.1 (10k conns)</strong></td>
+                <td data-label="Taut" class="num-col"><strong>6.11 MB RSS</strong> &middot; 119,676 req/s</td>
+                <td data-label="Go" class="num-col">272.14 MB RSS &middot; 112,161 req/s</td>
+                <td data-label="Delta"><strong>44.5&times; lower RSS</strong> &middot; 1.07&times; QPS</td>
+              </tr>
+              <tr class="highlight-row">
+                <td data-label="Workload"><strong>500k Live-Heap Tail Latency</strong></td>
+                <td data-label="Taut" class="num-col">P99.99 <strong>2.83 &micro;s</strong> &middot; Max <strong>15.9 &micro;s</strong></td>
+                <td data-label="Go" class="num-col">P99.99 73.2 &micro;s &middot; Max 366.0 &micro;s</td>
+                <td data-label="Delta"><strong>25.8&times; lower P99.99</strong> &middot; <strong>23.0&times; lower max spike</strong></td>
+              </tr>
+              <tr>
+                <td data-label="Workload"><strong>C50K Parallel Tasks</strong></td>
+                <td data-label="Taut" class="num-col"><strong>6.26 ms</strong> &middot; <strong>7.59 MB</strong></td>
+                <td data-label="Go" class="num-col">12.80 ms &middot; 11.97 MB</td>
+                <td data-label="Delta"><strong>2.05&times; faster</strong> &middot; 1.58&times; lower RSS</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <section class="guide-section" id="embedded-no-heap">
+        <h2>6. Embedded &amp; Bare-Metal (ESP32, Cortex-M, RV64, Wasm64)</h2>
+        <p>Combine <code>@mem.no_heap</code>, <code>@ffi.repr(C)</code>, <code>Volatile[T]</code> MMIO, <code>pack_bits[UInt32]</code> hardware registers, <code>c"..."</code>/<code>b"..."</code> <code>.rodata</code> literals, and <code>@linear</code> DMA ownership tokens across 32 built-in cross-compilation targets (<a href="../references/#targets">full target matrix</a>). The same model powers <a href="./ecosystem.html#repos"><code>keel</code></a> (103.0 KB RV64 &amp; 12.5 KB MCU32 verified bare-metal ELFs, 0 undefined runtime symbols).</p>
+      </section>
+
+      <section class="guide-section" id="fip-ecs">
+        <h2>7. GameDev 120 FPS Zero-GC ECS (<code>@mem.fip</code>)</h2>
+        <p>Structure-of-Arrays (SoA) flat POD entity lists paired with <code>@mem.fip</code> and automatic <code>for</code>-loop bounds elision eliminate both frame-time GC hitches and redundant bounds checks. See working ECS physics &amp; GPUI desktop examples in <a href="../cookbook/#gamedev-gpui">Cookbook Ch. 16</a>.</p>
+      </section>
+
+      <section class="guide-section" id="pure-taut-rt">
+        <h2>8. Pure-Taut Verified Runtime &amp; Cross-OS PAL</h2>
+        <p>Taut's runtime lives in Pure Taut across <code>packages/taut-rt-core/</code> (verified <code>@mem.no_heap</code>/<code>@verify.checkfree</code> microkernel) and <code>packages/taut-rt/</code> (native Darwin/Linux/Windows OS PAL, Perceus slab allocator, M:N scheduler, foreign pthread TLS), shared identically between LLVM AOT and Kova with <strong>0 checked-in <code>.ll</code> blobs</strong> (<code>H17</code>) and ASan + UBSan + TSan clean gates.</p>
+        <p class="mt-md">Continue reading: <a href="./language-and-style.html">Language Tour &amp; Style Guide &rarr;</a> &middot; <a href="./compiler-and-kova.html">Compiler &amp; Kova Backend &rarr;</a></p>
+      </section>
+    </div>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container footer-inner">
+      <a class="brand" href="../"><span class="brand-mark" aria-hidden="true"></span>Taut</a>
+      <div class="footer-links">
+        <a href="../">Overview</a>
+        <a href="./">Docs</a>
+        <a href="../guide/">Guide</a>
+        <a href="../spec/">Spec</a>
+        <a href="../cookbook/">Cookbook</a>
+        <a href="../stdlib/">Stdlib</a>
+        <a href="../taut-lean/">taut-lean</a>
+        <a href="../references/">References</a>
+        <a href="../playground/">Playground</a>
+        <a href="https://github.com/taut-lang/taut">GitHub</a>
+      </div>
+      <span>Open source under the MIT License.</span>
+    </div>
+  </footer>
+</body>
+</html>

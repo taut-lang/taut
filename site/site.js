@@ -29,6 +29,8 @@
   ]);
 /* END AUTO-GENERATED:TAUT_LEXER */
 
+  const TAUT_EXTRA_FORMAL_KW = new Set(["proof", "by", "exact"]);
+
   const TLA_KEYWORDS = new Set([
     "MODULE", "EXTENDS", "VARIABLES", "VARIABLE", "CONSTANTS", "CONSTANT",
     "INIT", "NEXT", "INVARIANT", "UNCHANGED", "TRUE", "FALSE", "IF", "THEN",
@@ -157,7 +159,7 @@
         if (expectFnName) {
           out += span("hl-fn", word);
           expectFnName = false;
-        } else if (TAUT_KEYWORDS.has(word)) {
+        } else if (TAUT_KEYWORDS.has(word) || TAUT_EXTRA_FORMAL_KW.has(word)) {
           out += span("hl-kw", word);
           if (word === "fn" || word === "macro") expectFnName = true;
         } else if (TAUT_BUILTIN_TYPES.has(word) || /^[A-Z][A-Za-z0-9_]*$/.test(word)) {
@@ -171,9 +173,15 @@
         continue;
       }
 
-      // Multi-char operators
+      // Multi-char operators (3-char first, then 2-char)
+      const three = i + 2 < n ? code.slice(i, i + 3) : "";
+      if (three === "==>" || three === "..=" || three === "..." || three === "<<=" || three === ">>=") {
+        out += span("hl-op", three);
+        i += 3;
+        continue;
+      }
       const two = ch + next;
-      if (["=>", "->", "<=", ">=", "==", "!=", "&&", "||", "~>", "as?", "::"].includes(two)) {
+      if (["=>", "->", "<=", ">=", "==", "!=", "&&", "||", "~>", "as?", "::", "??", "..", "++"].includes(two)) {
         out += span("hl-op", two);
         i += 2;
         continue;
@@ -442,24 +450,45 @@ document.querySelectorAll("[data-copy]").forEach((button) => {
   });
 });
 
-/* Accessible ARIA Tabs with roving tabindex + keyboard navigation */
+/* Accessible ARIA Tabs with roving tabindex, hidden="until-found" & beforematch support */
 document.querySelectorAll("[data-tabs]").forEach((shell) => {
   const tabs = Array.from(shell.querySelectorAll(':scope > [role="tablist"] [role="tab"], :scope > .tab-bar [role="tab"], :scope > .demo-tabs [role="tab"]'));
   if (!tabs.length) return;
+
+  function panelFor(tab) {
+    const ctrl = tab.getAttribute("aria-controls");
+    if (ctrl) return document.getElementById(ctrl);
+    if (tab.id) return shell.querySelector(`[role="tabpanel"][aria-labelledby="${tab.id}"]`);
+    return null;
+  }
 
   function activate(targetTab, focus) {
     tabs.forEach((tab) => {
       const active = tab === targetTab;
       tab.setAttribute("aria-selected", String(active));
       tab.tabIndex = active ? 0 : -1;
-      const panelId = tab.getAttribute("aria-controls");
-      const panel = panelId ? document.getElementById(panelId) : null;
-      if (panel) panel.hidden = !active;
+      const panel = panelFor(tab);
+      if (panel) {
+        if (active) {
+          panel.hidden = false;
+        } else {
+          panel.setAttribute("hidden", "until-found");
+        }
+      }
     });
-    if (focus) targetTab.focus();
+    if (focus) {
+      targetTab.focus();
+      if (typeof targetTab.scrollIntoView === "function") {
+        targetTab.scrollIntoView({ block: "nearest", inline: "nearest" });
+      }
+    }
   }
 
   tabs.forEach((tab, idx) => {
+    const panel = panelFor(tab);
+    if (panel) {
+      panel.addEventListener("beforematch", () => activate(tab, false));
+    }
     tab.addEventListener("click", () => activate(tab, false));
     tab.addEventListener("keydown", (e) => {
       let next = null;
@@ -543,12 +572,121 @@ if (navDrawer) {
   });
 }
 
+/* Light / Dark theme toggle (Modern Web Guidance two-state model: system default or opposite literal override) */
+(function initThemeToggle() {
+  const KEY = "taut_color_scheme";
+
+  function systemScheme() {
+    if (typeof window.matchMedia === "function") {
+      return window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
+    }
+    return "light";
+  }
+
+  function storedScheme() {
+    try {
+      const v = window.localStorage.getItem(KEY);
+      if (v === "light" || v === "dark") return v;
+    } catch {}
+    return null;
+  }
+
+  function effectiveScheme() {
+    return storedScheme() || systemScheme();
+  }
+
+  function ensureColorSchemeMeta() {
+    if (typeof document.querySelector !== "function" || typeof document.createElement !== "function") return null;
+    let meta = document.querySelector('meta[name="color-scheme"]');
+    if (!meta && document.head) {
+      meta = document.createElement("meta");
+      meta.setAttribute("name", "color-scheme");
+      meta.setAttribute("content", "light dark");
+      document.head.appendChild(meta);
+    }
+    return meta;
+  }
+
+  function syncThemeUI() {
+    const stored = storedScheme();
+    const eff = stored || systemScheme();
+    const meta = ensureColorSchemeMeta();
+    if (meta) meta.setAttribute("content", stored || "light dark");
+    if (document.documentElement) {
+      if (stored) document.documentElement.dataset.theme = stored;
+      else delete document.documentElement.dataset.theme;
+    }
+    const tc = typeof document.querySelector === "function" ? document.querySelector('meta[name="theme-color"]') : null;
+    if (tc) tc.setAttribute("content", eff === "dark" ? "#141713" : "#f8f7f3");
+
+    document.querySelectorAll(".theme-toggle").forEach((btn) => {
+      const next = eff === "dark" ? "light" : "dark";
+      btn.textContent = eff === "dark" ? "Light" : "Dark";
+      btn.setAttribute("aria-label", `Switch to ${next} theme`);
+      btn.setAttribute("aria-pressed", String(eff === "dark"));
+    });
+  }
+
+  function toggleTheme() {
+    const eff = effectiveScheme();
+    const target = eff === "dark" ? "light" : "dark";
+    const sys = systemScheme();
+    try {
+      if (target === sys) window.localStorage.removeItem(KEY);
+      else window.localStorage.setItem(KEY, target);
+    } catch {
+      const meta = ensureColorSchemeMeta();
+      if (meta) meta.setAttribute("content", target);
+      if (document.documentElement) document.documentElement.dataset.theme = target;
+    }
+    syncThemeUI();
+  }
+
+  function makeThemeBtn() {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "theme-toggle";
+    btn.textContent = "Dark";
+    btn.addEventListener("click", toggleTheme);
+    return btn;
+  }
+
+  if (typeof document.querySelector === "function" && typeof document.createElement === "function") {
+    const navList = document.querySelector(".topbar .nav-links");
+    if (navList) {
+      const li = document.createElement("li");
+      li.appendChild(makeThemeBtn());
+      navList.appendChild(li);
+    }
+    const drawerList = document.querySelector(".nav-drawer-list");
+    if (drawerList) {
+      const li = document.createElement("li");
+      li.appendChild(makeThemeBtn());
+      drawerList.appendChild(li);
+    }
+  }
+
+  if (typeof window.addEventListener === "function") {
+    window.addEventListener("storage", (e) => {
+      if (e.key === KEY) syncThemeUI();
+    });
+  }
+  if (typeof window.matchMedia === "function") {
+    const mq = window.matchMedia("(prefers-color-scheme: dark)");
+    if (mq && typeof mq.addEventListener === "function") {
+      mq.addEventListener("change", syncThemeUI);
+    }
+  }
+  syncThemeUI();
+})();
+
 /* Bilingual EN / 中文 language toggle (default EN; Chinese supplementary name: Taut（饕餮）) */
 (function initLangToggle() {
   const TEXT_ZH = {
     // Global navigation & footer
     "← Ecosystem": "← 生态主页",
     "Overview": "概览",
+    "Docs": "文档中心",
     "Guide": "入门指南",
     "Spec": "语言规范",
     "Language Spec": "语言规范",

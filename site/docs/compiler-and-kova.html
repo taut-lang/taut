@@ -1,0 +1,201 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <meta name="theme-color" content="#f8f7f3">
+  <script src="../theme-init.js"></script>
+  <meta name="description" content="Pure-Taut Self-Hosting Compiler (tautc) &amp; Kova Native Backend Guide: Zero-Rust D-79 architecture, 81-module S2->S3 DDC bootstrap, Pre-RC High-MIR PCC, Kova/LLVM/Wasm32/6-GPU backends, and ADRs 0001-0008.">
+  <title>Compiler &amp; Kova Backend Guide — Taut Docs</title>
+  <link rel="icon" href="../mark.png" type="image/png">
+  <link rel="stylesheet" href="../style.css">
+  <script src="../site.js" defer></script>
+</head>
+<body>
+  <a class="skip-link" href="#main">Skip to content</a>
+  <header class="site-header">
+    <nav class="container topbar" aria-label="Main">
+      <a class="brand" href="../" aria-label="Taut home"><span class="brand-mark" aria-hidden="true"></span>Taut</a>
+      <ul class="nav-links">
+        <li><a class="nav-ecosystem" href="https://taut-lang.github.io/">&larr; Ecosystem</a></li>
+        <li><a href="../">Overview</a></li>
+        <li><a href="./" aria-current="page">Docs</a></li>
+        <li><a href="../guide/">Guide</a></li>
+        <li><a href="../spec/">Spec</a></li>
+        <li><a href="../cookbook/">Cookbook</a></li>
+        <li><a href="../stdlib/">Stdlib</a></li>
+        <li><a href="../taut-lean/">taut-lean</a></li>
+        <li><a href="../references/">References</a></li>
+        <li><a href="../ai-demo/">AI Demo</a></li>
+        <li><a class="nav-pill" href="../playground/">Playground</a></li>
+        <li><a class="nav-repo" href="https://github.com/taut-lang/taut">GitHub</a></li>
+      </ul>
+      <button class="nav-toggle" type="button" popovertarget="site-menu" aria-label="Open navigation menu">Menu</button>
+    </nav>
+    <div id="site-menu" class="nav-drawer" popover="auto">
+      <ul class="nav-drawer-list">
+        <li><a href="https://taut-lang.github.io/">&larr; Ecosystem</a></li>
+        <li><a href="../">Overview</a></li>
+        <li><a href="./" aria-current="page">Docs</a></li>
+        <li><a href="../guide/">Guide</a></li>
+        <li><a href="../spec/">Language Spec</a></li>
+        <li><a href="../cookbook/">Cookbook</a></li>
+        <li><a href="../stdlib/">Standard Library</a></li>
+        <li><a href="../taut-lean/">taut-lean</a></li>
+        <li><a href="../references/">References</a></li>
+        <li><a href="../ai-demo/">Live AI Demo</a></li>
+        <li><a href="../playground/">Playground</a></li>
+        <li><a href="https://github.com/taut-lang/taut">GitHub Repository</a></li>
+      </ul>
+    </div>
+  </header>
+
+  <main id="main" class="container guide-layout">
+    <aside class="guide-aside" aria-label="Compiler and Kova sections">
+      <nav>
+        <h2>Compiler &amp; Kova</h2>
+        <a href="#zero-rust">1. Zero-Rust Architecture</a>
+        <a href="#pipeline">2. High-MIR PCC Pipeline</a>
+        <a href="#kova-backend">3. Kova Native Backend</a>
+        <a href="#velocity">4. Compile Speed &amp; Scale</a>
+        <a href="#cross-target">5. Cross-Target &amp; GPU</a>
+        <a href="#adrs">6. ADRs (0001&ndash;0008)</a>
+      </nav>
+    </aside>
+
+    <div class="guide-content">
+      <div class="guide-intro">
+        <p class="eyebrow">Taut Docs &middot; Pure-Taut Compiler &amp; Kova Backend</p>
+        <h1>100% Pure-Taut self-hosting compiler &amp; verified native codegen</h1>
+        <p>The <code>taut-lang/taut</code> repository contains <strong>0% Rust</strong> (<code>D-79</code> / <code>H23</code>). Every lexer, parser, hygienic comptime macro expander, L0/L1/L3 verifier, Pre-RC High-MIR optimizer, Perceus RC planner, KBC emitter, and Wasm32 playground is written and compiled in Pure Taut.</p>
+      </div>
+
+      <section class="guide-section" id="zero-rust">
+        <h2>1. Zero-Rust Pure-Taut Layering &amp; <code>S2 &rarr; S3</code> DDC Bootstrap</h2>
+        <p>A one-way acyclic dependency graph (<code>H24</code>) keeps rebuilds fast and trusted computing bases tiny:</p>
+        <div class="table-wrapper" tabindex="0" role="region" aria-label="Pure-Taut compiler package layering">
+          <table class="data-table stack-mobile">
+            <thead>
+              <tr>
+                <th scope="col">Layer</th>
+                <th scope="col">Package</th>
+                <th scope="col">Responsibilities &amp; Invariants</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td data-label="Layer"><strong>Bootstrap Seed</strong></td>
+                <td data-label="Package"><code>taut-lang/taut-stage0</code> (external, read-only)</td>
+                <td data-label="Role">Frozen 6-platform SHA-256-pinned prebuilt seed fetched on demand via <code>scripts/fetch_stage0.py</code>; zero local Rust/Cargo builds.</td>
+              </tr>
+              <tr>
+                <td data-label="Layer"><strong>Frontend &amp; Macros</strong></td>
+                <td data-label="Package"><code>packages/taut-compiler/{syntax,comptime,loader}/</code></td>
+                <td data-label="Role">SWAR64 lexer &amp; LineTable, 35-keyword parser, hygienic <code>quote</code>/<code>comptime</code> expansion, post-expansion AST closure (<code>D-03</code>), and Directory-as-Package loader.</td>
+              </tr>
+              <tr class="highlight-row">
+                <td data-label="Layer"><strong>Verifier &amp; Proof Kernel</strong></td>
+                <td data-label="Package"><code>packages/taut-compiler/verify/</code> + <code>packages/taut-kernel/</code></td>
+                <td data-label="Role">Owns <code>VerifiedHir</code>, <code>NodeId</code>-keyed <code>ProofKey</code>s, <code>@verify.law</code>, <code>Reads</code>/<code>Writes</code> frames, 0 closed-enum <code>_ =&gt;</code> wildcards (<code>H22</code>), and zero-dep proof-certificate checking (<code>H16</code>).</td>
+              </tr>
+              <tr>
+                <td data-label="Layer"><strong>MIR &amp; Codegen</strong></td>
+                <td data-label="Package"><code>packages/taut-compiler/{mir,driver,playground}/</code></td>
+                <td data-label="Role">Pre-RC High-MIR PCC, dominator SSA <code>mir_verify</code>, Perceus RC + CoW uniqueness planning, KBC v1 emission, genuine 81-module <code>S2 &rarr; S3</code> DDC fixed point, and Wasm32 Playground.</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <section class="guide-section" id="pipeline">
+        <h2>2. Single Semantic Chokepoint: <code>VerifiedHir</code> &rarr; Pre-RC <code>High-MIR</code></h2>
+        <p>Multi-layer compilers fail most often at IR-to-IR semantic boundaries. Taut eliminates frontend-to-backend drift by enforcing three hard invariants:</p>
+        <ul>
+          <li><strong>No raw <code>span.start</code> proof keys</strong>: every bounds, overflow, division, and cast proof is keyed by canonical <code>NodeId</code> / <code>ProofKey</code> (<code>NodeId(0)</code> always fails closed).</li>
+          <li><strong>Pre-RC High-MIR Proof-Carrying Core</strong>: verification happens on explicit typed SSA IR before Perceus RC insertion, carrying a 4-table back-map (<code>MirVar &rarr; SrcVar</code>, <code>OriginTable</code>, <code>ObligationKind</code>, <code>Counterexample &rarr; @test</code>) so diagnostics always report user source syntax.</li>
+          <li><strong>Zero duplicate type inference in backends</strong>: MIR lowering and Kova/LLVM emitters consume resolved widths, signedness, wrapping modes, and ghost erasure plans directly from <code>VerifiedHir</code> and fail closed on any unsupported construct.</li>
+        </ul>
+      </section>
+
+      <section class="guide-section" id="kova-backend">
+        <h2>3. Kova Native Backend (<code>--backend kova</code>)</h2>
+        <p><a href="https://github.com/taut-lang/kova"><strong>Kova</strong></a> is Taut's Pure-Taut optimizing compiler backend consuming KBC v1 bytecode (<code>taut-kit</code>) and emitting native ARM64, x86_64, RISC-V 64, and Wasm32 machine code directly with zero LLVM dependency:</p>
+        <ul>
+          <li><strong>Runtime speed</strong>: <code>0.9785&times;</code> geomean vs Clang/LLVM 22.1.8 <code>-O3</code> across 6 industry kernels (all <code>ok=1</code>; GEMM <code>0.867&times;</code>).</li>
+          <li><strong>Compile speed &amp; RSS</strong>: <strong>5.58&times; faster cold</strong> (12.79 ms vs 71.40 ms) at <strong>9.0&times; less peak RSS</strong> (6.4 MB vs 57.8 MB).</li>
+          <li><strong>Declarative multi-arch C-ABI (<code>D-83</code>)</strong>: shared by <code>taut</code>, <code>carve</code>, <code>gantry</code>, <code>pivot</code>, and <code>wasmvm</code>.</li>
+          <li><strong>Verified optimizations</strong>: Acyclic E-Graph (<code>AEGraph</code>) + Alive2-style translation validation + 2,337+ Lean 4 theorems + <code>D-81</code> Mach-O/ELF64 machine-code leaf proofs.</li>
+        </ul>
+      </section>
+
+      <section class="guide-section" id="velocity">
+        <h2>4. Compile Velocity &amp; Incremental Build Engineering</h2>
+        <ul>
+          <li><strong>SWAR64 Lexer &amp; 18 GB/s FastHash64</strong>: vectorized byte-scanning lexer and content-addressed hashing.</li>
+          <li><strong>Parallel Sharding (<code>--verify-jobs</code>)</strong>: sharded verification with fail-closed <code>.deptautmeta</code> cross-package summary reuse and 50%+ RSS reduction.</li>
+          <li><strong>Binary <code>.tautmeta.bin</code>, per-package <code>.o</code> cache &amp; <code>tautd</code> daemon</strong>: sub-250 ms 1-function incremental edit-check-build loops on 10.7k-LOC codebases.</li>
+          <li><strong>Metal GPU Batch Verifier</strong>: 15.5B/s batch state/proof checking on Apple Silicon.</li>
+        </ul>
+      </section>
+
+      <section class="guide-section" id="cross-target">
+        <h2>5. Cross-Target Semantics &amp; 6-Backend GPU Bounded Execution</h2>
+        <p>Taut enforces identical checked integer overflow, IEEE-754 float, and trap-kind semantics across Cranelift JIT, LLVM AOT, Kova AOT, MIR Eval, and standalone Wasm32 (32 built-in targets &mdash; see <a href="../references/#targets">Target Matrix</a>).</p>
+        <p>For <code>@gpu.kernel</code> and <code>@gpu.graph</code> functions, the compiler statically proves in-bounds buffer indexing, <code>E0842</code> barrier uniformity (no barrier under divergent branches), <code>E0843</code> disjoint global writes, and <code>E0845</code> shared-memory race freedom before emitting native Metal MSL, CUDA PTX/CU, Vulkan SPIR-V, zero-extension WebGPU WGSL, AMD ROCm HIP, or Google TPU StableHLO.</p>
+      </section>
+
+      <section class="guide-section" id="adrs">
+        <h2>6. Architecture Decision Records (ADR-0001 &ndash; ADR-0008)</h2>
+        <p>Human-readable summaries of Taut's eight foundational Architecture Decision Records:</p>
+
+        <h3 id="adr-0001">ADR-0001 &middot; Core Language &amp; Compiler Architecture</h3>
+        <p>Establishes Taut's unified Code-as-Verification philosophy: zero-GC Perceus MVS, typed SSA MIR as the single semantic chokepoint across JIT/AOT/Wasm/GPU, progressive opt-in formal contracts, and fail-closed verification.</p>
+
+        <h3 id="adr-0002">ADR-0002 &middot; Traits, Comptime Derive Serialization &amp; Stdlib Layering</h3>
+        <p>Defines static/dynamic dual-track traits (<code>T Trait</code> &amp; <code>dyn Trait</code>), compile-time reflection derives (<code>@derive(Serialize, Deserialize)</code>), lightweight <code>@evolve.schema</code> lenses, and clear stdlib boundaries.</p>
+
+        <h3 id="adr-0003">ADR-0003 &middot; Zero-Keyword Declarative GPU &amp; Unified UI</h3>
+        <p>Introduces importable <code>@gpu.*</code> compute kernels and tensor dataflow graphs without adding lexer keywords, alongside unified Web / GPU / TUI declarative rendering.</p>
+
+        <h3 id="adr-0004">ADR-0004 &middot; Hygienic <code>quote</code>, Generic Refinements &amp; Executable <code>StateMachine</code></h3>
+        <p>Specifies hygienic macro name resolution, parameterized refinement types, and direct MIR execution of <code>impl StateMachine</code> for exhaustive model checking with zero spec drift.</p>
+
+        <h3 id="adr-0005">ADR-0005 &middot; Library Extension Boundaries (<code>pub attr</code> &amp; <code>@comptime.check</code>)</h3>
+        <p>Allows library authors to define domain-specific attributes (<code>@lock.lattice</code>, <code>@web.get</code>, <code>@ddl.table</code>, <code>@sync.*</code>) and Pure-Taut compile-time checkers without modifying compiler core internals.</p>
+
+        <h3 id="adr-0006">ADR-0006 &middot; Syntax Convergence &amp; 35-Keyword Budget</h3>
+        <p>Locks the lexer to 35 hard keywords, unifies infinite loops on <code>while true</code>, mandates explicit <code>discard</code> for <code>@must_use</code> values, and registers pure-function evolution rules.</p>
+
+        <h3 id="adr-0007">ADR-0007 &middot; General-Purpose Completeness</h3>
+        <p>Completes everyday systems capabilities: full control flow, OS/compression/timezone stdlib, stack backtraces, CFG stackless async, RAII <code>Drop</code>, complete C-ABI, and incremental lockfile package management.</p>
+
+        <h3 id="adr-0008">ADR-0008 &middot; Stdlib Stability &amp; Tier-2 Ecosystem Boundaries</h3>
+        <p>Freezes Tier-0/Tier-1 core <code>std/</code> under <code>api/taut0.6.txt</code> (additive-only, checked by <code>taut api check</code> with Liskov contract preservation) while housing fast-evolving domain frameworks (AI, Web, Desktop, Game, DB, GPU) in <code>packages/*</code>.</p>
+
+        <p class="mt-md">Continue reading: <a href="./ai-agents-and-skills.html">AI Agents, FTDD &amp; Skills &rarr;</a> &middot; <a href="../references/">Full CLI &amp; Error Catalog &rarr;</a></p>
+      </section>
+    </div>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container footer-inner">
+      <a class="brand" href="../"><span class="brand-mark" aria-hidden="true"></span>Taut</a>
+      <div class="footer-links">
+        <a href="../">Overview</a>
+        <a href="./">Docs</a>
+        <a href="../guide/">Guide</a>
+        <a href="../spec/">Spec</a>
+        <a href="../cookbook/">Cookbook</a>
+        <a href="../stdlib/">Stdlib</a>
+        <a href="../taut-lean/">taut-lean</a>
+        <a href="../references/">References</a>
+        <a href="../playground/">Playground</a>
+        <a href="https://github.com/taut-lang/taut">GitHub</a>
+      </div>
+      <span>Open source under the MIT License.</span>
+    </div>
+  </footer>
+</body>
+</html>

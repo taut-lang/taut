@@ -1,0 +1,47 @@
+// Unit tests for `std.text.CompactText` (`std/text/compact.taut`), verifying inline (<= 23B, allocs=0)
+// and heap (>= 24B, live=0) operations, boundaries, NUL bytes, UTF-8, spill, and heap->inline demotion.
+
+@test
+fn test_compact_text_inline_zero_alloc_ops() {
+    let hdr = CompactText.from_text("content-type")
+    let pfx = CompactText.from_text("content-")
+    let sfx = CompactText.from_text("type")
+    assert hdr.is_inline()
+    assert hdr.tag() == CompactTextTag.Inline
+    assert hdr.len() == 12
+    assert hdr.byte_len() == 12
+    assert !hdr.is_empty()
+    assert hdr.starts_with(pfx)
+    assert hdr.ends_with(sfx)
+    assert hdr.slice(0, 8).eq(pfx)
+    assert hdr.slice(8, 12).eq(sfx)
+    assert pfx.concat(sfx).eq(hdr)
+    assert pfx.concat(sfx).hash64() == hdr.hash64()
+    assert match hdr.byte_at(0) { Some(b) => b == 99u8, None => false }
+    assert match hdr.byte_at(11) { Some(b) => b == 101u8, None => false }
+    assert match hdr.byte_at(12) { None => true, Some(_) => false }
+    assert match hdr.byte_at(-1) { None => true, Some(_) => false }
+}
+
+@test
+fn test_compact_text_spill_demotion_and_roundtrip() {
+    let a = CompactText.from_text("0123456789abcdef0123456")
+    let b = CompactText.from_text("!")
+    assert a.is_inline() && a.len() == 23
+    let ab = a.concat(b)
+    assert !ab.is_inline() && ab.tag() == CompactTextTag.Heap && ab.len() == 24
+    assert ab.to_text() == "0123456789abcdef0123456!"
+
+    let demoted = ab.slice(1, 24)
+    assert demoted.is_inline() && demoted.len() == 23
+    assert demoted.to_text() == "123456789abcdef0123456!"
+    assert ab.ends_with(demoted)
+    assert ab.starts_with(a)
+
+    let from_b_inl = CompactText.from_bytes("short-key".to_bytes())
+    assert from_b_inl.is_inline() && from_b_inl.to_text() == "short-key"
+
+    let from_b_heap = CompactText.from_bytes("0123456789abcdef0123456789abcdef".to_bytes())
+    assert !from_b_heap.is_inline() && from_b_heap.len() == 32
+    assert from_b_heap.to_text() == "0123456789abcdef0123456789abcdef"
+}

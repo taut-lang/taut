@@ -3,8 +3,10 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="description" content="Install Taut on macOS, Linux, or Windows, set up GitHub Actions with setup-taut, and walk through progressive verification from everyday code to model-checked StateMachines.">
+  <meta name="color-scheme" content="light dark">
   <meta name="theme-color" content="#f8f7f3">
+  <script src="../theme-init.js"></script>
+  <meta name="description" content="Install Taut on macOS, Linux, or Windows, set up GitHub Actions with setup-taut, and walk through progressive verification from everyday code to model-checked StateMachines.">
   <title>Getting Started Guide — Taut</title>
   <link rel="icon" href="../mark.png" type="image/png">
   <link rel="stylesheet" href="../style.css">
@@ -13,15 +15,17 @@
 <body>
   <a class="skip-link" href="#main">Skip to content</a>
   <header class="site-header">
-    <nav class="container topbar" aria-label="Main navigation">
+    <nav class="container topbar" aria-label="Main">
       <a class="brand" href="../" aria-label="Taut home"><span class="brand-mark" aria-hidden="true"></span>Taut</a>
       <ul class="nav-links">
         <li><a class="nav-ecosystem" href="https://taut-lang.github.io/">&larr; Ecosystem</a></li>
         <li><a href="../">Overview</a></li>
+        <li><a href="../docs/">Docs</a></li>
         <li><a href="./" aria-current="page">Guide</a></li>
         <li><a href="../spec/">Spec</a></li>
         <li><a href="../cookbook/">Cookbook</a></li>
         <li><a href="../stdlib/">Stdlib</a></li>
+        <li><a href="../taut-lean/">taut-lean</a></li>
         <li><a href="../references/">References</a></li>
         <li><a href="../ai-demo/">AI Demo</a></li>
         <li><a class="nav-pill" href="../playground/">Playground</a></li>
@@ -33,10 +37,12 @@
       <ul class="nav-drawer-list">
         <li><a href="https://taut-lang.github.io/">&larr; Ecosystem</a></li>
         <li><a href="../">Overview</a></li>
+        <li><a href="../docs/">Docs</a></li>
         <li><a href="./" aria-current="page">Guide</a></li>
         <li><a href="../spec/">Language Spec</a></li>
         <li><a href="../cookbook/">Cookbook</a></li>
         <li><a href="../stdlib/">Standard Library</a></li>
+        <li><a href="../taut-lean/">taut-lean</a></li>
         <li><a href="../references/">References</a></li>
         <li><a href="../ai-demo/">Live AI Demo</a></li>
         <li><a href="../playground/">Playground</a></li>
@@ -135,13 +141,14 @@ sudo dpkg -i taut_0.6.1_amd64.deb</code></pre>
           <div id="inst-src" class="tab-panel" role="tabpanel" hidden>
             <div class="command-card">
               <div class="command-header">
-                <span>Build from source (Rust 1.85+ / Edition 2024, Z3, LLVM)</span>
+                <span>Bootstrap from Pure-Taut source (Zero-Rust repo, SHA-256 Stage-0 seed)</span>
                 <button class="copy-button" type="button" data-copy="cmd-src" hidden>Copy</button>
               </div>
-              <pre><code id="cmd-src">git clone https://github.com/taut-lang/taut.git
+              <pre><code id="cmd-src" data-lang="shell">git clone https://github.com/taut-lang/taut.git
 cd taut
-cargo build --release --bin taut
-./target/release/taut --version</code></pre>
+python3 scripts/fetch_stage0.py --dest target/release
+./target/release/taut --version
+./target/release/taut skill list</code></pre>
             </div>
           </div>
         </div>
@@ -224,7 +231,7 @@ taut build --opt O3 -o percent percent.taut &amp;&amp; ./percent   # Native AOT 
         </ul>
         <div class="callout callout-ok">
           <strong>Try it now in your browser</strong>
-          <p>Run the live <a href="../playground/#preset=state-machine">StateMachine + ghost preset</a> or inspect the full 1,846-state industrial <a href="https://github.com/taut-lang/taut/blob/main/examples/protocols/effect_budget_protocol.taut"><code>EffectBudgetProtocol</code></a> in the repository.</p>
+          <p>Run the live <a href="../playground/#preset=state-machine">StateMachine + ghost preset</a> or read the <a href="../docs/formal-verification.html#model-checking">Compiled Model Checking &amp; Ghost Guide</a>.</p>
         </div>
       </section>
 
@@ -257,12 +264,13 @@ taut cache gc                   # Manually trigger per-package version LRU GC</c
       <section class="guide-section" id="next">
         <h2>8. Next Steps</h2>
         <ul class="guide-links">
-          <li><a href="../cookbook/">Start with the Python-Cookbook-style Taut Cookbook (From-X-to-Taut Rosetta + Part I Everyday + Part II Advanced)</a></li>
-          <li><a href="https://github.com/taut-lang/taut/blob/main/docs/guides/migration-from-go-rust-python.md">Migration Guide: Coming from Go, Rust, or Python to Taut (doctest-verified)</a></li>
-          <li><a href="https://github.com/taut-lang/taut/tree/main/packages/taut-math-proofs">Standalone Math Verification Library (<code>packages/taut-math-proofs</code>: Layer-3 Peano, Number Theory, Inductive Sequences, Exact <code>Rat</code>)</a></li>
+          <li><a href="../docs/">Browse the Readable Documentation Hub (6 Core Guides)</a></li>
+          <li><a href="../docs/formal-verification.html">Interactive 4-Card Formal Verification Showcase &amp; Guide</a></li>
+          <li><a href="../docs/language-and-style.html#migration">Migration Guide: Coming from Go, Rust, or Python to Taut + Style Rules (S001&ndash;S048)</a></li>
+          <li><a href="../docs/ai-agents-and-skills.html">AI Coding Agents: Built-In <code>taut skill</code>, FTDD &amp; Verification Receipts</a></li>
+          <li><a href="../cookbook/">Start with the Python-Cookbook-style Taut Cookbook (23 Chapters)</a></li>
           <li><a href="../playground/">Experiment live in the Taut Playground</a></li>
-          <li><a href="../spec/">Read the complete Language Specification</a></li>
-          <li><a href="../stdlib/">Explore all 29 Standard Library namespaces (auto-generated)</a></li>
+          <li><a href="../stdlib/">Explore all 25 Standard Library namespaces (114 modules, 2,704/2,704 verified safe)</a></li>
           <li><a href="../references/#targets">Inspect all 32 cross-compilation targets, CLI flags, error codes, and ADRs</a></li>
         </ul>
       </section>
@@ -274,9 +282,11 @@ taut cache gc                   # Manually trigger per-package version LRU GC</c
       <a class="brand" href="../"><span class="brand-mark" aria-hidden="true"></span>Taut</a>
       <div class="footer-links">
         <a href="../">Overview</a>
+        <a href="../docs/">Docs</a>
         <a href="../spec/">Spec</a>
         <a href="../cookbook/">Cookbook</a>
         <a href="../stdlib/">Stdlib</a>
+        <a href="../taut-lean/">taut-lean</a>
         <a href="../references/">References</a>
         <a href="../playground/">Playground</a>
       </div>

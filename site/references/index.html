@@ -3,8 +3,10 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="description" content="Taut References Hub: CLI subcommands, diagnostic error codes (E01xx-E10xx), compiler attributes, architecture ADRs (0001-0008), and ecosystem workspace packages.">
+  <meta name="color-scheme" content="light dark">
   <meta name="theme-color" content="#f8f7f3">
+  <script src="../theme-init.js"></script>
+  <meta name="description" content="Taut References Hub: CLI subcommands, diagnostic error codes (E01xx-E10xx), compiler attributes, architecture ADRs (0001-0008), and ecosystem workspace packages.">
   <title>References — Taut</title>
   <link rel="icon" href="../mark.png" type="image/png">
   <link rel="stylesheet" href="../style.css">
@@ -13,11 +15,12 @@
 <body>
   <a class="skip-link" href="#main">Skip to content</a>
   <header class="site-header">
-    <nav class="container topbar" aria-label="Main navigation">
+    <nav class="container topbar" aria-label="Main">
       <a class="brand" href="../" aria-label="Taut home"><span class="brand-mark" aria-hidden="true"></span>Taut</a>
       <ul class="nav-links">
         <li><a class="nav-ecosystem" href="https://taut-lang.github.io/">&larr; Ecosystem</a></li>
         <li><a href="../">Overview</a></li>
+        <li><a href="../docs/">Docs</a></li>
         <li><a href="../guide/">Guide</a></li>
         <li><a href="../spec/">Spec</a></li>
         <li><a href="../cookbook/">Cookbook</a></li>
@@ -34,6 +37,7 @@
       <ul class="nav-drawer-list">
         <li><a href="https://taut-lang.github.io/">&larr; Ecosystem</a></li>
         <li><a href="../">Overview</a></li>
+        <li><a href="../docs/">Docs</a></li>
         <li><a href="../guide/">Guide</a></li>
         <li><a href="../spec/">Language Spec</a></li>
         <li><a href="../cookbook/">Cookbook</a></li>
@@ -176,15 +180,15 @@
         <h2>4. Architecture Docs &amp; ADRs</h2>
 <!-- BEGIN AUTO-GENERATED:ADR_LIST -->
         <ul>
-          <li><a href="https://github.com/taut-lang/taut/blob/main/docs/adr/0001-architecture-decisions.md">ADR-0001</a>: Taut 语言与编译器核心架构决议总表</li>
-          <li><a href="https://github.com/taut-lang/taut/blob/main/docs/adr/0002-interfaces-comptime-and-stdlib.md">ADR-0002</a>: 接口与实现（静态/动态双轨）、`comptime` 派生序列化、轻量 `@evolve.schema` 与标准库分层架构</li>
-          <li><a href="https://github.com/taut-lang/taut/blob/main/docs/adr/0003-declarative-gpu-and-unified-ui.md">ADR-0003</a>: Zero-Keyword Declarative CPU/GPU Integration &amp; Unified OpenUI + VDOM (Web / GPU / TUI) Architecture</li>
-          <li><a href="https://github.com/taut-lang/taut/blob/main/docs/adr/0004-quote-refinements-and-state-machines.md">ADR-0004</a>: 宏的名字绑定、泛型精化与状态转换覆盖</li>
-          <li><a href="https://github.com/taut-lang/taut/blob/main/docs/adr/0005-library-extension-boundaries.md">ADR-0005</a>: 库作者如何用属性、派生和宏扩展 Taut</li>
-          <li><a href="https://github.com/taut-lang/taut/blob/main/docs/adr/0006-syntax-convergence.md">ADR-0006</a>: 语法收敛、核心关键字瘦身与纯函数演化登记</li>
-          <li><a href="https://github.com/taut-lang/taut/blob/main/docs/adr/0007-general-purpose-completeness.md">ADR-0007</a>: 通用编程语言完备性收官（控制流、OS/压缩/时区、栈回溯、CFG 异步、RAII `Drop` / `Weak`、完整 C ABI 与增量/远程包管理）</li>
-          <li><a href="https://github.com/taut-lang/taut/blob/main/docs/adr/0008-stdlib-stability-and-ecosystem-architecture.md">ADR-0008</a>: 标准库稳定化边界、多语言对比设计与独立生态包架构（AI / Web / 桌面与 WebView / 2D·3D 游戏引擎）</li>
-          <li>Deep-dive specs &amp; scorecards: <a href="https://github.com/taut-lang/taut/blob/main/docs/DECISIONS.md">Architecture Decisions (D-01&ndash;D-84)</a> &middot; <a href="https://github.com/taut-lang/taut/blob/main/docs/ftdd-and-formal-engineering.md">FTDD &amp; Formal Engineering Standard</a> &middot; <a href="https://github.com/taut-lang/taut/blob/main/docs/roadmap-tracker.md">Ecosystem Roadmap Tracker</a> &middot; <a href="https://github.com/taut-lang/taut/blob/main/docs/THREAT_MODEL.md">Threat Model &amp; TCB</a> &middot; <a href="https://github.com/taut-lang/taut/blob/main/docs/completeness-matrix.md">Completeness Matrix</a> &middot; <a href="https://github.com/taut-lang/taut/blob/main/benchmarks/verification/SCOREBOARD.md">150-Task Formal Scoreboard</a> &middot; <a href="https://github.com/taut-lang/taut/blob/main/benchmarks/verification/SVCOMP_OFFICIAL_REPORT.md">Official SV-COMP (2,027 Tasks)</a> &middot; <a href="https://github.com/taut-lang/taut/blob/main/proofs/lean4/CoreTautSoundness.lean">Lean 4 Core Soundness</a> &middot; <a href="https://github.com/taut-lang/taut/blob/main/docs/style-guide.md">Style Guide &amp; Agent Review Gate</a> &middot; <a href="https://github.com/taut-lang/taut/blob/main/docs/formal-verification-best-practices.md">Formal Best Practices</a> &middot; <a href="https://github.com/taut-lang/taut/blob/main/docs/guides/systems-and-runtime-best-practices.md">Systems &amp; Runtime Best Practices</a> &middot; <a href="https://github.com/taut-lang/taut/blob/main/docs/cross-target-semantics.md">Cross-Target Semantics</a> &middot; <a href="https://github.com/taut-lang/taut/blob/main/docs/gpu-bounded-execution.md">GPU Bounded Execution</a> &middot; <a href="https://github.com/taut-lang/taut/blob/main/benchmarks/PERFORMANCE.md">Performance Dashboard</a></li>
+          <li><a href="../docs/compiler-and-kova.html#adr-0001">ADR-0001</a>: Taut 语言与编译器核心架构决议总表</li>
+          <li><a href="../docs/compiler-and-kova.html#adr-0002">ADR-0002</a>: 接口与实现（静态/动态双轨）、`comptime` 派生序列化、轻量 `@evolve.schema` 与标准库分层架构</li>
+          <li><a href="../docs/compiler-and-kova.html#adr-0003">ADR-0003</a>: Zero-Keyword Declarative CPU/GPU Integration &amp; Unified OpenUI + VDOM (Web / GPU / TUI) Architecture</li>
+          <li><a href="../docs/compiler-and-kova.html#adr-0004">ADR-0004</a>: 宏的名字绑定、泛型精化与状态转换覆盖</li>
+          <li><a href="../docs/compiler-and-kova.html#adr-0005">ADR-0005</a>: 库作者如何用属性、派生和宏扩展 Taut</li>
+          <li><a href="../docs/compiler-and-kova.html#adr-0006">ADR-0006</a>: 语法收敛、核心关键字瘦身与纯函数演化登记</li>
+          <li><a href="../docs/compiler-and-kova.html#adr-0007">ADR-0007</a>: 通用编程语言完备性收官（控制流、OS/压缩/时区、栈回溯、CFG 异步、RAII `Drop` / `Weak`、完整 C ABI 与增量/远程包管理）</li>
+          <li><a href="../docs/compiler-and-kova.html#adr-0008">ADR-0008</a>: 标准库稳定化边界、多语言对比设计与独立生态包架构（AI / Web / 桌面与 WebView / 2D·3D 游戏引擎）</li>
+          <li>Readable native guides &amp; live arenas: <a href="../docs/ecosystem.html#decisions">Architecture Decisions (D-01&ndash;D-88)</a> &middot; <a href="../docs/formal-verification.html">Formal Verification Guide</a> &middot; <a href="../docs/memory-and-runtime.html">Memory Model &amp; Zero-GC Runtime</a> &middot; <a href="../docs/language-and-style.html">Language Tour &amp; Style Guide (S001&ndash;S048)</a> &middot; <a href="../docs/compiler-and-kova.html">Pure-Taut Compiler &amp; Kova Backend</a> &middot; <a href="../docs/ai-agents-and-skills.html">AI Agents, FTDD &amp; Receipts</a> &middot; <a href="https://taut-lang.github.io/taut-arena/">taut-arena</a> &middot; <a href="https://taut-lang.github.io/taut-leaderboards/">taut-leaderboards</a> &middot; <a href="https://arena.lean-lang.org/checker/taut-lean/">Lean Checker Arena (taut-lean)</a></li>
         </ul>
 <!-- END AUTO-GENERATED:ADR_LIST -->
       </section>
@@ -237,8 +241,8 @@
       </section>
 
       <section class="guide-section" id="release-packaging">
-        <h2>7. Multi-Platform Pre-Releases, Packaging &amp; Org Migration</h2>
-        <p>Automated release workflows, Homebrew formula, WinGet manifests, Linux <code>.deb</code>/<code>.rpm</code> + Gemfury (<code>fury.io</code>) scripts, <code>setup-taut</code> GitHub Action, and the <code>taut-lang</code> GitHub organization migration checklist live in <a href="https://github.com/taut-lang/taut/blob/main/docs/org-migration-and-release.md"><code>docs/org-migration-and-release.md</code></a> and <a href="https://github.com/taut-lang/taut/tree/main/packaging"><code>packaging/</code></a>.</p>
+        <h2>7. Multi-Platform Pre-Releases, Packaging &amp; Distribution</h2>
+        <p>Read the full packaging, Homebrew/WinGet/Gemfury/AUR distribution, and <code>setup-taut@v1</code> overview in the <a href="../docs/ecosystem.html#releases">Ecosystem Packaging &amp; Releases Guide</a> (source manifests in <a href="https://github.com/taut-lang/taut/tree/main/packaging"><code>packaging/</code></a>).</p>
       </section>
     </div>
   </main>
@@ -248,6 +252,7 @@
       <a class="brand" href="../"><span class="brand-mark" aria-hidden="true"></span>Taut</a>
       <div class="footer-links">
         <a href="../">Overview</a>
+        <a href="../docs/">Docs</a>
         <a href="../guide/">Guide</a>
         <a href="../spec/">Spec</a>
         <a href="../cookbook/">Cookbook</a>

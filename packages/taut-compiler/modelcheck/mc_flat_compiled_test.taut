@@ -1,0 +1,1029 @@
+// packages/taut-compiler/modelcheck/mc_flat_compiled_test.taut
+// Comprehensive FTDD, Differential Equivalence, Adversarial Negative-Control, Kova Specialized
+// Stepper Codegen, and Throughput/Allocation Benchmark Suite for the Flat Unboxed State-Row
+// Engine (`mc_flat_row.taut`, `mc_bytecode_compiler.taut`, `mc_bytecode_step.taut`,
+// `mc_compiled_exec.taut`):
+//   1. `FlatStateLayout` pack/unpack bijection & fail-closed dynamic-field eligibility rejection
+//   2. `FlatStateTable` open-addressing O(1) lookup, collisions, geometric rehash & shortest stem
+//   3. `rattle-http1`-inspired HTTP/1.1 keep-alive/pipelined dropped-400-response protocol bug
+//      (catches cross-step error-drop bug that per-fn contracts miss, with bit-exact diff parity!)
+//   4. Adversarial diff-oracle sweep: 3-arg transition invariants, `deadlock_free`, `witnesses`,
+//      fail-closed `max_states`/`max_depth` (`Unknown`), checked overflow trap (`SpecError`),
+//      and dynamic `List[Int]` clean fallback to reference `McVal` interpreter
+//   5. Kova-ready specialized Taut stepper emitter (`McKovaEmitter.emit_specialized_taut_source`)
+//      verified syntax-clean by `syntax.Parser.parse_source`
+//   6. Live real-workspace production protocols verified bit-exact by `McDiffEquivOracle`
+//      (`fenced_lease.taut`, `mn_scheduler_protocol.taut`, `slab_allocator_model.taut`)
+//   7. Benchmarks: Two-Phase Commit (2PC), Multi-Reader/Writer Lock Protocol, and Bounded 3D
+//      Counter measuring exact flat-compiled vs reference interpreter speedup & `McValNode`
+//      allocation reduction (`live = 0`).
+
+import std.os.fs
+import std.os.io
+import std.testing
+import std.text
+import std.time
+import taut_compiler.syntax
+
+fn assert_diff_equiv(src Text, case_idx Int, expect_flat Bool) McDiffEquivReport {
+    let rep = match McDiffEquivOracle.verify_source_case(src, case_idx) {
+        Ok(r) => r
+        Err(e) => {
+            testing.assert_true(false, "verify_source_case failed: " ++ e)
+            McDiffEquivReport {
+                protocol = ""
+                case_name = ""
+                used_flat_compiled = false
+                fallback_reason = Some(e)
+                equiv_ok = false
+                mismatch_detail = Some(e)
+                verdict = McVerdict.SpecError
+                states_explored = 0
+                transitions_explored = 0
+                dedup_hits = 0
+                deadlock_states = 0
+                state_space_sha256 = ""
+                flat_words_stored = 0
+                flat_val_allocs = 0
+                interp_val_allocs = 0
+            }
+        }
+    }
+    testing.assert_true(
+        rep.equiv_ok,
+        "differential equivalence failed for `" ++ rep.case_name ++ "`: " ++ (rep.mismatch_detail ?? "")
+    )
+    if expect_flat {
+        testing.assert_true(
+            rep.used_flat_compiled,
+            "expected flat-compiled fast path for `" ++ rep.case_name ++ "`, fallback: " ++ (rep.fallback_reason ?? "")
+        )
+    } else {
+        testing.assert_true(!rep.used_flat_compiled, "expected clean interpreter fallback for `" ++ rep.case_name ++ "`")
+    }
+    rep
+}
+
+// ============================================================================
+// 1. FlatStateLayout Pack/Unpack Bijection & Fail-Closed Eligibility Planner
+// ============================================================================
+
+@test
+fn test_flat_row_pack_unpack_bijection_and_fail_closed_eligibility() {
+    let src = """
+    pub enum Phase {
+        Idle
+        Active
+        Done
+    }
+
+    pub enum PayEnum {
+        Empty
+        WithNum(Int)
+    }
+
+    pub record GoodState {
+        count  Int
+        ready  Bool
+        phase  Phase
+    }
+
+    pub record DynListState {
+        xs List[Int]
+        n  Int
+    }
+
+    pub record DynOptState {
+        maybe_x Option[Int]
+        n       Int
+    }
+
+    pub record DynTextState {
+        tag Text
+        n   Int
+    }
+
+    pub record PayloadEnumState {
+        pe PayEnum
+        n  Int
+    }
+
+    pub pure fn mk_good() GoodState { GoodState { count = -42, ready = true, phase = Active } }
+    pub pure fn mk_dyn_list() DynListState { DynListState { xs = [1, 2], n = 2 } }
+    pub pure fn mk_dyn_opt() DynOptState { DynOptState { maybe_x = None, n = 0 } }
+    pub pure fn mk_dyn_text() DynTextState { DynTextState { tag = "ok", n = 1 } }
+    pub pure fn mk_pay_enum() PayloadEnumState { PayloadEnumState { pe = Empty, n = 0 } }
+    """
+    let parsed = match syntax.Parser.parse_source(src) {
+        Ok(p) => p
+        Err(e) => {
+            testing.assert_true(false, "parse failed: " ++ e.message)
+            return
+        }
+    }
+    var rt = match McRuntime.from_parsed("<layout_test>", parsed) {
+        Ok(r) => r
+        Err(e) => {
+            testing.assert_true(false, "runtime failed: " ++ e)
+            return
+        }
+    }
+
+    // Positive control: Bool + negative Int + UnitEnum packs & unpacks bijectively!
+    let cb_good = match rt.resolve_callable("mk_good", "", false) {
+        Ok(c) => c
+        Err(e) => {
+            testing.assert_true(false, e)
+            return
+        }
+    }
+    let val_good = match rt.call_val(cb_good, []) {
+        Ok(v) => v
+        Err(e) => {
+            testing.assert_true(false, e)
+            return
+        }
+    }
+    let layout = match FlatStateLayout.try_build(rt.eval.ctx, rt.vals, val_good) {
+        Ok(l) => l
+        Err(r) => {
+            testing.assert_true(false, "expected eligible layout: " ++ r.message())
+            return
+        }
+    }
+    testing.assert_eq_int(layout.stride, 3, "GoodState has 3 flat UInt64 slots")
+    testing.assert_true(layout.all_bytecode_native, "GoodState is 100% bytecode-native")
+
+    let packed = match layout.pack_mc_val(rt.vals, val_good) {
+        Some(w) => w
+        None => {
+            testing.assert_true(false, "pack_mc_val failed")
+            return
+        }
+    }
+    testing.assert_eq_int(packed.len(), 3, "packed row length == stride")
+    let unpacked = match layout.unpack_to_arena(packed, 0, rt.vals) {
+        Some(u) => u
+        None => {
+            testing.assert_true(false, "unpack_to_arena failed")
+            return
+        }
+    }
+    // Canonical key & human format from flat words MUST match McValArena bit-for-bit!
+    testing.assert_eq_text(
+        layout.canonical_key_from_words(packed, 0),
+        rt.vals.canonical_key(val_good),
+        "flat canonical key matches McValArena"
+    )
+    testing.assert_eq_text(
+        rt.vals.canonical_key(unpacked),
+        rt.vals.canonical_key(val_good),
+        "unpacked McVal canonical key matches original"
+    )
+    testing.assert_eq_text(
+        layout.format_from_words(packed, 0),
+        rt.vals.format_val(val_good),
+        "flat format_from_words matches McValArena.format_val"
+    )
+
+    // Corrupt word negative controls: decode MUST fail closed (`None`)!
+    let bool_slot = FlatSlotDesc.bool_slot("ready")
+    testing.assert_true(bool_slot.decode_to_mc_node(2u64).is_none(), "non-canonical Bool word 2u64 fails closed")
+    let enum_slot = FlatSlotDesc.unit_enum_slot("phase", "main", "Phase", ["Idle", "Active", "Done"])
+    testing.assert_true(enum_slot.decode_to_mc_node(3u64).is_none(), "OOB UnitEnum tag 3u64 fails closed")
+    testing.assert_true(enum_slot.decode_to_mc_node(999u64).is_none(), "OOB UnitEnum tag 999u64 fails closed")
+
+    // Adversarial fail-closed eligibility controls: List, Option (even initialized to None!), Text, PayloadEnum!
+    let bad_fns = ["mk_dyn_list", "mk_dyn_opt", "mk_dyn_text", "mk_pay_enum"]
+    var bi = 0
+    while bi < bad_fns.len() {
+        let cb = match rt.resolve_callable(bad_fns[bi], "", false) {
+            Ok(c) => c
+            Err(e) => {
+                testing.assert_true(false, e)
+                return
+            }
+        }
+        let v = match rt.call_val(cb, []) {
+            Ok(x) => x
+            Err(e) => {
+                testing.assert_true(false, e)
+                return
+            }
+        }
+        match FlatStateLayout.try_build(rt.eval.ctx, rt.vals, v) {
+            Ok(_) => {
+                testing.assert_true(false, "dynamic state `" ++ bad_fns[bi] ++ "` MUST fail closed as ineligible!")
+            }
+            Err(reason) => {
+                testing.assert_true(!reason.is_eligible(), "ineligible reason must not claim eligible")
+            }
+        }
+        bi = mc_step_inc(bi)
+    }
+}
+
+// ============================================================================
+// 2. FlatStateTable Open-Addressing Hash Table, Rehash & Shortest Stem
+// ============================================================================
+
+@test
+fn test_flat_state_table_open_addressing_rehash_and_stem() {
+    var tbl = FlatStateTable.new(3, 16)
+    testing.assert_eq_int(tbl.cap, 16, "initial power-of-2 capacity == 16")
+    testing.assert_eq_int(tbl.stride, 3, "stride == 3")
+
+    // Insert 220 distinct 3-word rows, forcing multiple geometric rehashes (16 -> 32 -> 64 -> 128 -> 256 -> 512)
+    var i = 0
+    while i < 220
+        invariant 0 <= i && i <= 220
+    {
+        let w0 = i.wrapping_as(UInt64)
+        let w1 = (i * 7 - 50).wrapping_as(UInt64)
+        let w2 = (i % 5).wrapping_as(UInt64)
+        let parent = if i <= 0 { None } else { Some(FlatRowId.at(i - 1)) }
+        let ev = if i == 0 { None } else { Some(i % 4) }
+        let (sid, is_new) = tbl.insert_or_get_row([w0, w1, w2], 0, i, parent, ev)
+        testing.assert_true(is_new, "first insertion must report is_new == true")
+        testing.assert_eq_int(sid.raw(), i, "sequential FlatRowId assignment")
+        i = mc_step_inc(i)
+    }
+    testing.assert_eq_int(tbl.state_count, 220, "exact 220 unique rows stored")
+    testing.assert_eq_int(tbl.total_words(), 660, "contiguous 220 * 3 = 660 UInt64 words")
+    testing.assert_true(tbl.rehash_count >= 4, "must have triggered geometric rehashes")
+
+    // Re-verify EVERY row survives all rehashes & triggers exact dedup hits
+    var j = 0
+    while j < 220 {
+        let row = [j.wrapping_as(UInt64), (j * 7 - 50).wrapping_as(UInt64), (j % 5).wrapping_as(UInt64)]
+        let found = tbl.lookup_row(row, 0)
+        testing.assert_true(found.is_some(), "stored row must remain findable after rehashes")
+        let (dup_id, is_new) = tbl.insert_or_get_row(row, 0, j, None, None)
+        testing.assert_true(!is_new, "duplicate insert must report is_new == false")
+        testing.assert_eq_int(dup_id.raw(), j, "duplicate insert returns exact original FlatRowId")
+        j = mc_step_inc(j)
+    }
+    testing.assert_eq_int(tbl.dedup_hits, 220, "exact 220 dedup hits")
+
+    // Unseen single-bit-flipped row must return None (0 false positives!)
+    let unseen = [10u64, (10 * 7 - 50).wrapping_as(UInt64), 99u64]
+    testing.assert_true(tbl.lookup_row(unseen, 0).is_none(), "unseen row must return None")
+
+    // Shortest parent stem reconstruction to row 5
+    let stem = tbl.stem_steps_to(FlatRowId.at(5))
+    testing.assert_eq_int(stem.len(), 5, "stem from 0 to 5 has 5 edges")
+    testing.assert_eq_int(stem[0].parent.raw(), 0, "stem starts at Init (0)")
+    testing.assert_eq_int(stem[4].child.raw(), 5, "stem ends at target (5)")
+}
+
+// ============================================================================
+// 3. `rattle-http1`-Inspired HTTP/1.1 Dropped Error Response Protocol Bug
+// ============================================================================
+// Models a keep-alive + pipelined HTTP/1.1 server connection where every individual
+// transition looks locally valid, yet in the buggy variant a malformed chunked body
+// arriving while a pipelined next request is buffered lets `KeepAliveReset` fire
+// BEFORE `SendError400` flushes the 400 Bad Request response — silently dropping
+// the client's error response (caught deterministically by flat-compiled BFS!).
+
+@test
+fn test_rattle_http1_dropped_error_response_protocol_bug() {
+    let http1_src = """
+    pub enum ConnPhase {
+        Idle
+        ReadingHeaders
+        ReadingBody
+        WritingResp
+        ErrorPending
+        Closed
+    }
+
+    pub enum HttpEv {
+        RecvReqNoBody
+        RecvReqWithBody
+        RecvPipelinedNext
+        RecvBodyChunkOk
+        RecvMalformedBody
+        SendResp200
+        SendError400
+        KeepAliveReset
+        CloseConn
+    }
+
+    pub record Http1Conn {
+        phase             ConnPhase
+        body_rem          Int
+        pipelined_waiting Bool
+        error_pending     Bool
+        resp_sent         Int
+        errors_raised     Int
+        errors_flushed    Int
+        dropped_error     Bool
+        allow_reset_bug   Bool
+    }
+
+    pub pure fn init_http1_safe() Http1Conn {
+        Http1Conn {
+            phase = Idle
+            body_rem = 0
+            pipelined_waiting = false
+            error_pending = false
+            resp_sent = 0
+            errors_raised = 0
+            errors_flushed = 0
+            dropped_error = false
+            allow_reset_bug = false
+        }
+    }
+
+    pub pure fn init_http1_buggy() Http1Conn {
+        Http1Conn {
+            phase = Idle
+            body_rem = 0
+            pipelined_waiting = false
+            error_pending = false
+            resp_sent = 0
+            errors_raised = 0
+            errors_flushed = 0
+            dropped_error = false
+            allow_reset_bug = true
+        }
+    }
+
+    pub pure fn http1_events() List[HttpEv] {
+        [
+            RecvReqNoBody,
+            RecvReqWithBody,
+            RecvPipelinedNext,
+            RecvBodyChunkOk,
+            RecvMalformedBody,
+            SendResp200,
+            SendError400,
+            KeepAliveReset,
+            CloseConn
+        ]
+    }
+
+    pub pure fn inv_no_dropped_error_response(s Http1Conn) Bool {
+        !s.dropped_error && s.errors_flushed <= s.errors_raised
+    }
+
+    pub pure fn inv_closed_never_leaves_unflushed_error(s Http1Conn) Bool {
+        if s.phase == Idle && s.errors_raised > 0 {
+            s.errors_flushed == s.errors_raised
+        } else {
+            true
+        }
+    }
+
+    @verify.model_check(
+        name = "http1_safe_no_dropped_error",
+        init = init_http1_safe,
+        events = http1_events,
+        invariants = [inv_no_dropped_error_response, inv_closed_never_leaves_unflushed_error],
+        max_states = 512
+    )
+    @verify.model_check(
+        name = "http1_bug_drops_400_response",
+        baseline = http1_safe_no_dropped_error,
+        fault_action = KeepAliveReset,
+        init = init_http1_buggy,
+        events = http1_events,
+        invariants = [inv_no_dropped_error_response, inv_closed_never_leaves_unflushed_error],
+        expect_violation = "inv_no_dropped_error_response",
+        max_states = 512
+    )
+    impl StateMachine for Http1Conn {
+        type Event = HttpEv
+        type Rejection = Text
+
+        pub pure fn step(self, ev HttpEv) Result[Http1Conn, Text] {
+            if self.phase == Closed {
+                return Err("closed")
+            }
+            match ev {
+                RecvReqNoBody => {
+                    if self.phase == Idle && self.resp_sent < 2 {
+                        Ok(Http1Conn { ..self, phase = WritingResp, body_rem = 0 })
+                    } else {
+                        Err("no")
+                    }
+                }
+                RecvReqWithBody => {
+                    if self.phase == Idle && self.resp_sent < 2 {
+                        Ok(Http1Conn { ..self, phase = ReadingBody, body_rem = 2 })
+                    } else {
+                        Err("no")
+                    }
+                }
+                RecvPipelinedNext => {
+                    if (self.phase == ReadingBody || self.phase == WritingResp) && !self.pipelined_waiting {
+                        Ok(Http1Conn { ..self, pipelined_waiting = true })
+                    } else {
+                        Err("no")
+                    }
+                }
+                RecvBodyChunkOk => {
+                    if self.phase == ReadingBody && self.body_rem > 1 {
+                        Ok(Http1Conn { ..self, body_rem = self.body_rem - 1 })
+                    } else if self.phase == ReadingBody && self.body_rem == 1 {
+                        Ok(Http1Conn { ..self, phase = WritingResp, body_rem = 0 })
+                    } else {
+                        Err("no")
+                    }
+                }
+                RecvMalformedBody => {
+                    if self.phase == ReadingBody && !self.error_pending && self.errors_raised < 1 {
+                        Ok(Http1Conn {
+                                ..self
+                                phase = ErrorPending
+                                body_rem = 0
+                                error_pending = true
+                                errors_raised = self.errors_raised + 1
+                        })
+                    } else {
+                        Err("no")
+                    }
+                }
+                SendResp200 => {
+                    if self.phase == WritingResp {
+                        Ok(Http1Conn { ..self, phase = Idle, resp_sent = self.resp_sent + 1 })
+                    } else {
+                        Err("no")
+                    }
+                }
+                SendError400 => {
+                    if self.phase == ErrorPending && self.error_pending {
+                        Ok(Http1Conn {
+                                ..self
+                                phase = Closed
+                                error_pending = false
+                                errors_flushed = self.errors_flushed + 1
+                        })
+                    } else {
+                        Err("no")
+                    }
+                }
+                KeepAliveReset => {
+                    if self.pipelined_waiting && self.phase == Idle {
+                        Ok(Http1Conn { ..self, phase = ReadingHeaders, pipelined_waiting = false })
+                    } else if self.allow_reset_bug && self.pipelined_waiting && self.phase == ErrorPending {
+                        // BUG (`rattle-http1` analog): pipelined parser reset clears ErrorPending
+                        // before SendError400 writes the HTTP 400 frame — silently drops error response!
+                        Ok(Http1Conn {
+                                ..self
+                                phase = Idle
+                                pipelined_waiting = false
+                                error_pending = false
+                                dropped_error = true
+                        })
+                    } else {
+                        Err("no")
+                    }
+                }
+                CloseConn => {
+                    if self.phase == Idle || self.phase == ReadingHeaders {
+                        Ok(Http1Conn { ..self, phase = Closed, pipelined_waiting = false })
+                    } else {
+                        Err("no")
+                    }
+                }
+            }
+        }
+    }
+    """
+    let r_safe = assert_diff_equiv(http1_src, 0, true)
+    testing.assert_true(r_safe.verdict.is_exhaustive(), "safe HTTP/1.1 connection must be ExhaustiveInModel")
+    testing.assert_true(r_safe.states_explored >= 20, "non-trivial HTTP/1.1 state space explored")
+    testing.assert_true(r_safe.flat_val_allocs < r_safe.interp_val_allocs, "flat engine cuts McValNode allocs")
+
+    let r_bug = assert_diff_equiv(http1_src, 1, true)
+    testing.assert_true(r_bug.verdict.is_counterexample(), "buggy HTTP/1.1 must catch dropped 400 error response")
+
+    // Verify full ModelChecker facade (baseline + fault_action traversal!)
+    let rep = ModelChecker.check_source(http1_src)
+    testing.assert_true(rep.ok, "HTTP/1.1 safe + paired negative control must both pass:\n" ++ rep.format_human())
+    let c_bug = match rep.case_by_name("http1_bug_drops_400_response") {
+        Some(c) => c
+        None => {
+            testing.assert_true(false, "missing http1_bug_drops_400_response")
+            return
+        }
+    }
+    testing.assert_true(c_bug.fault_traversed ?? false, "fault_action KeepAliveReset traversed in shortest trace")
+    testing.assert_eq_int(c_bug.counterexample_events.len(), 4, "shortest dropped-400 trace has 4 steps")
+    testing.assert_eq_text(c_bug.counterexample_events[3], "KeepAliveReset", "4th event drops the 400 error")
+}
+
+// ============================================================================
+// 4. Adversarial Diff-Oracle Sweep: Bounds, Deadlock, Witness, TransInv, Trap, Fallback
+// ============================================================================
+
+@test
+fn test_diff_oracle_adversarial_bounds_deadlock_witness_trap_and_fallback() {
+    let adv_src = """
+    pub enum AdvEv { Step(Int), Overflow }
+    pub record BoxedN { n Int }
+
+    pub pure fn init_n() BoxedN { BoxedN { n = 0 } }
+    pub pure fn init_hi() BoxedN { BoxedN { n = 9223372036854775807 } }
+    pub pure fn evs_step() List[AdvEv] { [Step(1), Step(2)] }
+    pub pure fn evs_ovf() List[AdvEv] { [Overflow] }
+
+    pub pure fn step_n(s BoxedN, ev AdvEv) Result[BoxedN, Text] {
+        match ev {
+            Step(d) => if s.n + d <= 6 { Ok(BoxedN { n = s.n + d }) } else { Err("cap") }
+            Overflow => Ok(BoxedN { n = s.n + 1 })
+        }
+    }
+
+    pub pure fn inv_le6(s BoxedN) Bool { s.n <= 6 }
+    pub pure fn inv_nonneg(s BoxedN) Bool { s.n >= 0 }
+    pub pure fn inv_step_one(p BoxedN, _e AdvEv, nxt BoxedN) Bool { nxt.n - p.n <= 1 }
+    pub pure fn wit_impossible(s BoxedN) Bool { s.n == 99 }
+
+    @verify.model_check(name = "adv_trans_inv_fail", init = init_n, events = evs_step, step = step_n, invariants = [inv_step_one], max_states = 32)
+    @verify.model_check(name = "adv_deadlock_fail", init = init_n, events = evs_step, step = step_n, invariants = [inv_le6], deadlock_free = true, max_states = 32)
+    @verify.model_check(name = "adv_witness_fail", init = init_n, events = evs_step, step = step_n, invariants = [inv_le6], witnesses = [wit_impossible], max_states = 32)
+    @verify.model_check(name = "adv_max_states_unknown", init = init_n, events = evs_step, step = step_n, invariants = [inv_le6], max_states = 3)
+    @verify.model_check(name = "adv_max_depth_unknown", init = init_n, events = evs_step, step = step_n, invariants = [inv_le6], max_states = 32, max_depth = 2)
+    @verify.model_check(name = "adv_overflow_trap_spec_error", init = init_hi, events = evs_ovf, step = step_n, invariants = [inv_nonneg], max_states = 8)
+    pub pure fn adv_marker() Bool { true }
+    """
+    let r0 = assert_diff_equiv(adv_src, 0, true)
+    testing.assert_true(r0.verdict.is_counterexample(), "3-arg trans inv caught")
+    let r1 = assert_diff_equiv(adv_src, 1, true)
+    testing.assert_true(r1.verdict.is_counterexample(), "deadlock caught")
+    let r2 = assert_diff_equiv(adv_src, 2, true)
+    testing.assert_true(r2.verdict.is_counterexample(), "unreachable witness caught")
+    let r3 = assert_diff_equiv(adv_src, 3, true)
+    testing.assert_true(r3.verdict.is_unknown(), "max_states fails closed as Unknown")
+    let r4 = assert_diff_equiv(adv_src, 4, true)
+    testing.assert_true(r4.verdict.is_unknown(), "max_depth fails closed as Unknown")
+    let r5 = assert_diff_equiv(adv_src, 5, true)
+    testing.assert_eq_int(
+        r5.verdict.tag().as(Int),
+        McVerdict.SpecError.tag().as(Int),
+        "checked overflow trap yields SpecError parity"
+    )
+
+    // Dynamic List[Int] state MUST fail closed in flat planner and cleanly fall back to interpreter!
+    let dyn_src = """
+    pub enum PushEv { PushOne }
+    pub record LogState { items List[Int] }
+
+    pub pure fn init_log() LogState { LogState { items = [] } }
+    pub pure fn log_evs() List[PushEv] { [PushOne] }
+    pub pure fn log_step(s LogState, ev PushEv) Result[LogState, Text] {
+        match ev {
+            PushOne => if len(s.items) < 3 {
+                var xs = s.items
+                xs.push(1)
+                Ok(LogState { items = xs })
+            } else {
+                Err("full")
+            }
+        }
+    }
+    pub pure fn inv_len(s LogState) Bool { len(s.items) <= 3 }
+
+    @verify.model_check(name = "dyn_list_fallback", init = init_log, events = log_evs, step = log_step, invariants = [inv_len], max_states = 16)
+    pub pure fn dyn_marker() Bool { true }
+    """
+    let r_dyn = assert_diff_equiv(dyn_src, 0, false)
+    testing.assert_true(r_dyn.verdict.is_exhaustive() && r_dyn.states_explored == 4, "dynamic fallback exact 4 states")
+}
+
+// ============================================================================
+// 5. Kova-Ready Specialized Native Taut Stepper Emitter Verification
+// ============================================================================
+
+@test
+fn test_kova_specialized_taut_emitter_parses_cleanly() {
+    let src = """
+    pub enum CounterEv { Inc, Dec }
+    pub record Ctr { x Int, y Int, flag Bool }
+    pub pure fn init_ctr() Ctr { Ctr { x = 0, y = 0, flag = false } }
+    pub pure fn ctr_evs() List[CounterEv] { [Inc, Dec] }
+    pub pure fn ctr_step(s Ctr, ev CounterEv) Result[Ctr, Text] {
+        match ev {
+            Inc => if s.x < 4 { Ok(Ctr { ..s, x = s.x + 1, flag = true }) } else { Err("max") }
+            Dec => if s.x > 0 { Ok(Ctr { ..s, x = s.x - 1, flag = false }) } else { Err("min") }
+        }
+    }
+    pub pure fn inv_ctr(s Ctr) Bool { s.x >= 0 && s.x <= 4 }
+    pub pure fn inv_tr(p Ctr, _e CounterEv, n Ctr) Bool { n.x - p.x >= -1 && n.x - p.x <= 1 }
+
+    @verify.model_check(name = "ctr_kova_emit", init = init_ctr, events = ctr_evs, step = ctr_step, invariants = [inv_ctr, inv_tr], max_states = 32)
+    pub pure fn ctr_marker() Bool { true }
+    """
+    let parsed = match syntax.Parser.parse_source(src) {
+        Ok(p) => p
+        Err(e) => {
+            testing.assert_true(false, e.message)
+            return
+        }
+    }
+    let specs = match McSpecExtractor.new(parsed.arena).extract_specs(parsed.program) {
+        Ok(ss) => ss
+        Err(e) => {
+            testing.assert_true(false, e)
+            return
+        }
+    }
+    var rt = match McRuntime.from_parsed("<kova_emit>", parsed) {
+        Ok(r) => r
+        Err(e) => {
+            testing.assert_true(false, e)
+            return
+        }
+    }
+    let prog = match McCompiledEngine.try_compile(rt, specs[0]) {
+        Ok(p) => p
+        Err(e) => {
+            testing.assert_true(false, "try_compile failed: " ++ e)
+            return
+        }
+    }
+    let emitted = McKovaEmitter.emit_specialized_taut_source(prog)
+    testing.assert_true(emitted.contains("pub const MC_STRIDE Int = 3"), "stride emitted")
+    testing.assert_true(emitted.contains("pub pure fn mc_init_flat_row() List[UInt64]"), "init row emitted")
+    testing.assert_true(emitted.contains("pub pure fn mc_step_flat_specialized("), "specialized stepper emitted")
+    testing.assert_true(emitted.contains("pub pure fn mc_inv_inv_ctr("), "specialized state inv emitted")
+    testing.assert_true(emitted.contains("pub pure fn mc_trans_inv_inv_tr("), "specialized trans inv emitted")
+    // Verify emitted Pure-Taut source parses cleanly with ZERO syntax errors!
+    let reparsed = match syntax.Parser.parse_source(emitted) {
+        Ok(rp) => rp
+        Err(e) => {
+            testing.assert_true(false, "emitted Kova Taut source failed to parse: " ++ e.message)
+            return
+        }
+    }
+    testing.assert_eq_int(reparsed.errors.len(), 0, "emitted Kova Taut source has 0 parse errors")
+}
+
+// ============================================================================
+// 6. Live Real-Workspace Protocols Differential Equivalence Oracle
+// ============================================================================
+
+@test
+fn test_real_workspace_protocols_diff_equiv_oracle() {
+    let files = [
+        "examples/protocols/fenced_lease.taut",
+        "examples/protocols/mn_scheduler_protocol.taut",
+        "tests/formal/slab_allocator_model.taut"
+    ]
+    var fi = 0
+    while fi < files.len() {
+        let path = files[fi]
+        let src = match fs.OsFs.read(path) {
+            Ok(s) => s
+            Err(e) => {
+                testing.assert_true(false, "read failed: " ++ e.message())
+                return
+            }
+        }
+        let parsed = match syntax.Parser.parse_source(src) {
+            Ok(p) => p
+            Err(e) => {
+                testing.assert_true(false, "parse failed: " ++ e.message)
+                return
+            }
+        }
+        let specs = match McSpecExtractor.new(parsed.arena).extract_specs(parsed.program) {
+            Ok(ss) => ss
+            Err(e) => {
+                testing.assert_true(false, "extract failed: " ++ e)
+                return
+            }
+        }
+        var si = 0
+        while si < specs.len() {
+            let rep = match McDiffEquivOracle.verify_flat_vs_interp_equiv(path, parsed, specs[si]) {
+                Ok(r) => r
+                Err(e) => {
+                    testing.assert_true(false, "oracle failed: " ++ e)
+                    return
+                }
+            }
+            testing.assert_true(
+                rep.equiv_ok,
+                "workspace diff mismatch on " ++ path ++ "::" ++ rep.case_name ++ ": " ++ (rep.mismatch_detail ?? "")
+            )
+            testing.assert_true(
+                rep.used_flat_compiled,
+                "expected flat-compiled fast path on " ++ path ++ "::" ++ rep.case_name
+                ++ ", fallback: " ++ (rep.fallback_reason ?? "")
+            )
+            si = mc_step_inc(si)
+        }
+        fi = mc_step_inc(fi)
+    }
+}
+
+// ============================================================================
+// 7. Benchmarks: 2PC, Multi-Reader/Writer Lock Protocol, Bounded 3D Counter
+//    (Exact Flat-Compiled vs Reference Interpreter Speedup & Alloc Reduction!)
+// ============================================================================
+
+fn run_bench_pair(label Text, src Text, case_idx Int) {
+    let parsed = match syntax.Parser.parse_source(src) {
+        Ok(p) => p
+        Err(e) => {
+            testing.assert_true(false, label ++ " parse failed: " ++ e.message)
+            return
+        }
+    }
+    let specs = match McSpecExtractor.new(parsed.arena).extract_specs(parsed.program) {
+        Ok(ss) => ss
+        Err(e) => {
+            testing.assert_true(false, label ++ " extract failed: " ++ e)
+            return
+        }
+    }
+    let spec = specs[case_idx]
+
+    // 1. Mandatory Differential Equivalence Oracle verification first
+    let eq = match McDiffEquivOracle.verify_flat_vs_interp_equiv(label, parsed, spec) {
+        Ok(r) => r
+        Err(e) => {
+            testing.assert_true(false, label ++ " diff oracle failed: " ++ e)
+            return
+        }
+    }
+    testing.assert_true(eq.equiv_ok, label ++ " diff equiv failed: " ++ (eq.mismatch_detail ?? ""))
+    testing.assert_true(eq.used_flat_compiled, label ++ " must run on flat-compiled engine")
+
+    // 2. Timed reference McVal interpreter BFS
+    var rt_ref = match McRuntime.from_parsed(label, parsed) {
+        Ok(r) => r
+        Err(e) => {
+            testing.assert_true(false, e)
+            return
+        }
+    }
+    let t0 = time.monotonic_ns()
+    let out_ref = rt_ref.explore_bfs_interp(spec)
+    let t1 = time.monotonic_ns()
+    let interp_ns = if t1 > t0 { t1 - t0 } else { 1 }
+
+    // 3. Timed flat-compiled BFS (compile + execute)
+    var rt_flat = match McRuntime.from_parsed(label, parsed) {
+        Ok(r) => r
+        Err(e) => {
+            testing.assert_true(false, e)
+            return
+        }
+    }
+    let t2 = time.monotonic_ns()
+    let out_flat = rt_flat.explore_bfs_with_mode(spec, true)
+    let t3 = time.monotonic_ns()
+    let flat_ns = if t3 > t2 { t3 - t2 } else { 1 }
+
+    testing.assert_eq_int(out_flat.graph.states_explored, out_ref.graph.states_explored, label ++ " states match")
+    testing.assert_eq_int(
+        out_flat.graph.transitions_explored,
+        out_ref.graph.transitions_explored,
+        label ++ " transitions match"
+    )
+    testing.assert_true(
+        eq.flat_val_allocs < eq.interp_val_allocs,
+        label ++ " must strictly reduce McValNode allocations"
+    )
+    testing.assert_true(flat_ns < interp_ns, label ++ " flat-compiled must be strictly faster than interpreter")
+
+    let speedup_x10 = (interp_ns * 10) / flat_ns
+    let alloc_red_pct = if eq.interp_val_allocs > 0 {
+        ((eq.interp_val_allocs - eq.flat_val_allocs) * 100) / eq.interp_val_allocs
+    } else {
+        0
+    }
+    io.println(
+        "[BENCH] " ++ label
+        ++ " | states=" ++ text.from_int(eq.states_explored)
+        ++ " transitions=" ++ text.from_int(eq.transitions_explored)
+        ++ " | flat_us=" ++ text.from_int(flat_ns / 1000)
+        ++ " interp_us=" ++ text.from_int(interp_ns / 1000)
+        ++ " | speedup=" ++ text.from_int(speedup_x10 / 10) ++ "." ++ text.from_int(speedup_x10 % 10) ++ "x"
+        ++ " | flat_McVal_allocs=" ++ text.from_int(eq.flat_val_allocs)
+        ++ " vs interp_McVal_allocs=" ++ text.from_int(eq.interp_val_allocs)
+        ++ " (-" ++ text.from_int(alloc_red_pct) ++ "%)"
+        ++ " | flat_UInt64_words=" ++ text.from_int(eq.flat_words_stored)
+    )
+}
+
+@test
+fn test_benchmarks_2pc_lock_protocol_and_bounded_counter_speedup_and_alloc() {
+    // Benchmark 1: Two-Phase Commit (2PC) with 3 Resource Managers (unit-enum states + safety + negative control)
+    let two_pc_src = """
+    pub enum RmState { Working, Prepared, Committed, Aborted }
+    pub enum TmState { TmInit, TmCommitted, TmAborted }
+    pub enum TwoPcEv {
+        RmPrepare(Int)
+        RmSelfAbort(Int)
+        TmCommit
+        TmAbort
+        RmRecvCommit(Int)
+        RmRecvAbort(Int)
+        BugPrematureCommit
+    }
+
+    pub record TwoPc {
+        tm       TmState
+        rm1      RmState
+        rm2      RmState
+        rm3      RmState
+        prep1    Bool
+        prep2    Bool
+        prep3    Bool
+        bug_mode Bool
+    }
+
+    pub pure fn init_2pc_safe() TwoPc {
+        TwoPc {
+            tm = TmInit, rm1 = Working, rm2 = Working, rm3 = Working,
+            prep1 = false, prep2 = false, prep3 = false, bug_mode = false
+        }
+    }
+
+    pub pure fn init_2pc_bug() TwoPc {
+        TwoPc {
+            tm = TmInit, rm1 = Working, rm2 = Working, rm3 = Working,
+            prep1 = false, prep2 = false, prep3 = false, bug_mode = true
+        }
+    }
+
+    pub pure fn evs_2pc() List[TwoPcEv] {
+        [
+            RmPrepare(1), RmPrepare(2), RmPrepare(3),
+            RmSelfAbort(1), RmSelfAbort(2), RmSelfAbort(3),
+            TmCommit, TmAbort,
+            RmRecvCommit(1), RmRecvCommit(2), RmRecvCommit(3),
+            RmRecvAbort(1), RmRecvAbort(2), RmRecvAbort(3),
+            BugPrematureCommit
+        ]
+    }
+
+    pub pure fn inv_2pc_consistent(s TwoPc) Bool {
+        let any_commit = s.rm1 == Committed || s.rm2 == Committed || s.rm3 == Committed
+        let any_abort = s.rm1 == Aborted || s.rm2 == Aborted || s.rm3 == Aborted
+        !(any_commit && any_abort)
+    }
+
+    @verify.model_check(name = "two_pc_safe", init = init_2pc_safe, events = evs_2pc, invariants = [inv_2pc_consistent], max_states = 2048)
+    @verify.model_check(name = "two_pc_premature_commit_bug", init = init_2pc_bug, events = evs_2pc, invariants = [inv_2pc_consistent], expect_violation = "inv_2pc_consistent", max_states = 2048)
+    impl StateMachine for TwoPc {
+        type Event = TwoPcEv
+        type Rejection = Text
+
+        pub pure fn step(self, ev TwoPcEv) Result[TwoPc, Text] {
+            match ev {
+                RmPrepare(id) => {
+                    if id == 1 && self.rm1 == Working { Ok(TwoPc { ..self, rm1 = Prepared, prep1 = true }) }
+                    else if id == 2 && self.rm2 == Working { Ok(TwoPc { ..self, rm2 = Prepared, prep2 = true }) }
+                    else if id == 3 && self.rm3 == Working { Ok(TwoPc { ..self, rm3 = Prepared, prep3 = true }) }
+                    else { Err("no") }
+                }
+                RmSelfAbort(id) => {
+                    if id == 1 && self.rm1 == Working { Ok(TwoPc { ..self, rm1 = Aborted }) }
+                    else if id == 2 && self.rm2 == Working { Ok(TwoPc { ..self, rm2 = Aborted }) }
+                    else if id == 3 && self.rm3 == Working { Ok(TwoPc { ..self, rm3 = Aborted }) }
+                    else { Err("no") }
+                }
+                TmCommit => {
+                    if self.tm == TmInit && self.prep1 && self.prep2 && self.prep3 {
+                        Ok(TwoPc { ..self, tm = TmCommitted })
+                    } else { Err("no") }
+                }
+                TmAbort => {
+                    if self.tm == TmInit { Ok(TwoPc { ..self, tm = TmAborted }) } else { Err("no") }
+                }
+                RmRecvCommit(id) => {
+                    if self.tm != TmCommitted { return Err("no") }
+                    if id == 1 && self.rm1 != Committed { Ok(TwoPc { ..self, rm1 = Committed }) }
+                    else if id == 2 && self.rm2 != Committed { Ok(TwoPc { ..self, rm2 = Committed }) }
+                    else if id == 3 && self.rm3 != Committed { Ok(TwoPc { ..self, rm3 = Committed }) }
+                    else { Err("no") }
+                }
+                RmRecvAbort(id) => {
+                    if self.tm != TmAborted { return Err("no") }
+                    if id == 1 && self.rm1 != Aborted { Ok(TwoPc { ..self, rm1 = Aborted }) }
+                    else if id == 2 && self.rm2 != Aborted { Ok(TwoPc { ..self, rm2 = Aborted }) }
+                    else if id == 3 && self.rm3 != Aborted { Ok(TwoPc { ..self, rm3 = Aborted }) }
+                    else { Err("no") }
+                }
+                BugPrematureCommit => {
+                    if self.bug_mode && self.tm == TmInit && self.prep1 {
+                        Ok(TwoPc { ..self, tm = TmCommitted })
+                    } else { Err("no") }
+                }
+            }
+        }
+    }
+    """
+    run_bench_pair("2PC-3RM", two_pc_src, 0)
+    let r_2pc_bug = assert_diff_equiv(two_pc_src, 1, true)
+    testing.assert_true(r_2pc_bug.verdict.is_counterexample(), "2PC premature commit bug caught")
+
+    // Benchmark 2: Multi-Reader / Exclusive-Writer Lock Protocol (3 clients + epoch counter)
+    let lock_src = """
+    pub enum LockMode { Unlocked, Shared, Exclusive }
+    pub enum LockEv {
+        AcqRead(Int)
+        RelRead(Int)
+        AcqWrite(Int)
+        RelWrite(Int)
+    }
+
+    pub record RwLockProto {
+        c1    LockMode
+        c2    LockMode
+        c3    LockMode
+        rcnt  Int
+        wcnt  Int
+        epoch Int
+    }
+
+    pub pure fn init_rw() RwLockProto {
+        RwLockProto { c1 = Unlocked, c2 = Unlocked, c3 = Unlocked, rcnt = 0, wcnt = 0, epoch = 0 }
+    }
+
+    pub pure fn evs_rw() List[LockEv] {
+        [
+            AcqRead(1), AcqRead(2), AcqRead(3),
+            RelRead(1), RelRead(2), RelRead(3),
+            AcqWrite(1), AcqWrite(2), AcqWrite(3),
+            RelWrite(1), RelWrite(2), RelWrite(3)
+        ]
+    }
+
+    pub pure fn inv_rw_exclusion(s RwLockProto) Bool {
+        s.wcnt >= 0 && s.wcnt <= 1 && s.rcnt >= 0 && s.rcnt <= 3 && !(s.wcnt > 0 && s.rcnt > 0)
+    }
+
+    @verify.model_check(name = "rwlock_3client_safe", init = init_rw, events = evs_rw, invariants = [inv_rw_exclusion], max_states = 2048)
+    impl StateMachine for RwLockProto {
+        type Event = LockEv
+        type Rejection = Text
+
+        pub pure fn step(self, ev LockEv) Result[RwLockProto, Text] {
+            match ev {
+                AcqRead(id) => {
+                    if self.wcnt > 0 { return Err("writer") }
+                    if id == 1 && self.c1 == Unlocked { Ok(RwLockProto { ..self, c1 = Shared, rcnt = self.rcnt + 1 }) }
+                    else if id == 2 && self.c2 == Unlocked { Ok(RwLockProto { ..self, c2 = Shared, rcnt = self.rcnt + 1 }) }
+                    else if id == 3 && self.c3 == Unlocked { Ok(RwLockProto { ..self, c3 = Shared, rcnt = self.rcnt + 1 }) }
+                    else { Err("no") }
+                }
+                RelRead(id) => {
+                    if id == 1 && self.c1 == Shared { Ok(RwLockProto { ..self, c1 = Unlocked, rcnt = self.rcnt - 1 }) }
+                    else if id == 2 && self.c2 == Shared { Ok(RwLockProto { ..self, c2 = Unlocked, rcnt = self.rcnt - 1 }) }
+                    else if id == 3 && self.c3 == Shared { Ok(RwLockProto { ..self, c3 = Unlocked, rcnt = self.rcnt - 1 }) }
+                    else { Err("no") }
+                }
+                AcqWrite(id) => {
+                    if self.wcnt > 0 || self.rcnt > 0 || self.epoch >= 3 { return Err("busy") }
+                    if id == 1 && self.c1 == Unlocked { Ok(RwLockProto { ..self, c1 = Exclusive, wcnt = 1, epoch = self.epoch + 1 }) }
+                    else if id == 2 && self.c2 == Unlocked { Ok(RwLockProto { ..self, c2 = Exclusive, wcnt = 1, epoch = self.epoch + 1 }) }
+                    else if id == 3 && self.c3 == Unlocked { Ok(RwLockProto { ..self, c3 = Exclusive, wcnt = 1, epoch = self.epoch + 1 }) }
+                    else { Err("no") }
+                }
+                RelWrite(id) => {
+                    if id == 1 && self.c1 == Exclusive { Ok(RwLockProto { ..self, c1 = Unlocked, wcnt = 0 }) }
+                    else if id == 2 && self.c2 == Exclusive { Ok(RwLockProto { ..self, c2 = Unlocked, wcnt = 0 }) }
+                    else if id == 3 && self.c3 == Exclusive { Ok(RwLockProto { ..self, c3 = Unlocked, wcnt = 0 }) }
+                    else { Err("no") }
+                }
+            }
+        }
+    }
+    """
+    run_bench_pair("RWLock-3Client", lock_src, 0)
+
+    // Benchmark 3: Bounded 3D Counter Grid (`8 x 8 x 6 = 384 states`, `1,984 transitions`)
+    let counter_src = """
+    pub enum Grid3Ev { IncA, DecA, IncB, DecB, IncC, DecC }
+    pub record Grid3 { a Int, b Int, c Int }
+
+    pub pure fn init_g3() Grid3 { Grid3 { a = 0, b = 0, c = 0 } }
+    pub pure fn evs_g3() List[Grid3Ev] { [IncA, DecA, IncB, DecB, IncC, DecC] }
+    pub pure fn inv_g3(s Grid3) Bool { s.a >= 0 && s.a <= 7 && s.b >= 0 && s.b <= 7 && s.c >= 0 && s.c <= 5 }
+
+    @verify.model_check(name = "bounded_counter_3d", init = init_g3, events = evs_g3, invariants = [inv_g3], deadlock_free = true, max_states = 1024)
+    impl StateMachine for Grid3 {
+        type Event = Grid3Ev
+        type Rejection = Text
+
+        pub pure fn step(self, ev Grid3Ev) Result[Grid3, Text] {
+            match ev {
+                IncA => if self.a < 7 { Ok(Grid3 { ..self, a = self.a + 1 }) } else { Err("max") }
+                DecA => if self.a > 0 { Ok(Grid3 { ..self, a = self.a - 1 }) } else { Err("min") }
+                IncB => if self.b < 7 { Ok(Grid3 { ..self, b = self.b + 1 }) } else { Err("max") }
+                DecB => if self.b > 0 { Ok(Grid3 { ..self, b = self.b - 1 }) } else { Err("min") }
+                IncC => if self.c < 5 { Ok(Grid3 { ..self, c = self.c + 1 }) } else { Err("max") }
+                DecC => if self.c > 0 { Ok(Grid3 { ..self, c = self.c - 1 }) } else { Err("min") }
+            }
+        }
+    }
+    """
+    run_bench_pair("BoundedCounter-3D", counter_src, 0)
+}

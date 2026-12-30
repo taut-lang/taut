@@ -1,0 +1,269 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <meta name="theme-color" content="#f8f7f3">
+  <script src="../theme-init.js"></script>
+  <meta name="description" content="Taut Language Tour, Go/Rust/Python Migration Guide, and Idiomatic Style Guide (S001-S048): 35 keywords, nominal types, @ffi.repr enums, algebraic Wrapping/ModInt, OOP vs procedural rules, and Agent Style Review Gate.">
+  <title>Language Tour &amp; Style Guide — Taut Docs</title>
+  <link rel="icon" href="../mark.png" type="image/png">
+  <link rel="stylesheet" href="../style.css">
+  <script src="../site.js" defer></script>
+</head>
+<body>
+  <a class="skip-link" href="#main">Skip to content</a>
+  <header class="site-header">
+    <nav class="container topbar" aria-label="Main">
+      <a class="brand" href="../" aria-label="Taut home"><span class="brand-mark" aria-hidden="true"></span>Taut</a>
+      <ul class="nav-links">
+        <li><a class="nav-ecosystem" href="https://taut-lang.github.io/">&larr; Ecosystem</a></li>
+        <li><a href="../">Overview</a></li>
+        <li><a href="./" aria-current="page">Docs</a></li>
+        <li><a href="../guide/">Guide</a></li>
+        <li><a href="../spec/">Spec</a></li>
+        <li><a href="../cookbook/">Cookbook</a></li>
+        <li><a href="../stdlib/">Stdlib</a></li>
+        <li><a href="../taut-lean/">taut-lean</a></li>
+        <li><a href="../references/">References</a></li>
+        <li><a href="../ai-demo/">AI Demo</a></li>
+        <li><a class="nav-pill" href="../playground/">Playground</a></li>
+        <li><a class="nav-repo" href="https://github.com/taut-lang/taut">GitHub</a></li>
+      </ul>
+      <button class="nav-toggle" type="button" popovertarget="site-menu" aria-label="Open navigation menu">Menu</button>
+    </nav>
+    <div id="site-menu" class="nav-drawer" popover="auto">
+      <ul class="nav-drawer-list">
+        <li><a href="https://taut-lang.github.io/">&larr; Ecosystem</a></li>
+        <li><a href="../">Overview</a></li>
+        <li><a href="./" aria-current="page">Docs</a></li>
+        <li><a href="../guide/">Guide</a></li>
+        <li><a href="../spec/">Language Spec</a></li>
+        <li><a href="../cookbook/">Cookbook</a></li>
+        <li><a href="../stdlib/">Standard Library</a></li>
+        <li><a href="../taut-lean/">taut-lean</a></li>
+        <li><a href="../references/">References</a></li>
+        <li><a href="../ai-demo/">Live AI Demo</a></li>
+        <li><a href="../playground/">Playground</a></li>
+        <li><a href="https://github.com/taut-lang/taut">GitHub Repository</a></li>
+      </ul>
+    </div>
+  </header>
+
+  <main id="main" class="container guide-layout">
+    <aside class="guide-aside" aria-label="Language and style sections">
+      <nav>
+        <h2>Language &amp; Style</h2>
+        <a href="#migration">1. Go / Rust / Python &rarr; Taut</a>
+        <a href="#nominal-types">2. Nominal type vs alias</a>
+        <a href="#ergonomics">3. Modern Syntax (D-76&ndash;D-88)</a>
+        <a href="#algebraic-nums">4. Wrapping, Saturating &amp; ModInt</a>
+        <a href="#oop-norm">5. OOP vs Procedural Norm</a>
+        <a href="#style-guide">6. Style Rules (S001&ndash;S048)</a>
+        <a href="#review-gate">7. 8-Item Review Checklist</a>
+      </nav>
+    </aside>
+
+    <div class="guide-content">
+      <div class="guide-intro">
+        <p class="eyebrow">Taut Docs &middot; Language Tour &amp; Style Standard</p>
+        <h1>One canonical syntax, zero keyword bloat, strong nominal types</h1>
+        <p>Taut locks its lexer to <strong>35 reserved keywords</strong> (<code>D-01</code>), uses Go-style <strong>Directory-as-Package</strong> modules (<code>D-26</code>), and enforces one crisp idiomatic style across the entire 10-repo ecosystem via <code>lint_style</code> (<code>S001</code>&ndash;<code>S048</code>).</p>
+      </div>
+
+      <section class="guide-section" id="migration">
+        <h2>1. Migrating from Go, Rust, or Python (15-Minute Mental Model)</h2>
+        <div class="table-wrapper" tabindex="0" role="region" aria-label="Mental model comparison across Go, Rust, Python, and Taut">
+          <table class="data-table stack-mobile">
+            <thead>
+              <tr>
+                <th scope="col">Concept</th>
+                <th scope="col">Go</th>
+                <th scope="col">Rust</th>
+                <th scope="col">Python</th>
+                <th scope="col">Taut</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td data-label="Concept">Memory</td>
+                <td data-label="Go">Tracing GC</td>
+                <td data-label="Rust">Lifetimes (<code>'a</code>)</td>
+                <td data-label="Python">Refcount + cycle GC</td>
+                <td data-label="Taut"><strong>Perceus RC + MVS</strong> (0 GC pauses, 0 <code>'a</code>)</td>
+              </tr>
+              <tr>
+                <td data-label="Concept">Mutation</td>
+                <td data-label="Go">Pointers <code>*T</code></td>
+                <td data-label="Rust"><code>&amp;mut T</code></td>
+                <td data-label="Python">Mutable refs</td>
+                <td data-label="Taut"><code>let</code> (immutable) / <code>var</code> / <code>inout</code></td>
+              </tr>
+              <tr>
+                <td data-label="Concept">Errors</td>
+                <td data-label="Go"><code>if err != nil</code></td>
+                <td data-label="Rust"><code>Result&lt;T, E&gt;</code> + <code>?</code></td>
+                <td data-label="Python"><code>try / except</code></td>
+                <td data-label="Taut"><code>Result[T, E]</code> + <code>?</code> + <code>??</code> + <code>let ... else</code></td>
+              </tr>
+              <tr>
+                <td data-label="Concept">Casts</td>
+                <td data-label="Go"><code>T(x)</code></td>
+                <td data-label="Rust"><code>x as T</code> / <code>try_into</code></td>
+                <td data-label="Python"><code>int(x)</code></td>
+                <td data-label="Taut"><code>x.as(T)</code> (proved) &middot; <code>x.as!(T)</code> &middot; <code>x.as?(T)</code> &middot; <code>x.wrapping_as(T)</code></td>
+              </tr>
+              <tr>
+                <td data-label="Concept">Packages</td>
+                <td data-label="Go">1 dir = 1 package</td>
+                <td data-label="Rust"><code>mod</code> tree</td>
+                <td data-label="Python"><code>__init__.py</code></td>
+                <td data-label="Taut"><strong>1 dir = 1 package</strong> (zero boilerplate headers)</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+        <p>For 23 runnable chapters covering text, JSON, HTTP, concurrency, linear transactions, and GPU/AI, open the <a href="../cookbook/">Taut Cookbook</a>.</p>
+      </section>
+
+      <section class="guide-section" id="nominal-types">
+        <h2>2. Strong Nominal Typing: <code>type</code> vs <code>alias</code> &amp; <code>@ffi.repr</code> Enums</h2>
+        <p>Never pass bare <code>Int</code> for file descriptors, IR node IDs, ports, or byte offsets. Declare a zero-cost nominal <code>type</code> (erased to a bare scalar at runtime, 0 bytes overhead) paired with <code>where</code> range invariants and auto-synthesized <code>T.try_from(v)</code>:</p>
+        <div class="command-card">
+          <div class="command-header">
+            <span>nominal_ids.taut &middot; 0-byte runtime overhead, strict compile-time isolation</span>
+            <span class="badge badge-ok">D-54 / D-60 / D-76</span>
+          </div>
+          <pre><code data-lang="taut" data-taut="ignore">import std.ffi
+
+@derive(Eq, Ord, Hash, Display)
+pub type Fd = Int where self &gt;= 0
+
+@derive(Eq, Ord, Hash, Display)
+pub type Port = Int where self &gt;= 0 &amp;&amp; self &lt;= 65535
+
+@ffi.repr(UInt8)
+@derive(Eq, FromRepr, Name)
+pub enum WireOp {
+    Ping = 1
+    Data = 2
+    Close = 3
+}
+
+@ffi.repr(C)
+pub record FrameHdr {
+    op  WireOp
+    len UInt32
+}
+
+// Target-accurate compile-time layout (0 RTTI, replaces deprecated size_of/offset_of)
+pub const FRAME_SIZE Int = FrameHdr.type.size
+pub const LEN_OFFSET Int = FrameHdr.type.offset_of(len)</code></pre>
+        </div>
+        <ul>
+          <li>Use <code>type Name = Base [where ...]</code> for distinct domains (<code>Fd</code> cannot mix with <code>Port</code> or <code>Int</code>).</li>
+          <li>Use contextual <code>alias Name = Target [where ...]</code> only when transparent interoperability with <code>Target</code> is desired (e.g., <code>alias Percent = Int where 0 &lt;= self &amp;&amp; self &lt;= 100</code>).</li>
+          <li>Use <code>c"..."</code> (<code>Ptr[UInt8]</code>) and <code>b"..."</code> (<code>Span[UInt8]</code>) <code>.rodata</code> literals instead of heap-allocated temporary <code>Text</code> buffers at FFI boundaries.</li>
+        </ul>
+      </section>
+
+      <section class="guide-section" id="ergonomics">
+        <h2>3. Modern Chained &amp; Formal Surface (<code>D-76</code>&ndash;<code>D-88</code>)</h2>
+        <ul>
+          <li><strong>Chained postfix ops (<code>D-76</code>)</strong>: <code>fut.await</code>, <code>x.as(T)</code> / <code>x.as!(T)</code> / <code>x.as?(T)</code> / <code>x.wrapping_as(T)</code>, <code>x.match(A | B)</code>, and <code>T.type.{size, align, name, offset_of(field)}</code>. Legacy prefix <code>await x</code> (<code>E0453</code>), infix <code>x as T</code> (<code>E0454</code>), and <code>@distinct</code> (<code>E0452</code>) are hard-retired.</li>
+          <li><strong>Unified formal syntax (<code>D-85</code>)</strong>: block quantifiers <code>forall i in 0..n { ... }</code> / <code>exists x Type { ... }</code>, dedicated implication <code>==&gt;</code> (reserving <code>=&gt;</code> strictly for <code>match</code> arms), and canonical call-syntax tactics inside <code>proof { ... }</code> / <code>assert P by { ... }</code>.</li>
+          <li><strong>Unified parameter binding &amp; bare <code>*</code> (<code>D-87</code>)</strong>: keyword-only parameters work identically in functions <code>(host Text, port Port, *, timeout_ms Int = 5000)</code> and generics <code>[R Int, C Int, *, DType = Float32]</code> with strict left-to-right argument evaluation.</li>
+          <li><strong>File-level policies (<code>D-88</code>)</strong>: <code>@file(mem.no_heap, mem.no_cow, verify.checkfree)</code> and <code>taut.toml</code> <code>[[policy]]</code> directory gates harden whole modules monotonically.</li>
+        </ul>
+      </section>
+
+      <section class="guide-section" id="algebraic-nums">
+        <h2>4. Algebraic Integer Types (<code>D-86</code>)</h2>
+        <p>Taut defaults to checked arithmetic (overflow traps unless statically proved safe). When you genuinely want modular wraparound, saturating clamping, or prime-field arithmetic, express it directly in the type with zero overflow obligations and zero runtime boxing:</p>
+        <div class="command-card">
+          <div class="command-header">
+            <span>algebraic_ints.taut &middot; Wrapping, Saturating &amp; ModInt[P]</span>
+            <span class="badge badge-info">D-86</span>
+          </div>
+          <pre><code data-lang="taut" data-taut="ignore">pub pure fn hash_mix(a Wrapping[UInt32], b Wrapping[UInt32]) Wrapping[UInt32] {
+    (a * 0x9E37_79B9_wu32) ^ b.rotate_left(13)
+}
+
+pub pure fn clamp_pixel(x Saturating[UInt8], delta Saturating[UInt8]) Saturating[UInt8] {
+    x + delta   // Clamps cleanly at 255_su8, zero overflow traps!
+}
+
+pub pure fn field_inv(x ModInt[7]) ModInt[7]
+    requires x.raw() != 0
+{
+    1 / x       // Valid because comptime is_prime(7) == true!
+}</code></pre>
+        </div>
+      </section>
+
+      <section class="guide-section" id="oop-norm">
+        <h2>5. Strict OOP vs Procedural API Norm (<code>H13</code>, <code>S020</code>)</h2>
+        <ul>
+          <li><strong>Type-owned &amp; stateful APIs &rarr; OOP (<code>impl Type</code>)</strong>: constructors are static methods (<code>Map.new()</code>, <code>JsonValue.object()</code>, <code>Bytes.with_capacity(n)</code>); operations are instance methods (<code>val.len()</code>, <code>val.get(k)</code>, <code>conn.close()</code>). Never add 1:1 procedural mirrors for types that have an <code>impl</code> block.</li>
+          <li><strong>Pure stateless algorithms &amp; generic entry points &rarr; Procedural</strong>: <code>math.*</code>, <code>algo.*</code>, <code>crypto.*</code>, <code>base64.*</code>, <code>json.encode[T]</code>, <code>json.decode[T]</code>.</li>
+          <li><strong><code>StdIntrinsic</code> firewall (<code>H10</code>)</strong>: low-level <code>raw_*</code>/<code>ptr_*</code>/<code>sys_*</code> builtins stay strictly inside <code>std/</code>.</li>
+        </ul>
+      </section>
+
+      <section class="guide-section" id="style-guide">
+        <h2>6. Ecosystem Style Rules (<code>S001</code>&ndash;<code>S048</code>)</h2>
+        <p>Every repository in the Taut ecosystem enforces formatting and style incrementally in CI:</p>
+        <div class="command-card">
+          <div class="command-header">
+            <span>Format &amp; lint changed files</span>
+            <button class="copy-button" type="button" data-copy="cmd-lint" hidden>Copy</button>
+          </div>
+          <pre><code id="cmd-lint" data-lang="shell">taut fmt --check path/to/file.taut
+lint_style --changed-since origin/main --strict --deny-warnings</code></pre>
+        </div>
+        <ul>
+          <li><code>S001</code>&ndash;<code>S004</code>: suffixed numeric literals (<code>0u32</code> over <code>0.as(UInt32)</code>), <code>.wrapping_as(T)</code>, zero retired legacy syntax or procedural <code>size_of</code>/<code>offset_of</code>.</li>
+          <li><code>S010</code>&ndash;<code>S012</code>: prefer <code>??</code> coalesce, <code>x.match(A | B)</code> membership checks, and <code>?</code> try-propagation.</li>
+          <li><code>S020</code> / <code>S046</code>: zero OOP procedural mirrors and zero new pre-OOP procedural records.</li>
+          <li><code>S042</code>&ndash;<code>S048</code>: typed FFI pointers (<code>Ptr[T]</code>/<code>MutPtr[T]</code>/<code>CStr</code>/<code>CVoid</code>), <code>USize</code>/<code>ISize</code>, zero <code>0</code>/<code>-1</code> error sentinels (use <code>Option</code>/<code>Result</code>), <code>@ffi.repr</code> enums, and <code>D-80</code> parameterized <code>NonNegative[T]</code>/<code>Finite[T]</code>.</li>
+        </ul>
+      </section>
+
+      <section class="guide-section" id="review-gate">
+        <h2>7. Mandatory 8-Item Incremental PR Style Review Gate</h2>
+        <ol>
+          <li>Typed FFI pointers (<code>Ptr</code>/<code>MutPtr</code>/<code>CStr</code>/<code>CVoid</code>) &mdash; zero bare <code>Int</code> addresses.</li>
+          <li>No magic <code>0</code>/<code>-1</code> error sentinels &mdash; return <code>Option[T]</code> or <code>Result[T, E]</code>.</li>
+          <li>Strong nominal <code>type</code> wrappers + <code>@ffi.repr</code> unit enums for IDs, handles, and wire tags.</li>
+          <li>Strict OOP/RAII/<code>@linear</code> discipline (zero <code>S020</code>/<code>S046</code>).</li>
+          <li><code>USize</code>/<code>ISize</code>, <code>D-80</code> refinements, <code>c"..."</code>/<code>b"..."</code> literals, and <code>T.type.*</code> layout reflection.</li>
+          <li>Idiomatic chained expressions (<code>.await</code>, <code>.as</code>, <code>.match</code>, <code>??</code>, <code>?</code>) with zero deprecated syntax.</li>
+          <li>Formal-first contracts (<code>requires</code>/<code>ensures</code>/<code>where</code>) and negative controls.</li>
+          <li>Clean module layering, <code>H10</code> firewall compliance, and <code>&lt;= 1,450 LOC</code> compiler files.</li>
+        </ol>
+        <p class="mt-md">Continue reading: <a href="../syntax/">Syntax Cheat-Sheet &rarr;</a> &middot; <a href="../spec/">Full Language Spec &rarr;</a> &middot; <a href="./ecosystem.html">10-Repo Ecosystem Map &rarr;</a></p>
+      </section>
+    </div>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container footer-inner">
+      <a class="brand" href="../"><span class="brand-mark" aria-hidden="true"></span>Taut</a>
+      <div class="footer-links">
+        <a href="../">Overview</a>
+        <a href="./">Docs</a>
+        <a href="../guide/">Guide</a>
+        <a href="../spec/">Spec</a>
+        <a href="../cookbook/">Cookbook</a>
+        <a href="../stdlib/">Stdlib</a>
+        <a href="../taut-lean/">taut-lean</a>
+        <a href="../references/">References</a>
+        <a href="../playground/">Playground</a>
+        <a href="https://github.com/taut-lang/taut">GitHub</a>
+      </div>
+      <span>Open source under the MIT License.</span>
+    </div>
+  </footer>
+</body>
+</html>

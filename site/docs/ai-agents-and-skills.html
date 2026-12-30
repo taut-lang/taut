@@ -1,0 +1,195 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <meta name="theme-color" content="#f8f7f3">
+  <script src="../theme-init.js"></script>
+  <meta name="description" content="Getting Started with AI Coding Agents in Taut: built-in taut skill bundles, 4-step FTDD engineering loop, .taut.sig context compression, --lock-specs &amp; --spec-mutate anti-reward-hacking, and SHA-256 verification receipts.">
+  <title>AI Agents, taut skill &amp; FTDD — Taut Docs</title>
+  <link rel="icon" href="../mark.png" type="image/png">
+  <link rel="stylesheet" href="../style.css">
+  <script src="../site.js" defer></script>
+</head>
+<body>
+  <a class="skip-link" href="#main">Skip to content</a>
+  <header class="site-header">
+    <nav class="container topbar" aria-label="Main">
+      <a class="brand" href="../" aria-label="Taut home"><span class="brand-mark" aria-hidden="true"></span>Taut</a>
+      <ul class="nav-links">
+        <li><a class="nav-ecosystem" href="https://taut-lang.github.io/">&larr; Ecosystem</a></li>
+        <li><a href="../">Overview</a></li>
+        <li><a href="./" aria-current="page">Docs</a></li>
+        <li><a href="../guide/">Guide</a></li>
+        <li><a href="../spec/">Spec</a></li>
+        <li><a href="../cookbook/">Cookbook</a></li>
+        <li><a href="../stdlib/">Stdlib</a></li>
+        <li><a href="../taut-lean/">taut-lean</a></li>
+        <li><a href="../references/">References</a></li>
+        <li><a href="../ai-demo/">AI Demo</a></li>
+        <li><a class="nav-pill" href="../playground/">Playground</a></li>
+        <li><a class="nav-repo" href="https://github.com/taut-lang/taut">GitHub</a></li>
+      </ul>
+      <button class="nav-toggle" type="button" popovertarget="site-menu" aria-label="Open navigation menu">Menu</button>
+    </nav>
+    <div id="site-menu" class="nav-drawer" popover="auto">
+      <ul class="nav-drawer-list">
+        <li><a href="https://taut-lang.github.io/">&larr; Ecosystem</a></li>
+        <li><a href="../">Overview</a></li>
+        <li><a href="./" aria-current="page">Docs</a></li>
+        <li><a href="../guide/">Guide</a></li>
+        <li><a href="../spec/">Language Spec</a></li>
+        <li><a href="../cookbook/">Cookbook</a></li>
+        <li><a href="../stdlib/">Standard Library</a></li>
+        <li><a href="../taut-lean/">taut-lean</a></li>
+        <li><a href="../references/">References</a></li>
+        <li><a href="../ai-demo/">Live AI Demo</a></li>
+        <li><a href="../playground/">Playground</a></li>
+        <li><a href="https://github.com/taut-lang/taut">GitHub Repository</a></li>
+      </ul>
+    </div>
+  </header>
+
+  <main id="main" class="container guide-layout">
+    <aside class="guide-aside" aria-label="AI agent guide sections">
+      <nav>
+        <h2>AI Agents &amp; FTDD</h2>
+        <a href="#taut-skill">1. Built-In taut skill</a>
+        <a href="#ftdd">2. The 4-Step FTDD Loop</a>
+        <a href="#anti-reward-hacking">3. Anti-Reward-Hacking</a>
+        <a href="#context-compression">4. .taut.sig &amp; --ai-json</a>
+        <a href="#receipts">5. Two-Surface Receipts</a>
+      </nav>
+    </aside>
+
+    <div class="guide-content">
+      <div class="guide-intro">
+        <p class="eyebrow">Taut Docs &middot; AI-First Verified Engineering</p>
+        <h1>Built-in <code>taut skill</code>, FTDD &amp; compiler-enforced trust boundaries</h1>
+        <p>When AI coding agents write systems code, human reviewers cannot audit every line of implementation &mdash; and agents are tempted to weaken specs or tests to turn builds green. Taut builds authoritative agent skills, specification locking, mutation testing, and SHA-256 verification receipts directly into the compiler CLI.</p>
+      </div>
+
+      <section class="guide-section" id="taut-skill">
+        <h2>1. Built-In CLI Agent Skills (<code>taut skill</code>)</h2>
+        <p>Every <code>taut</code> binary embeds curated, version-matched Markdown skill guides so coding agents always follow the exact syntax, contracts, and style rules of the installed toolchain:</p>
+        <div class="command-card">
+          <div class="command-header">
+            <span>Inspect available skills directly from the CLI</span>
+            <button class="copy-button" type="button" data-copy="cmd-skill" hidden>Copy</button>
+          </div>
+          <pre><code id="cmd-skill" data-lang="shell">taut skill list
+taut skill show taut-core
+taut skill show taut-vericoding
+taut skill show taut-boundary-audit</code></pre>
+        </div>
+
+        <div class="table-wrapper" tabindex="0" role="region" aria-label="Built-in Taut CLI agent skills">
+          <table class="data-table stack-mobile">
+            <thead>
+              <tr>
+                <th scope="col">Skill Name</th>
+                <th scope="col">What It Teaches Agents</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td data-label="Skill"><code>taut-core</code></td>
+                <td data-label="Scope">35 core keywords, Directory-as-Package (<code>D-26</code>), MVS/Perceus RC, nominal types, <code>pack_bits</code>, <code>@derive(FromRepr, Name)</code>, and Kova/LLVM builds.</td>
+              </tr>
+              <tr>
+                <td data-label="Skill"><code>taut-vericoding</code></td>
+                <td data-label="Scope">Progressive L0/L1/L2/L3 proofs, <code>@verify.law</code>, <code>@verify.checkfree</code>, <code>@verify.model_check</code>, <code>--export-lean4</code>, and <code>taut-lean --strict</code> replay.</td>
+              </tr>
+              <tr>
+                <td data-label="Skill"><code>taut-systems</code></td>
+                <td data-label="Scope">Typed FFI pointers (<code>Ptr</code>/<code>MutPtr</code>/<code>CStr</code>/<code>CVoid</code>), <code>@ffi.repr(C)</code>, <code>T.type.*</code> layout reflection, <code>@mem.no_heap</code>, <code>@mem.no_cow</code>, and <code>@mem.view</code>.</td>
+              </tr>
+              <tr>
+                <td data-label="Skill"><code>taut-perf</code></td>
+                <td data-label="Scope">Zero-CoW hot loops, POD list unboxing, Kova <code>-O3</code> profiling, and unified 5-dimension benchmarking (<code>D-84</code>).</td>
+              </tr>
+              <tr>
+                <td data-label="Skill"><code>taut-boundary-audit</code></td>
+                <td data-label="Scope">Two-surface bounded human review via SHA-256 Verification Receipts, <code>spec_cone_sha256</code>, <code>taut receipt diff</code>, and <code>--validate-lowering</code>.</td>
+              </tr>
+              <tr>
+                <td data-label="Skill"><code>taut-metaprogramming</code></td>
+                <td data-label="Scope">Hygienic <code>quote expr/items/match_arms</code>, <code>unquote_ident(expr)</code>, Stage-1 comptime evaluation, and <code>@comptime.check</code> guards.</td>
+              </tr>
+              <tr>
+                <td data-label="Skill"><code>taut-pitfalls</code></td>
+                <td data-label="Scope">Common error codes (<code>E0410</code>&ndash;<code>E0953</code>), retired legacy syntax migrations, and minimal counterexample debugging.</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <section class="guide-section" id="ftdd">
+        <h2>2. FTDD: Formal + Test Driven Development (4-Step Loop)</h2>
+        <p>Across the Taut ecosystem, FTDD replaces plain TDD for compiler, verifier, runtime, and stdlib engineering:</p>
+        <ol>
+          <li><strong>Step 1 &mdash; Red Formal</strong>: encode every bug or new invariant first as a failing formal artifact (a Lean 4 counterexample, Z3/L0 refutation, <code>requires</code>/<code>ensures</code>/<code>where</code> contract, <code>@comptime.check</code>, or <code>H22</code> exhaustiveness check).</li>
+          <li><strong>Step 2 &mdash; Green Formal</strong>: fix the design and implementation until the formal obligation passes with <code>0 sorry</code>, standard axioms only, and fail-closed soundness.</li>
+          <li><strong>Step 3 &mdash; Executable Regression</strong>: lock runtime behavior with unit and differential parity tests enforcing Perceus <code>live_objects == 0</code>.</li>
+          <li><strong>Step 4 &mdash; Formal Reflection</strong>: document why prior formal layers missed the defect, what structural invariant kills the entire bug class, and which roadmap capability closes the gap permanently.</li>
+        </ol>
+      </section>
+
+      <section class="guide-section" id="anti-reward-hacking">
+        <h2>3. Compiler-Native Anti-Reward-Hacking</h2>
+        <p>AI coding loops fail silently when an agent edits <code>ensures</code> to <code>true</code> or slips in <code>unsafe</code> to satisfy CI. Taut prevents reward hacking structurally:</p>
+        <ul>
+          <li><strong><code>--lock-specs</code></strong>: cryptographically pins <code>requires</code>/<code>ensures</code>/<code>where</code> hashes while an agent iterates on function bodies &mdash; any unauthorized weakening of a contract fails immediately.</li>
+          <li><strong><code>--spec-mutate</code></strong>: mutates live expressions inside verified functions (with boundary-sampling pre-filtering + batched Lean <code>omega</code> equivalent-mutant filtering) to flag under-specified functions as <code>WEAK SPEC</code>.</li>
+          <li><strong>Default-ON 100% Proof Coverage (<code>E0791</code>)</strong>: any <code>--allow-partial-coverage</code> opt-out is stamped irreversibly into the verification receipt hash.</li>
+        </ul>
+      </section>
+
+      <section class="guide-section" id="context-compression">
+        <h2>4. <code>.taut.sig</code> Context Compression &amp; <code>--ai-json</code> Diagnostics</h2>
+        <ul>
+          <li><strong>Contract-only module summaries (<code>.taut.sig</code>)</strong>: expose typed signatures, <code>requires</code>/<code>ensures</code>, <code>@verify.law</code> witnesses, <code>Reads</code>/<code>Writes</code> frames, and <code>@mem.borrows</code> provenance &mdash; giving agents 10&times;&ndash;20&times; context compression without reading 95% implementation bodies.</li>
+          <li><strong>Token-minimal <code>--ai-json</code> diagnostics</strong>: report <code>NodeId</code>, exact violated predicate, minimal concrete counterexample assignment, and suggested invariant &mdash; cutting agent repair loops to 1&ndash;2 turns.</li>
+          <li><strong>Zero-lifetime MVS ergonomics</strong>: no viral <code>'a</code> borrow-checker ripple edits across files, while <code>@mem.no_cow</code>/<code>@mem.no_heap</code> prevent silent performance regressions.</li>
+        </ul>
+      </section>
+
+      <section class="guide-section" id="receipts">
+        <h2>5. Two-Surface Bounded Human Review (<code>taut receipt</code>)</h2>
+        <p>Human reviewers audit only two compact surfaces &mdash; the specification surface (<code>spec_cone_sha256</code>) and the assumption surface (<code>unsafe</code>, <code>extern "C"</code>, <code>@verify.opaque</code>) &mdash; while letting the compiler verify the implementation body:</p>
+        <div class="command-card">
+          <div class="command-header">
+            <span>Seal &amp; diff SHA-256 verification receipts in PR CI</span>
+            <button class="copy-button" type="button" data-copy="cmd-receipt" hidden>Copy</button>
+          </div>
+          <pre><code id="cmd-receipt" data-lang="shell">taut check --receipt-out main_receipt.json src/ledger.taut
+taut check --receipt-out pr_receipt.json   src/ledger.taut
+taut receipt diff main_receipt.json pr_receipt.json --fail-on-spec-or-assumption-change</code></pre>
+        </div>
+        <p class="mt-md">Continue reading: <a href="./formal-verification.html">Formal Verification Guide &rarr;</a> &middot; <a href="./language-and-style.html#review-gate">8-Item Style Review Gate &rarr;</a></p>
+      </section>
+    </div>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container footer-inner">
+      <a class="brand" href="../"><span class="brand-mark" aria-hidden="true"></span>Taut</a>
+      <div class="footer-links">
+        <a href="../">Overview</a>
+        <a href="./">Docs</a>
+        <a href="../guide/">Guide</a>
+        <a href="../spec/">Spec</a>
+        <a href="../cookbook/">Cookbook</a>
+        <a href="../stdlib/">Stdlib</a>
+        <a href="../taut-lean/">taut-lean</a>
+        <a href="../references/">References</a>
+        <a href="../playground/">Playground</a>
+        <a href="https://github.com/taut-lang/taut">GitHub</a>
+      </div>
+      <span>Open source under the MIT License.</span>
+    </div>
+  </footer>
+</body>
+</html>
