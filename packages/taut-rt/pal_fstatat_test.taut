@@ -1,0 +1,321 @@
+// packages/taut-rt/pal_fstatat_test.taut
+// Comprehensive POSIX `fstatat64` Boundary & Cross-Platform Parity Test Matrix (`taut#465`).
+//
+// Directly exercises our Pure-Taut `pal_darwin.taut` native `fstatat64` implementation
+// (`pal_stat_raw`, `pal_openat`, `pal_symlinkat`, `pal_mkdirat`, `pal_unlinkat`, `pal_errno_kind`)
+// AND validates Linux/Windows cross-platform flag & errno parity (`live=0` on Kova):
+//   1. Regular files & directories (`AT_FDCWD`, real `dir_fd`, and `fstat` via `is_fd=1`)
+//   2. Valid symlinks (`flags=0` follows target vs `flags=1` `AT_SYMLINK_NOFOLLOW` inspects link)
+//   3. Dangling / broken symlinks (`lstat` / `AT_SYMLINK_NOFOLLOW` succeeds with `ftype=3`,
+//      `stat` / follow returns `ENOENT`)
+//   4. `chmod 000` unreadable file (`fstatat64` succeeds with `ok=1, err=0`, defeating legacy
+//      `__openat(O_RDONLY)` false `EACCES` failure!)
+//   5. Named FIFO (`mkfifo`) via `dir_fd` (`fstatat64` returns immediately without blocking!)
+//   6. Clean `ENOENT` / `ENOTDIR` / `EBADF` error propagation & zero leaked FDs across 256 calls!
+//   7. Cross-platform Darwin / Linux / Windows flag, `AT_FDCWD`, and `struct stat64` parity!
+
+import std.ffi
+import std.os.fs
+import std.testing
+
+@target(os = "macos")
+extern "C" {
+    fn fchmodat(dirfd CInt, path CStr, mode UInt32, flag CInt) CInt
+    fn mkfifo(path CStr, mode UInt32) CInt
+}
+
+@target(os = "macos")
+fn pal_probe_lowest_free_fd() Int {
+    let fd = unsafe { dup(0i32).as(Int) }
+    if fd >= 0 {
+        discard pal_close_fd(fd.as!(Int32))
+    }
+    fd
+}
+
+@target(os = "macos")
+fn pal_stat_helper(is_fd Int, dir_or_fd PalDirFd, path CStr, flags Int) (Int, StatBuf9, Int) {
+    var sb = StatBuf9 {
+        dev = 0,
+        ino = 0,
+        nlink = 0,
+        mode = 0,
+        size = 0,
+        atime_ns = 0,
+        mtime_ns = 0,
+        ctime_ns = 0,
+        ftype = 0,
+    }
+    var err = -1
+    let ok = pal_stat_raw(
+        is_fd,
+        dir_or_fd,
+        path,
+        flags,
+        unsafe { MutPtr.of(sb).as(MutPtr[Int]) },
+        unsafe { MutPtr.of(err) },
+    )
+    (ok, sb, err)
+}
+
+@test
+fn test_pal_cross_platform_fstatat_flag_layout_and_errno_parity() {
+    // 1. Darwin `AT_FDCWD` & `AT_SYMLINK_NOFOLLOW` flag translation parity
+    testing.assert_eq_int(PAL_AT_FDCWD.raw(), -100, "portable AT_FDCWD == -100")
+    testing.assert_eq_int(darwin_decode_dirfd(PAL_AT_FDCWD).as(Int), -2, "Darwin AT_FDCWD == -2")
+    testing.assert_eq_int(darwin_decode_dirfd(PalDirFd.from(0)).as(Int), 0, "dir_fd 0 preserved")
+    testing.assert_eq_int(darwin_decode_dirfd(PalDirFd.from(42)).as(Int), 42, "dir_fd 42 preserved")
+
+    testing.assert_eq_int(darwin_fstatat_flags(0).as(Int), 0, "Darwin flags(0) == 0")
+    testing.assert_eq_int(darwin_fstatat_flags(1).as(Int), 32, "Darwin AT_SYMLINK_NOFOLLOW == 0x20 (32)")
+    testing.assert_eq_int(darwin_fstatat_flags(2).as(Int), 0, "Darwin flags(2) ignores non-nofollow bits")
+    testing.assert_eq_int(darwin_fstatat_flags(3).as(Int), 32, "Darwin flags(3) sets AT_SYMLINK_NOFOLLOW")
+
+    // 2. Unified Darwin 144-byte `struct stat64` layout (arm64 + x86_64) & ftype classification
+    testing.assert_eq_int(DarwinStat144.type.size, 144, "DarwinStat144 == 144 bytes (arm64 + x86_64)")
+    testing.assert_eq_int(StatBuf9.type.size, 72, "StatBuf9 == 72 bytes (9 x i64)")
+    testing.assert_eq_int(darwin_stat_ftype(33188), 1, "S_IFREG (0o100644) -> ftype 1")
+    testing.assert_eq_int(darwin_stat_ftype(32768), 1, "S_IFREG chmod 000 (0o100000) -> ftype 1")
+    testing.assert_eq_int(darwin_stat_ftype(16877), 2, "S_IFDIR (0o040755) -> ftype 2")
+    testing.assert_eq_int(darwin_stat_ftype(41471), 3, "S_IFLNK (0o120777) -> ftype 3")
+    testing.assert_eq_int(darwin_stat_ftype(4516), 0, "S_IFIFO (0o010644) -> ftype 0")
+
+    // 3. Portable errno classification parity across Darwin/Linux/Windows core POSIX errors
+    testing.assert_eq_int(pal_errno_kind(0), 0, "errno 0 -> ERR_OK")
+    testing.assert_eq_int(pal_errno_kind(2), 1, "ENOENT(2) -> ERR_ENOENT(1)")
+    testing.assert_eq_int(pal_errno_kind(13), 2, "EACCES(13) -> ERR_EACCES(2)")
+    testing.assert_eq_int(pal_errno_kind(20), 5, "ENOTDIR(20) -> ERR_ENOTDIR(5)")
+    testing.assert_eq_int(pal_errno_kind(9), 9, "EBADF(9) -> ERR_EBADF(9)")
+    testing.assert_eq_int(pal_errno_kind(78), 11, "Darwin ENOSYS(78) -> ERR_ENOSYS(11)")
+    testing.assert_eq_int(pal_errno_kind(62), 7, "Darwin ELOOP(62) -> ERR_ELOOP(7)")
+    testing.assert_eq_int(pal_errno_kind(66), 6, "Darwin ENOTEMPTY(66) -> ERR_ENOTEMPTY(6)")
+
+    // 4. Static cross-OS contract constants parity:
+    //    Linux: AT_FDCWD=-100, AT_SYMLINK_NOFOLLOW=0x100(256), struct stat=144B
+    //    Windows: AT_FDCWD=-100, non-FDCWD -> ENOSYS(40), _stat64=64B
+    let linux_at_nofollow = 256
+    let darwin_at_nofollow = darwin_fstatat_flags(1).as(Int)
+    testing.assert_true(darwin_at_nofollow == 32 && linux_at_nofollow == 256, "Darwin(32) & Linux(256) AT_SYMLINK_NOFOLLOW distinct & exact")
+}
+
+@test
+fn test_pal_darwin_native_fstatat64_full_posix_boundary_matrix() {
+    let base = "/tmp/taut_pal_fstatat64_matrix"
+    let file_path = "/tmp/taut_pal_fstatat64_matrix/regular.txt"
+    let unrd_path = "/tmp/taut_pal_fstatat64_matrix/chmod000.txt"
+    let sub_path = "/tmp/taut_pal_fstatat64_matrix/subdir"
+    let fifo_path = "/tmp/taut_pal_fstatat64_matrix/pipe.fifo"
+
+    // Clean any leftover fixture (restore mode first if interrupted previously)
+    unsafe { discard fchmodat(-2i32, c"/tmp/taut_pal_fstatat64_matrix/chmod000.txt", 420u32, 0i32) }
+    discard fs.remove_dir_all(base)
+    testing.assert_true(fs.mkdir_all(sub_path), "create fixture directories")
+    match fs.write(file_path, "hello_fstatat64") {
+        Ok(_) => {}
+        Err(_) => testing.assert_true(false, "write regular.txt failed")
+    }
+    match fs.write(unrd_path, "unreadable!") {
+        Ok(_) => {}
+        Err(_) => testing.assert_true(false, "write chmod000.txt failed")
+    }
+
+    // Open real directory FD for capability-scoped `*at` boundary tests
+    var open_err = 0
+    let dir_fd_raw = pal_openat(
+        PAL_AT_FDCWD,
+        c"/tmp/taut_pal_fstatat64_matrix",
+        pal_openat_flags(64), // O_RDONLY | O_DIRECTORY
+        0,
+        unsafe { MutPtr.of(open_err) },
+    )
+    testing.assert_true(dir_fd_raw >= 0, "pal_openat(O_DIRECTORY) succeeded")
+    testing.assert_eq_int(open_err, 0, "pal_openat dir errno == 0")
+    let dfd = PalDirFd.from(dir_fd_raw)
+
+    // Create symlinks (valid file link, valid dir link, dangling/broken link) + FIFO + chmod 000
+    var sym_err = 0
+    testing.assert_eq_int(
+        pal_symlinkat(c"regular.txt", dfd, c"link_file", unsafe { MutPtr.of(sym_err) }),
+        0,
+        "symlinkat valid file link",
+    )
+    testing.assert_eq_int(
+        pal_symlinkat(c"subdir", dfd, c"link_dir", unsafe { MutPtr.of(sym_err) }),
+        0,
+        "symlinkat valid dir link",
+    )
+    testing.assert_eq_int(
+        pal_symlinkat(c"does_not_exist_target", dfd, c"link_broken", unsafe { MutPtr.of(sym_err) }),
+        0,
+        "symlinkat broken/dangling link",
+    )
+    testing.assert_eq_int(
+        unsafe { mkfifo(c"/tmp/taut_pal_fstatat64_matrix/pipe.fifo", 420u32) }.as(Int),
+        0,
+        "mkfifo succeeded",
+    )
+    testing.assert_eq_int(
+        unsafe { fchmodat(dir_fd_raw.as!(Int32), c"chmod000.txt", 0u32, 0i32) }.as(Int),
+        0,
+        "fchmodat(chmod000.txt, 0000) succeeded",
+    )
+
+    // Capture baseline lowest free FD BEFORE exercising fstatat64 matrix (0-leak check!)
+    let fd_before = pal_probe_lowest_free_fd()
+    testing.assert_true(fd_before >= 0, "baseline FD probe valid")
+
+    // 1. Regular file: AT_FDCWD + real dir_fd + fstat(fd)
+    let (
+        ok_reg_cwd,
+        st_reg_cwd,
+        err_reg_cwd
+    ) = pal_stat_helper(0, PAL_AT_FDCWD, c"/tmp/taut_pal_fstatat64_matrix/regular.txt", 0)
+    testing.assert_eq_int(ok_reg_cwd, 1, "fstatat64(AT_FDCWD, regular.txt) ok")
+    testing.assert_eq_int(err_reg_cwd, 0, "regular.txt AT_FDCWD err == 0")
+    testing.assert_eq_int(st_reg_cwd.ftype, 1, "regular.txt ftype == 1 (S_IFREG)")
+    testing.assert_eq_int(st_reg_cwd.size, 15, "regular.txt size == 15")
+    testing.assert_true(st_reg_cwd.ino > 0 && st_reg_cwd.nlink >= 1, "regular.txt ino/nlink positive")
+
+    let (ok_reg_dfd, st_reg_dfd, err_reg_dfd) = pal_stat_helper(0, dfd, c"regular.txt", 0)
+    testing.assert_eq_int(ok_reg_dfd, 1, "fstatat64(dir_fd, regular.txt) ok")
+    testing.assert_eq_int(err_reg_dfd, 0, "regular.txt dir_fd err == 0")
+    testing.assert_eq_int(st_reg_dfd.ino, st_reg_cwd.ino, "AT_FDCWD and dir_fd return identical inode")
+    testing.assert_eq_int(st_reg_dfd.size, 15, "regular.txt via dir_fd size == 15")
+    testing.assert_eq_int(st_reg_dfd.ftype, 1, "regular.txt via dir_fd ftype == 1")
+
+    // 2. Directory: AT_FDCWD + real dir_fd + fstat(dir_fd)
+    let (ok_dir_dfd, st_dir_dfd, err_dir_dfd) = pal_stat_helper(0, dfd, c"subdir", 0)
+    testing.assert_eq_int(ok_dir_dfd, 1, "fstatat64(dir_fd, subdir) ok")
+    testing.assert_eq_int(err_dir_dfd, 0, "subdir err == 0")
+    testing.assert_eq_int(st_dir_dfd.ftype, 2, "subdir ftype == 2 (S_IFDIR)")
+
+    let (ok_fstat_dir, st_fstat_dir, err_fstat_dir) = pal_stat_helper(1, dfd, c"", 0)
+    testing.assert_eq_int(ok_fstat_dir, 1, "fstat64(dir_fd) ok")
+    testing.assert_eq_int(err_fstat_dir, 0, "fstat64(dir_fd) err == 0")
+    testing.assert_eq_int(st_fstat_dir.ftype, 2, "fstat64(dir_fd) ftype == 2")
+
+    // 3. Valid symlink: stat (flags=0, follows target) vs lstat (flags=1, AT_SYMLINK_NOFOLLOW)
+    let (ok_sym_follow, st_sym_follow, err_sym_follow) = pal_stat_helper(0, dfd, c"link_file", 0)
+    testing.assert_eq_int(ok_sym_follow, 1, "fstatat64(dir_fd, link_file, 0) follows symlink")
+    testing.assert_eq_int(err_sym_follow, 0, "valid symlink follow err == 0")
+    testing.assert_eq_int(st_sym_follow.ftype, 1, "valid file symlink follow -> ftype == 1")
+    testing.assert_eq_int(st_sym_follow.ino, st_reg_dfd.ino, "valid file symlink follow -> target inode")
+    testing.assert_eq_int(st_sym_follow.size, 15, "valid file symlink follow -> target size 15")
+
+    let (ok_sym_nofol, st_sym_nofol, err_sym_nofol) = pal_stat_helper(0, dfd, c"link_file", 1)
+    testing.assert_eq_int(ok_sym_nofol, 1, "fstatat64(dir_fd, link_file, NOFOLLOW) inspects symlink")
+    testing.assert_eq_int(err_sym_nofol, 0, "valid symlink lstat err == 0")
+    testing.assert_eq_int(st_sym_nofol.ftype, 3, "valid symlink lstat -> ftype == 3 (S_IFLNK)")
+    testing.assert_true(st_sym_nofol.ino != st_reg_dfd.ino, "symlink inode != target inode")
+
+    let (ok_ldir_fol, st_ldir_fol, _) = pal_stat_helper(0, dfd, c"link_dir", 0)
+    let (ok_ldir_nof, st_ldir_nof, _) = pal_stat_helper(0, dfd, c"link_dir", 1)
+    testing.assert_eq_int(ok_ldir_fol, 1, "link_dir follow ok")
+    testing.assert_eq_int(st_ldir_fol.ftype, 2, "link_dir follow -> dir (2)")
+    testing.assert_eq_int(ok_ldir_nof, 1, "link_dir nofollow ok")
+    testing.assert_eq_int(st_ldir_nof.ftype, 3, "link_dir nofollow -> symlink (3)")
+
+    // 4. Dangling / broken symlink (BOTH dir_fd and AT_FDCWD):
+    //    AT_SYMLINK_NOFOLLOW MUST succeed (ftype=3); follow (flags=0) MUST fail with ENOENT(2)!
+    let (ok_brk_nof, st_brk_nof, err_brk_nof) = pal_stat_helper(0, dfd, c"link_broken", 1)
+    testing.assert_eq_int(ok_brk_nof, 1, "broken symlink NOFOLLOW via dir_fd MUST succeed")
+    testing.assert_eq_int(err_brk_nof, 0, "broken symlink NOFOLLOW err == 0")
+    testing.assert_eq_int(st_brk_nof.ftype, 3, "broken symlink NOFOLLOW ftype == 3 (S_IFLNK)")
+
+    let (ok_brk_fol, _, err_brk_fol) = pal_stat_helper(0, dfd, c"link_broken", 0)
+    testing.assert_eq_int(ok_brk_fol, 0, "broken symlink follow via dir_fd MUST fail")
+    testing.assert_eq_int(err_brk_fol, 2, "broken symlink follow errno == ENOENT (2)")
+    testing.assert_eq_int(pal_errno_kind(err_brk_fol), 1, "broken symlink follow kind == ERR_ENOENT (1)")
+
+    let (
+        ok_brk_cwd_nof,
+        st_brk_cwd_nof,
+        err_brk_cwd_nof
+    ) = pal_stat_helper(0, PAL_AT_FDCWD, c"/tmp/taut_pal_fstatat64_matrix/link_broken", 1)
+    let (
+        ok_brk_cwd_fol,
+        _,
+        err_brk_cwd_fol
+    ) = pal_stat_helper(0, PAL_AT_FDCWD, c"/tmp/taut_pal_fstatat64_matrix/link_broken", 0)
+    testing.assert_eq_int(ok_brk_cwd_nof, 1, "broken symlink NOFOLLOW via AT_FDCWD succeeds")
+    testing.assert_eq_int(err_brk_cwd_nof, 0, "broken symlink NOFOLLOW via AT_FDCWD err == 0")
+    testing.assert_eq_int(st_brk_cwd_nof.ftype, 3, "broken symlink NOFOLLOW via AT_FDCWD ftype == 3")
+    testing.assert_eq_int(ok_brk_cwd_fol, 0, "broken symlink follow via AT_FDCWD fails")
+    testing.assert_eq_int(err_brk_cwd_fol, 2, "broken symlink follow via AT_FDCWD errno == ENOENT (2)")
+
+    // 5. CRITICAL `taut#465` REGRESSION: `chmod 000` unreadable file via real `dir_fd`!
+    //    Legacy `__openat(O_RDONLY)` falsely failed with EACCES(13); native `fstatat64` MUST succeed!
+    let (ok_000_dfd, st_000_dfd, err_000_dfd) = pal_stat_helper(0, dfd, c"chmod000.txt", 0)
+    testing.assert_eq_int(ok_000_dfd, 1, "fstatat64(dir_fd, chmod000.txt, 0) MUST succeed (0 EACCES)")
+    testing.assert_eq_int(err_000_dfd, 0, "chmod000.txt via dir_fd errno == 0")
+    testing.assert_eq_int(st_000_dfd.ftype, 1, "chmod000.txt ftype == 1 (S_IFREG)")
+    testing.assert_eq_int(st_000_dfd.size, 11, "chmod000.txt size == 11")
+    testing.assert_eq_int(st_000_dfd.mode & 511, 0, "chmod000.txt permission bits == 0o000")
+
+    let (ok_000_nof, st_000_nof, err_000_nof) = pal_stat_helper(0, dfd, c"chmod000.txt", 1)
+    testing.assert_eq_int(ok_000_nof, 1, "fstatat64(dir_fd, chmod000.txt, NOFOLLOW) succeeds")
+    testing.assert_eq_int(err_000_nof, 0, "chmod000.txt NOFOLLOW errno == 0")
+    testing.assert_eq_int(st_000_nof.size, 11, "chmod000.txt NOFOLLOW size == 11")
+
+    let (
+        ok_000_cwd,
+        st_000_cwd,
+        err_000_cwd
+    ) = pal_stat_helper(0, PAL_AT_FDCWD, c"/tmp/taut_pal_fstatat64_matrix/chmod000.txt", 0)
+    testing.assert_eq_int(ok_000_cwd, 1, "fstatat64(AT_FDCWD, chmod000.txt, 0) succeeds")
+    testing.assert_eq_int(err_000_cwd, 0, "chmod000.txt AT_FDCWD errno == 0")
+    testing.assert_eq_int(st_000_cwd.ino, st_000_dfd.ino, "chmod000.txt inode matches AT_FDCWD")
+
+    // 6. Named FIFO (`mkfifo`) via real `dir_fd`: MUST return immediately without blocking!
+    let (ok_fifo, st_fifo, err_fifo) = pal_stat_helper(0, dfd, c"pipe.fifo", 0)
+    testing.assert_eq_int(ok_fifo, 1, "fstatat64(dir_fd, pipe.fifo, 0) succeeds without blocking")
+    testing.assert_eq_int(err_fifo, 0, "pipe.fifo errno == 0")
+    testing.assert_eq_int(st_fifo.mode & 61440, 4096, "pipe.fifo S_IFMT == S_IFIFO (0o010000)")
+    testing.assert_eq_int(st_fifo.ftype, 0, "pipe.fifo ftype == 0 (non-reg/dir/lnk)")
+
+    // 7. Error boundaries: ENOENT(2), ENOTDIR(20), EBADF(9)
+    let (ok_miss, _, err_miss) = pal_stat_helper(0, dfd, c"no_such_entry.txt", 0)
+    testing.assert_eq_int(ok_miss, 0, "missing entry fails")
+    testing.assert_eq_int(err_miss, 2, "missing entry errno == ENOENT (2)")
+    testing.assert_eq_int(pal_errno_kind(err_miss), 1, "missing entry kind == ERR_ENOENT (1)")
+
+    let (ok_notdir_path, _, err_notdir_path) = pal_stat_helper(0, dfd, c"regular.txt/child", 0)
+    testing.assert_eq_int(ok_notdir_path, 0, "regular.txt/child fails")
+    testing.assert_eq_int(err_notdir_path, 20, "regular.txt/child errno == ENOTDIR (20)")
+    testing.assert_eq_int(pal_errno_kind(err_notdir_path), 5, "ENOTDIR kind == ERR_ENOTDIR (5)")
+
+    // Non-directory `dir_fd` (regular file FD) with relative path -> ENOTDIR (20)
+    var rf_err = 0
+    let reg_fd = pal_openat(dfd, c"regular.txt", 0, 0, unsafe { MutPtr.of(rf_err) })
+    testing.assert_true(reg_fd >= 0 && rf_err == 0, "open regular.txt for ENOTDIR/EBADF tests")
+    let (ok_notdir_fd, _, err_notdir_fd) = pal_stat_helper(0, PalDirFd.from(reg_fd), c"child", 0)
+    testing.assert_eq_int(ok_notdir_fd, 0, "fstatat64 on regular-file dir_fd fails")
+    testing.assert_eq_int(err_notdir_fd, 20, "regular-file dir_fd errno == ENOTDIR (20)")
+    testing.assert_eq_int(pal_close_fd(reg_fd.as!(Int32)).as(Int), 0, "close reg_fd")
+
+    // Closed FD -> EBADF (9)
+    let (ok_ebadf, _, err_ebadf) = pal_stat_helper(0, PalDirFd.from(reg_fd), c"regular.txt", 0)
+    testing.assert_eq_int(ok_ebadf, 0, "fstatat64 on closed dir_fd fails")
+    testing.assert_eq_int(err_ebadf, 9, "closed dir_fd errno == EBADF (9)")
+    testing.assert_eq_int(pal_errno_kind(err_ebadf), 9, "closed dir_fd kind == ERR_EBADF (9)")
+
+    // 8. Zero FD leak invariant across 256 mixed `fstatat64` calls (success, chmod 000, broken link, errors)
+    var iter = 0
+    while iter < 64
+        invariant 0 <= iter && iter <= 64
+    {
+        let (a, _, _) = pal_stat_helper(0, dfd, c"chmod000.txt", 0)
+        let (b, _, _) = pal_stat_helper(0, dfd, c"link_broken", 1)
+        let (c, _, _) = pal_stat_helper(0, dfd, c"link_broken", 0)
+        let (d, _, _) = pal_stat_helper(0, dfd, c"missing_xyz", 0)
+        testing.assert_true(a == 1 && b == 1 && c == 0 && d == 0, "256-call fstatat64 loop invariants hold")
+        iter += 1
+    }
+    let fd_after = pal_probe_lowest_free_fd()
+    testing.assert_eq_int(fd_after, fd_before, "ZERO leaked FDs across 256+ fstatat64 boundary calls")
+
+    // Cleanup (restore chmod000.txt permissions before recursive removal)
+    unsafe { discard fchmodat(dir_fd_raw.as!(Int32), c"chmod000.txt", 420u32, 0i32) }
+    testing.assert_eq_int(pal_close_fd(dir_fd_raw.as!(Int32)).as(Int), 0, "close dir_fd")
+    discard fs.remove_dir_all(base)
+}

@@ -12,6 +12,7 @@
 //     volatile constant-time barrier, and zero-stdio IEEE-754 fixed-precision formatter
 
 import std.ffi
+import std.mem
 import std.verify
 
 // =========================================================================
@@ -49,6 +50,7 @@ pub record TautArenaMarkHdr {
 }
 
 /// Thread-local Perceus MT cache header (`64` bytes, followed by `arena[1048]`, `slab_active[160]`, `drop_wl[544]`).
+/// Offset `+32` holds 8-byte-aligned `(owner_tid: UInt32, tls_state: UInt32)` for lock-free atomic CAS teardown.
 @ffi.repr(C)
 pub record TautMtCacheHdr {
     pub live_delta Int
@@ -56,7 +58,7 @@ pub record TautMtCacheHdr {
     pub reuse_delta Int
     pub cow_delta Int
     pub owner_tid UInt32
-    pub pad_tid UInt32
+    pub tls_state UInt32
     pub next UInt64
     pub prev UInt64
     pub pad_end Int
@@ -101,6 +103,9 @@ const MT_CACHE_TOTAL_BYTES Int = 1856
 @static_global var g_zc_mt_lock Int = 0
 @static_global var g_zc_mt_tls_state Int = 0
 @static_global var g_zc_mt_tls_key Int = 0
+@static_global var g_zc_tls_inits Int = 0
+@static_global var g_zc_tls_destroys Int = 0
+@static_global var g_zc_tls_active_threads Int = 0
 @static_global var g_zc_drops_mu_ptr USize = 0usize
 @static_global var g_zc_weak_mu_ptr USize = 0usize
 
@@ -190,10 +195,24 @@ fn mt_cache_flush_and_destroy(raw MutPtr[CVoid]) {
     if base.is_null() {
         return
     }
+    // 0. Atomically claim `Active(1) -> Destroying(2)` on packed `(owner_tid, tls_state)` at `+32`.
+    //    Guarantees idempotent teardown (0 double-free, 0 double-fold of `live_delta`!).
+    let tid_st_p = base.add_offset(TautMtCacheHdr.type.offset_of(owner_tid)).as_mut_i64()
+    let cur_word = unsafe { atomic_load_raw(tid_st_p, 1) }
+    let cur_tid = tls_unpack_tid(cur_word)
+    let cur_st = tls_unpack_state_raw(cur_word)
+    if cur_st != PerceusTlsState.Active.tag() {
+        return
+    }
+    let dest_word = tls_pack_tid_state(cur_tid, PerceusTlsState.Destroying)
+    if !unsafe { atomic_cas_raw(tid_st_p, cur_word, dest_word, 3, 1) } {
+        return
+    }
+
     // 1. Drain and abandon/unmap EVERY L1 64 KiB slab page owned by this exiting thread (`ts_abandon_list`).
     slab_abandon_cache_pages(base)
 
-    // 2. Free arena bump slabs attached to this thread's `TautArenaState` (+0 = arena_slab).
+    // 2. Free arena bump slabs attached to this thread's `TautArenaState` (+0 = arena_slab) via matching allocator.
     let arena = base.add_offset(MT_CACHE_ARENA_OFF)
     var aslab = VirtAddr.from(arena.read_i64().wrapping_as(USize))
     var steps = 0
@@ -201,11 +220,12 @@ fn mt_cache_flush_and_destroy(raw MutPtr[CVoid]) {
         invariant 0 <= steps && steps <= 4096
     {
         let prev = VirtAddr.from(aslab.read_i64().wrapping_as(USize))
-        pal_heap_free(aslab.as_mut_cvoid())
+        pal_free_aligned64(aslab.as_mut_cvoid())
         aslab = prev
         steps += 1
     }
     arena.write_i64(0)
+    arena.add_offset(8).write_i64(0)
 
     // 3. Release drop worklist overflow buffer if allocated (+512 inside drop_wl).
     let wl = base.add_offset(MT_CACHE_WL_OFF)
@@ -213,16 +233,24 @@ fn mt_cache_flush_and_destroy(raw MutPtr[CVoid]) {
     if !wl_heap.is_null() {
         pal_heap_free(wl_heap.as_mut_cvoid())
         wl.add_offset(512).write_i64(0)
+        wl.add_offset(528).write_i64(0)
     }
 
-    // 4. Fold per-thread live/alloc deltas into global totals and unlink cache node.
+    // 4. Atomically fold & zero per-thread live/alloc deltas into global totals and unlink cache node.
+    //    Holding `g_zc_mt_lock` guarantees `global_live_objects()` counts every delta EXACTLY ONCE!
     let lock_p = unsafe { static_addr(g_zc_mt_lock) }
     zc_spin_acquire(lock_p)
-    let lv = base.add_offset(TautMtCacheHdr.type.offset_of(live_delta)).read_i64()
-    let al = base.add_offset(TautMtCacheHdr.type.offset_of(allocs_delta)).read_i64()
+    let lv_addr = base.add_offset(TautMtCacheHdr.type.offset_of(live_delta))
+    let al_addr = base.add_offset(TautMtCacheHdr.type.offset_of(allocs_delta))
+    let lv = lv_addr.atomic_load_i64()
+    let al = al_addr.atomic_load_i64()
+    lv_addr.atomic_store_i64(0)
+    al_addr.atomic_store_i64(0)
     unsafe {
         discard atomic_fetch_add_raw(static_addr(g_zc_live), lv, 3)
         discard atomic_fetch_add_raw(static_addr(g_zc_allocs), al, 3)
+        discard atomic_fetch_add_raw(static_addr(g_zc_tls_destroys), 1, 3)
+        discard atomic_fetch_sub_raw(static_addr(g_zc_tls_active_threads), 1, 3)
     }
     let next_i = base.add_offset(TautMtCacheHdr.type.offset_of(next)).read_i64()
     let prev_i = base.add_offset(TautMtCacheHdr.type.offset_of(prev)).read_i64()
@@ -236,8 +264,14 @@ fn mt_cache_flush_and_destroy(raw MutPtr[CVoid]) {
         let next_v = VirtAddr.from(next_i.wrapping_as(USize))
         next_v.add_offset(TautMtCacheHdr.type.offset_of(prev)).write_i64(prev_i)
     }
+    base.add_offset(TautMtCacheHdr.type.offset_of(next)).write_i64(0)
+    base.add_offset(TautMtCacheHdr.type.offset_of(prev)).write_i64(0)
     zc_spin_release(lock_p)
-    pal_heap_free(raw)
+
+    // 5. Transition `Destroying(2) -> Reclaimed(3)` and free cache with matching `pal_free_aligned64`.
+    let recl_word = tls_pack_tid_state(cur_tid, PerceusTlsState.Reclaimed)
+    unsafe { discard atomic_store_raw(tid_st_p, recl_word, 2) }
+    pal_free_aligned64(raw)
 }
 
 fn ensure_mt_tls_key_raw(out_key MutPtr[UInt64]) Bool {
@@ -297,7 +331,9 @@ fn current_mt_cache() VirtAddr {
     let next_tid = if tid >= 2147483646 { 1 } else { tid + 1 }
     unsafe { discard atomic_store_raw(tid_p, next_tid, 0) }
 
-    base.add_offset(TautMtCacheHdr.type.offset_of(owner_tid)).write_u32(tid.wrapping_as(UInt32))
+    let tid_u32 = tid.wrapping_as(UInt32)
+    let active_word = tls_pack_tid_state(tid_u32, PerceusTlsState.Active)
+    base.add_offset(TautMtCacheHdr.type.offset_of(owner_tid)).atomic_store_i64(active_word)
     let head_p = unsafe { static_addr(g_zc_mt_head) }
     let old_head = unsafe { atomic_load_raw(head_p, 0) }
     let self_i = base.raw().wrapping_as(Int)
@@ -307,7 +343,11 @@ fn current_mt_cache() VirtAddr {
         let oh = VirtAddr.from(old_head.wrapping_as(USize))
         oh.add_offset(TautMtCacheHdr.type.offset_of(prev)).write_i64(self_i)
     }
-    unsafe { discard atomic_store_raw(head_p, self_i, 2) }
+    unsafe {
+        discard atomic_store_raw(head_p, self_i, 2)
+        discard atomic_fetch_add_raw(static_addr(g_zc_tls_inits), 1, 3)
+        discard atomic_fetch_add_raw(static_addr(g_zc_tls_active_threads), 1, 3)
+    }
     zc_spin_release(lock_p)
 
     if !pal_tls_set(key, fresh) {
@@ -507,9 +547,14 @@ fn rc_free_object_iterative(cache VirtAddr, obj VirtAddr) {
                 i += 1
             }
         }
+        let cur_tag = cur.add_offset(TautObjHdr.type.offset_of(tag)).read_i64()
         let lv_addr = cache.add_offset(TautMtCacheHdr.type.offset_of(live_delta))
-        lv_addr.write_i64(lv_addr.read_i64().wrapping_sub(1))
-        slab_free_ptr(cache, cur)
+        lv_addr.atomic_store_i64(lv_addr.atomic_load_i64().wrapping_sub(1))
+        if rc_flat_needs_aligned64(cur_tag) {
+            pal_free_aligned64(cur.as_mut_cvoid())
+        } else {
+            slab_free_ptr(cache, cur)
+        }
         if wl.add_offset(520).read_i64() == 0 {
             break
         }
@@ -685,9 +730,9 @@ fn cache_rc_alloc_raw(cache VirtAddr, tag Int, len Int, cap Int) ObjPtr {
     obj.add_offset(TautObjHdr.type.offset_of(rc_mask)).write_u64(0u64)
 
     let lv_addr = cache.add_offset(TautMtCacheHdr.type.offset_of(live_delta))
-    lv_addr.write_i64(lv_addr.read_i64().wrapping_add(1))
+    lv_addr.atomic_store_i64(lv_addr.atomic_load_i64().wrapping_add(1))
     let al_addr = cache.add_offset(TautMtCacheHdr.type.offset_of(allocs_delta))
-    al_addr.write_i64(al_addr.read_i64().wrapping_add(1))
+    al_addr.atomic_store_i64(al_addr.atomic_load_i64().wrapping_add(1))
     ObjPtr.from(obj.as_mut_cvoid())
 }
 
@@ -806,7 +851,7 @@ fn global_live_objects() Int {
     while !cur.is_null() && steps < 65536
         invariant 0 <= steps && steps <= 65536
     {
-        let d = cur.add_offset(TautMtCacheHdr.type.offset_of(live_delta)).read_i64()
+        let d = cur.add_offset(TautMtCacheHdr.type.offset_of(live_delta)).atomic_load_i64()
         total = total.wrapping_add(d)
         cur = VirtAddr.from(cur.add_offset(TautMtCacheHdr.type.offset_of(next)).read_i64().wrapping_as(USize))
         steps += 1
@@ -818,7 +863,7 @@ fn global_live_objects() Int {
 fn cache_live_sub(cache VirtAddr, delta Int) {
     if !cache.is_null() {
         let lv_addr = cache.add_offset(TautMtCacheHdr.type.offset_of(live_delta))
-        lv_addr.write_i64(lv_addr.read_i64().wrapping_sub(delta))
+        lv_addr.atomic_store_i64(lv_addr.atomic_load_i64().wrapping_sub(delta))
     }
 }
 
@@ -892,7 +937,7 @@ impl PerceusTlsBridge {
                 invariant 0 <= steps && steps <= 4096
             {
                 let prev = VirtAddr.from(slab.read_i64().wrapping_as(USize))
-                pal_heap_free(slab.as_mut_cvoid())
+                pal_free_aligned64(slab.as_mut_cvoid())
                 slab = prev
                 steps += 1
             }
@@ -909,7 +954,7 @@ impl PerceusTlsBridge {
                 while !prev.is_null() && steps < 4096
                     invariant 0 <= steps && steps <= 4096
                 {
-                    pal_heap_free(slab.as_mut_cvoid())
+                    pal_free_aligned64(slab.as_mut_cvoid())
                     slab = prev
                     prev = VirtAddr.from(slab.read_i64().wrapping_as(USize))
                     steps += 1
@@ -986,6 +1031,35 @@ impl PerceusTlsBridge {
     {
         if self.cache.raw() == 0usize { 0 } else { slab_cache_empty_count(self.cache) }
     }
+
+    @lean_model("proofs/lean4/PalFstatatPthreadTlsSoundness.lean#thm_tls_pack_unpack_roundtrip")
+    pub fn tls_state(self) PerceusTlsState {
+        if self.cache.is_null() {
+            return PerceusTlsState.Uninit
+        }
+        let w = self.cache.add_offset(TautMtCacheHdr.type.offset_of(owner_tid)).atomic_load_i64()
+        tls_state_from_u32(tls_unpack_state_raw(w))
+    }
+
+    @lean_model("proofs/lean4/PalFstatatPthreadTlsSoundness.lean#thm_tls_explicit_flush_then_os_exit_no_double_teardown")
+    pub fn flush_current_thread() Bool {
+        tls_flush_current_thread_raw()
+    }
+
+    @lean_model("proofs/lean4/PalFstatatPthreadTlsSoundness.lean#thm_tls_reinit_after_teardown_zero_leak")
+    pub fn active_threads() Int {
+        zc_global_slot_addr(5).atomic_load_i64()
+    }
+
+    @lean_model("proofs/lean4/PalFstatatPthreadTlsSoundness.lean#thm_tls_reinit_after_teardown_zero_leak")
+    pub fn init_count() Int {
+        zc_global_slot_addr(3).atomic_load_i64()
+    }
+
+    @lean_model("proofs/lean4/PalFstatatPthreadTlsSoundness.lean#thm_tls_reinit_after_teardown_zero_leak")
+    pub fn teardown_count() Int {
+        zc_global_slot_addr(4).atomic_load_i64()
+    }
 }
 
 // =========================================================================
@@ -1025,8 +1099,9 @@ pub fn zc_slab_is_slab_ptr_abi(ptr MutPtr[CVoid]) Int
 }
 
 @ffi.export("taut_zc_slab_os_pages_live_abi")
+@lean_model("proofs/lean4/PalFstatatPthreadTlsSoundness.lean#thm_slab_abandon_empty_page_reclaims_immediately")
 pub fn zc_slab_os_pages_live_abi() Int {
-    unsafe { atomic_load_raw(static_addr(g_zc_slab_os_pages), 1) }
+    zc_global_slot_addr(0).atomic_load_i64()
 }
 
 @ffi.export("taut_zc_slab_trim")
@@ -1067,26 +1142,30 @@ pub fn zc_rc_mark_shared(ptr ObjPtr) {
 }
 
 @ffi.export("taut_zc_drops_lock_abi")
+@lean_model("proofs/lean4/PalFstatatPthreadTlsSoundness.lean#thm_tls_key_once_init_unique_winner")
 pub fn zc_drops_lock_abi() {
-    let mu = ensure_os_mutex(unsafe { static_addr(g_zc_drops_mu_ptr).as(MutPtr[Int]) })
+    let mu = ensure_os_mutex(zc_global_slot_addr(6).as_mut_i64())
     pal_mutex_lock(mu)
 }
 
 @ffi.export("taut_zc_drops_unlock_abi")
+@lean_model("proofs/lean4/PalFstatatPthreadTlsSoundness.lean#thm_tls_key_once_init_unique_winner")
 pub fn zc_drops_unlock_abi() {
-    let mu = ensure_os_mutex(unsafe { static_addr(g_zc_drops_mu_ptr).as(MutPtr[Int]) })
+    let mu = ensure_os_mutex(zc_global_slot_addr(6).as_mut_i64())
     pal_mutex_unlock(mu)
 }
 
 @ffi.export("taut_zc_weak_lock_abi")
+@lean_model("proofs/lean4/PalFstatatPthreadTlsSoundness.lean#thm_tls_key_once_init_unique_winner")
 pub fn zc_weak_lock_abi() {
-    let mu = ensure_os_mutex(unsafe { static_addr(g_zc_weak_mu_ptr).as(MutPtr[Int]) })
+    let mu = ensure_os_mutex(zc_global_slot_addr(7).as_mut_i64())
     pal_mutex_lock(mu)
 }
 
 @ffi.export("taut_zc_weak_unlock_abi")
+@lean_model("proofs/lean4/PalFstatatPthreadTlsSoundness.lean#thm_tls_key_once_init_unique_winner")
 pub fn zc_weak_unlock_abi() {
-    let mu = ensure_os_mutex(unsafe { static_addr(g_zc_weak_mu_ptr).as(MutPtr[Int]) })
+    let mu = ensure_os_mutex(zc_global_slot_addr(7).as_mut_i64())
     pal_mutex_unlock(mu)
 }
 

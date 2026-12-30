@@ -409,6 +409,14 @@ fn pal_vm_free_page_64k(page MutPtr[CVoid]) {
 }
 
 @target(os = "windows")
+@mem.no_heap
+@lean_model("proofs/lean4/PalFstatatPthreadTlsSoundness.lean#thm_tls_aligned64_alloc_free_platform_parity")
+fn pal_free_aligned64(ptr MutPtr[CVoid]) {
+    // Matches `pal_alloc_aligned64` (`VirtualAlloc`) with `VirtualFree(ptr, 0, MEM_RELEASE)` (0 UCRT).
+    pal_vm_free_page_64k(ptr)
+}
+
+@target(os = "windows")
 fn pal_tls_key_create_raw(dtor Ptr[CVoid], out_key MutPtr[UInt64]) Bool {
     // DEF-292: Pin the owning DLL (`GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_PIN`)
     // whenever registering a non-null FLS destructor so a host `FreeLibrary` cannot unmap `dtor`
@@ -771,6 +779,13 @@ fn pal_vm_alloc_page_64k() MutPtr[CVoid] {
 @mem.no_heap
 fn pal_vm_free_page_64k(page MutPtr[CVoid]) {
     discard page
+}
+
+@target(arch = "wasm32")
+@mem.no_heap
+@lean_model("proofs/lean4/PalFstatatPthreadTlsSoundness.lean#thm_tls_aligned64_alloc_free_platform_parity")
+fn pal_free_aligned64(ptr MutPtr[CVoid]) {
+    discard ptr
 }
 
 @target(arch = "wasm32")

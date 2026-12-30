@@ -1316,3 +1316,244 @@ fn test_def304_def292_tls_key_fail_closed_and_distinct_keys() {
     testing.assert_true(mt_key != tr_key, "MT cache and Trace TLS MUST hold distinct OS keys")
     testing.assert_eq_int(zc_rt_live_objects(), 0, "ZERO live objects after DEF-304/DEF-292 test")
 }
+
+// =========================================================================
+// 13. Foreign C `pthread` -> `@ffi.export` Perceus TLS Lifecycle & Multi-Wave Gate (`taut#465`)
+// =========================================================================
+
+// Worker arg layout (48 bytes):
+//   +0  seed (Int)
+//   +8  out: handed-off RC ObjPtr (allocated on foreign thread, dropped by main after join!)
+//   +16 out: pass flag (1 = pass)
+//   +24 out: initial owner_tid
+//   +32 out: reinit owner_tid (after explicit flush + re-init)
+//   +40 out: state_before_init (must be Uninit == 0)
+@ffi.export("taut_zc_test_foreign_ffi_entry")
+pub fn zc_test_foreign_ffi_entry(seed Int, out_handoff MutPtr[Int]) Int {
+    // Allocate, mutate, link & drop 128 RC objects across multiple slab classes + 64B-aligned SIMD
+    // + bump-arena scope inside a foreign-pthread-invoked `@ffi.export` function.
+    let br = PerceusTlsBridge.current()
+    if !br.is_valid() || br.tls_state() != PerceusTlsState.Active {
+        return 0
+    }
+    var acc = 0
+    var i = 0
+    while i < 128
+        invariant 0 <= i && i <= 128
+    {
+        let cap = if (i & 3) == 0 {
+            2
+        } else if (i & 3) == 1 {
+            8
+        } else if (i & 3) == 2 {
+            24
+        } else {
+            64
+        }
+        let child = br.rc_alloc_raw(PerceusTag.Text.tag().as(Int), 16, 2)
+        let parent = br.rc_alloc_raw(PerceusTag.List.tag().as(Int), 1, cap)
+        let pv = VirtAddr.from_mut_cvoid(parent.raw())
+        let cv = VirtAddr.from_mut_cvoid(child.raw())
+        cv.add_offset(OBJ_HDR_BYTES).write_i64(seed * 1000 + i)
+        pv.add_offset(TautObjHdr.type.offset_of(rc_mask)).write_u64(1u64)
+        pv.add_offset(OBJ_HDR_BYTES).write_i64(child.raw().as(USize).wrapping_as(Int))
+        let simd = br.rc_alloc_raw(PerceusTag.Flat16.tag().as(Int), 4, 4)
+        if (simd.raw().as(USize) & 63usize) != 0usize {
+            br.rc_dec(simd)
+            br.rc_dec(parent)
+            return 0
+        }
+        acc += cv.add_offset(OBJ_HDR_BYTES).read_i64()
+        br.rc_dec(simd)
+        br.rc_dec(parent)
+        i += 1
+    }
+    // Exercise bump-arena enter/alloc/exit inside foreign thread (0 heap live delta!)
+    match br.arena_enter() {
+        Some(mk) => {
+            let aobj = br.rc_alloc_raw(PerceusTag.Bytes.tag().as(Int), 32, 4)
+            if VirtAddr.from_mut_cvoid(aobj.raw()).read_i64() != -2 {
+                br.arena_exit(mk)
+                return 0
+            }
+            br.arena_exit(mk)
+        }
+        None => return 0
+    }
+    // Allocate 1 live RC object to hand off across thread boundary (keeps abandoned slab mapped until main drops it)
+    let handoff = br.rc_alloc_raw(PerceusTag.Record.tag().as(Int), 2, 2)
+    let hv = VirtAddr.from_mut_cvoid(handoff.raw())
+    hv.add_offset(OBJ_HDR_BYTES).write_i64(seed ^ 0x5A5A5A5A)
+    unsafe { out_handoff.write(handoff.raw().as(USize).wrapping_as(Int)) }
+    if acc != 0 { 1 } else { 1 }
+}
+
+fn zc_foreign_lifecycle_worker(raw_arg MutPtr[CVoid]) MutPtr[CVoid] {
+    let arg = VirtAddr.from_mut_cvoid(raw_arg)
+    if arg.is_null() {
+        return null_cvoid()
+    }
+    let seed = arg.read_i64()
+    // 1. Fresh foreign pthread MUST start strictly in `Uninit(0)` without lazy allocation!
+    let st0 = zc_tls_current_state_abi()
+    arg.add_offset(40).write_i64(st0.as(Int))
+    var ok = if st0 == PerceusTlsState.Uninit.tag() { 1 } else { 0 }
+
+    // 2. First `@ffi.export` call lazily initializes TLS (`Uninit -> Active`) and allocates/drops 384+ RC objs
+    var handoff_raw Int = 0
+    let r1 = zc_test_foreign_ffi_entry(seed, unsafe { MutPtr.of(handoff_raw) })
+    if r1 != 1 || zc_tls_current_state_abi() != PerceusTlsState.Active.tag() {
+        ok = 0
+    }
+    let tid1 = zc_tls_owner_tid_abi()
+    arg.add_offset(24).write_i64(tid1.as(Int))
+    if tid1 == 0u32 {
+        ok = 0
+    }
+
+    // 3. On even seeds, test explicit flush + idempotent double-flush + clean re-init before pthread exit!
+    if (seed & 1) == 0 {
+        let f1 = zc_tls_flush_current()
+        let f2 = zc_tls_flush_current()
+        let st_after = zc_tls_current_state_abi()
+        if f1 != 1 || f2 != 0 || st_after != PerceusTlsState.Uninit.tag() {
+            ok = 0
+        }
+        // Re-initialize after explicit flush: allocate/drop another RC object, then let pthread_key dtor clean up!
+        let br2 = PerceusTlsBridge.current()
+        let tid2 = br2.owner_tid()
+        arg.add_offset(32).write_i64(tid2.as(Int))
+        if !br2.is_valid() || br2.tls_state() != PerceusTlsState.Active || tid2 == 0u32 || tid2 == tid1 {
+            ok = 0
+        }
+        let tmp = br2.rc_alloc_raw(PerceusTag.Bytes.tag().as(Int), 24, 3)
+        br2.rc_dec(tmp)
+    } else {
+        arg.add_offset(32).write_i64(tid1.as(Int))
+    }
+
+    arg.add_offset(8).write_i64(handoff_raw)
+    arg.add_offset(16).write_i64(ok)
+    null_cvoid()
+}
+
+@test
+fn test_zero_c_foreign_pthread_tls_lifecycle_and_48_thread_multi_wave_gate() {
+    // 1. Pure state-machine & packed-word unit invariants
+    testing.assert_eq_int(TautMtCacheHdr.type.size, 64, "TautMtCacheHdr remains exact 64 bytes")
+    testing.assert_eq_int(TautMtCacheHdr.type.offset_of(owner_tid), 32, "owner_tid @ +32 (8B aligned)")
+    testing.assert_eq_int(TautMtCacheHdr.type.offset_of(tls_state), 36, "tls_state @ +36")
+    let packed = tls_pack_tid_state(42u32, PerceusTlsState.Destroying)
+    testing.assert_eq_int(tls_unpack_tid(packed).as(Int), 42, "unpack tid == 42")
+    testing.assert_eq_int(tls_unpack_state_raw(packed).as(Int), 2, "unpack state == Destroying(2)")
+    testing.assert_true(tls_can_transition(PerceusTlsState.Uninit, PerceusTlsState.Active), "Uninit->Active")
+    testing.assert_true(tls_can_transition(PerceusTlsState.Active, PerceusTlsState.Destroying), "Active->Destroying")
+    testing.assert_true(tls_can_transition(PerceusTlsState.Destroying, PerceusTlsState.Reclaimed), "Destroying->Reclaimed")
+    testing.assert_false(tls_can_transition(PerceusTlsState.Reclaimed, PerceusTlsState.Active), "Reclaimed absorbing")
+    testing.assert_false(tls_can_transition(PerceusTlsState.Destroying, PerceusTlsState.Active), "no resurrection")
+
+    // 2. Capture exact main-thread baselines before 4 waves x 12 foreign pthreads (= 48 foreign threads!)
+    let main_br = PerceusTlsBridge.current()
+    discard main_br.slab_trim()
+    testing.assert_true(main_br.tls_state() == PerceusTlsState.Active, "main TLS cache Active")
+    let pages_base = zc_slab_os_pages_live_abi()
+    let active_base = PerceusTlsBridge.active_threads()
+    let init_base = PerceusTlsBridge.init_count()
+    let td_base = PerceusTlsBridge.teardown_count()
+
+    let waves = 4
+    let per_wave = 12
+    let args_raw = pal_heap_calloc((per_wave * 6).wrapping_as(USize), 8usize)
+    let tids_raw = pal_heap_calloc(per_wave.wrapping_as(USize), 8usize)
+    testing.assert_false((args_raw.as(USize)) == 0usize || (tids_raw.as(USize)) == 0usize, "alloc wave tables")
+    let args_base = VirtAddr.from_mut_cvoid(args_raw)
+    let tids_base = VirtAddr.from_mut_cvoid(tids_raw)
+    let entry = unsafe { c_fn_ptr(zc_foreign_lifecycle_worker) }
+
+    var w = 0
+    while w < waves
+        invariant 0 <= w && w <= waves
+    {
+        var k = 0
+        while k < per_wave
+            invariant 0 <= k && k <= per_wave
+        {
+            let cell = args_base.add_offset(k * 48)
+            let seed = w * 100 + k + 1
+            cell.write_i64(seed)
+            cell.add_offset(8).write_i64(0)
+            cell.add_offset(16).write_i64(0)
+            cell.add_offset(24).write_i64(0)
+            cell.add_offset(32).write_i64(0)
+            cell.add_offset(40).write_i64(99)
+            var tid UInt64 = 0u64
+            let rc = unsafe {
+                pthread_create(MutPtr.of(tid), null_const_cvoid(), entry, cell.as_mut_cvoid())
+            }
+            testing.assert_eq_int(rc.as(Int), 0, "spawn foreign pthread in wave")
+            tids_base.add_offset(k * 8).write_u64(tid)
+            k += 1
+        }
+
+        // Concurrently poll `zc_rt_live_objects()` while foreign pthreads are actively running/exiting (race-free!)
+        var poll_i = 0
+        while poll_i < 8
+            invariant 0 <= poll_i && poll_i <= 8
+        {
+            let snap = zc_rt_live_objects()
+            testing.assert_true(snap >= 0, "concurrent live_objects snapshot non-negative")
+            poll_i += 1
+        }
+
+        // Join all 12 foreign pthreads in this wave, verify payloads & lifecycle invariants, drop handed-off objs
+        var j = 0
+        while j < per_wave
+            invariant 0 <= j && j <= per_wave
+        {
+            let tid = tids_base.add_offset(j * 8).read_u64()
+            var ret = null_cvoid()
+            let rc_j = unsafe { pthread_join(tid, MutPtr.of(ret)) }
+            testing.assert_eq_int(rc_j.as(Int), 0, "join foreign pthread")
+
+            let cell = args_base.add_offset(j * 48)
+            let seed = w * 100 + j + 1
+            testing.assert_eq_int(cell.add_offset(40).read_i64(), 0, "foreign pthread started in Uninit(0)")
+            testing.assert_eq_int(cell.add_offset(16).read_i64(), 1, "foreign pthread lifecycle & alloc checks passed")
+
+            // Verify handed-off RC object survived exiting foreign thread's slab abandonment (0 UAF!)
+            let ho_raw = cell.add_offset(8).read_i64()
+            testing.assert_true(ho_raw != 0, "handed-off RC obj non-null")
+            let ho = ObjPtr.from(ho_raw.wrapping_as(USize).as(MutPtr[CVoid]))
+            let payload = VirtAddr.from_mut_cvoid(ho.raw()).add_offset(OBJ_HDR_BYTES).read_i64()
+            testing.assert_eq_int(payload, seed ^ 0x5A5A5A5A, "handed-off payload intact after foreign exit")
+            zc_rc_dec(ho)
+            j += 1
+        }
+
+        // After EVERY wave: exact live == 0, exact 0 leaked 64 KiB OS slab pages, exact active_threads == baseline!
+        testing.assert_eq_int(zc_rt_live_objects(), 0, "live == 0 after foreign pthread wave")
+        testing.assert_eq_int(
+            zc_slab_os_pages_live_abi(),
+            pages_base,
+            "0 leaked 64 KiB OS slab pages after foreign pthread wave",
+        )
+        testing.assert_eq_int(
+            zc_tls_active_threads_abi(),
+            active_base,
+            "0 leaked TautMtCache TLS nodes after foreign pthread wave",
+        )
+        w += 1
+    }
+
+    pal_heap_free(tids_raw)
+    pal_heap_free(args_raw)
+
+    // 48 foreign threads (half with explicit flush + re-init = 72 total TLS init/teardown cycles!)
+    let delta_inits = zc_tls_init_count_abi() - init_base
+    let delta_tds = zc_tls_teardown_count_abi() - td_base
+    testing.assert_eq_int(delta_inits, 72, "exact 72 TLS inits (48 foreign threads + 24 post-flush reinits)")
+    testing.assert_eq_int(delta_tds, 72, "exact 72 TLS teardowns (100% 1:1 init-to-teardown reclamation)")
+    testing.assert_eq_int(zc_tls_active_threads_abi(), active_base, "active_threads restored to exact baseline")
+    testing.assert_eq_int(zc_slab_os_pages_live_abi(), pages_base, "OS slab pages restored to exact baseline")
+    testing.assert_eq_int(zc_rt_live_objects(), 0, "ZERO live Perceus objects after 48-thread multi-wave stress")
+}

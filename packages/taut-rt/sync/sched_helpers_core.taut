@@ -59,10 +59,22 @@ pub fn rt_sched_yield() Int
 pub fn rt_async_block_on(frame Int) Int {
     if frame == 0 { return 0 }
     let fr = SyncObjPtr.from(frame)
-    var spin = 0
+    // 0-suspend ultra-fast path: invoke poll_fn directly via slot 1 (eliminates wrapper round-trips).
+    let pp = fr.read_slot(1)
+    if pp == 0 || unsafe { c_call_ptr(pp.as(Ptr[CVoid]), frame) } != 0 {
+        let res = fr.read_slot(2)
+        fr.write_slot(2, 0)
+        unsafe { taut_rc_dec(fr) }
+        return res
+    }
+    if unsafe { taut_async_wait_hint(fr) } != 0 {
+        return rt_sched_block_on_pending_async(frame)
+    }
+    var spin = 1
     while spin < 8 {
-        if unsafe { taut_async_poll_frame(fr) } != 0 {
-            let res = unsafe { taut_async_take_result(fr) }
+        if unsafe { c_call_ptr(pp.as(Ptr[CVoid]), frame) } != 0 {
+            let res = fr.read_slot(2)
+            fr.write_slot(2, 0)
             unsafe { taut_rc_dec(fr) }
             return res
         }

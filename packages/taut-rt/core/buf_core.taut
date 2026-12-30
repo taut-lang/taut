@@ -197,3 +197,13 @@ pub fn rt_buf_push_int(h_raw Int, v Int) Int
     var scratch = FmtScratch32 { w0 = 0, w1 = 0, w2 = 0, w3 = 0 }
     rt_buf_push_int_into(mut_ptr_of(scratch).as(MutPtr[UInt8]), h, v)
 }
+
+/// Idempotently frees any thread-local cached 280B `TautBuf` on foreign `pthread` exit (`taut#465`).
+@mem.no_heap
+@ffi.export("taut_buf_tls_drain_abi")
+@lean_model("proofs/lean4/PalFstatatPthreadTlsSoundness.lean#thm_buf_tls_drain_idempotent_and_arena_null_safe")
+pub fn rt_buf_tls_drain_abi() Int
+    ensures result == 0 || result == 1
+{
+    rt_perceus_tls_on_thread_exit_abi()
+}

@@ -4,6 +4,8 @@
 import std.ffi
 import std.mem
 
+attr lean_model(pin Text)
+
 @target(os = "macos")
 extern "C" fn clock_gettime_nsec_np(clock_id CInt) Int
 
@@ -88,7 +90,9 @@ pub fn pal_time_now_ns() Int {
 
 @target(os = "macos")
 @mem.no_heap
-pub fn pal_has_reuseport_lb() Int { 0 }
+pub fn pal_has_reuseport_lb() Int
+    ensures result == 0
+{ 0 }
 
 @target(os = "macos")
 @mem.no_heap
@@ -367,7 +371,9 @@ record DarwinSockAddrUn112 {
 
 @target(os = "macos")
 @mem.no_heap
-pub fn pal_net_ensure_init() Int { 1 }
+pub fn pal_net_ensure_init() Int
+    ensures result == 1
+{ 1 }
 
 @target(os = "macos")
 @mem.no_heap
@@ -726,11 +732,15 @@ pub fn pal_time_local_offset_secs() Int {
 
 @target(os = "macos")
 @mem.no_heap
-pub pure fn pal_net_af_inet6() Int { 30 }
+pub pure fn pal_net_af_inet6() Int
+    ensures result == 30
+{ 30 }
 
 @target(os = "macos")
 @mem.no_heap
-pub pure fn pal_net_ai_addr_off() Int { 32 }
+pub pure fn pal_net_ai_addr_off() Int
+    ensures result == 32
+{ 32 }
 
 @target(os = "macos")
 @mem.no_heap
@@ -1115,7 +1125,9 @@ fn pal_reactor_close(rfd PalReactorId) Int {
 
 @target(os = "macos")
 @mem.no_heap
-pub fn pal_enosys() Int { 78 }
+pub fn pal_enosys() Int
+    ensures result == 78
+{ 78 }
 
 @target(os = "macos")
 @mem.no_heap
@@ -1132,15 +1144,14 @@ pub fn pal_openat_flags(flags Int) Int {
     o
 }
 
-// Phase 12: Direct Darwin 64-bit stat64, __openat & __getdirentries64 PAL (arm64 + x86_64 unified; 0 C11 glue).
+// Phase 12 / taut#465: Direct Darwin 64-bit fstat64, fstatat64, __openat & __getdirentries64 PAL
+// (arm64 + x86_64 unified 144-byte `struct stat64`, 0 C11 glue, 0 temporary FDs on fstatat).
 @target(os = "macos")
 extern "C" fn __openat(dirfd CInt, path CStr, flags CInt, mode CInt) CInt
 @target(os = "macos")
 extern "C" fn fstat64(fd CInt, st MutPtr[CVoid]) CInt
 @target(os = "macos")
-extern "C" fn stat64(path CStr, st MutPtr[CVoid]) CInt
-@target(os = "macos")
-extern "C" fn lstat64(path CStr, st MutPtr[CVoid]) CInt
+extern "C" fn fstatat64(dirfd CInt, path CStr, st MutPtr[CVoid], flags CInt) CInt
 @target(os = "macos")
 extern "C" fn __getdirentries64(fd CInt, buf MutPtr[CVoid], nbytes USize, basep MutPtr[Int]) ISize
 @target(os = "macos")
@@ -1159,7 +1170,7 @@ fn pal_openat(dir_fd PalDirFd, path CStr, oflags Int, mode Int, out_err MutPtr[I
     let dfd = darwin_decode_dirfd(dir_fd)
     let m = (if mode > 0 { mode } else { 420 }).as!(Int32)
     let fd = unsafe { __openat(dfd, path, oflags.as!(Int32), m).as(Int) }
-    unsafe { ptr_write(out_err, if fd < 0 { pal_errno() } else { 0 }) }
+    unsafe { ptr_write(out_err, if fd < 0 { pal_errno().as(Int) } else { 0 }) }
     fd
 }
 
@@ -1174,27 +1185,17 @@ fn pal_darwin_stat_into(
     out9 MutPtr[Int],
     out_err MutPtr[Int],
 ) Int {
-    var rc = PalStatus.Err.code()
-    unsafe {
+    let rc = unsafe {
         if is_fd != 0 {
-            rc = fstat64(dir_or_fd.raw().as!(Int32), st.as(MutPtr[CVoid])).as(Int)
-        } else if dir_or_fd.is_at_fdcwd() {
-            rc = if (flags & 1) != 0 { lstat64(path, st.as(MutPtr[CVoid])).as(Int) } else { stat64(path, st.as(MutPtr[CVoid])).as(Int) }
+            fstat64(dir_or_fd.raw().as!(Int32), st.as(MutPtr[CVoid])).as(Int)
         } else {
-            let ofl = if (flags & 1) != 0 { 2097152i32 } else { 0i32 } // O_SYMLINK | O_RDONLY
-            let fd = __openat(dir_or_fd.raw().as!(Int32), path, ofl, 0i32)
-            if fd >= 0i32 {
-                rc = fstat64(fd, st.as(MutPtr[CVoid])).as(Int)
-                let saved = if rc < 0 { pal_errno() } else { 0 }
-                discard close(fd)
-                ptr_write(out_err, saved)
-                if rc != 0 { return 0 }
-            }
+            let at_flags = darwin_fstatat_flags(flags)
+            fstatat64(darwin_decode_dirfd(dir_or_fd), path, st.as(MutPtr[CVoid]), at_flags).as(Int)
         }
-        if is_fd != 0 || dir_or_fd.is_at_fdcwd() || rc < 0 {
-            ptr_write(out_err, if rc < 0 { pal_errno() } else { 0 })
-        }
-        if rc != 0 { return 0 }
+    }
+    unsafe { ptr_write(out_err, if rc < 0 { pal_errno().as(Int) } else { 0 }) }
+    if rc != 0 { return 0 }
+    unsafe {
         let s = st.as(Int)
         let dev = ptr_read(s.as(Ptr[Int32])).as(Int)
         let mode = ptr_read((s + 4).as(Ptr[UInt16])).as(Int)
@@ -1204,8 +1205,7 @@ fn pal_darwin_stat_into(
         let mtime_ns = ptr_read((s + 48).as(Ptr[Int])) * 1000000000 + ptr_read((s + 56).as(Ptr[Int]))
         let ctime_ns = ptr_read((s + 64).as(Ptr[Int])) * 1000000000 + ptr_read((s + 72).as(Ptr[Int]))
         let fsize = ptr_read((s + 96).as(Ptr[Int]))
-        let mt = mode & 61440
-        let ftype = if mt == 32768 { 1 } else if mt == 16384 { 2 } else if mt == 40960 { 3 } else { 0 }
+        let ftype = darwin_stat_ftype(mode)
         let o = out9.as(Int)
         ptr_write(o.as(MutPtr[Int]), dev)
         ptr_write((o + 8).as(MutPtr[Int]), ino)
@@ -1221,6 +1221,7 @@ fn pal_darwin_stat_into(
 }
 
 @target(os = "macos")
+@lean_model("proofs/lean4/PalFstatatPthreadTlsSoundness.lean#thm_fstatat64_zero_fd_leak")
 pub fn pal_stat_raw(is_fd Int, dir_or_fd PalDirFd, path CStr, flags Int, out9 MutPtr[Int], out_err MutPtr[Int]) Int {
     var st = DarwinStat144 {
         w0 = 0, w1 = 0, w2 = 0, w3 = 0, w4 = 0, w5 = 0, w6 = 0, w7 = 0, w8 = 0,
@@ -1332,73 +1333,4 @@ fn pal_dir_close(dh PalDirHandle) {
         if fd >= 0 { discard close(fd.as!(Int32)) }
         free(dh.raw())
     }
-}
-
-// =========================================================================
-// Wave 8D: Direct macOS HTTP PAL Hooks (Zero-libcurl `popen` + `/tmp`)
-// =========================================================================
-
-@target(os = "macos")
-@mem.no_heap
-pub fn pal_http_is_windows() Int { 0 }
-
-@target(os = "macos")
-@mem.no_heap
-pub fn pal_http_popen_read(cmd CStr) FileStreamPtr {
-    pal_popen_read(cmd)
-}
-
-@target(os = "macos")
-@mem.no_heap
-pub fn pal_http_temp_dir(dst MutPtr[UInt8], cap Int) Int {
-    if cap < 5 { return 0 }
-    unsafe {
-        ptr_write(dst, 47u8) // '/'
-        ptr_write((dst.as(Int) + 1).as(MutPtr[UInt8]), 116u8) // 't'
-        ptr_write((dst.as(Int) + 2).as(MutPtr[UInt8]), 109u8) // 'm'
-        ptr_write((dst.as(Int) + 3).as(MutPtr[UInt8]), 112u8) // 'p'
-        ptr_write((dst.as(Int) + 4).as(MutPtr[UInt8]), 0u8)
-    }
-    4
-}
-
-// =========================================================================
-// D-74 Wave 3: Direct macOS CSPRNG (`arc4random_buf`) & `_NSGetArgc/_NSGetArgv`
-// =========================================================================
-
-@target(os = "macos")
-extern "C" fn arc4random_buf(buf MutPtr[CVoid], nbytes USize)
-
-@target(os = "macos")
-extern "C" fn _NSGetArgc() Ptr[CInt]
-
-@target(os = "macos")
-extern "C" fn _NSGetArgv() Ptr[Ptr[CStr]]
-
-@target(os = "macos")
-@mem.no_heap
-pub fn pal_random_bytes(dst MutPtr[UInt8], n Int, out_err MutPtr[Int]) Int {
-    unsafe {
-        arc4random_buf(dst.as(MutPtr[CVoid]), n.as!(USize))
-        ptr_write(out_err, 0)
-    }
-    1
-}
-
-@target(os = "macos")
-@mem.no_heap
-pub fn pal_args_fallback(out_argc MutPtr[Int], out_argv MutPtr[Int]) Int {
-    unsafe {
-        let ap = _NSGetArgc()
-        let av = _NSGetArgv()
-        if (ap.as(Int)) != 0 && (av.as(Int)) != 0 {
-            let c = ptr_read(ap).as(Int)
-            let v = ptr_read(av).as(Int)
-            if c > 0 && v != 0 {
-                ptr_write(out_argc, c)
-                ptr_write(out_argv, v)
-            }
-        }
-    }
-    0
 }

@@ -296,6 +296,16 @@ impl VirtAddr {
     pub fn write_u8(self, val UInt8) {
         unsafe { self.as_mut_u8().write(val) }
     }
+
+    @mem.no_heap
+    pub fn atomic_load_i64(self) Int {
+        unsafe { atomic_load_raw(self.as_mut_i64(), 1) }
+    }
+
+    @mem.no_heap
+    pub fn atomic_store_i64(self, val Int) {
+        unsafe { discard atomic_store_raw(self.as_mut_i64(), val, 2) }
+    }
 }
 
 // =========================================================================
@@ -770,6 +780,13 @@ fn pal_alloc_aligned64(bytes USize) MutPtr[CVoid] {
 
 @target(os = "macos")
 @mem.no_heap
+@lean_model("proofs/lean4/PalFstatatPthreadTlsSoundness.lean#thm_tls_aligned64_alloc_free_platform_parity")
+fn pal_free_aligned64(ptr MutPtr[CVoid]) {
+    pal_heap_free(ptr)
+}
+
+@target(os = "macos")
+@mem.no_heap
 fn pal_vm_alloc_page_64k() MutPtr[CVoid] {
     let raw = unsafe { mmap(null_cvoid(), 131072usize, 3i32, 4098i32, -1i32, 0i64) }
     let ru = raw.as(USize)
@@ -1153,6 +1170,13 @@ fn pal_vm_free_page_64k(page MutPtr[CVoid]) {
     if addr != 0usize {
         unsafe { discard syscall(linux_nr(LinuxSyscallOp.Munmap), addr, 65536usize, 0usize, 0usize, 0usize, 0usize) }
     }
+}
+
+@target(os = "linux")
+@mem.no_heap
+@lean_model("proofs/lean4/PalFstatatPthreadTlsSoundness.lean#thm_tls_aligned64_alloc_free_platform_parity")
+fn pal_free_aligned64(ptr MutPtr[CVoid]) {
+    pal_heap_free(ptr)
 }
 
 @target(os = "linux")

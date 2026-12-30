@@ -258,6 +258,71 @@ pub pure fn sync_sched_poll_budget_next(budget Int) Int
     budget - 1
 }
 
+/// Unified `TautTask` state-word predicates (`0=FREE, 1=RUNNING, 2=PARKED, 3=DONE, 4=DETACHED`).
+/// Mirrored in `proofs/lean4/RtSchedVelocitySoundness.lean`.
+@mem.no_heap
+pub pure fn sync_sched_task_is_done(state Int) Bool
+    ensures result == (state == 3)
+{
+    state == 3
+}
+
+@mem.no_heap
+pub pure fn sync_sched_done_wake_needed(prev_state Int) Bool
+    ensures result == (prev_state == 2)
+{
+    prev_state == 2
+}
+
+/// Bounded 64-hop direct chaining guard (`proofs/lean4/RtSchedVelocitySoundness.lean`).
+@mem.no_heap
+pub pure fn sync_sched_chain_can_continue(hops Int, max_hops Int, preempt_flag Int, has_fair_global Bool) Bool
+    requires 0 <= hops && 1 <= max_hops && max_hops <= 64
+    ensures result == (hops < max_hops && preempt_flag == 0 && !has_fair_global)
+{
+    hops < max_hops && preempt_flag == 0 && !has_fair_global
+}
+
+/// Exact solo-yield fast-path predicate: returns `true` iff local `runnext`, local `priv`/ring,
+/// global `main_runnext`, injection shards (`main_enq == main_deq`), `ext_q`, and `preempt_flag`
+/// are all simultaneously empty/clear (`proofs/lean4/RtSchedVelocitySoundness.lean`).
+@mem.no_heap
+pub pure fn sync_sched_solo_yield_fast(
+    local_runnext Int,
+    priv_count Int,
+    head Int,
+    tail Int,
+    main_runnext Int,
+    main_enq Int,
+    main_deq Int,
+    ext_runnable Int,
+    preempt_flag Int
+) Bool
+    ensures result == (
+    local_runnext == 0 && priv_count <= 0 && head >= tail
+    && main_runnext == 0 && main_enq == main_deq && ext_runnable <= 0 && preempt_flag == 0
+)
+{
+    local_runnext == 0 && priv_count <= 0 && head >= tail
+        && main_runnext == 0 && main_enq == main_deq && ext_runnable <= 0 && preempt_flag == 0
+}
+
+@mem.no_heap
+pub pure fn sync_sched_is_inj_shard_id(vid Int, nw Int) Bool
+    requires 1 <= nw && nw <= 64
+    ensures result == (vid >= nw && vid < nw + 8)
+{
+    vid >= nw && vid < nw + 8
+}
+
+@mem.no_heap
+pub pure fn sync_sched_is_ext_q_id(vid Int, nw Int) Bool
+    requires 1 <= nw && nw <= 64
+    ensures result == (vid == nw + 8)
+{
+    vid == nw + 8
+}
+
 pub pure fn rt_sync_abi_version() Int
     ensures result == 44
 {

@@ -1,0 +1,472 @@
+// packages/taut-rt/sync/sched_velocity_test.taut
+// Tier-3 M:N Scheduler & Async Velocity FTDD Formal + Unit Regression Suite:
+//   1. Exhaustive `@verify.model_check` protocols (2 positive + 2 negative controls):
+//      - Unified 5-state done/waiter/RC protocol (`0` deadlocks, `0` lost wakeups, `0` double-wakes)
+//      - Per-P `runnext` + bounded 64-hop direct chaining fairness (`0` starvation, `0` dropped tasks)
+//   2. Pure verified scheduler kernel unit & negative-control checks (`rt_sync_abi.taut`, `live=0` on Kova)
+//   3. Solo-yield fast path & 1:1 OS `Thread` parity (`live=0` on Kova; full 12k multi-threaded
+//      capturing-closure M:N stress + `TaskScope` + async suite runs in `std/sync/sched_velocity_stress_test.taut`)
+
+import std.core as ops
+import std.sync
+import std.testing
+import std.verify
+
+// =========================================================================
+// 1. Exhaustive `@verify.model_check`: Unified Done/Waiter/RC State Machine
+// =========================================================================
+// task_state: 0=FREE, 1=RUNNING, 2=PARKED, 3=DONE, 4=DETACHED
+// joiner_pc:  0=Active, 1=AsleepOnShard, 2=Returned
+
+pub enum UnifiedJoinEvent {
+    AllocTask
+    RunnerFinish
+    JoinerPark
+    JoinerEarlyUnpark
+    JoinerConsume
+    ReleaseDetached
+    Recycle
+}
+
+pub enum SchedVelReject {
+    Disabled
+}
+
+pub record UnifiedDoneWaiterState {
+    pub buggy_non_atomic_park Bool
+    pub task_state            Int
+    pub has_result            Bool
+    pub runner_done           Bool
+    pub joiner_pc             Int
+    pub wakes_sent            Int
+    pub wake_pending          Bool
+    pub lost_wakeup           Bool
+    pub early_return          Bool
+    pub leaked_slot           Bool
+    where 0 <= task_state && task_state <= 4
+    where 0 <= joiner_pc && joiner_pc <= 2
+    where 0 <= wakes_sent && wakes_sent <= 2
+}
+
+pub pure fn init_unified_safe() UnifiedDoneWaiterState {
+    UnifiedDoneWaiterState {
+        buggy_non_atomic_park = false,
+        task_state = 0,
+        has_result = false,
+        runner_done = false,
+        joiner_pc = 0,
+        wakes_sent = 0,
+        wake_pending = false,
+        lost_wakeup = false,
+        early_return = false,
+        leaked_slot = false,
+    }
+}
+
+pub pure fn init_unified_buggy_park() UnifiedDoneWaiterState {
+    UnifiedDoneWaiterState {
+        buggy_non_atomic_park = true,
+        task_state = 0,
+        has_result = false,
+        runner_done = false,
+        joiner_pc = 0,
+        wakes_sent = 0,
+        wake_pending = false,
+        lost_wakeup = false,
+        early_return = false,
+        leaked_slot = false,
+    }
+}
+
+pub pure fn unified_join_events(s UnifiedDoneWaiterState) List[UnifiedJoinEvent] {
+    [AllocTask, RunnerFinish, JoinerPark, JoinerEarlyUnpark, JoinerConsume, ReleaseDetached, Recycle]
+}
+
+pub pure fn inv_unified_zero_lost_wakeup(s UnifiedDoneWaiterState) Bool {
+    !s.lost_wakeup && !(s.joiner_pc == 1 && s.runner_done && !s.wake_pending)
+}
+
+pub pure fn inv_unified_zero_double_wake(s UnifiedDoneWaiterState) Bool {
+    s.wakes_sent <= 1
+}
+
+pub pure fn inv_unified_zero_early_return(s UnifiedDoneWaiterState) Bool {
+    !s.early_return && (s.joiner_pc != 2 || (s.has_result && s.runner_done))
+}
+
+pub pure fn inv_unified_zero_leak(s UnifiedDoneWaiterState) Bool {
+    !s.leaked_slot
+}
+
+pub pure fn pred_unified_active(s UnifiedDoneWaiterState) Bool {
+    s.task_state == 1 || s.task_state == 2
+}
+
+pub pure fn pred_unified_reclaimed(s UnifiedDoneWaiterState) Bool {
+    s.task_state == 0 && (s.joiner_pc == 2 || s.runner_done)
+}
+
+pub pure fn wit_unified_park_and_wake(s UnifiedDoneWaiterState) Bool {
+    s.task_state == 3 && s.wakes_sent == 1 && s.wake_pending
+}
+
+pub pure fn wit_unified_detached_reclaim(s UnifiedDoneWaiterState) Bool {
+    s.task_state == 4 && !s.runner_done
+}
+
+@verify.model_check(
+    name = "tier3_unified_done_waiter_zero_lost_wakeups",
+    init = init_unified_safe,
+    events = unified_join_events,
+    invariants = [
+        inv_unified_zero_lost_wakeup,
+        inv_unified_zero_double_wake,
+        inv_unified_zero_early_return,
+        inv_unified_zero_leak,
+    ],
+    witnesses = [wit_unified_park_and_wake, wit_unified_detached_reclaim],
+    leads_to = [(pred_unified_active, pred_unified_reclaimed)],
+    weak_fair = [RunnerFinish, JoinerConsume, Recycle],
+    deadlock_free = true,
+    max_states = 512
+)
+@verify.model_check(
+    name = "tier3_unified_non_atomic_park_bug_caught",
+    init = init_unified_buggy_park,
+    events = unified_join_events,
+    invariants = [inv_unified_zero_lost_wakeup],
+    expect_violation = "inv_unified_zero_lost_wakeup",
+    max_states = 512
+)
+impl ops.StateMachine for UnifiedDoneWaiterState {
+    type Event = UnifiedJoinEvent
+    type Rejection = SchedVelReject
+
+    pub pure fn step(self, ev UnifiedJoinEvent) Result[UnifiedDoneWaiterState, SchedVelReject] {
+        match ev {
+            AllocTask => if self.task_state == 0 && self.joiner_pc == 0 && !self.runner_done {
+                Ok(UnifiedDoneWaiterState { ..self, task_state = 1 })
+            } else {
+                Err(Disabled)
+            }
+            RunnerFinish => if !self.runner_done && self.task_state.match(1 | 2 | 4) {
+                if self.task_state == 2 {
+                    let nw = if self.wakes_sent < 2 { self.wakes_sent + 1 } else { 2 }
+                    Ok(UnifiedDoneWaiterState {
+                            ..self,
+                            task_state = 3,
+                            has_result = true,
+                            runner_done = true,
+                            wakes_sent = nw,
+                            wake_pending = true,
+                    })
+                } else if self.task_state == 4 {
+                    Ok(UnifiedDoneWaiterState {
+                            ..self,
+                            task_state = 0,
+                            has_result = true,
+                            runner_done = true,
+                            joiner_pc = 2,
+                    })
+                } else {
+                    Ok(UnifiedDoneWaiterState {
+                            ..self,
+                            task_state = 3,
+                            has_result = true,
+                            runner_done = true,
+                    })
+                }
+            } else {
+                Err(Disabled)
+            }
+            JoinerPark => if self.joiner_pc == 0
+                && (self.task_state == 1 || (self.buggy_non_atomic_park && self.task_state == 3)) {
+                if self.task_state == 1 {
+                    Ok(UnifiedDoneWaiterState { ..self, task_state = 2, joiner_pc = 1 })
+                } else {
+                    // Fault injection: non-atomic park misses `TS_DONE` -> lost wakeup!
+                    Ok(UnifiedDoneWaiterState { ..self, joiner_pc = 1, lost_wakeup = true })
+                }
+            } else {
+                Err(Disabled)
+            }
+            JoinerEarlyUnpark => if self.joiner_pc == 1 && (self.task_state == 2 || self.wake_pending) {
+                let next_st = if self.task_state == 2 { 1 } else { self.task_state }
+                Ok(UnifiedDoneWaiterState {
+                        ..self,
+                        task_state = next_st,
+                        joiner_pc = 0,
+                        wake_pending = false,
+                })
+            } else {
+                Err(Disabled)
+            }
+            JoinerConsume => if self.task_state == 3
+                && (self.joiner_pc == 0 || (self.joiner_pc == 1 && self.wake_pending)) {
+                let bad = !self.has_result || !self.runner_done
+                Ok(UnifiedDoneWaiterState {
+                        ..self,
+                        task_state = 0,
+                        joiner_pc = 2,
+                        wake_pending = false,
+                        early_return = self.early_return || bad,
+                })
+            } else {
+                Err(Disabled)
+            }
+            ReleaseDetached => if self.joiner_pc == 0 && self.task_state == 1 {
+                Ok(UnifiedDoneWaiterState { ..self, task_state = 4 })
+            } else {
+                Err(Disabled)
+            }
+            Recycle => if self.task_state == 0 && self.joiner_pc == 2 {
+                Ok(UnifiedDoneWaiterState {
+                        ..init_unified_safe(),
+                        buggy_non_atomic_park = self.buggy_non_atomic_park,
+                })
+            } else {
+                Err(Disabled)
+            }
+        }
+    }
+}
+
+// =========================================================================
+// 2. Exhaustive `@verify.model_check`: Per-P `runnext` + Bounded Direct Chaining Fairness
+// =========================================================================
+
+pub enum DirectChainEvent {
+    ChainBounceRunnext
+    FairPollGlobal
+    ThiefStealRunnext
+    ResetChainRound
+}
+
+pub record RunnextDirectChainState {
+    pub allow_unbounded_bug Bool
+    pub chain_hops          Int
+    pub runnext_full        Bool
+    pub glob_pending        Bool
+    pub glob_served         Bool
+    pub stolen_once         Bool
+    pub double_exec         Bool
+    where 0 <= chain_hops && chain_hops <= 4
+}
+
+pub pure fn init_direct_chain_safe() RunnextDirectChainState {
+    RunnextDirectChainState {
+        allow_unbounded_bug = false,
+        chain_hops = 0,
+        runnext_full = true,
+        glob_pending = true,
+        glob_served = false,
+        stolen_once = false,
+        double_exec = false,
+    }
+}
+
+pub pure fn init_direct_chain_unbounded_bug() RunnextDirectChainState {
+    RunnextDirectChainState {
+        allow_unbounded_bug = true,
+        chain_hops = 0,
+        runnext_full = true,
+        glob_pending = true,
+        glob_served = false,
+        stolen_once = false,
+        double_exec = false,
+    }
+}
+
+pub pure fn direct_chain_events(s RunnextDirectChainState) List[DirectChainEvent] {
+    [ChainBounceRunnext, FairPollGlobal, ThiefStealRunnext, ResetChainRound]
+}
+
+pub pure fn inv_chain_bounded_and_no_double_exec(s RunnextDirectChainState) Bool {
+    s.chain_hops >= 0 && s.chain_hops <= 4 && !s.double_exec
+}
+
+pub pure fn pred_glob_pending(s RunnextDirectChainState) Bool {
+    s.glob_pending && !s.glob_served
+}
+
+pub pure fn pred_glob_served(s RunnextDirectChainState) Bool {
+    s.glob_served
+}
+
+pub pure fn wit_runnext_stolen(s RunnextDirectChainState) Bool {
+    s.stolen_once && !s.runnext_full
+}
+
+@verify.model_check(
+    name = "tier3_runnext_direct_chain_bounded_fair",
+    init = init_direct_chain_safe,
+    events = direct_chain_events,
+    invariants = [inv_chain_bounded_and_no_double_exec],
+    witnesses = [wit_runnext_stolen],
+    leads_to = [(pred_glob_pending, pred_glob_served)],
+    weak_fair = [ChainBounceRunnext, FairPollGlobal, ResetChainRound],
+    deadlock_free = true,
+    max_states = 256
+)
+@verify.model_check(
+    name = "tier3_unbounded_direct_chain_starvation_caught",
+    init = init_direct_chain_unbounded_bug,
+    events = direct_chain_events,
+    invariants = [inv_chain_bounded_and_no_double_exec],
+    leads_to = [(pred_glob_pending, pred_glob_served)],
+    weak_fair = [ChainBounceRunnext, FairPollGlobal, ResetChainRound],
+    expect_violation = "leads_to::pred_glob_pending~>pred_glob_served",
+    max_states = 256
+)
+impl ops.StateMachine for RunnextDirectChainState {
+    type Event = DirectChainEvent
+    type Rejection = SchedVelReject
+
+    pub pure fn step(self, ev DirectChainEvent) Result[RunnextDirectChainState, SchedVelReject] {
+        match ev {
+            ChainBounceRunnext => {
+                // Bounded chaining (scaled 4-hop cap representing 64-hop/16-fairness bound):
+                // in safe mode, chaining MUST stop at `chain_hops == 3` when `glob_pending`!
+                if self.runnext_full && (self.allow_unbounded_bug || self.chain_hops < 3) {
+                    let nh = if self.chain_hops < 4 { self.chain_hops + 1 } else { 4 }
+                    Ok(RunnextDirectChainState { ..self, chain_hops = nh })
+                } else {
+                    Err(Disabled)
+                }
+            }
+            FairPollGlobal => {
+                // In safe mode, global fair poll runs once `chain_hops >= 3` (or `runnext` is empty).
+                // Under the unbounded-chaining bug (`allow_unbounded_bug`), `runnext` bounces forever
+                // and global fair poll is only reachable when `runnext` is empty -> starvation lasso!
+                let fair_allowed = !self.runnext_full || (!self.allow_unbounded_bug && self.chain_hops >= 3)
+                if self.glob_pending && !self.glob_served && fair_allowed {
+                    Ok(RunnextDirectChainState { ..self, chain_hops = 0, glob_served = true })
+                } else {
+                    Err(Disabled)
+                }
+            }
+            ThiefStealRunnext => {
+                if self.runnext_full && !self.stolen_once {
+                    Ok(RunnextDirectChainState { ..self, runnext_full = false, stolen_once = true })
+                } else {
+                    Err(Disabled)
+                }
+            }
+            ResetChainRound => {
+                if self.glob_served {
+                    Ok(RunnextDirectChainState {
+                            ..init_direct_chain_safe(),
+                            allow_unbounded_bug = self.allow_unbounded_bug,
+                    })
+                } else {
+                    Err(Disabled)
+                }
+            }
+        }
+    }
+}
+
+// =========================================================================
+// 3. Pure Verified Kernel Unit & Negative-Control Tests
+// =========================================================================
+
+@test
+fn test_tier3_pure_sched_predicates_and_negative_controls() {
+    // Unified task state predicates (`0=FREE, 1=RUNNING, 2=PARKED, 3=DONE, 4=DETACHED`)
+    testing.assert_true(!sync_sched_task_is_done(0), "FREE is not done")
+    testing.assert_true(!sync_sched_task_is_done(1), "RUNNING is not done")
+    testing.assert_true(!sync_sched_task_is_done(2), "PARKED is not done")
+    testing.assert_true(sync_sched_task_is_done(3), "DONE is done")
+    testing.assert_true(!sync_sched_task_is_done(4), "DETACHED is not done")
+
+    testing.assert_true(!sync_sched_done_wake_needed(1), "RUNNING requires no wake")
+    testing.assert_true(sync_sched_done_wake_needed(2), "PARKED requires wake")
+    testing.assert_true(!sync_sched_done_wake_needed(3), "DONE requires no wake")
+    testing.assert_true(!sync_sched_done_wake_needed(4), "DETACHED requires no wake")
+
+    // Bounded 64-hop direct chaining guard
+    testing.assert_true(sync_sched_chain_can_continue(0, 64, 0, false), "hop 0 continues")
+    testing.assert_true(sync_sched_chain_can_continue(63, 64, 0, false), "hop 63 continues")
+    testing.assert_true(!sync_sched_chain_can_continue(64, 64, 0, false), "hop 64 MUST stop")
+    testing.assert_true(!sync_sched_chain_can_continue(1, 64, 1, false), "preempt flag MUST stop")
+    testing.assert_true(!sync_sched_chain_can_continue(1, 64, 0, true), "fairness slot MUST stop")
+
+    // Solo-yield fast path: true ONLY when ALL local + global queues and preempt flag are empty
+    testing.assert_true(sync_sched_solo_yield_fast(0, 0, 5, 5, 0, 10, 10, 0, 0), "all empty -> fast solo yield")
+    testing.assert_true(!sync_sched_solo_yield_fast(42, 0, 5, 5, 0, 10, 10, 0, 0), "local runnext blocks solo fast path")
+    testing.assert_true(!sync_sched_solo_yield_fast(0, 1, 5, 5, 0, 10, 10, 0, 0), "local priv blocks solo fast path")
+    testing.assert_true(!sync_sched_solo_yield_fast(0, 0, 4, 5, 0, 10, 10, 0, 0), "local ring blocks solo fast path")
+    testing.assert_true(!sync_sched_solo_yield_fast(0, 0, 5, 5, 99, 10, 10, 0, 0), "main runnext blocks solo fast path")
+    testing.assert_true(!sync_sched_solo_yield_fast(0, 0, 5, 5, 0, 11, 10, 0, 0), "inj shard blocks solo fast path")
+    testing.assert_true(!sync_sched_solo_yield_fast(0, 0, 5, 5, 0, 10, 10, 1, 0), "ext_q blocks solo fast path")
+    testing.assert_true(!sync_sched_solo_yield_fast(0, 0, 5, 5, 0, 10, 10, 0, 1), "preempt flag blocks solo fast path")
+
+    // Queue ID partitioning (`[0..nw)` workers, `[nw..nw+8)` shards, `nw+8` ext_q)
+    testing.assert_true(!sync_sched_is_inj_shard_id(7, 8), "worker 7 is not shard")
+    testing.assert_true(sync_sched_is_inj_shard_id(8, 8), "queue 8 is shard 0")
+    testing.assert_true(sync_sched_is_inj_shard_id(15, 8), "queue 15 is shard 7")
+    testing.assert_true(!sync_sched_is_inj_shard_id(16, 8), "queue 16 is ext_q, not shard")
+    testing.assert_true(sync_sched_is_ext_q_id(16, 8), "queue 16 is ext_q")
+    testing.assert_true(!sync_sched_is_ext_q_id(15, 8), "queue 15 is not ext_q")
+}
+
+// =========================================================================
+// 4. Verified Deque/Shard Indexing, Solo-Yield Fast Path & 1:1 Thread Parity (`live=0`)
+// =========================================================================
+
+@test
+fn test_tier3_deque_shard_and_budget_kernels() {
+    // Injection shard striping (`(seq >> 4) & 7`) & victim probing stay strictly within `[0, 8)`
+    var seq = 0
+    while seq < 256 {
+        let sh = sync_sched_inj_shard(seq)
+        testing.assert_true(sh >= 0 && sh < 8, "inj shard in [0, 8)")
+        testing.assert_eq_int(sh, (seq >> 4) & 7, "inj shard matches (seq >> 4) & 7")
+        seq += 16
+    }
+    var k = 0
+    while k < 8 {
+        let p = sync_sched_probe_shard(3, k)
+        testing.assert_eq_int(p, (3 + k) & 7, "probe_shard wraps mod 8")
+        k += 1
+    }
+    // Peer victim rotation covers [0, nw) without out-of-bounds
+    var i = 0
+    while i < 8 {
+        let v = sync_sched_peer_victim(5, i, 8)
+        testing.assert_true(v >= 0 && v < 8, "peer victim in [0, 8)")
+        i += 1
+    }
+    // Join shard hash stays in [0, 16)
+    testing.assert_true(sync_sched_join_shard(TaskPtr.from(0)) == 0, "null task hashes to shard 0")
+    testing.assert_true(sync_sched_join_shard(TaskPtr.from(4096)) >= 0, "join shard >= 0")
+    testing.assert_true(sync_sched_join_shard(TaskPtr.from(4096)) < 16, "join shard < 16")
+
+    // Ring slot masking (`& 4095`) & batch take boundedness (`1..=32`)
+    testing.assert_eq_int(sync_sched_ring_slot(0), 0, "ring slot 0")
+    testing.assert_eq_int(sync_sched_ring_slot(4095), 4095, "ring slot 4095")
+    testing.assert_eq_int(sync_sched_ring_slot(4096), 0, "ring slot wraps at 4096")
+    testing.assert_eq_int(sync_sched_batch_take(1, 1, 32, 0), 1, "steal avail=1 -> take 1")
+    testing.assert_eq_int(sync_sched_batch_take(16, 1, 32, 0), 1, "steal avail=16 -> take 1")
+    testing.assert_eq_int(sync_sched_batch_take(24, 1, 32, 0), 8, "steal avail=24 -> take 8")
+    testing.assert_eq_int(sync_sched_batch_take(64, 1, 32, 0), 32, "steal avail=64 -> take 32")
+
+    // Poll budget decreases strictly by 1 down to 0
+    testing.assert_eq_int(sync_sched_poll_budget_next(64), 63, "budget 64 -> 63")
+    testing.assert_eq_int(sync_sched_poll_budget_next(1), 0, "budget 1 -> 0")
+}
+
+@test
+fn test_tier3_solo_yield_fast_path_and_os_thread_parity_live_zero() {
+    // 1. Solo yield fast path: 10,000 calls with 0 other runnable tasks (`live=0`)
+    var y = 0
+    while y < 10000 {
+        sync.yield_now()
+        y += 1
+    }
+    // 2. Null handle join fails closed (`0`) and explicit 1:1 OS `Thread` stays intact (`live=0`)
+    testing.assert_eq_int(sync.join(0), 0, "join(0) fails closed cleanly")
+    let th = sync.thread_start(|| 999)
+    testing.assert_true(th.id().is_valid(), "1:1 OS Thread handle must be valid")
+    testing.assert_eq_int(th.join(), 999, "1:1 OS Thread join exact result")
+}

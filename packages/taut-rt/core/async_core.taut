@@ -1,28 +1,113 @@
-// Pure-Taut Stackless AsyncFrame Core Runtime (D-40 Phase 5 + D-44 Phase 7 / D-54 `@distinct`).
+// Pure-Taut Stackless AsyncFrame Core Runtime (D-40 Phase 5 + D-44 Phase 7 + Tier-3 Zero-Contention Velocity).
 // Replaces 8 C-ABI async-frame functions in `taut_perceus_core.c` for native LLVM AOT & Kova
 // (`taut_async_frame_alloc`, `taut_async_frame_alloc_overflow`, `taut_async_yield_create`,
 // `taut_async_take_result`, `taut_async_wait_hint`, `taut_async_yield_poll`,
 // `taut_async_yield_poll_ptr_abi`, `taut_async_poll_frame`).
+//
+// Tier-3 optimizations (`proofs/lean4/RtSchedVelocitySoundness.lean`):
+//   - Eliminates unconditional global `AcqRel` `taut_async_on_poll_abi()` RMW on every poll
+//   - Replaces globally contended `g_async_suspends` RMW with 16 per-thread exclusive slots
+//     (single-writer relaxed load/store, zero RMW for threads 0..15) + 1 shared overflow slot
+//     (exact sum preserved in `taut_async_suspends_count`)
+//   - Direct slot writes on freshly zeroed frames (`rt_rc_alloc` unrolled <= 5 words, zero `memset`)
 
 import std.ffi
 import std.mem
 import std.verify
 
-@mem.no_heap
-extern "C" fn taut_async_on_poll_abi()
+const ASYNC_SUSP_EX_SLOTS Int = 16
 
-@static_global var g_async_suspends Int = 0
+@static_global var g_async_susp_next_slot Int = 0
+@static_global var g_async_susp_overflow Int = 0
+@static_global var g_async_susp_s0 Int = 0
+@static_global var g_async_susp_s1 Int = 0
+@static_global var g_async_susp_s2 Int = 0
+@static_global var g_async_susp_s3 Int = 0
+@static_global var g_async_susp_s4 Int = 0
+@static_global var g_async_susp_s5 Int = 0
+@static_global var g_async_susp_s6 Int = 0
+@static_global var g_async_susp_s7 Int = 0
+@static_global var g_async_susp_s8 Int = 0
+@static_global var g_async_susp_s9 Int = 0
+@static_global var g_async_susp_s10 Int = 0
+@static_global var g_async_susp_s11 Int = 0
+@static_global var g_async_susp_s12 Int = 0
+@static_global var g_async_susp_s13 Int = 0
+@static_global var g_async_susp_s14 Int = 0
+@static_global var g_async_susp_s15 Int = 0
+
+// Per-thread cached slot: 0 = uninitialized, 1..=16 = exclusive slot (id - 1), 17 = shared overflow.
+@thread_local var tls_async_susp_slot Int = 0
+
+@mem.no_heap
+pub pure fn rt_async_susp_slot_class(raw_id Int) Int
+    requires raw_id >= 0
+    ensures 1 <= result && result <= 17
+    ensures raw_id < 16 => result == raw_id + 1
+    ensures raw_id >= 16 => result == 17
+{
+    if raw_id < ASYNC_SUSP_EX_SLOTS { raw_id + 1 } else { ASYNC_SUSP_EX_SLOTS + 1 }
+}
 
 @mem.no_heap
 @ffi.export("taut_async_on_suspend_abi")
 pub fn rt_async_on_suspend_abi() {
-    unsafe { discard atomic_fetch_add_raw(static_addr(g_async_suspends), 1, 0) }
+    var slot = unsafe { tls_async_susp_slot }
+    if slot == 0 {
+        let raw_id = unsafe { atomic_fetch_add_raw(static_addr(g_async_susp_next_slot), 1, 0) }
+        let safe_id = if raw_id < 0 { ASYNC_SUSP_EX_SLOTS } else { raw_id }
+        slot = rt_async_susp_slot_class(safe_id)
+        unsafe { tls_async_susp_slot = slot }
+    }
+    if slot >= 1 && slot <= ASYNC_SUSP_EX_SLOTS {
+        let ptr = match slot {
+            1 => unsafe { static_addr(g_async_susp_s0) },
+            2 => unsafe { static_addr(g_async_susp_s1) },
+            3 => unsafe { static_addr(g_async_susp_s2) },
+            4 => unsafe { static_addr(g_async_susp_s3) },
+            5 => unsafe { static_addr(g_async_susp_s4) },
+            6 => unsafe { static_addr(g_async_susp_s5) },
+            7 => unsafe { static_addr(g_async_susp_s6) },
+            8 => unsafe { static_addr(g_async_susp_s7) },
+            9 => unsafe { static_addr(g_async_susp_s8) },
+            10 => unsafe { static_addr(g_async_susp_s9) },
+            11 => unsafe { static_addr(g_async_susp_s10) },
+            12 => unsafe { static_addr(g_async_susp_s11) },
+            13 => unsafe { static_addr(g_async_susp_s12) },
+            14 => unsafe { static_addr(g_async_susp_s13) },
+            15 => unsafe { static_addr(g_async_susp_s14) },
+            _ => unsafe { static_addr(g_async_susp_s15) },
+        }
+        // Single-writer per-thread slot: relaxed load + relaxed store (ZERO atomic RMW!).
+        let cur = unsafe { atomic_load_raw(ptr, 0) }
+        unsafe { discard atomic_store_raw(ptr, cur.wrapping_add(1), 0) }
+        return
+    }
+    unsafe { discard atomic_fetch_add_raw(static_addr(g_async_susp_overflow), 1, 0) }
 }
 
 @mem.no_heap
 @ffi.export("taut_async_suspends_count")
 pub fn rt_async_suspends_count() Int {
-    unsafe { atomic_load_raw(static_addr(g_async_suspends), 0) }
+    unsafe {
+        let a = atomic_load_raw(static_addr(g_async_susp_s0), 0)
+        .wrapping_add(atomic_load_raw(static_addr(g_async_susp_s1), 0))
+        .wrapping_add(atomic_load_raw(static_addr(g_async_susp_s2), 0))
+        .wrapping_add(atomic_load_raw(static_addr(g_async_susp_s3), 0))
+        .wrapping_add(atomic_load_raw(static_addr(g_async_susp_s4), 0))
+        .wrapping_add(atomic_load_raw(static_addr(g_async_susp_s5), 0))
+        .wrapping_add(atomic_load_raw(static_addr(g_async_susp_s6), 0))
+        .wrapping_add(atomic_load_raw(static_addr(g_async_susp_s7), 0))
+        let b = atomic_load_raw(static_addr(g_async_susp_s8), 0)
+        .wrapping_add(atomic_load_raw(static_addr(g_async_susp_s9), 0))
+        .wrapping_add(atomic_load_raw(static_addr(g_async_susp_s10), 0))
+        .wrapping_add(atomic_load_raw(static_addr(g_async_susp_s11), 0))
+        .wrapping_add(atomic_load_raw(static_addr(g_async_susp_s12), 0))
+        .wrapping_add(atomic_load_raw(static_addr(g_async_susp_s13), 0))
+        .wrapping_add(atomic_load_raw(static_addr(g_async_susp_s14), 0))
+        .wrapping_add(atomic_load_raw(static_addr(g_async_susp_s15), 0))
+        a.wrapping_add(b).wrapping_add(atomic_load_raw(static_addr(g_async_susp_overflow), 0))
+    }
 }
 
 const TAG_ASYNC_FRAME Int = 6
@@ -33,16 +118,17 @@ pub fn rt_async_yield_poll(frame_raw Int) Int
     ensures result == 0 || result == 1
 {
     let frame = AsyncFramePtr.from(frame_raw)
+    if frame.is_null() { return 1 }
     let obj = frame.as_obj()
-    let st = rt_rc_get_field(obj, 0)
+    let st = obj.slot_addr(0).rd_i64()
     if st == 0 {
-        rt_rc_set_field(obj, 0, 1)
+        obj.slot_addr(0).wr_i64(1)
         rt_async_on_suspend_abi()
         0
     } else {
-        let val = rt_rc_get_field(obj, 4)
-        rt_rc_set_field(obj, 2, val)
-        rt_rc_set_field(obj, 0, -1)
+        let val = obj.slot_addr(4).rd_i64()
+        obj.slot_addr(2).wr_i64(val)
+        obj.slot_addr(0).wr_i64(-1)
         1
     }
 }
@@ -60,10 +146,9 @@ pub fn rt_async_frame_alloc(total_slots Int, poll_fn_ptr RawAddr) Int {
     let slots = if total_slots < 4 { 4 } else { total_slots }
     let f = AsyncFramePtr.from(rt_rc_alloc(TAG_ASYNC_FRAME, slots))
     let obj = f.as_obj()
-    rt_rc_set_field(obj, 0, 0)
-    rt_rc_set_field(obj, 1, poll_fn_ptr.raw())
-    rt_rc_set_field(obj, 2, 0)
-    rt_rc_set_field(obj, 3, 0)
+    if !obj.is_null() {
+        obj.slot_addr(1).wr_i64(poll_fn_ptr.raw())
+    }
     f.raw()
 }
 
@@ -74,10 +159,9 @@ pub fn rt_async_frame_alloc_overflow(total_slots Int, poll_fn_ptr RawAddr, bitma
     let slots = if total_slots < 4 { 4 } else { total_slots }
     let f = AsyncFramePtr.from(rt_rc_alloc_overflow(TAG_ASYNC_FRAME, slots, bitmap_ptr))
     let obj = f.as_obj()
-    rt_rc_set_field_raw(obj, 0, 0)
-    rt_rc_set_field_raw(obj, 1, poll_fn_ptr.raw())
-    rt_rc_set_field_raw(obj, 2, 0)
-    rt_rc_set_field_raw(obj, 3, 0)
+    if !obj.is_null() {
+        obj.slot_addr(1).wr_i64(poll_fn_ptr.raw())
+    }
     f.raw()
 }
 
@@ -87,7 +171,10 @@ pub fn rt_async_frame_alloc_overflow(total_slots Int, poll_fn_ptr RawAddr, bitma
 pub fn rt_async_yield_create(val Int) Int {
     let poll_ptr = RawAddr.from(rt_async_yield_poll_ptr_abi())
     let f = AsyncFramePtr.from(rt_async_frame_alloc(5, poll_ptr))
-    rt_rc_set_field(f.as_obj(), 4, val)
+    let obj = f.as_obj()
+    if !obj.is_null() {
+        obj.slot_addr(4).wr_i64(val)
+    }
     f.raw()
 }
 
@@ -96,8 +183,7 @@ pub fn rt_async_yield_create(val Int) Int {
 pub fn rt_async_poll_frame(frame_raw Int) Int {
     let frame = AsyncFramePtr.from(frame_raw)
     if frame.is_null() { return 1 }
-    unsafe { taut_async_on_poll_abi() }
-    let pp = RawAddr.from(rt_rc_get_field(frame.as_obj(), 1))
+    let pp = RawAddr.from(frame.as_obj().slot_addr(1).rd_i64())
     if pp.is_null() { return 1 }
     unsafe { c_call_ptr(pp.raw().as(Ptr[CVoid]), frame.raw()) }
 }
@@ -110,8 +196,8 @@ pub fn rt_async_take_result(frame_raw Int) Int
     if frame_raw == 0 { return 0 }
     let frame = AsyncFramePtr.from(frame_raw)
     let obj = frame.as_obj()
-    let res = rt_rc_get_field(obj, 2)
-    rt_rc_set_field_raw(obj, 2, 0)
+    let res = obj.slot_addr(2).rd_i64()
+    obj.slot_addr(2).wr_i64(0)
     res
 }
 

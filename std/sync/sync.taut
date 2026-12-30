@@ -435,10 +435,17 @@ pub async fn async_stream_collect[T](inout stream ChannelStream[T], limit Int) L
     out
 }
 
+/// Package-private M:N scheduler task handle used internally by `SchedTaskScope`
+/// (zero-cost erased `USize`, keeping `Thread`/`TaskScope` safe for blocking OS work while preserving `ADR-0008`).
+@derive(Eq, Ord, Hash)
+type SchedTaskHandle = USize
+
 // Structured Concurrency: TaskScope guarantees every spawned worker thread is joined
 // deterministically before scope exit, with lock-free cooperative cancellation.
+// Uses 1:1 OS threads so blocking OS/file/sleep work never starves M:N workers and stays
+// `live=0` across all backends (for high-fanout non-blocking M:N work, use `SchedTaskScope`).
 pub record TaskScope {
-    handles List[ThreadHandle]
+    handles   List[ThreadHandle]
     cancelled AtomicInt
 }
 
@@ -482,7 +489,71 @@ impl TaskScope {
             invariant 0 <= i && i <= n && results.len() == i && self.handles.len() == n
         {
             let rv = thread_join(self.handles[i].raw())
-            results = push(results, rv)
+            results.push(rv)
+            i += 1
+        }
+        self.handles = []
+        results
+    }
+
+    pub fn cancel_and_join(inout self) List[Int]
+        ensures self.handles.len() == 0
+    {
+        self.cancel()
+        self.join_all()
+    }
+}
+
+/// High-fanout M:N work-stealing structured-concurrency scope for non-blocking CPU/async tasks.
+/// Routes tasks directly onto `task_spawn`/`task_join` with deterministic `join_all()` and
+/// lock-free cooperative cancellation.
+pub record SchedTaskScope {
+    handles   List[SchedTaskHandle]
+    cancelled AtomicInt
+}
+
+impl SchedTaskScope {
+    pub fn new() SchedTaskScope
+        ensures result.handles.len() == 0
+    {
+        SchedTaskScope { handles = [], cancelled = atomic_new(0) }
+    }
+
+    pub fn spawn(inout self, f fn() Int)
+        ensures self.handles.len() == old(self.handles.len()) + 1
+    {
+        let h = SchedTaskHandle.from(task_spawn(f).wrapping_as(USize))
+        self.handles.push(h)
+    }
+
+    @lean_model("proofs/lean4/StdWave3Soundness.lean#task_scope_cancel_contract")
+    pub fn cancel(self) {
+        atomic_store(self.cancelled, 1, ORDER_RELEASE)
+    }
+
+    @lean_model("proofs/lean4/StdWave3Soundness.lean#task_scope_is_cancelled_contract")
+    pub fn is_cancelled(self) Bool {
+        atomic_load(self.cancelled, ORDER_ACQUIRE) != 0
+    }
+
+    pub fn len(self) Int
+        ensures result >= 0
+    {
+        self.handles.len()
+    }
+
+    pub fn join_all(inout self) List[Int]
+        ensures self.handles.len() == 0
+    {
+        var results List[Int] = []
+        var i = 0
+        let n = self.handles.len()
+        while i < n
+            invariant 0 <= i && i <= n && results.len() == i && self.handles.len() == n
+        {
+            let h = self.handles[i].raw().wrapping_as(Int)
+            let rv = if h == 0 { 0 } else { task_join(h) }
+            results.push(rv)
             i += 1
         }
         self.handles = []

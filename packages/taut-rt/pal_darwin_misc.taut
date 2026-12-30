@@ -1,0 +1,101 @@
+// Direct macOS (`libSystem.B.dylib`) PAL — HTTP, CSPRNG, `_NSGetArgc/_NSGetArgv` & `fstatat64` Flag Helpers
+// (`packages/taut-rt/pal_darwin_misc.taut`).
+// Companion module to `pal_darwin.taut` within the `taut_rt` package (mirrors `pal_linux_misc.taut`).
+
+import std.ffi
+import std.mem
+
+// =========================================================================
+// Native Darwin `fstatat64` Flag & Mode Classification Pure Helpers (`taut#465`)
+// =========================================================================
+
+@target(os = "macos")
+@mem.no_heap
+pub pure fn darwin_fstatat_flags(flags Int) Int32
+    ensures result == 0i32 || result == 32i32
+{
+    // AT_SYMLINK_NOFOLLOW = 0x20 (32) on macOS arm64 & x86_64
+    if (flags & 1) != 0 { 32i32 } else { 0i32 }
+}
+
+@target(os = "macos")
+@mem.no_heap
+pub pure fn darwin_stat_ftype(mode Int) Int
+    ensures 0 <= result && result <= 3
+{
+    let mt = mode & 61440
+    if mt == 32768 { 1 } else if mt == 16384 { 2 } else if mt == 40960 { 3 } else { 0 }
+}
+
+// =========================================================================
+// Wave 8D: Direct macOS HTTP PAL Hooks (Zero-libcurl `popen` + `/tmp`)
+// =========================================================================
+
+@target(os = "macos")
+@mem.no_heap
+pub fn pal_http_is_windows() Int
+    ensures result == 0
+{
+    0
+}
+
+@target(os = "macos")
+@mem.no_heap
+pub fn pal_http_popen_read(cmd CStr) FileStreamPtr {
+    pal_popen_read(cmd)
+}
+
+@target(os = "macos")
+@mem.no_heap
+pub fn pal_http_temp_dir(dst MutPtr[UInt8], cap Int) Int {
+    if cap < 5 { return 0 }
+    unsafe {
+        ptr_write(dst, 47u8) // '/'
+        ptr_write((dst.as(Int) + 1).as(MutPtr[UInt8]), 116u8) // 't'
+        ptr_write((dst.as(Int) + 2).as(MutPtr[UInt8]), 109u8) // 'm'
+        ptr_write((dst.as(Int) + 3).as(MutPtr[UInt8]), 112u8) // 'p'
+        ptr_write((dst.as(Int) + 4).as(MutPtr[UInt8]), 0u8)
+    }
+    4
+}
+
+// =========================================================================
+// D-74 Wave 3: Direct macOS CSPRNG (`arc4random_buf`) & `_NSGetArgc/_NSGetArgv`
+// =========================================================================
+
+@target(os = "macos")
+extern "C" fn arc4random_buf(buf MutPtr[CVoid], nbytes USize)
+
+@target(os = "macos")
+extern "C" fn _NSGetArgc() Ptr[CInt]
+
+@target(os = "macos")
+extern "C" fn _NSGetArgv() Ptr[Ptr[CStr]]
+
+@target(os = "macos")
+@mem.no_heap
+pub fn pal_random_bytes(dst MutPtr[UInt8], n Int, out_err MutPtr[Int]) Int {
+    unsafe {
+        arc4random_buf(dst.as(MutPtr[CVoid]), n.as!(USize))
+        ptr_write(out_err, 0)
+    }
+    1
+}
+
+@target(os = "macos")
+@mem.no_heap
+pub fn pal_args_fallback(out_argc MutPtr[Int], out_argv MutPtr[Int]) Int {
+    unsafe {
+        let ap = _NSGetArgc()
+        let av = _NSGetArgv()
+        if (ap.as(Int)) != 0 && (av.as(Int)) != 0 {
+            let c = ptr_read(ap).as(Int)
+            let v = ptr_read(av).as(Int)
+            if c > 0 && v != 0 {
+                ptr_write(out_argc, c)
+                ptr_write(out_argv, v)
+            }
+        }
+    }
+    0
+}
