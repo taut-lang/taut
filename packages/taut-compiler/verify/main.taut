@@ -136,7 +136,7 @@ impl PureVerifier {
         if opts.embed_lens.len() > 0 {
             l0.with_embed_lens(opts.embed_lens)
         }
-        l0.with_frames(frames)
+        l0.with_frames(hir.frames)
         l0.with_trait_laws(hir.trait_laws)
         l0.with_sig_verified_impls(sig_verified_impls)
         l0.with_hir_expr_types(hir.expr_types, np.arena.exprs.len())
@@ -655,7 +655,7 @@ impl PureVerifier {
         if opts.embed_lens.len() > 0 {
             l0.with_embed_lens(opts.embed_lens)
         }
-        l0.with_frames(frames)
+        l0.with_frames(hir.frames)
         l0.with_trait_laws(hir.trait_laws)
         l0.with_sig_verified_impls(sig_verified_impls)
         l0.with_hir_expr_types(hir.expr_types, np.arena.exprs.len())
