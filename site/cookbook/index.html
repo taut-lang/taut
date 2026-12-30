@@ -150,12 +150,11 @@ pub fn is_valid_order_id(s Text) Bool {
     }
 }
 
-pub fn main() Int {
+fn main() {
     let line = format_log_entry("gateway", 1.25, 200)
     assert line == "[gateway] status=200 latency=1.25ms"
     assert is_valid_order_id("ORD-42019")
     assert !is_valid_order_id("BAD-123")
-    0
 }</code></pre>
         </div>
       </section>
@@ -190,9 +189,8 @@ pub fn top_scores_summary() Int {
     sum_big + apples
 }
 
-pub fn main() Int {
+fn main() {
     assert top_scores_summary() == 431
-    0
 }</code></pre>
         </div>
       </section>
@@ -222,14 +220,13 @@ pub fn roundtrip_user() Result[ApiUser, serde.SerdeError] {
     json.from_json_string[ApiUser](encoded)
 }
 
-pub fn main() Int {
+fn main() {
     match roundtrip_user() {
         Ok(u) => { assert u.id == 42 && u.name == "Ada" && u.active }
         Err(_) => { assert false }
     }
     let rows = csv.csv_parse("sku,qty\nA1,10\nB2,25\n")
     assert len(rows) == 3 && rows[1][0] == "A1"
-    0
 }</code></pre>
         </div>
       </section>
@@ -269,13 +266,12 @@ impl ops.Drop for TempHandle {
     }
 }
 
-pub fn main() Int {
+fn main() {
     let p = parse_port(Some("8080")).unwrap_or(3000)
     assert p == 8080
     let fallback = parse_port(None).unwrap_or(3000)
     assert fallback == 3000
     let _h = TempHandle { id = 1 }
-    0
 }</code></pre>
         </div>
       </section>
@@ -291,7 +287,7 @@ pub fn main() Int {
           <pre><code id="cb-p1-5" data-lang="taut">import std.os.env
 import std.crypto as crypto
 
-pub fn main() Int {
+fn main() {
     let env_name = env.Env.get("TAUT_ENV") ?? "dev"
     assert len(env_name) &gt; 0
 
@@ -300,7 +296,6 @@ pub fn main() Int {
 
     let mac = crypto.crypto_hmac_sha256_hex("secret-key", "order:42")
     assert crypto.ct_eq(mac, crypto.crypto_hmac_sha256_hex("secret-key", "order:42"))
-    0
 }</code></pre>
         </div>
       </section>
@@ -356,10 +351,9 @@ pub fn parallel_sum_4_workers() Int {
     total
 }
 
-pub fn main() Int {
+fn main() {
     // Sum of 1..=400 == 80,200
     assert parallel_sum_4_workers() == 80200
-    0
 }</code></pre>
         </div>
       </section>
@@ -736,11 +730,10 @@ pub fn render_hud_quads(fps Int) Int {
     len(scn.vdom_to_scene(tree, 800, 600).quads)
 }
 
-pub fn main() Int {
+fn main() {
     let b1 = step_body(Body2D { x = 1.0, y = 2.0, vx = 10.0, vy = -4.0 }, 0.5)
     assert b1.x == 6.0 &amp;&amp; b1.y == 0.0
     assert render_hud_quads(120) &gt; 0
-    0
 }</code></pre>
         </div>
       </section>
@@ -972,9 +965,8 @@ pub pure fn reverse_prefix_sum(xs List[Int]) Int {
     acc
 }
 
-pub fn main() Int {
+fn main() {
     assert reverse_prefix_sum([10, 20, 30, 40]) == 100
-    0
 }</code></pre>
         </div>
         <div class="command-card">
