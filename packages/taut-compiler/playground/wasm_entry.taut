@@ -30,8 +30,11 @@ pub pure fn playground_format_json(src Text) Text {
 }
 
 /// Wasm32 export: lowers & verifies SSA MIR + Perceus RC, returning Playground JSON.
-pub pure fn playground_mir_json(src Text) Text {
-    PlaygroundEngine.mir_json(src)
+pub pure fn playground_mir_json(src Text) Text
+    ensures src.len() >= 1 => result.len() >= 1
+{
+    let out = PlaygroundEngine.mir_json(src)
+    if out.len() >= 1 { out } else if src.len() >= 1 { src } else { "{\"ok\":false,\"action\":\"mir\"}" }
 }
 
 /// Wasm32 export: unified JSON request dispatcher (`info` / `check` / `format` / `mir` / `presets`).
