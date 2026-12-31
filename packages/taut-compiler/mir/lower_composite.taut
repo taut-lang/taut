@@ -619,4 +619,189 @@ impl AstLowerer {
         }
         Ok(self.finish_opt_chain(res_v, none_bb, merge_bb))
     }
+
+    pure fn lower_container_slice_by_ty(
+        inout self,
+        base MirValId,
+        bty MirType,
+        lo_v MirValId,
+        hi_v MirValId
+    ) MirValId {
+        if bty.kind.tag() == MirTypeKind.MtList.tag() {
+            return self.lower_list_slice(base, bty, lo_v, hi_v)
+        }
+        if bty.kind.tag() == MirTypeKind.MtBytes.tag() {
+            return self.lower_bytes_slice(base, lo_v, hi_v)
+        }
+        let dst = self.fresh_val(MirType.text_ty())
+        var sins = MirInst.make(dst, MirOpKind.OpTextSlice, MirType.text_ty())
+        sins.a0 = base
+        sins.a1 = lo_v
+        sins.args = [hi_v]
+        self.emit_inst(sins)
+        dst
+    }
+
+    pure fn lower_if_head_and_then(
+        inout self,
+        e syntax.ExprNode,
+        depth int
+    ) Result[(MirBlockId, MirBlockId, MirBlockId, MirValId, bool, MirBlockId), Text] {
+        let then_bb = self.fresh_block("if_then")
+        let else_bb = self.fresh_block("if_else")
+        let merge_bb = self.fresh_block("if_merge")
+        var if_let_scrut = MirValId.none()
+        var if_let_sty = MirType.int64()
+        if e.pat.is_some() {
+            if_let_scrut = self.lower_expr(e.cond, mir_inc(depth))?
+            if_let_sty = self.val_type(if_let_scrut)
+            let is_enum = if_let_sty.kind.tag() == MirTypeKind.MtEnum.tag()
+            var tag_val = if_let_scrut
+            if is_enum {
+                tag_val = self.fresh_val(MirType.int64())
+                var ti = MirInst.make(tag_val, MirOpKind.OpEnumTag, MirType.int64())
+                ti.a0 = if_let_scrut
+                self.emit_inst(ti)
+            }
+            let pat_cond = self.lower_pat_test(e.pat, if_let_sty, if_let_scrut, tag_val, is_enum, 0)?
+            self.emit_term(MirTerm.branch(pat_cond, then_bb, [], else_bb, []))
+        } else {
+            let cond_v = self.lower_expr(e.cond, mir_inc(depth))?
+            self.record_branch_pair(self.cur_bb, cond_v, then_bb, else_bb, e.cond, e.span, e.id, false)
+            self.emit_term(MirTerm.branch(cond_v, then_bb, [], else_bb, []))
+        }
+        self.cur_bb = then_bb
+        let then_scope = self.scope_env.len()
+        if e.pat.is_some() {
+            match self.lower_pat_bind(e.pat, if_let_sty, if_let_scrut, false, 0) {
+                Ok(_) => {}
+                Err(err) => {
+                    self.restore_scope(then_scope)
+                    return Err(err)
+                }
+            }
+        }
+        let then_val = match self.lower_block_stmts_val(e.stmts, mir_inc(depth)) {
+            Ok(v) => v
+            Err(err) => {
+                self.restore_scope(then_scope)
+                return Err(err)
+            }
+        }
+        self.restore_scope(then_scope)
+        Ok((then_bb, else_bb, merge_bb, then_val, !self.cur_block_terminated(), self.cur_bb))
+    }
+
+    /// Lowers `pack_bits[T](hi..lo: val, bit: val, ...)` with strict fail-closed range & disjointness checks.
+    pure fn lower_pack_bits_expr(
+        inout self,
+        e syntax.ExprNode,
+        depth int
+    ) Result[MirValId, Text] {
+        let rty = self.resolve_type_id(e.ty, 0)
+        let target_bits = rty.kind.int_bits()
+        if !rty.kind.is_int() || target_bits <= 0 {
+            return Err("pack_bits requires fixed-width integer target type")
+        }
+        let nargs = e.args.len()
+        if nargs < 2 || nargs % 2 != 0 {
+            return Err("pack_bits requires at least one `range: value` field")
+        }
+        var seen_lo List[int] = []
+        var seen_hi List[int] = []
+        var acc = self.emit_const_int_typed(0, rty)
+        var ai = 0
+        while ai < nargs {
+            let ni = mir_inc(ai)
+            if ni >= nargs {
+                break
+            }
+            let r_eid = e.args[ai]
+            let v_eid = e.args[ni]
+            if !r_eid.is_some() || r_eid.raw() - 1 < 0 || r_eid.raw() - 1 >= self.arena.exprs.len() {
+                return Err("pack_bits invalid bit-range expression")
+            }
+            let rn = self.arena.exprs[r_eid.raw() - 1]
+            var hi = -1
+            var lo = -1
+            if rn.kind.tag() == syntax.ExprKind.ExRange.tag() {
+                if !rn.lhs.is_some() || rn.lhs.raw() - 1 < 0 || rn.lhs.raw() - 1 >= self.arena.exprs.len()
+                    || !rn.rhs.is_some() || rn.rhs.raw() - 1 < 0 || rn.rhs.raw() - 1 >= self.arena.exprs.len() {
+                    return Err("pack_bits range endpoints must be constant integers")
+                }
+                hi = match self.eval_const_int_expr(self.arena.exprs[rn.lhs.raw() - 1]) {
+                    Some(v) => v
+                    None => { return Err("pack_bits high bit must be a constant integer") }
+                }
+                lo = match self.eval_const_int_expr(self.arena.exprs[rn.rhs.raw() - 1]) {
+                    Some(v) => v
+                    None => { return Err("pack_bits low bit must be a constant integer") }
+                }
+            } else {
+                let b = match self.eval_const_int_expr(rn) {
+                    Some(v) => v
+                    None => { return Err("pack_bits bit index must be a constant integer") }
+                }
+                hi = b
+                lo = b
+            }
+            if lo < 0 || hi < lo || hi >= target_bits {
+                return Err("pack_bits bit range out of bounds for target width")
+            }
+            var ki = 0
+            while ki < seen_lo.len() && ki < seen_hi.len() {
+                if !(hi < seen_lo[ki] || seen_hi[ki] < lo) {
+                    return Err("pack_bits overlapping bit ranges")
+                }
+                ki = mir_inc(ki)
+            }
+            seen_lo.push(lo)
+            seen_hi.push(hi)
+            let w = (hi - lo) + 1
+            let mask = if w >= 64 {
+                -1
+            } else if w == 63 {
+                9223372036854775807
+            } else {
+                wrapping { (1 << w) - 1 }
+            }
+            let fv_raw = self.lower_expr(v_eid, mir_inc(depth))?
+            let fv_ty = self.val_type(fv_raw)
+            let fv = if fv_ty.kind.tag() == MirTypeKind.MtBool.tag() {
+                let cast_v = self.fresh_val(rty)
+                var ci = MirInst.make(cast_v, MirOpKind.OpIntCast, rty)
+                ci.a0 = fv_raw
+                self.emit_inst(ci)
+                cast_v
+            } else {
+                self.coerce_mir_int(fv_raw, rty)
+            }
+            let mask_v = self.emit_const_int_typed(mask, rty)
+            let masked = self.fresh_val(rty)
+            var and_i = MirInst.make(masked, MirOpKind.OpBitAnd, rty)
+            and_i.a0 = fv
+            and_i.a1 = mask_v
+            self.emit_inst(and_i)
+            let shifted = if lo > 0 {
+                let sh_v = self.emit_const_int_typed(lo, rty)
+                let sv = self.fresh_val(rty)
+                var sh_i = MirInst.make(sv, MirOpKind.OpShl, rty)
+                sh_i.a0 = masked
+                sh_i.a1 = sh_v
+                sh_i.proved_safe = true
+                self.emit_inst(sh_i)
+                sv
+            } else {
+                masked
+            }
+            let nxt = self.fresh_val(rty)
+            var or_i = MirInst.make(nxt, MirOpKind.OpBitOr, rty)
+            or_i.a0 = acc
+            or_i.a1 = shifted
+            self.emit_inst(or_i)
+            acc = nxt
+            ai = mir_inc(ni)
+        }
+        Ok(acc)
+    }
 }

@@ -637,21 +637,6 @@ pure fn builtin_text_helpers_src() Text
     b.finish()
 }
 
-pure fn std_shim_env_src() Text {
-    "extern \"C\" {\n"
-        ++ "    fn __mir_os_getenv_has(name Text) bool\n"
-        ++ "    fn __mir_os_getenv_val(name Text) Text\n"
-        ++ "    fn __mir_os_getcwd() Text\n"
-        ++ "}\n"
-        ++ "pub record Env { dummy int }\n"
-        ++ "impl Env {\n"
-        ++ "    pub fn get(name Text) Option[Text] {\n"
-        ++ "        if __mir_os_getenv_has(name) { Some(__mir_os_getenv_val(name)) } else { None }\n"
-        ++ "    }\n"
-        ++ "    pub fn cwd() Text { __mir_os_getcwd() }\n"
-        ++ "}\n"
-}
-
 pure fn std_shim_fs_src() Text {
     let b = text.TextBuilder.new()
     b.push(

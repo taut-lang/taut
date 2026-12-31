@@ -130,9 +130,12 @@ impl AstLowerer {
             syntax.ExprKind.ExFStr => {
                 self.lower_fstr_expr(e.text, depth)
             }
+            syntax.ExprKind.ExPackBits => {
+                self.lower_pack_bits_expr(e, depth)
+            }
             syntax.ExprKind.ExImplies | syntax.ExprKind.ExRange | syntax.ExprKind.ExMacroCall
                 | syntax.ExprKind.ExArrayRepeat | syntax.ExprKind.ExComptime
-                | syntax.ExprKind.ExOld | syntax.ExprKind.ExPackBits | syntax.ExprKind.ExQuote
+                | syntax.ExprKind.ExOld | syntax.ExprKind.ExQuote
                 | syntax.ExprKind.ExUnquote | syntax.ExprKind.ExForall | syntax.ExprKind.ExExists
                 | syntax.ExprKind.ExBreak | syntax.ExprKind.ExContinue => {
                 Ok(self.emit_const_int(0))
@@ -591,17 +594,7 @@ impl AstLowerer {
     }
 
     pure fn lower_if_expr(inout self, e syntax.ExprNode, depth int) Result[MirValId, Text] {
-        let cond_v = self.lower_expr(e.cond, mir_inc(depth))?
-        let then_bb = self.fresh_block("if_then")
-        let else_bb = self.fresh_block("if_else")
-        let merge_bb = self.fresh_block("if_merge")
-        self.record_branch_pair(self.cur_bb, cond_v, then_bb, else_bb, e.cond, e.span, e.id, false)
-        self.emit_term(MirTerm.branch(cond_v, then_bb, [], else_bb, []))
-
-        self.cur_bb = then_bb
-        let then_val = self.lower_block_stmts_val(e.stmts, mir_inc(depth))?
-        let then_live = !self.cur_block_terminated()
-        let then_end_bb = self.cur_bb
+        let (then_bb, else_bb, merge_bb, then_val, then_live, then_end_bb) = self.lower_if_head_and_then(e, depth)?
 
         self.cur_bb = else_bb
         let else_scope = self.scope_env.len()

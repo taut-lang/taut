@@ -346,7 +346,12 @@ jobs:
         run: |
           set -euo pipefail
           TAUT_PREBUILT_S2_BIN="${PWD}/target/release/taut" \
-            ./target/release/taut test --skip-verify --backend kova packages/taut-compiler/driver/driver_test.taut \
+            ./target/release/taut test --skip-verify --backend kova --opt O1 \
+              packages/taut-compiler/driver/driver_test.taut \
+              packages/taut-compiler/driver/skill_cmd_test.taut \
+              packages/taut-compiler/driver/driver_gates_test.taut \
+              packages/taut-compiler/driver/proof_coverage_test.taut \
+              packages/taut-compiler/driver/devloop_p1_test.taut \
             | tee "$RUNNER_TEMP/driver_test.log"
           grep -Fq "test_skill_gold_gate_all_embedded_examples_pass_pure_verifier ... ok" "$RUNNER_TEMP/driver_test.log"
           grep -Fq "test_wave_t5_gate_c3_export_lean4_and_verify_proofs_3_solvers_fail_closed ... ok" "$RUNNER_TEMP/driver_test.log"
@@ -366,7 +371,7 @@ jobs:
     runs-on: ubuntu-latest
     container:
       image: ghcr.io/taut-lang/taut-ci-env:2026.12-taut0.8.0-kova1.4.0-lean4.36.0
-    timeout-minutes: 25
+    timeout-minutes: 45
     env:
       TAUT_KOVA_JOBS: "4"
       TAUT_STD_DIR: ""
@@ -410,7 +415,7 @@ jobs:
             echo "ERROR: expected exactly 2 @test functions in driver_selfhost_test.taut (found ${TEST_COUNT}); update selfhost CI shards!" >&2
             exit 1
           fi
-          ./target/release/taut test --skip-verify --backend kova --exact \
+          ./target/release/taut test --skip-verify --backend kova --opt O1 --exact \
             --filter test_gate_c1_full_compiler_comptime_ddc_and_stage1_eq_stage2_kbc \
             packages/taut-compiler/driver/selfhost_tests/driver_selfhost_test.taut
       - name: Save final `TAUT_CACHE_DIR`
@@ -468,7 +473,7 @@ jobs:
           set -euo pipefail
           ./target/release/taut --self-test
           TAUT_PREBUILT_S2_BIN="${PWD}/target/release/taut" \
-            ./target/release/taut test --skip-verify --backend kova --exact \
+            ./target/release/taut test --skip-verify --backend kova --opt O1 --exact \
             --filter test_genuine_s2_to_s3_bootstrap_fixed_point_witness \
             packages/taut-compiler/driver/selfhost_tests/driver_selfhost_test.taut
       - name: Save final `TAUT_CACHE_DIR`
@@ -1273,6 +1278,15 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
+      - name: Exclude CI directories from Windows Defender (fail-safe)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Continue"
+          $paths = @($env:RUNNER_TEMP, $env:RUNNER_TOOL_CACHE, $env:GITHUB_WORKSPACE, $env:LOCALAPPDATA, "C:\t", "C:\tc", "C:\taut-ci-z3") | Where-Object { $_ } | Select-Object -Unique
+          if (Get-Command Add-MpPreference -ErrorAction SilentlyContinue) {
+            try { Add-MpPreference -ExclusionPath $paths -ErrorAction SilentlyContinue } catch {}
+          }
+          exit 0
       - name: Setup Rolling Pure-Taut Bootstrap Seed (SHA-256 verified, zero local builds)
         id: stage0
         uses: ./.github/actions/setup-stage0

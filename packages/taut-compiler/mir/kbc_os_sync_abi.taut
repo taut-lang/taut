@@ -318,3 +318,32 @@ pure fn build_os_read_dir(rt KbcRtSyms, os_rt KbcOsSyms) KbcFnBuf {
     fb.emit_ret([lst])
     fb
 }
+
+pure fn build_os_getenv_has(getenv_idx int) KbcFnBuf {
+    var fb = KbcFnBuf.new_defined("__mir_os_getenv_has", [K_TY_PTR], [K_TY_I1])
+    let p = fb.emit_call(getenv_idx, K_TY_PTR, [0])
+    let p64 = fb.emit(K_OP_BITCAST, K_FLAG_NONE, K_TY_I64, 0, p, 0, MK_A0_VID)
+    let zero = fb.const_int(K_TY_I64, 0)
+    let ok = fb.emit(K_OP_ICMP, K_FLAG_NONE, K_TY_I1, K_ICMP_NE, p64, zero, MK_A0_A1_VID)
+    fb.emit_ret([ok])
+    fb
+}
+
+pure fn build_os_setenv(setenv_idx int, is_win bool, is_wasi bool) KbcFnBuf {
+    var fb = KbcFnBuf.new_defined("__mir_os_setenv", [K_TY_PTR, K_TY_PTR], [K_TY_I1])
+    if is_wasi {
+        let f1 = fb.const_int(K_TY_I1, 0)
+        fb.emit_ret([f1])
+        return fb
+    }
+    let rc = if is_win {
+        fb.emit_call(setenv_idx, K_TY_I32, [0, 1])
+    } else {
+        let one = fb.const_int(K_TY_I32, 1)
+        fb.emit_call(setenv_idx, K_TY_I32, [0, 1, one])
+    }
+    let z32 = fb.const_int(K_TY_I32, 0)
+    let ok = fb.emit(K_OP_ICMP, K_FLAG_NONE, K_TY_I1, K_ICMP_EQ, rc, z32, MK_A0_A1_VID)
+    fb.emit_ret([ok])
+    fb
+}

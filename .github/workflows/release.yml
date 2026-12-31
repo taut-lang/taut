@@ -112,6 +112,17 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
+      - name: Exclude CI directories from Windows Defender (fail-safe)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Continue"
+          $paths = @($env:RUNNER_TEMP, $env:RUNNER_TOOL_CACHE, $env:GITHUB_WORKSPACE, $env:LOCALAPPDATA, "C:\t", "C:\tc", "C:\taut-ci-z3") | Where-Object { $_ } | Select-Object -Unique
+          if (Get-Command Add-MpPreference -ErrorAction SilentlyContinue) {
+            try { Add-MpPreference -ExclusionPath $paths -ErrorAction SilentlyContinue } catch {}
+          }
+          exit 0
+
       - name: Resolve release tag
         id: meta
         shell: bash
@@ -345,7 +356,7 @@ jobs:
           if (-not (Test-Path "C:\t\cli_s1.o") -or (Get-Item "C:\t\cli_s1.o").Length -eq 0) {
             throw "failed to emit standalone Pure-Taut cli_s1.o (exit=$buildRc)"
           }
-          & clang "--target=$Target" -O2 -Wl,/STACK:16777216 "C:\t\cli_s1.o" "packaging\windows\win_spawn_shim.c" -o "$PkgDir\bin\tautc.exe"
+          & clang "--target=$Target" -O2 "-Wl,/STACK:16777216" "C:\t\cli_s1.o" "packaging\windows\win_spawn_shim.c" -o "$PkgDir\bin\tautc.exe"
           if ($LASTEXITCODE -ne 0) { throw "failed to link Win32 PE-COFF bin/tautc.exe for $Target (exit=$LASTEXITCODE)" }
           Copy-Item "$PkgDir\bin\tautc.exe" "$PkgDir\bin\taut.exe"
           & "$PkgDir\bin\tautc.exe" --self-test

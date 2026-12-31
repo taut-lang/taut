@@ -3511,3 +3511,93 @@ pub fn f(p MutPtr[BadPair]) int {
         Err(msg) => { assert msg.contains("unsupported pointer element width") }
     }
 }
+
+@test
+fn test_pack_bits_if_let_and_env_set_ftdd() {
+    let src = """
+import std.os.env
+
+pure fn rex_byte(w bool, r int, x int, b int) u8 {
+    pack_bits[u8](7..4: 4, 3: w, 2: r, 1: x, 0: b)
+}
+
+pure fn arm_push(hi int, lo int) u32 {
+    pack_bits[u32](31..=16: hi, 15..=0: lo)
+}
+
+pure fn maybe_add(r Result[int, Text], o Option[int]) int {
+    var acc = 0
+    if let Ok(v) = r {
+        acc = acc + v
+    } else {
+        acc = acc + 100
+    }
+    if let Some(d) = o {
+        acc = acc + d
+    }
+    let expr_v = if let Ok(v2) = r { v2 * 2 } else { -1 }
+    acc + expr_v
+}
+
+pub fn main() int {
+    let r1 = rex_byte(true, 1, 0, 1)
+    if r1 != 0x4Du8 { return 1 }
+    let r2 = rex_byte(false, 0, 1, 0)
+    if r2 != 0x42u8 { return 2 }
+    let p1 = arm_push(0xE92D, 0x4010)
+    if p1 != 0xE92D4010u32 { return 3 }
+    let m1 = maybe_add(Ok(10), Some(5))
+    if m1 != 35 { return 4 }
+    let m2 = maybe_add(Err("no"), None)
+    if m2 != 99 { return 5 }
+    if !env.Env.set("TAUT_MIR_FTDD_ENV_KEY", "ok_v7") { return 6 }
+    let got = env.Env.get("TAUT_MIR_FTDD_ENV_KEY") ?? ""
+    if got != "ok_v7" { return 7 }
+    discard env.Env.set("TAUT_MIR_FTDD_ENV_KEY", "")
+    let raw = Bytes.from_text("xxkova-wave3dyy")
+    if raw[2..13].to_text() != "kova-wave3d" { return 8 }
+    if raw[..2].to_text() != "xx" { return 9 }
+    if raw[13..=14].to_text() != "yy" { return 10 }
+    println("PACK_BITS_IF_LET_ENV_SET_OK")
+    0
+}
+"""
+    var m = match mir.AstLowerer.lower_source("pack_bits_if_let_env_ftdd", src) {
+        Ok(mm) => mm
+        Err(e) => {
+            io.println("pack_bits_if_let_env_ftdd lower err: " ++ e)
+            assert false
+            return
+        }
+    }
+    assert m.validate_ssa().is_ok()
+    let planner = mir.PerceusPlanner.new()
+    assert planner.run_module(m).is_ok()
+    let emitter = mir.KbcEmitter.new()
+    let kbc = match emitter.emit_module(m) {
+        Ok(bs) => bs
+        Err(e) => {
+            io.println("pack_bits_if_let_env_ftdd kbc err: " ++ e)
+            assert false
+            return
+        }
+    }
+    let (rc, out) = run_kbc_native_for_test("pack_bits_if_let_env_ftdd", kbc)
+    assert rc == 0 && out.contains("PACK_BITS_IF_LET_ENV_SET_OK")
+
+    // Fail-closed NEGATIVE CONTROLS: overlapping & out-of-range bitfields MUST reject!
+    let bad_overlap = """
+pub pure fn f(a int, b int) u8 { pack_bits[u8](7..4: a, 5..2: b) }
+"""
+    match mir.AstLowerer.lower_source("bad_pack_overlap", bad_overlap) {
+        Ok(_) => { assert false }
+        Err(msg) => { assert msg.contains("overlapping") }
+    }
+    let bad_oob = """
+pub pure fn f(a int) u8 { pack_bits[u8](8: a) }
+"""
+    match mir.AstLowerer.lower_source("bad_pack_oob", bad_oob) {
+        Ok(_) => { assert false }
+        Err(msg) => { assert msg.contains("out of bounds") }
+    }
+}

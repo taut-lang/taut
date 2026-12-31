@@ -286,7 +286,8 @@ impl AstLowerer {
         let bty = self.val_type(base)
         // Check range slice `s[lo..hi]` / `s[lo..=hi]` parsed as `ExIndex(_, ExRange)`
         if e.rhs.is_some()
-            && (bty.kind.tag() == MirTypeKind.MtText.tag() || bty.kind.tag() == MirTypeKind.MtList.tag()) {
+            && (bty.kind.tag() == MirTypeKind.MtText.tag() || bty.kind.tag() == MirTypeKind.MtList.tag()
+                || bty.kind.tag() == MirTypeKind.MtBytes.tag()) {
             let ridx = e.rhs.raw() - 1
             if ridx >= 0 && ridx < self.arena.exprs.len() {
                 let rn = self.arena.exprs[ridx]
@@ -310,16 +311,7 @@ impl AstLowerer {
                         self.emit_inst(ains)
                         hi_v = hi1
                     }
-                    if bty.kind.tag() == MirTypeKind.MtList.tag() {
-                        return Ok(self.lower_list_slice(base, bty, lo_v, hi_v))
-                    }
-                    let dst = self.fresh_val(MirType.text_ty())
-                    var sins = MirInst.make(dst, MirOpKind.OpTextSlice, MirType.text_ty())
-                    sins.a0 = base
-                    sins.a1 = lo_v
-                    sins.args = [hi_v]
-                    self.emit_inst(sins)
-                    return Ok(dst)
+                    return Ok(self.lower_container_slice_by_ty(base, bty, lo_v, hi_v))
                 }
             }
         }
@@ -353,9 +345,10 @@ impl AstLowerer {
         Ok(dst)
     }
 
-    /// Lowers open-start `s[..hi]` / `s[..=hi]` / `s[..]` slices on `Text`.
+    /// Lowers open-start `s[..hi]` / `s[..=hi]` / `s[..]` slices on `Text`, `Bytes`, and `List[T]`.
     pure fn lower_slice_expr(inout self, e syntax.ExprNode, depth int) Result[MirValId, Text] {
         let base = self.lower_expr(e.lhs, mir_inc(depth))?
+        let bty = self.val_type(base)
         let lo_v = self.emit_const_int(0)
         var hi_v = if e.rhs.is_some() {
             self.lower_expr(e.rhs, mir_inc(depth))?
@@ -371,13 +364,7 @@ impl AstLowerer {
             self.emit_inst(ains)
             hi_v = hi1
         }
-        let dst = self.fresh_val(MirType.text_ty())
-        var sins = MirInst.make(dst, MirOpKind.OpTextSlice, MirType.text_ty())
-        sins.a0 = base
-        sins.a1 = lo_v
-        sins.args = [hi_v]
-        self.emit_inst(sins)
-        Ok(dst)
+        Ok(self.lower_container_slice_by_ty(base, bty, lo_v, hi_v))
     }
 
     /// Lowers `opt ?? fallback` null-coalescing on `Option[T]`.
