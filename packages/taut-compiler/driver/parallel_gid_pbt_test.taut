@@ -1,0 +1,379 @@
+// packages/taut-compiler/driver/parallel_gid_pbt_test.taut
+// Comprehensive FTDD Positive, Negative-Control & Differential Parity Test Suite for:
+//   1. Vx-style 256-bit content-addressed `SymbolGid` (fast-path <=4 args, slow-path >4 arena bit 63=1,
+//      zero collisions, strict total ordering, O(1) 256-bit `SymbolGidIndex` without string re-hashing)
+//   2. 8-Rule Frozen Parallel-Frontend Invariant Checker (clean module + 8 targeted negative controls!)
+//   3. Deterministic GID-sorted parallel merge parity (`--jobs 1 == --jobs 4 == --jobs 8`) on clean & failing code
+//   4. Hermit-style deterministic PBT + well-founded minimal counterexample shrinker on broken `Range.merge`,
+//      buggy `abs`, and off-by-one binary search — verifying shrinking down to `(0, 1)` + exact `replay:` command
+//   5. Absolute Soundness Barrier negative control: `PbtPassed` MUST NEVER promote `Unknown` to `Proved`
+//      or satisfy `LOCKED_100` / `--require-full-coverage` (`live=0`).
+
+import std.testing
+import std.text
+import taut_compiler.syntax
+import taut_verify_pure as tv
+
+// ============================================================================
+// 1. 256-Bit `SymbolGid` Fast/Slow Encoding, Bit-63 Disjointness & O(1) Lookup
+// ============================================================================
+
+@test
+fn test_gid_pbt_symbol_256bit_fast_slow_disjoint_and_o1_index() {
+    // Fast-path packing (bit 63 == 0, <= 4 type args packed in 16+16+16+15 bits)
+    let w2_fast = tv.SymbolGid.pack_fast_w2(0x1234, 0xABCD, 0x5678, 0x7E01)
+    assert w2_fast >= 0
+    let g_fast = tv.SymbolGid { w0 = 111, w1 = 222, w2 = w2_fast, w3 = 333 }
+    assert !g_fast.is_slow_generic()
+    assert g_fast.slow_arena_idx().is_none()
+    assert g_fast.fast_arg0() == 0x1234
+    assert g_fast.fast_arg1() == 0xABCD
+    assert g_fast.fast_arg2() == 0x5678
+    assert g_fast.fast_arg3() == 0x7E01
+    assert g_fast.to_hex64().len() == 64
+
+    // Slow-path packing (bit 63 == 1, > 4 type args stored in deduplicated arena)
+    let w2_slow = tv.SymbolGid.pack_slow_w2(tv.GidArenaIdx.from(42))
+    assert w2_slow < 0
+    let g_slow = tv.SymbolGid { w0 = 111, w1 = 222, w2 = w2_slow, w3 = 333 }
+    assert g_slow.is_slow_generic()
+    assert match g_slow.slow_arena_idx() {
+        Some(idx) => idx.raw() == 42
+        None => false
+    }
+    // Bit-63 disjointness: fast-path and slow-path NEVER collide even with identical low bits!
+    let w2_fast_42 = tv.SymbolGid.pack_fast_w2(42, 0, 0, 0)
+    assert w2_fast_42 != w2_slow
+    assert !g_fast.eq(g_slow)
+
+    // Arena deduplication for > 4 generic args (`compute_gid`)
+    var arena = tv.SymbolGidArena.new()
+    let g4 = tv.SymbolGidTable.compute_gid("mod.a", tv.GidDeclTag.GidFn, "fn:quad", ["A", "B", "C", "D"], 1, arena)
+    assert !g4.is_slow_generic() && arena.lists.len() == 0
+    let g5_a = tv.SymbolGidTable.compute_gid(
+        "mod.a",
+        tv.GidDeclTag.GidFn,
+        "fn:penta",
+        ["A", "B", "C", "D", "E"],
+        1,
+        arena
+    )
+    let g5_b = tv.SymbolGidTable.compute_gid(
+        "mod.a",
+        tv.GidDeclTag.GidFn,
+        "fn:penta",
+        ["A", "B", "C", "D", "E"],
+        1,
+        arena
+    )
+    let g5_c = tv.SymbolGidTable.compute_gid(
+        "mod.a",
+        tv.GidDeclTag.GidFn,
+        "fn:penta",
+        ["A", "B", "C", "D", "F"],
+        1,
+        arena
+    )
+    assert g5_a.is_slow_generic() && g5_b.is_slow_generic() && g5_c.is_slow_generic()
+    assert g5_a.eq(g5_b)
+    assert !g5_a.eq(g5_c)
+    assert arena.lists.len() == 2
+
+    // O(1) 256-bit `SymbolGidIndex` lookup (zero string hashing!)
+    var idx = tv.SymbolGidIndex.with_capacity(8)
+    assert idx.insert_if_absent(g4, 10)
+    assert idx.insert_if_absent(g5_a, 20)
+    assert idx.insert_if_absent(g5_c, 30)
+    assert !idx.insert_if_absent(g5_b, 99)
+    assert idx.get(g4) == 10
+    assert idx.get(g5_a) == 20
+    assert idx.get(g5_c) == 30
+    assert idx.get(tv.SymbolGid.zero()) == -1
+
+    // Strict total order antisymmetry & reflexivity
+    assert g4.cmp(g4) == 0
+    let c12 = g4.cmp(g5_a)
+    let c21 = g5_a.cmp(g4)
+    assert c12 != 0 && c12 == (0 - c21)
+}
+
+// ============================================================================
+// 2. 8-Rule Frozen Parallel-Frontend Invariant Checker (Positive + 8 Negative Controls)
+// ============================================================================
+
+@test
+fn test_gid_pbt_eight_rule_parallel_freeze_positive_and_all_eight_negatives() {
+    // Positive: clean module obeying all 8 Vx parallel-frontend rules
+    let clean_src = """pub const LIMIT Int = 1024
+
+pub record Range {
+    pub lo Int
+    pub hi Int
+}
+
+impl Range {
+    pub pure fn width(self) Int {
+        self.hi - self.lo
+    }
+}
+
+pub pure fn clamp_val(x Int) Int {
+    if x < 0 { 0 } else if x > LIMIT { LIMIT } else { x }
+}
+
+pub pure fn identity_gen[A, B, C, D, E](x Int) Int {
+    x
+}
+"""
+    let p_clean = match syntax.Parser.parse_source(clean_src) { Ok(p) => p, Err(_) => { assert false; return } }
+    let rep_clean = tv.ParallelFreezeChecker.check_parallel_freeze_rules(p_clean.arena, p_clean.program, true)
+    assert rep_clean.parallel_safe
+    assert rep_clean.violations.len() == 0
+    assert rep_clean.fns_checked == 3
+    let tbl_clean = tv.SymbolGidTable.build_for_program(p_clean.arena, p_clean.program, "pkg.clean")
+    assert tbl_clean.entries.len() == 5
+    assert tbl_clean.arena.lists.len() == 1
+    assert match tbl_clean.lookup_by_name("identity_gen") { Some(e) => e.gid.is_slow_generic(), None => false }
+    assert match tbl_clean.lookup_by_name("clamp_val") { Some(e) => !e.gid.is_slow_generic(), None => false }
+
+    // Negative Rule 1: inferred `_` in parameter / return signature
+    let n1_src = "pub pure fn bad_sig(x _) Int { 0 }\n"
+    let p1 = match syntax.Parser.parse_source(n1_src) { Ok(p) => p, Err(_) => { assert false; return } }
+    let r1 = tv.ParallelFreezeChecker.check_parallel_freeze_rules(p1.arena, p1.program, true)
+    assert !r1.parallel_safe && r1.count_for_rule(tv.FreezeRuleKind.Rule1ExplicitParamRetTypes) >= 1
+
+    // Negative Rule 2: untyped top-level `const` / inferred record field
+    let n2_src = "pub record BadRec { pub x _ }\npub const UNTYPED = 7\n"
+    let p2 = match syntax.Parser.parse_source(n2_src) { Ok(p) => p, Err(_) => { assert false; return } }
+    let r2 = tv.ParallelFreezeChecker.check_parallel_freeze_rules(p2.arena, p2.program, true)
+    assert !r2.parallel_safe && r2.count_for_rule(tv.FreezeRuleKind.Rule2KnownTypeLayouts) >= 2
+
+    // Negative Rule 3: duplicate generic type parameter breaking closed generics
+    let n3_src = "pub pure fn dup_gen[T, T](x Int) Int { x }\n"
+    let p3 = match syntax.Parser.parse_source(n3_src) { Ok(p) => p, Err(_) => { assert false; return } }
+    let r3 = tv.ParallelFreezeChecker.check_parallel_freeze_rules(p3.arena, p3.program, true)
+    assert !r3.parallel_safe && r3.count_for_rule(tv.FreezeRuleKind.Rule3ClosedGenericBounds) >= 1
+
+    // Negative Rule 4: duplicate overloaded top-level function name breaking single-name dispatch
+    let n4_src = "pub pure fn dup(x Int) Int { x }\npub pure fn dup(x Bool) Bool { x }\n"
+    let p4 = match syntax.Parser.parse_source(n4_src) { Ok(p) => p, Err(_) => { assert false; return } }
+    let r4 = tv.ParallelFreezeChecker.check_parallel_freeze_rules(p4.arena, p4.program, true)
+    assert !r4.parallel_safe && r4.count_for_rule(tv.FreezeRuleKind.Rule4SingleNameDispatch) >= 1
+
+    // Negative Rule 5: cast expression with inferred `_` target type
+    let n5_src = "pub pure fn bad_cast(x Int) Int { x.as(_) }\n"
+    let p5 = match syntax.Parser.parse_source(n5_src) { Ok(p) => p, Err(_) => { assert false; return } }
+    let r5 = tv.ParallelFreezeChecker.check_parallel_freeze_rules(p5.arena, p5.program, true)
+    assert !r5.parallel_safe && r5.count_for_rule(tv.FreezeRuleKind.Rule5ExplicitCasts) >= 1
+
+    // Negative Rule 6: orphan `impl Drop for ForeignType` violating type-owned drop
+    let n6_src = "impl Drop for ForeignHandle {\n    pub fn drop(inout self) {}\n}\n"
+    let p6 = match syntax.Parser.parse_source(n6_src) { Ok(p) => p, Err(_) => { assert false; return } }
+    let r6 = tv.ParallelFreezeChecker.check_parallel_freeze_rules(p6.arena, p6.program, true)
+    assert !r6.parallel_safe && r6.count_for_rule(tv.FreezeRuleKind.Rule6TypeOwnedDrop) >= 1
+
+    // Negative Rule 7: unexpanded macro declaration / call remaining post-freeze
+    let n7_src = "macro m(x) { quote expr { unquote(x) } }\npub pure fn f(a Int) Int { m!(a) }\n"
+    let p7 = match syntax.Parser.parse_source(n7_src) { Ok(p) => p, Err(_) => { assert false; return } }
+    let r7 = tv.ParallelFreezeChecker.check_parallel_freeze_rules(p7.arena, p7.program, true)
+    assert !r7.parallel_safe && r7.count_for_rule(tv.FreezeRuleKind.Rule7PreResolvedMacros) >= 2
+
+    // Negative Rule 8: nested top-level/global declaration inside function body (`StDecl`)
+    let n8_src = "pub pure fn outer(x Int) Int {\n    fn inner_decl(y Int) Int { y }\n    x\n}\n"
+    let p8 = match syntax.Parser.parse_source(n8_src) { Ok(p) => p, Err(_) => { assert false; return } }
+    let r8 = tv.ParallelFreezeChecker.check_parallel_freeze_rules(p8.arena, p8.program, true)
+    assert !r8.parallel_safe && r8.count_for_rule(tv.FreezeRuleKind.Rule8NoBodyGlobalDecls) >= 1
+}
+
+// ============================================================================
+// 3. Deterministic GID-Sorted Parallel Merge Parity (`--jobs 1 == 4 == 8`)
+// ============================================================================
+
+@test
+fn test_gid_pbt_parallel_merge_bit_exact_jobs_1_4_8_and_cli_flags() {
+    // CLI option validation (`--jobs`, `--parallel-gid`, `--pbt-on-unknown`, `--pbt-seed`)
+    let p_ok = DriverCliParser.parse(["check", "--parallel-gid", "--jobs", "4", "--pbt-on-unknown", "--pbt-seed", "1337", "foo.taut"])
+    assert p_ok.exit_code == 0
+    assert p_ok.opts.parallel_gid && p_ok.opts.pbt_on_unknown && p_ok.opts.pbt_seed == 1337
+    assert match p_ok.opts.verify_jobs { Some(l) => l.raw() == 4, None => false }
+
+    let p_eq = DriverCliParser.parse(["check", "--jobs=8", "--pbt-seed=0", "foo.taut"])
+    assert p_eq.exit_code == 0 && p_eq.opts.pbt_seed == 0
+    assert match p_eq.opts.verify_jobs { Some(l) => l.raw() == 8, None => false }
+
+    // Fail-closed CLI negative controls
+    assert DriverCliParser.parse(["check", "--jobs", "0", "foo.taut"]).exit_code == 2
+    assert DriverCliParser.parse(["check", "--jobs", "999", "foo.taut"]).exit_code == 2
+    assert DriverCliParser.parse(["check", "--pbt-seed", "-1", "foo.taut"]).exit_code == 2
+    assert DriverCliParser.parse(["check", "--pbt-seed", "xyz", "foo.taut"]).exit_code == 2
+
+    // Multi-function verified module checked across 1, 4, and 8 GID-sorted shards
+    let src = """pub pure fn f0(x Int) Int requires x >= 0 && x <= 100 ensures result >= 0 && result <= 101 { x + 1 }
+pub pure fn f1(x Int) Int requires x >= 0 && x <= 100 ensures result >= 0 && result <= 102 { f0(x) + 1 }
+pub pure fn f2(x Int) Int requires x >= 0 && x <= 100 ensures result >= 0 && result <= 103 { f1(x) + 1 }
+pub pure fn f3(x Int) Int requires x >= 0 && x <= 100 ensures result >= 0 && result <= 104 { f2(x) + 1 }
+pub pure fn f4(x Int) Int requires x >= 0 && x <= 100 ensures result >= 0 && result <= 105 { f3(x) + 1 }
+pub pure fn f5(x Int) Int requires x >= 0 && x <= 100 ensures result >= 0 && result <= 106 { f4(x) + 1 }
+pub pure fn f6(x Int) Int requires x >= 0 && x <= 100 ensures result >= 0 && result <= 107 { f5(x) + 1 }
+pub pure fn f7(x Int) Int requires x >= 0 && x <= 100 ensures result >= 0 && result <= 108 { f6(x) + 1 }
+"""
+    let parsed = match syntax.Parser.parse_source(src) { Ok(p) => p, Err(_) => { assert false; return } }
+    let vo = tv.VerifyOptions.default()
+    let o1 = VerifyParallelGidRunner.verify_sharded_with_gid_and_pbt(
+        parsed, src, vo, "bench.mod", 1, false, 42, "bench.taut"
+    )
+    let o4 = VerifyParallelGidRunner.verify_sharded_with_gid_and_pbt(
+        parsed, src, vo, "bench.mod", 4, false, 42, "bench.taut"
+    )
+    let o8 = VerifyParallelGidRunner.verify_sharded_with_gid_and_pbt(
+        parsed, src, vo, "bench.mod", 8, false, 42, "bench.taut"
+    )
+    let r1 = o1.report
+    let g1 = o1.gid_table
+    let fr1 = o1.freeze_report
+    let r4 = o4.report
+    let g4 = o4.gid_table
+    let fr4 = o4.freeze_report
+    let r8 = o8.report
+    let g8 = o8.gid_table
+    let fr8 = o8.freeze_report
+
+    assert r1.ok && r4.ok && r8.ok
+    assert fr1.parallel_safe && fr4.parallel_safe && fr8.parallel_safe
+    assert g1.digest_hex == g4.digest_hex && g1.digest_hex == g8.digest_hex
+    assert r1.l0_proofs == r4.l0_proofs && r1.l0_proofs == r8.l0_proofs
+    assert r1.farkas_certified == r4.farkas_certified && r1.farkas_certified == r8.farkas_certified
+    assert r1.clauses_proved == r4.clauses_proved && r1.clauses_proved == r8.clauses_proved
+    assert r1.diagnostics.len() == 0 && r4.diagnostics.len() == 0 && r8.diagnostics.len() == 0
+    assert tv.PureVerifier.format_json(r1) == tv.PureVerifier.format_json(r4)
+    assert tv.PureVerifier.format_json(r1) == tv.PureVerifier.format_json(r8)
+}
+
+// ============================================================================
+// 4. Hermit PBT Minimal Shrinker (`Range.merge`, Buggy `abs`, Off-By-One Search)
+//    + Absolute Soundness Barrier (`PbtPassed` NEVER Promotes to `Proved`!)
+// ============================================================================
+
+@test
+fn test_gid_pbt_hermit_shrinks_broken_contracts_and_soundness_barrier() {
+    // 4a. Broken `Range.merge` taking & returning flat scalar `record Range`!
+    // Bug: computes `hi = a.hi` instead of `max(a.hi, b.hi)` -> fails `result.hi >= b.hi`!
+    // Minimal shrunk counterexample MUST shrink all the way down to `a = Range { lo = 0, hi = 0 }, b = Range { lo = 0, hi = 1 }`!
+    let range_src = """pub record Range {
+    pub lo Int
+    pub hi Int
+    where self.lo <= self.hi
+}
+
+pub pure fn merge_ranges(a Range, b Range) Range
+    requires a.lo >= 0 && b.lo >= 0
+    ensures result.lo <= a.lo && result.hi >= b.hi
+{
+    let lo = if a.lo <= b.lo { a.lo } else { b.lo }
+    let hi = a.hi
+    Range { lo = lo, hi = hi }
+}
+"""
+    let pr = match syntax.Parser.parse_source(range_src) { Ok(p) => p, Err(_) => { assert false; return } }
+    let or1 = VerifyParallelGidRunner.verify_sharded_with_gid_and_pbt(
+        pr, range_src, tv.VerifyOptions.default(), "range_demo", 1, true, 42, "range_demo.taut"
+    )
+    let rep_r = or1.report
+    let pbt_r = or1.pbt_report
+    assert !rep_r.ok
+    assert rep_r.has_code(tv.DiagCode.E0414)
+    assert pbt_r.counterexamples >= 1
+    assert pbt_r.results.len() >= 1
+    let r0 = pbt_r.results[0]
+    assert r0.status.tag() == tv.PbtStatus.PbtCounterexampleFound.tag()
+    assert r0.bindings == "a = Range { lo = 0, hi = 0 }, b = Range { lo = 0, hi = 1 }"
+    assert r0.return_val == "Range { lo = 0, hi = 0 }"
+    assert r0.replay_cmd == "replay: tautc check --pbt-on-unknown --pbt-seed 42 range_demo.taut"
+
+    // Determinism check: identical seed produces byte-identical shrunk witness!
+    let pbt_r2 = VerifyParallelGidRunner.verify_sharded_with_gid_and_pbt(
+        pr, range_src, tv.VerifyOptions.default(), "range_demo", 1, true, 42, "range_demo.taut"
+    ).pbt_report
+    assert pbt_r2.results[0].bindings == r0.bindings
+    assert pbt_r2.results[0].shrink_steps == r0.shrink_steps
+
+    // 4b. Nonlinear windowed off-by-one contract (L0 returns Unknown `E0411`, PBT refutes & shrinks cleanly to `(11, 12)`!)
+    let offbyone_src = """pub pure fn buggy_mid_window(a Int, b Int) Int
+    requires a >= 0 && b >= 0 && a <= 200 && b <= 200
+    ensures result <= a * b
+{
+    if a >= 11 && a <= 89 && b >= 12 && b <= 89 {
+        a * b + 1
+    } else {
+        a * b
+    }
+}
+"""
+    let po = match syntax.Parser.parse_source(offbyone_src) { Ok(p) => p, Err(_) => { assert false; return } }
+    let oo = VerifyParallelGidRunner.verify_sharded_with_gid_and_pbt(
+        po, offbyone_src, tv.VerifyOptions.default(), "offbyone", 1, true, 7, "offbyone.taut"
+    )
+    let rep_o = oo.report
+    let pbt_o = oo.pbt_report
+    assert !rep_o.ok
+    assert rep_o.has_code(tv.DiagCode.E0414)
+    assert pbt_o.counterexamples >= 1
+    assert pbt_o.results[0].bindings == "a = 11, b = 12"
+    assert pbt_o.results[0].return_val == "133"
+    assert pbt_o.results[0].replay_cmd == "replay: tautc check --pbt-on-unknown --pbt-seed 7 offbyone.taut"
+
+    // 4c. ABSOLUTE SOUNDNESS BARRIER NEGATIVE CONTROL:
+    // Nonlinear contract with rare counterexample at `x == 987654321` is `Unknown` (`E0411`) in L0,
+    // passes all PBT trials (`PbtPassed`), and MUST NEVER promote to `Proved` or pass `LOCKED_100`!
+    let rare_bug_src = """pub pure fn rare_nonlinear_escape(x Int) Int
+    requires x >= 0 && x <= 1000000000
+    ensures result != 0
+{
+    let d = x - 987654321
+    d * d
+}
+"""
+    let pb = match syntax.Parser.parse_source(rare_bug_src) { Ok(p) => p, Err(_) => { assert false; return } }
+    let base_rare = tv.PureVerifier.check_parsed_with_options(pb, rare_bug_src, tv.VerifyOptions.default())
+    assert !base_rare.ok && base_rare.has_code(tv.DiagCode.E0411)
+    let proved_before = base_rare.clauses_proved
+
+    let out_rare = tv.PbtShrinkRunner.run_on_unknowns(
+        pb, rare_bug_src, base_rare, tv.PbtSeed.from(42), "rare_bug.taut"
+    )
+    let after_rare = out_rare.report
+    let pbt_rare = out_rare.pbt
+    // HARD SOUNDNESS BARRIER ASSERTIONS:
+    assert !after_rare.ok
+    assert after_rare.has_code(tv.DiagCode.E0411)
+    assert !after_rare.has_code(tv.DiagCode.E0414)
+    assert after_rare.clauses_proved == proved_before
+    assert after_rare.clauses_unsupported == base_rare.clauses_unsupported
+    assert pbt_rare.passed_not_proved >= 1
+    assert pbt_rare.counterexamples == 0
+    assert pbt_rare.results[0].status.tag() == tv.PbtStatus.PbtPassed.tag()
+    assert !pbt_rare.results[0].status.may_promote_to_proved()
+    assert pbt_rare.results[0].advisory.contains("NOT proved")
+
+    // Verify `LOCKED_100` (`ProofCoverageReporter.evaluate_policy_on_parsed`) STILL REJECTS it!
+    match ProofCoverageReporter.evaluate_policy_on_parsed(
+        "rare_bug.taut", rare_bug_src, pb, after_rare, CoveragePolicy.FullRequired, false
+    ) {
+        Ok(_) => { assert false }
+        Err(_) => {}
+    }
+
+    // Verify exhaustive `apply_pbt_clause_verdict` soundness barrier across all 9 combinations
+    let origs = [tv.ClauseStatus.Proved, tv.ClauseStatus.Refuted, tv.ClauseStatus.Unsupported]
+    let pbts = [tv.PbtStatus.PbtSkipped, tv.PbtStatus.PbtPassed, tv.PbtStatus.PbtCounterexampleFound]
+    var oi = 0
+    while oi < origs.len() {
+        var pi = 0
+        while pi < pbts.len() {
+            let nxt = origs[oi].apply_pbt(pbts[pi])
+            assert (nxt.tag() == tv.ClauseStatus.Proved.tag()) == (origs[oi].tag() == tv.ClauseStatus.Proved.tag())
+            pi = d_inc(pi)
+        }
+        oi = d_inc(oi)
+    }
+}

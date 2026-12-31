@@ -1,0 +1,494 @@
+// packages/taut-compiler/driver/verify_parallel_gid.taut
+// Vx-Style 256-Bit `SymbolGid` Deterministic Parallel Merge & Hermit-Style PBT Shrinker
+// Driver Orchestration (`--parallel-gid`, `--jobs <N>`, `--pbt-on-unknown`, `--pbt-seed <N>`).
+//
+// Guarantees:
+//   1. Bit-exact identical diagnostics, proof-coverage totals, and 256-bit `SymbolGid` tables
+//      across `--jobs 1 == --jobs 4 == --jobs 8` via deterministic `SymbolGid`-sorted merge.
+//   2. 8-Rule Frozen Parallel-Frontend audit (`ParallelFreezeChecker.check_parallel_freeze_rules`).
+//   3. Hermit-style deterministic seeded PBT + well-founded minimal counterexample shrinking
+//      on `Unknown` (`E0411`/`E0410`) obligations, emitting exact `replay:` commands while
+//      preserving the Absolute Soundness Barrier (`PbtPassed` NEVER promotes to `Proved`!).
+
+import std.encoding.json
+import std.os.io
+import std.text
+import taut_compiler.loader
+import taut_compiler.syntax
+import taut_verify_pure as tv
+
+pub record GidTaggedShardOutcome {
+    pub gid     tv.SymbolGid
+    pub outcome tv.ShardFnOutcome
+}
+
+pub record GidParallelCheckOutcome {
+    pub ok            Bool
+    pub summary       CheckSummary
+    pub report        tv.VerifyReport
+    pub gid_table     tv.SymbolGidTable
+    pub freeze_report tv.ParallelFreezeReport
+    pub pbt_report    tv.PbtProgramReport
+    pub cov_opt       Option[ProofCoverageReport]
+    pub cov_warn      Text
+    pub jobs_used     Int
+    pub json_body     Text
+}
+
+pub record ShardedGidPbtOutcome {
+    pub report        tv.VerifyReport
+    pub gid_table     tv.SymbolGidTable
+    pub freeze_report tv.ParallelFreezeReport
+    pub pbt_report    tv.PbtProgramReport
+    pub shards_used   Int
+    pub pbt_seed_used Int
+}
+
+pub record VerifyParallelGidRunner {}
+
+pure fn gid_tagged_less(items List[GidTaggedShardOutcome], ia Int, ib Int) Bool {
+    if ia < 0 || ia >= items.len() || ib < 0 || ib >= items.len() {
+        return ia < ib
+    }
+    let a = items[ia]
+    let b = items[ib]
+    let c = a.gid.cmp(b.gid)
+    if c < 0 { return true }
+    if c > 0 { return false }
+    if a.outcome.fn_name != b.outcome.fn_name {
+        return a.outcome.fn_name < b.outcome.fn_name
+    }
+    a.outcome.order_idx < b.outcome.order_idx
+}
+
+/// Deterministic O(N log N) bottom-up merge sort over 256-bit `SymbolGid`-tagged shard outcomes.
+pure fn sort_gid_tagged_outcomes(items List[GidTaggedShardOutcome]) List[GidTaggedShardOutcome]
+    ensures result.len() == items.len()
+{
+    let n = items.len()
+    if n <= 1 {
+        return items
+    }
+    var idx List[Int] = []
+    var i = 0
+    while i < n
+        invariant i >= 0 && i <= n && idx.len() == i
+    {
+        idx.push(i)
+        i = d_inc(i)
+    }
+    var buf = List.filled(n, 0)
+    var width = 1
+    while width < n
+        invariant width >= 1 && idx.len() == n && buf.len() == n
+    {
+        var left = 0
+        while left < n
+            invariant left >= 0 && idx.len() == n && buf.len() == n
+        {
+            let mid_raw = left + width
+            let mid = if mid_raw < n { mid_raw } else { n }
+            let right_raw = mid + width
+            let right = if right_raw < n { right_raw } else { n }
+            var li = left
+            var ri = mid
+            var out_i = left
+            while out_i < right && out_i < buf.len()
+                invariant out_i >= left && li >= left && ri >= mid
+            {
+                let take_left = if li < mid && ri < right && li < idx.len() && ri < idx.len() {
+                    gid_tagged_less(items, idx[li], idx[ri])
+                } else {
+                    li < mid
+                }
+                if take_left && li < idx.len() {
+                    buf[out_i] = idx[li]
+                    li = d_inc(li)
+                } else if ri < idx.len() {
+                    buf[out_i] = idx[ri]
+                    ri = d_inc(ri)
+                }
+                out_i = d_inc(out_i)
+            }
+            var ci = left
+            while ci < right && ci < idx.len() && ci < buf.len() {
+                idx[ci] = buf[ci]
+                ci = d_inc(ci)
+            }
+            let nxt_left = left + width + width
+            if nxt_left <= left { break }
+            left = nxt_left
+        }
+        let nxt_w = width * 2
+        if nxt_w <= width { break }
+        width = nxt_w
+    }
+    var out List[GidTaggedShardOutcome] = []
+    var oi = 0
+    while oi < idx.len()
+        invariant oi >= 0 && out.len() <= oi
+    {
+        let k = idx[oi]
+        if k >= 0 && k < items.len() {
+            out.push(items[k])
+        }
+        oi = d_inc(oi)
+    }
+    if out.len() == items.len() { out } else { items }
+}
+
+impl VerifyParallelGidRunner {
+    /// Flattens an arbitrary worker partition `shard_chunks` (`1`, `2`, `4`, `8`, ... workers,
+    /// in any arrival order), tags each outcome with its 256-bit `SymbolGid`, and merges them into
+    /// a canonical `SymbolGid`-sorted sequence (bit-exact invariant to worker count/schedule!).
+    pub pure fn merge_shard_chunks_by_gid(
+        gid_table tv.SymbolGidTable,
+        shard_chunks List[List[tv.ShardFnOutcome]]
+    ) List[GidTaggedShardOutcome]
+        ensures shard_chunks.len() == 0 => result.len() == 0
+    {
+        if shard_chunks.len() == 0 {
+            return []
+        }
+        var flat List[GidTaggedShardOutcome] = []
+        var ci = 0
+        while ci < shard_chunks.len() {
+            let chunk = shard_chunks[ci]
+            var ki = 0
+            while ki < chunk.len() {
+                let o = chunk[ki]
+                let g = match gid_table.lookup_by_name(o.fn_name) {
+                    Some(ent) => ent.gid
+                    None => tv.SymbolGid.zero()
+                }
+                flat.push(GidTaggedShardOutcome { gid = g, outcome = o })
+                ki = d_inc(ki)
+            }
+            ci = d_inc(ci)
+        }
+        sort_gid_tagged_outcomes(flat)
+    }
+
+    /// Pure deterministic in-process GID-indexed parallel verification + 8-rule freeze audit +
+    /// optional Hermit PBT shrinking. Guarantees bit-exact identical results for `num_shards = 1, 2, 4, 8`.
+    pub pure fn verify_sharded_with_gid_and_pbt(
+        parsed syntax.ParseOutput,
+        exp_src Text,
+        vopts tv.VerifyOptions,
+        module_path Text,
+        num_shards Int,
+        pbt_on_unknown Bool,
+        pbt_seed Int,
+        target_path Text
+    ) ShardedGidPbtOutcome
+        ensures result.shards_used >= 1 && result.pbt_seed_used >= 0
+    {
+        let (norm_p, _) = tv.FileAttrNormalizer.normalize_parsed(parsed)
+        let gid_table = tv.SymbolGidTable.build_for_program(norm_p.arena, norm_p.program, module_path)
+        let freeze_rep = tv.ParallelFreezeChecker.check_parallel_freeze_rules(norm_p.arena, norm_p.program, false)
+        let eff_shards = if num_shards < 1 { 1 } else { num_shards }
+        let base_rep = if eff_shards == 1 {
+            tv.PureVerifier.check_parsed_with_options(norm_p, exp_src, vopts)
+        } else {
+            let order = tv.compute_callee_first_verify_order(norm_p.arena, norm_p.program)
+            let sorry_taint = tv.SorryTaintAnalyzer.analyze_program(norm_p.arena, norm_p.program)
+            let spec_plan = VerifyParallelRunner.compute_speculated_ensures_mask(norm_p, order, sorry_taint)
+            let spec_mask = spec_plan.mask
+            var all_indices List[Int] = []
+            var ai = 0
+            while ai < order.len() {
+                all_indices.push(ai)
+                ai = d_inc(ai)
+            }
+            var chunks List[List[tv.ShardFnOutcome]] = []
+            var sid = 0
+            while sid < eff_shards {
+                chunks.push(
+                    VerifyParallelRunner.run_single_shard_pure(
+                        norm_p, exp_src, vopts, [], [], [], 0, all_indices, sid, eff_shards
+                    )
+                )
+                sid = d_inc(sid)
+            }
+            // Deterministic 256-bit `SymbolGid`-sorted merge invariant to chunk partition / worker count!
+            let merged = VerifyParallelGidRunner.merge_shard_chunks_by_gid(gid_table, chunks)
+            var by_oi List[Option[tv.ShardFnOutcome]] = List.filled(if order.len() > 0 { order.len() } else { 1 }, None)
+            var mi = 0
+            while mi < merged.len() {
+                let item = merged[mi].outcome
+                if item.order_idx >= 0 && item.order_idx < by_oi.len() {
+                    by_oi[item.order_idx] = Some(item)
+                }
+                mi = d_inc(mi)
+            }
+            let batch_opt = Some(ParallelShardBatch {
+                    outcomes_by_oi = by_oi
+                    speculated_ensures = spec_mask
+                    num_shards_used = eff_shards
+            })
+            var sess = tv.PureVerifier.begin_incremental(norm_p, exp_src, vopts, [], [])
+            var any_mismatch = false
+            var oi = 0
+            while oi < order.len() {
+                let ent = order[oi]
+                if ent.decl_idx >= 0 && ent.decl_idx < norm_p.program.decls.len() {
+                    match tv.arena_get_decl(norm_p.arena, norm_p.program.decls[ent.decl_idx]) {
+                        Some(d) => {
+                            if !ent.is_method {
+                                let has_ens = tv.decl_has_ensures_spec(d)
+                                let step = VerifyParallelRunner.run_or_replay_parallel_fn(
+                                    norm_p.arena, "", d, d.name, has_ens, sess, batch_opt, oi, any_mismatch
+                                )
+                                any_mismatch = step.mismatch
+                            } else if ent.method_idx >= 0 && ent.method_idx < d.methods.len() {
+                                match tv.arena_get_decl(norm_p.arena, d.methods[ent.method_idx]) {
+                                    Some(md) => {
+                                        let qn = if d.name.is_empty() { md.name } else { d.name ++ "." ++ md.name }
+                                        let has_ens = tv.decl_has_ensures_spec(md)
+                                        let step_m = VerifyParallelRunner.run_or_replay_parallel_fn(
+                                            norm_p.arena, d.name, md, qn, has_ens, sess, batch_opt, oi, any_mismatch
+                                        )
+                                        any_mismatch = step_m.mismatch
+                                    }
+                                    None => {}
+                                }
+                            }
+                        }
+                        None => {}
+                    }
+                }
+                oi = d_inc(oi)
+            }
+            tv.PureVerifier.finish_incremental(norm_p, exp_src, [], sess)
+        }
+
+        let seed_num = if pbt_seed >= 0 { pbt_seed } else { tv.PBT_DEFAULT_SEED }
+        let safe_seed = tv.PbtSeed.from(seed_num)
+        let pbt_out = if pbt_on_unknown {
+            tv.PbtShrinkRunner.run_on_unknowns(norm_p, exp_src, base_rep, safe_seed, target_path)
+        } else {
+            tv.PbtRunOutcome {
+                report = base_rep
+                pbt = tv.PbtProgramReport.empty(safe_seed)
+                clauses_proved = base_rep.clauses_proved
+                ok = base_rep.ok
+            }
+        }
+        ShardedGidPbtOutcome {
+            report = pbt_out.report
+            gid_table = gid_table
+            freeze_report = freeze_rep
+            pbt_report = pbt_out.pbt
+            shards_used = eff_shards
+            pbt_seed_used = seed_num
+        }
+    }
+
+    pure fn build_gid_pbt_json(
+        summary CheckSummary,
+        gid_table tv.SymbolGidTable,
+        freeze_rep tv.ParallelFreezeReport,
+        pbt_rep tv.PbtProgramReport,
+        jobs_used Int,
+        include_gid Bool,
+        include_pbt Bool
+    ) Text {
+        var obj = json.JsonValue.object()
+        .set("ok", json.JBool(summary.ok))
+        .set("files_checked", json.JInt(summary.files_checked))
+        .set("l0_proofs", json.JInt(summary.l0_proofs.raw()))
+        .set("farkas_certified", json.JInt(summary.farkas_certified.raw()))
+        .set("bv_certified", json.JInt(summary.bv_certified.raw()))
+        .set("clauses_proved", json.JInt(summary.clauses_proved.raw()))
+        .set("clauses_refuted", json.JInt(summary.clauses_refuted.raw()))
+        .set("clauses_unsupported", json.JInt(summary.clauses_unsupported.raw()))
+        .set("diagnostics", json.JInt(summary.diag_count.raw()))
+        .set("jobs", json.JInt(jobs_used))
+        if include_gid {
+            var v_arr List[json.JsonValue] = []
+            var vi = 0
+            while vi < freeze_rep.violations.len() {
+                let v = freeze_rep.violations[vi]
+                v_arr.push(
+                    json.JsonValue.object()
+                    .set("code", json.JStr(v.rule.code_str()))
+                    .set("rule", json.JInt(v.rule.rule_id().raw()))
+                    .set("title", json.JStr(v.rule.title()))
+                    .set("severity", json.JStr(v.severity.label()))
+                    .set("symbol", json.JStr(v.symbol_name))
+                    .set("line", json.JInt(v.line))
+                    .set("message", json.JStr(v.message))
+                )
+                vi = d_inc(vi)
+            }
+            obj = obj.set(
+                "parallel_gid",
+                json.JsonValue.object()
+                .set("symbol_count", json.JInt(gid_table.entries.len()))
+                .set("arena_overflow_count", json.JInt(gid_table.arena.lists.len()))
+                .set("table_digest", json.JStr(gid_table.digest_hex))
+                .set("parallel_safe", json.JBool(freeze_rep.parallel_safe))
+                .set("freeze_violations", json.JArr(v_arr))
+            )
+        }
+        if include_pbt {
+            var r_arr List[json.JsonValue] = []
+            var ri = 0
+            while ri < pbt_rep.results.len() {
+                let r = pbt_rep.results[ri]
+                r_arr.push(
+                    json.JsonValue.object()
+                    .set("fn_name", json.JStr(r.fn_name))
+                    .set("line", json.JInt(r.line))
+                    .set("status", json.JStr(r.status.label()))
+                    .set("promoted_to_proved", json.JBool(false))
+                    .set("trials", json.JInt(r.trials_run))
+                    .set("shrink_steps", json.JInt(r.shrink_steps))
+                    .set("bindings", json.JStr(r.bindings))
+                    .set("return_val", json.JStr(r.return_val))
+                    .set("predicate", json.JStr(r.predicate))
+                    .set("replay", json.JStr(r.replay_cmd))
+                    .set("advisory", json.JStr(r.advisory))
+                )
+                ri = d_inc(ri)
+            }
+            obj = obj.set(
+                "pbt",
+                json.JsonValue.object()
+                .set("seed", json.JInt(pbt_rep.seed.raw()))
+                .set("obligations_tried", json.JInt(pbt_rep.obligations_tried))
+                .set("counterexamples", json.JInt(pbt_rep.counterexamples))
+                .set("passed_not_proved", json.JInt(pbt_rep.passed_not_proved))
+                .set("skipped", json.JInt(pbt_rep.skipped))
+                .set("results", json.JArr(r_arr))
+            )
+        }
+        obj.stringify()
+    }
+
+    /// Runs `tautc check` with `--parallel-gid` and/or `--pbt-on-unknown` / `--jobs <N>`,
+    /// preserving full proof-coverage policy (`LOCKED_100` / `E0791`) and absolute PBT soundness.
+    pub fn check_path_cli(target Text, opts CompileOptions) Int
+        ensures result >= 0 && result <= 2
+    {
+        if target.is_empty() {
+            io.eprintln("error: `check` requires <path>")
+            return 2
+        }
+        let n_jobs = match VerifyParallelRunner.resolve_verify_jobs(opts) {
+            Ok(lim) => lim.raw()
+            Err(e) => {
+                io.eprintln(e)
+                return 2
+            }
+        }
+        let bp = match CompilerPipeline.bundle_entry_path(target, opts.std_override, false) {
+            Ok(b) => b
+            Err(msg) => {
+                let s = CompilerPipeline.check_summary_from_comptime_err(msg)
+                if opts.json_output { io.println(s.json_body) } else { io.println(s.format_human()) }
+                return 1
+            }
+        }
+        let (exp_src, parsed) = match CompilerPipeline.expand_source_to_parsed_for_target(
+            target, bp.source, opts.target_override
+        ) {
+            Ok(v) => v
+            Err(msg) => {
+                let s = CompilerPipeline.check_summary_from_comptime_err(msg)
+                if opts.json_output { io.println(s.json_body) } else { io.println(s.format_human()) }
+                return 1
+            }
+        }
+        let (norm_p, _) = tv.FileAttrNormalizer.normalize_parsed(parsed)
+        let mod_key = if !bp.pkg_name.is_empty() { bp.pkg_name } else { loader.PathUtil.file_name(target) }
+        let gid_table = tv.SymbolGidTable.build_for_program(norm_p.arena, norm_p.program, mod_key)
+        let freeze_rep = tv.ParallelFreezeChecker.check_parallel_freeze_rules(norm_p.arena, norm_p.program, false)
+
+        let vopts = LeanDepDiskLoader.attach_lean_pkgs(
+            CompilerPipeline.verify_options_with_embeds(opts, bp.embeds)
+            .with_defining_std_proof_pkg(LeanDepDiskLoader.is_defining_std_proof_target(target, opts.std_override)),
+            target, exp_src
+        )
+        let has_std_proof = syntax.CursorContextExtractor.program_imports_std_proof(norm_p.arena, norm_p.program)
+        let has_lean = VerifyFineCache.program_imports_lean(norm_p.arena, norm_p.program)
+        let base_rep = if opts.no_cache {
+            VerifyParallelRunner.check_parsed_fast_uncached(norm_p, exp_src, vopts, opts, has_std_proof, has_lean)
+        } else {
+            VerifyFineCache.check_parsed_cached_and_profiled(
+                target, mod_key, bp.source, exp_src, norm_p, bp.embeds, [], opts
+            ).report
+        }
+
+        let safe_seed = tv.PbtSeed.from(if opts.pbt_seed >= 0 { opts.pbt_seed } else { tv.PBT_DEFAULT_SEED })
+        let pbt_out = if opts.pbt_on_unknown {
+            tv.PbtShrinkRunner.run_on_unknowns(norm_p, exp_src, base_rep, safe_seed, target)
+        } else {
+            tv.PbtRunOutcome {
+                report = base_rep
+                pbt = tv.PbtProgramReport.empty(safe_seed)
+                clauses_proved = base_rep.clauses_proved
+                ok = base_rep.ok
+            }
+        }
+        let final_rep = pbt_out.report
+        let pbt_rep = pbt_out.pbt
+        var summary = CompilerPipeline.summary_from_report(final_rep)
+        summary.files_checked = bp.files_bundled
+        summary.modules_loaded = bp.modules_loaded
+
+        // Enforce coverage policy (`FullRequired` / `PartialAllowed` / `UnprovedOptOut`).
+        // Because `PbtPassed` NEVER modifies `final_rep.ok` or `clauses_proved`, `LOCKED_100` is strictly preserved!
+        var cov_opt Option[ProofCoverageReport] = None
+        var cov_warn = ""
+        if summary.ok && !opts.skip_verify && opts.coverage_policy != CoveragePolicy.UnprovedOptOut {
+            match ProofCoverageReporter.evaluate_policy_on_parsed(
+                target, exp_src, norm_p, final_rep, opts.coverage_policy, opts.skip_verify
+            ) {
+                Ok((cov, stamp, warn)) => {
+                    cov_opt = cov
+                    cov_warn = warn
+                    summary = ReceiptCoverageStamp.attach_to_summary(summary, stamp)
+                }
+                Err(cov_err) => {
+                    summary.ok = false
+                    summary.messages.push(cov_err)
+                    summary.diag_count = DiagTotal.from(summary.messages.len())
+                }
+            }
+        }
+
+        let out_json = VerifyParallelGidRunner.build_gid_pbt_json(
+            summary, gid_table, freeze_rep, pbt_rep, n_jobs, opts.parallel_gid, opts.pbt_on_unknown
+        )
+        if !cov_warn.is_empty() { io.eprintln(cov_warn) }
+        if opts.json_output {
+            io.println(out_json)
+        } else {
+            io.println(summary.format_human())
+            if opts.parallel_gid {
+                let fstatus = if freeze_rep.parallel_safe { "CLEAN (8/8 rules)" } else { "VIOLATIONS (" ++ text.from_int(freeze_rep.violations.len()) ++ ")" }
+                io.println(
+                    "  parallel-gid: symbols=" ++ text.from_int(gid_table.entries.len())
+                    ++ ", overflow_arena=" ++ text.from_int(gid_table.arena.lists.len())
+                    ++ ", digest=" ++ gid_table.digest_hex
+                    ++ ", jobs=" ++ text.from_int(n_jobs)
+                    ++ ", freeze=" ++ fstatus
+                )
+                if !freeze_rep.parallel_safe {
+                    io.println("  " ++ freeze_rep.format_human())
+                }
+            }
+            if opts.pbt_on_unknown && pbt_rep.results.len() > 0 {
+                io.println(pbt_rep.format_human())
+            }
+            if summary.ok {
+                match cov_opt {
+                    Some(cov) => { io.println("  " ++ cov.format_concise_summary()) }
+                    None => {}
+                }
+            }
+        }
+        if summary.ok { 0 } else { 1 }
+    }
+}

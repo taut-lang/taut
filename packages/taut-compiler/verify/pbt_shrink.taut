@@ -1,0 +1,950 @@
+// packages/taut-compiler/verify/pbt_shrink.taut
+// Hermit-Style Deterministic Seeded PBT & Well-Founded Minimal Counterexample Shrinker
+// for `Unknown` (`E0411`/`E0410`) Contract Obligations (`--pbt-on-unknown --pbt-seed <N>`).
+//
+// Architectural provenance:
+//   - Inspired by Hermit SMT-to-PBT counterexample shrinking and SplitMix64 deterministic PRNG,
+//     engineered in 100% Pure Taut with 0 `unsafe`, 0 host side effects, bounded step fuel
+//     (`<= 1024` steps), 0 closed-enum `_ =>` wildcards (`H22`), and self-host `cli.taut` parity.
+//
+// ABSOLUTE SOUNDNESS BARRIER (formally certified in `parallel_gid_pbt_proofs.taut`):
+//   - A passing PBT run (`PbtStatus.PbtPassed`) NEVER promotes an obligation to `Proved`,
+//     NEVER increments `clauses_proved`, and NEVER satisfies `LOCKED_100` / `E0791`.
+//   - ONLY a concrete shrunk witness satisfying ALL `requires` & type/record `where` invariants
+//     while falsifying `ensures`/`assert` upgrades an opaque `Unknown` into refuted (`E0414`).
+
+import std.ffi
+import std.text
+import taut_compiler.syntax
+
+pub const PBT_DEFAULT_SEED Int = 42
+pub const PBT_MAX_TRIALS Int = 128
+pub const PBT_MAX_REJECT_DRAWS Int = 512
+pub const PBT_MAX_SHRINK_STEPS Int = 256
+
+/// Canonical SplitMix64 64-bit mixing constants (two's-complement signed `Int64`).
+pub const SM64_GAMMA Int = -7046029254386353131
+pub const SM64_MUL1 Int = -4658895280553007687
+pub const SM64_MUL2 Int = -7723592293110705685
+
+// ============================================================================
+// 1. Nominal IDs, Closed `@ffi.repr(UInt8)` Enums & Absolute Soundness Barrier
+// ============================================================================
+
+@derive(Eq, Ord, Hash, Display)
+pub type PbtSeed = Int where self >= 0
+
+@derive(Eq, Ord, Hash, Display)
+pub type PbtStepBudget = Int where self >= 1 && self <= 1024
+
+@derive(Eq, Ord, Hash, Display)
+pub type PbtTrialBudget = Int where self >= 1 && self <= 512
+
+@ffi.repr(UInt8)
+@derive(Eq, EnumName)
+pub enum PbtStatus {
+    PbtSkipped             = 0
+    PbtPassed              = 1
+    PbtCounterexampleFound = 2
+}
+
+impl PbtStatus {
+    /// ABSOLUTE SOUNDNESS BARRIER: PBT NEVER promotes ANY obligation to `Proved`.
+    @deny(wildcard_match)
+    pub pure fn may_promote_to_proved(self) Bool
+        ensures !result
+    {
+        match self {
+            PbtStatus.PbtSkipped | PbtStatus.PbtPassed | PbtStatus.PbtCounterexampleFound => false
+        }
+    }
+
+    @deny(wildcard_match)
+    pub pure fn label(self) Text {
+        match self {
+            PbtStatus.PbtSkipped => "skipped"
+            PbtStatus.PbtPassed => "tested-not-proved"
+            PbtStatus.PbtCounterexampleFound => "counterexample-found"
+        }
+    }
+}
+
+impl ClauseStatus {
+    /// Sound verdict transition: PBT can ONLY refute `Unsupported` (`Unknown`), NEVER promote to `Proved`.
+    @deny(wildcard_match)
+    pub pure fn apply_pbt(self, pbt PbtStatus) ClauseStatus
+        ensures (result.tag() == ClauseStatus.Proved.tag()) == (self.tag() == ClauseStatus.Proved.tag())
+    {
+        match self {
+            ClauseStatus.Proved => ClauseStatus.Proved
+            ClauseStatus.Refuted => ClauseStatus.Refuted
+            ClauseStatus.Unsupported => match pbt {
+                PbtStatus.PbtCounterexampleFound => ClauseStatus.Refuted
+                PbtStatus.PbtPassed | PbtStatus.PbtSkipped => ClauseStatus.Unsupported
+            }
+        }
+    }
+}
+
+@ffi.repr(UInt8)
+@derive(Eq, EnumName)
+pub enum PbtSlotKind {
+    SlotInt  = 0
+    SlotBool = 1
+}
+
+@ffi.repr(UInt8)
+@derive(Eq, EnumName)
+pub enum PbtValKind {
+    ValInt    = 0
+    ValBool   = 1
+    ValRecord = 2
+    ValUnit   = 3
+}
+
+@ffi.repr(UInt8)
+@derive(Eq, EnumName)
+pub enum PbtExecStatus {
+    ExecOk         = 0
+    ExecReturn     = 1
+    ExecAssertFail = 2
+    ExecAborted    = 3
+}
+
+// ============================================================================
+// 2. Deterministic SplitMix64 PRNG (Pure, Cross-Platform, Zero Global State)
+// ============================================================================
+
+pub record SplitMix64 {
+    pub state Int
+}
+
+impl SplitMix64 {
+    pub pure fn from_seed(seed PbtSeed) SplitMix64
+        ensures result.state == seed.raw()
+    {
+        SplitMix64 { state = seed.raw() }
+    }
+
+    pure fn next_word(inout self) Int {
+        self.state = wrapping { self.state + SM64_GAMMA }
+        var z = self.state
+        z = wrapping { (z ^ syntax.FastHash64.lshr64(z, 30)) * SM64_MUL1 }
+        z = wrapping { (z ^ syntax.FastHash64.lshr64(z, 27)) * SM64_MUL2 }
+        z ^ syntax.FastHash64.lshr64(z, 31)
+    }
+
+    /// Generates a deterministic integer in `[lo, hi]` with boundary & small-value bias.
+    pub pure fn next_biased_int(inout self, lo Int, hi Int, trial_idx Int) Int
+        requires lo <= hi
+        ensures result >= lo && result <= hi
+    {
+        if lo == hi {
+            return lo
+        }
+        let w = self.next_word()
+        let mag_sel = (w & 7)
+        if mag_sel == 0 {
+            let corners = [0, 1, -1, 2, -2, 255, -255, lo, hi]
+            let idx_raw = (syntax.FastHash64.lshr64(w, 8) & 15) % corners.len()
+            let idx = if idx_raw >= 0 && idx_raw < corners.len() { idx_raw } else { 0 }
+            let c = corners[idx]
+            if c < lo { return lo }
+            if c > hi { return hi }
+            return c
+        }
+        let span_cap = if mag_sel <= 3 || trial_idx < 24 {
+            33
+        } else if mag_sel <= 5 || trial_idx < 64 {
+            2049
+        } else {
+            65537
+        }
+        let half = span_cap / 2
+        let u = syntax.FastHash64.lshr64(w, 16) & 9223372036854775807
+        let off = u % span_cap
+        let raw = if lo >= 0 {
+            lo + (off % (if hi - lo < span_cap { (hi - lo) + 1 } else { span_cap }))
+        } else {
+            off - half
+        }
+        if raw < lo { lo } else if raw > hi { hi } else { raw }
+    }
+}
+
+// ============================================================================
+// 5. Well-Founded Deterministic Delta-Shrinker (`(sum_abs, neg_count)` Measure)
+// ============================================================================
+
+/// Overflow-safe non-negative magnitude of a 64-bit integer (`|I64_MIN|` clamped to `I64_MAX`).
+pure fn pbt_safe_abs(v Int) Int
+    ensures result >= 0
+{
+    if v >= 0 {
+        v
+    } else if v == VERIFY_I64_MIN {
+        VERIFY_I64_MAX
+    } else {
+        0 - v
+    }
+}
+
+/// Strict lexicographic shrink comparator (`a` strictly smaller than `b` under `(sum_abs, neg_count)`).
+/// Guarantees well-founded termination of every accepted shrink chain!
+pub pure fn pbt_vec_strictly_smaller(a List[Int], b List[Int]) Bool
+    ensures (a.len() != b.len()) => !result
+{
+    var ans = false
+    if a.len() == b.len() {
+        var sum_a = 0
+        var sum_b = 0
+        var neg_a = 0
+        var neg_b = 0
+        var a_has_min = false
+        var b_has_min = false
+        var i = 0
+        while i < a.len() && i < b.len() {
+            let va = a[i]
+            let vb = b[i]
+            if va == VERIFY_I64_MIN { a_has_min = true }
+            if vb == VERIFY_I64_MIN { b_has_min = true }
+            let aa = pbt_safe_abs(va)
+            let ab = pbt_safe_abs(vb)
+            sum_a = if sum_a <= VERIFY_I64_MAX - aa { sum_a + aa } else { VERIFY_I64_MAX }
+            sum_b = if sum_b <= VERIFY_I64_MAX - ab { sum_b + ab } else { VERIFY_I64_MAX }
+            if va < 0 { neg_a = v_inc(neg_a) }
+            if vb < 0 { neg_b = v_inc(neg_b) }
+            i = v_inc(i)
+        }
+        if b_has_min && !a_has_min && sum_a <= sum_b {
+            ans = true
+        } else if a_has_min && !b_has_min {
+            ans = false
+        } else if sum_a < sum_b {
+            ans = true
+        } else {
+            ans = sum_a == sum_b && neg_a < neg_b
+        }
+    }
+    ans
+}
+
+pure fn pbt_slot_shrink_candidates(v Int, sk PbtSlotKind, lo Int, hi Int) List[Int] {
+    var raw List[Int] = []
+    match sk {
+        PbtSlotKind.SlotBool => {
+            if v != 0 { raw.push(0) }
+        }
+        PbtSlotKind.SlotInt => {
+            if v != 0 { raw.push(0) }
+            if v < 0 && v > VERIFY_I64_MIN { raw.push(0 - v) }
+            if v != 0 {
+                let half = v / 2
+                if half != v { raw.push(half) }
+                let diff = v - half
+                if diff != v && diff != half { raw.push(diff) }
+            }
+            if v > 0 { raw.push(v - 1) }
+            if v < 0 { raw.push(v + 1) }
+        }
+    }
+    var out List[Int] = []
+    var i = 0
+    while i < raw.len() {
+        let c = raw[i]
+        if c >= lo && c <= hi && c != v {
+            var dup = false
+            var j = 0
+            while j < out.len() {
+                if out[j] == c { dup = true }
+                j = v_inc(j)
+            }
+            if !dup { out.push(c) }
+        }
+        i = v_inc(i)
+    }
+    out
+}
+
+pure fn pbt_build_param_env(schema PbtFnSchema, vals List[Int]) List[PbtEnvBinding] {
+    var env List[PbtEnvBinding] = []
+    var pi = 0
+    while pi < schema.params.len() {
+        let pd = schema.params[pi]
+        if !pd.is_record {
+            if pd.slot_start >= 0 && pd.slot_start < vals.len() && pd.slot_start < schema.slots.len() {
+                let v = vals[pd.slot_start]
+                let pv = match schema.slots[pd.slot_start].kind {
+                    PbtSlotKind.SlotInt => PbtVal.of_int(v)
+                    PbtSlotKind.SlotBool => PbtVal.of_bool(v != 0)
+                }
+                env.push(PbtEnvBinding { name = pd.name, val = pv })
+            }
+        } else {
+            var fvals List[PbtVal] = []
+            var fi = 0
+            while fi < pd.slot_count && fi < pd.field_names.len() {
+                let si = pd.slot_start + fi
+                if si >= 0 && si < vals.len() && si < schema.slots.len() {
+                    let v = vals[si]
+                    let pv = match schema.slots[si].kind {
+                        PbtSlotKind.SlotInt => PbtVal.of_int(v)
+                        PbtSlotKind.SlotBool => PbtVal.of_bool(v != 0)
+                    }
+                    fvals.push(pv)
+                }
+                fi = v_inc(fi)
+            }
+            env.push(PbtEnvBinding {
+                    name = pd.name
+                    val = PbtVal.of_record(pd.record_name, pd.field_names, fvals)
+            })
+        }
+        pi = v_inc(pi)
+    }
+    env
+}
+
+pure fn pbt_format_bindings(schema PbtFnSchema, vals List[Int]) Text {
+    let env = pbt_build_param_env(schema, vals)
+    let b = text.TextBuilder.new()
+    var i = 0
+    while i < env.len() {
+        if i > 0 { b.push(", ") }
+        b.push(env[i].name)
+        b.push(" = ")
+        b.push(env[i].val.format())
+        i = v_inc(i)
+    }
+    b.finish()
+}
+
+record PbtTestOutcome {
+    pre_ok       Bool
+    falsified    Bool
+    return_text  Text
+    pred_text    Text
+    fail_line    Int
+}
+
+/// Evaluates `requires`, type/record `where`s, function body, and target `ensures`/`assert`
+/// strictly within `PBT_MAX_EXEC_STEPS` (`1024`) steps. Fail-closed on any abort/overflow.
+pure fn pbt_eval_candidate(
+    arena syntax.AstArena,
+    prog syntax.ProgramNode,
+    d syntax.DeclNode,
+    schema PbtFnSchema,
+    req_clauses List[syntax.ExprId],
+    target_kind ClauseKind,
+    target_ens syntax.ExprId,
+    target_line Int,
+    vals List[Int]
+) PbtTestOutcome {
+    let reject = PbtTestOutcome { pre_ok = false, falsified = false, return_text = "", pred_text = "", fail_line = 0 }
+    if vals.len() != schema.slots.len() { return reject }
+    var si = 0
+    while si < schema.slots.len() {
+        if vals[si] < schema.slots[si].lo || vals[si] > schema.slots[si].hi {
+            return reject
+        }
+        si = v_inc(si)
+    }
+    var env = pbt_build_param_env(schema, vals)
+    var ctx = PbtEvalCtx { steps = 0, step_limit = PBT_MAX_EXEC_STEPS, call_depth = 0 }
+
+    // 1. Check scalar `where` refinements (`self` bound to the parameter/field value)
+    var wi = 0
+    while wi < schema.where_checks.len() {
+        let (bk, we) = schema.where_checks[wi]
+        var w_val_opt Option[PbtVal] = None
+        var sj = 0
+        while sj < schema.slots.len() {
+            if schema.slots[sj].bind_key == bk && sj < vals.len() {
+                w_val_opt = Some(match schema.slots[sj].kind {
+                        PbtSlotKind.SlotInt => PbtVal.of_int(vals[sj])
+                        PbtSlotKind.SlotBool => PbtVal.of_bool(vals[sj] != 0)
+                })
+                break
+            }
+            sj = v_inc(sj)
+        }
+        match w_val_opt {
+            Some(wv) => {
+                var wenv List[PbtEnvBinding] = [PbtEnvBinding { name = "self", val = wv }]
+                let wr = pbt_eval_expr(arena, prog, we, wenv, ctx, 0)
+                if wr.status.tag() != PbtExecStatus.ExecOk.tag()
+                    || wr.val.kind.tag() != PbtValKind.ValBool.tag() || !wr.val.bool_val {
+                    return reject
+                }
+            }
+            None => { return reject }
+        }
+        wi = v_inc(wi)
+    }
+
+    // 2. Check record-level `where` invariants (`self` bound to the record value + fields in scope)
+    var rwi = 0
+    while rwi < schema.rec_wheres.len() {
+        let (pname, rwe) = schema.rec_wheres[rwi]
+        match pbt_env_get(env, pname) {
+            Some(rv) => {
+                var renv List[PbtEnvBinding] = [PbtEnvBinding { name = "self", val = rv }]
+                var fi = 0
+                while fi < rv.field_names.len() && fi < rv.field_vals.len() {
+                    renv.push(PbtEnvBinding { name = rv.field_names[fi], val = rv.field_vals[fi] })
+                    fi = v_inc(fi)
+                }
+                let rr = pbt_eval_expr(arena, prog, rwe, renv, ctx, 0)
+                if rr.status.tag() != PbtExecStatus.ExecOk.tag()
+                    || rr.val.kind.tag() != PbtValKind.ValBool.tag() || !rr.val.bool_val {
+                    return reject
+                }
+            }
+            None => { return reject }
+        }
+        rwi = v_inc(rwi)
+    }
+
+    // 3. Check ALL `requires` clauses strictly (EVERY clause MUST evaluate to `Some(true)`!)
+    var ri = 0
+    while ri < req_clauses.len() {
+        let rr = pbt_eval_expr(arena, prog, req_clauses[ri], env, ctx, 0)
+        if rr.status.tag() != PbtExecStatus.ExecOk.tag()
+            || rr.val.kind.tag() != PbtValKind.ValBool.tag() || !rr.val.bool_val {
+            return reject
+        }
+        ri = v_inc(ri)
+    }
+
+    // 4. Execute function body safely within remaining step budget
+    var body_env = env
+    let br = pbt_eval_stmts(arena, prog, d.body, body_env, ctx, 0)
+    if br.status.tag() == PbtExecStatus.ExecAssertFail.tag() {
+        let line_match = target_kind.tag() == ClauseKind.ClauseAssert.tag()
+            && (target_line <= 0 || br.assert_line == target_line)
+        if line_match {
+            return PbtTestOutcome {
+                pre_ok = true
+                falsified = true
+                return_text = "<assert failed at line " ++ text.from_int(br.assert_line) ++ ">"
+                pred_text = "assert " ++ br.assert_pred
+                fail_line = br.assert_line
+            }
+        }
+        return PbtTestOutcome { pre_ok = true, falsified = false, return_text = "", pred_text = "", fail_line = 0 }
+    }
+    if br.status.tag() != PbtExecStatus.ExecOk.tag() && br.status.tag() != PbtExecStatus.ExecReturn.tag() {
+        return PbtTestOutcome { pre_ok = true, falsified = false, return_text = "", pred_text = "", fail_line = 0 }
+    }
+    if target_kind.tag() == ClauseKind.ClauseEnsures.tag() && target_ens.is_some() {
+        var ens_env = env
+        ens_env.push(PbtEnvBinding { name = "result", val = br.val })
+        let er = pbt_eval_expr(arena, prog, target_ens, ens_env, ctx, 0)
+        if er.status.tag() == PbtExecStatus.ExecOk.tag()
+            && er.val.kind.tag() == PbtValKind.ValBool.tag() && !er.val.bool_val {
+            return PbtTestOutcome {
+                pre_ok = true
+                falsified = true
+                return_text = br.val.format()
+                pred_text = "ensures " ++ syntax.SyntaxFmt.expr_to_text(arena, target_ens)
+                fail_line = target_line
+            }
+        }
+    }
+    PbtTestOutcome { pre_ok = true, falsified = false, return_text = br.val.format(), pred_text = "", fail_line = 0 }
+}
+
+// ============================================================================
+// 6. Structured PBT Results & `PbtShrinkRunner`
+// ============================================================================
+
+pub record PbtObligResult {
+    pub fn_name      Text
+    pub line         Int
+    pub status       PbtStatus
+    pub seed         PbtSeed
+    pub trials_run   Int
+    pub shrink_steps Int
+    pub bindings     Text
+    pub return_val   Text
+    pub predicate    Text
+    pub replay_cmd   Text
+    pub advisory     Text
+}
+
+impl PbtObligResult {
+    pub pure fn format_human(self) Text {
+        match self.status {
+            PbtStatus.PbtCounterexampleFound => {
+                "PBT shrunk counterexample for `" ++ self.fn_name ++ "` ("
+                    ++ text.from_int(self.shrink_steps) ++ " shrink steps, seed "
+                    ++ text.from_int(self.seed.raw()) ++ "): "
+                    ++ self.bindings ++ " => result = " ++ self.return_val
+                    ++ " violates `" ++ self.predicate ++ "`\n    " ++ self.replay_cmd
+            }
+            PbtStatus.PbtPassed => {
+                "pbt: `" ++ self.fn_name ++ "` tested (x" ++ text.from_int(self.trials_run)
+                    ++ ", seed " ++ text.from_int(self.seed.raw()) ++ ") — NOT proved"
+            }
+            PbtStatus.PbtSkipped => "pbt: `" ++ self.fn_name ++ "` skipped (" ++ self.advisory ++ ")"
+        }
+    }
+}
+
+pub record PbtProgramReport {
+    pub seed              PbtSeed
+    pub obligations_tried Int
+    pub counterexamples   Int
+    pub passed_not_proved Int
+    pub skipped           Int
+    pub results           List[PbtObligResult]
+}
+
+impl PbtProgramReport {
+    pub pure fn empty(seed PbtSeed) PbtProgramReport
+        ensures result.obligations_tried == 0 && result.counterexamples == 0 && result.passed_not_proved == 0
+    {
+        PbtProgramReport {
+            seed = seed
+            obligations_tried = 0
+            counterexamples = 0
+            passed_not_proved = 0
+            skipped = 0
+            results = []
+        }
+    }
+
+    pub pure fn format_human(self) Text
+        ensures result.len() >= 0
+    {
+        if self.results.len() == 0 {
+            return ""
+        }
+        let b = text.TextBuilder.new()
+        var i = 0
+        while i < self.results.len() {
+            if i > 0 { b.push("\n") }
+            b.push("  ")
+            b.push(self.results[i].format_human())
+            i = v_inc(i)
+        }
+        b.finish()
+    }
+}
+
+pub record PbtShrinkRunner {}
+
+pure fn pbt_replay_command(seed PbtSeed, target_path Text) Text {
+    let f = if target_path.is_empty() { "<file>" } else { target_path }
+    "replay: tautc check --pbt-on-unknown --pbt-seed " ++ text.from_int(seed.raw()) ++ " " ++ f
+}
+
+pure fn pbt_find_decl_for_fn(
+    arena syntax.AstArena,
+    prog syntax.ProgramNode,
+    fn_name Text
+) Option[(syntax.DeclNode, Text)] {
+    var i = 0
+    while i < prog.decls.len() {
+        match arena_get_decl(arena, prog.decls[i]) {
+            Some(d) => {
+                if d.kind.tag() == syntax.DeclKind.DkFn.tag() && d.name == fn_name {
+                    return Some((d, ""))
+                }
+                if d.kind.tag() == syntax.DeclKind.DkImpl.tag() {
+                    var mi = 0
+                    while mi < d.methods.len() {
+                        match arena_get_decl(arena, d.methods[mi]) {
+                            Some(md) => {
+                                let qn = if d.name.is_empty() { md.name } else { d.name ++ "." ++ md.name }
+                                if md.kind.tag() == syntax.DeclKind.DkFn.tag()
+                                    && (qn == fn_name || md.name == fn_name) {
+                                    return Some((md, d.name))
+                                }
+                            }
+                            None => {}
+                        }
+                        mi = v_inc(mi)
+                    }
+                }
+            }
+            None => {}
+        }
+        i = v_inc(i)
+    }
+    None
+}
+
+pure fn pbt_shrink_witness(
+    arena syntax.AstArena,
+    prog syntax.ProgramNode,
+    d syntax.DeclNode,
+    schema PbtFnSchema,
+    req_clauses List[syntax.ExprId],
+    target_kind ClauseKind,
+    target_ens syntax.ExprId,
+    target_line Int,
+    init_vals List[Int],
+    init_out PbtTestOutcome
+) (List[Int], PbtTestOutcome, Int) {
+    var cur = init_vals
+    var cur_out = init_out
+    var steps = 0
+    while steps < PBT_MAX_SHRINK_STEPS
+        invariant steps >= 0
+    {
+        var improved = false
+        var si = 0
+        while si < schema.slots.len() && si < cur.len() && !improved
+            invariant steps >= 0
+        {
+            let sl = schema.slots[si]
+            let cands = pbt_slot_shrink_candidates(cur[si], sl.kind, sl.lo, sl.hi)
+            var ci = 0
+            while ci < cands.len() && !improved
+                invariant steps >= 0
+            {
+                var nxt = cur
+                nxt[si] = cands[ci]
+                if pbt_vec_strictly_smaller(nxt, cur) {
+                    let res = pbt_eval_candidate(
+                        arena, prog, d, schema, req_clauses, target_kind, target_ens, target_line, nxt
+                    )
+                    if res.pre_ok && res.falsified {
+                        cur = nxt
+                        cur_out = res
+                        steps = v_inc(steps)
+                        improved = true
+                    }
+                }
+                ci = v_inc(ci)
+            }
+            si = v_inc(si)
+        }
+        if !improved { break }
+    }
+    (cur, cur_out, steps)
+}
+
+pure fn pbt_corner_vector(schema PbtFnSchema, idx Int) List[Int] {
+    let corners = [0, 1, -1, 2, -2, 255, -255, 10, -10]
+    var out List[Int] = []
+    var k = idx
+    var si = 0
+    while si < schema.slots.len() {
+        let sl = schema.slots[si]
+        let v = match sl.kind {
+            PbtSlotKind.SlotBool => k & 1
+            PbtSlotKind.SlotInt => {
+                let ci = k % corners.len()
+                let c = if ci >= 0 && ci < corners.len() { corners[ci] } else { 0 }
+                if c < sl.lo { sl.lo } else if c > sl.hi { sl.hi } else { c }
+            }
+        }
+        out.push(v)
+        k = k / (if sl.kind.tag() == PbtSlotKind.SlotBool.tag() { 2 } else { 3 })
+        si = v_inc(si)
+    }
+    out
+}
+
+pub record PbtRunOutcome {
+    pub report         VerifyReport
+    pub pbt            PbtProgramReport
+    pub clauses_proved Int
+    pub ok             Bool
+}
+
+impl PbtShrinkRunner {
+    /// Runs deterministic seeded PBT + well-founded minimal shrinking for a single `Unknown` obligation.
+    /// NEVER returns a `Proved` verdict (`PbtPassed` is strictly advisory `NOT proved`).
+    pub pure fn run_for_obligation(
+        parsed syntax.ParseOutput,
+        src Text,
+        types TypeTable,
+        fn_name Text,
+        kind ClauseKind,
+        clause_line Int,
+        seed PbtSeed,
+        target_path Text
+    ) PbtObligResult
+        ensures result.trials_run >= 0 && result.shrink_steps >= 0
+    {
+        let replay = pbt_replay_command(seed, target_path)
+        let (d, owner_ty) = match pbt_find_decl_for_fn(parsed.arena, parsed.program, fn_name) {
+            Some(pair) => pair
+            None => {
+                return PbtObligResult {
+                    fn_name = fn_name, line = clause_line, status = PbtStatus.PbtSkipped, seed = seed
+                    trials_run = 0, shrink_steps = 0, bindings = "", return_val = "", predicate = ""
+                    replay_cmd = replay, advisory = "function declaration not found"
+                }
+            }
+        }
+        if !d.is_pure || d.is_unsafe || d.is_ghost || d.is_proof || d.body.len() == 0 {
+            return PbtObligResult {
+                fn_name = fn_name, line = clause_line, status = PbtStatus.PbtSkipped, seed = seed
+                trials_run = 0, shrink_steps = 0, bindings = "", return_val = "", predicate = ""
+                replay_cmd = replay, advisory = "not an eligible pure function"
+            }
+        }
+        let schema = pbt_build_fn_schema(parsed.arena, types, d, owner_ty)
+        if !schema.ok {
+            return PbtObligResult {
+                fn_name = fn_name, line = clause_line, status = PbtStatus.PbtSkipped, seed = seed
+                trials_run = 0, shrink_steps = 0, bindings = "", return_val = "", predicate = ""
+                replay_cmd = replay, advisory = "unsupported parameter types (only Int*/UInt*/Bool/flat scalar records)"
+            }
+        }
+        var reqs List[syntax.ExprId] = []
+        var target_ens = syntax.ExprId.none()
+        var ci = 0
+        while ci < d.clauses.len() {
+            let cid = d.clauses[ci]
+            let ck = classify_fn_clause(src, parsed.arena, cid)
+            if ck.tag() == FnClauseKind.FnRequires.tag() {
+                reqs.push(cid)
+            } else if ck.tag() == FnClauseKind.FnEnsures.tag() {
+                match arena_get_expr(parsed.arena, cid) {
+                    Some(en) => if !target_ens.is_some() || (clause_line > 0 && en.span.line == clause_line) {
+                        target_ens = cid
+                    }
+                    None => {}
+                }
+            }
+            ci = v_inc(ci)
+        }
+        if kind.tag() == ClauseKind.ClauseEnsures.tag() && !target_ens.is_some() {
+            return PbtObligResult {
+                fn_name = fn_name, line = clause_line, status = PbtStatus.PbtSkipped, seed = seed
+                trials_run = 0, shrink_steps = 0, bindings = "", return_val = "", predicate = ""
+                replay_cmd = replay, advisory = "no matching ensures clause"
+            }
+        }
+
+        // Phase A: Boundary corners + Phase B: Seeded SplitMix64 random draws
+        var rng = SplitMix64.from_seed(seed)
+        var trials_ok = 0
+        var draws = 0
+        var found_cex = false
+        var cex_line = clause_line
+        var cex_steps = 0
+        var cex_bindings = ""
+        var cex_ret = ""
+        var cex_pred = ""
+        while draws < PBT_MAX_REJECT_DRAWS && trials_ok < PBT_MAX_TRIALS
+            invariant draws >= 0 && trials_ok >= 0 && cex_steps >= 0
+        {
+            var cand List[Int] = []
+            if draws < 36 {
+                cand = pbt_corner_vector(schema, draws)
+            } else {
+                var si = 0
+                while si < schema.slots.len() {
+                    let sl = schema.slots[si]
+                    let v = match sl.kind {
+                        PbtSlotKind.SlotBool => rng.next_word() & 1
+                        PbtSlotKind.SlotInt => if sl.lo <= sl.hi { rng.next_biased_int(sl.lo, sl.hi, trials_ok) } else { sl.lo }
+                    }
+                    cand.push(v)
+                    si = v_inc(si)
+                }
+            }
+            let out = pbt_eval_candidate(
+                parsed.arena, parsed.program, d, schema, reqs, kind, target_ens, clause_line, cand
+            )
+            if out.pre_ok {
+                trials_ok = v_inc(trials_ok)
+                if out.falsified {
+                    let (min_vals, min_out, s_steps) = pbt_shrink_witness(
+                        parsed.arena, parsed.program, d, schema, reqs, kind, target_ens, clause_line, cand, out
+                    )
+                    found_cex = true
+                    cex_line = if min_out.fail_line > 0 { min_out.fail_line } else { clause_line }
+                    cex_steps = if s_steps > 0 { s_steps } else { 0 }
+                    cex_bindings = pbt_format_bindings(schema, min_vals)
+                    cex_ret = min_out.return_text
+                    cex_pred = min_out.pred_text
+                    break
+                }
+            }
+            draws = v_inc(draws)
+        }
+        var final_trials = 0
+        if trials_ok > 0 { final_trials = trials_ok }
+        var final_steps = 0
+        if cex_steps > 0 { final_steps = cex_steps }
+        if found_cex {
+            return PbtObligResult {
+                fn_name = fn_name
+                line = cex_line
+                status = PbtStatus.PbtCounterexampleFound
+                seed = seed
+                trials_run = final_trials
+                shrink_steps = final_steps
+                bindings = cex_bindings
+                return_val = cex_ret
+                predicate = cex_pred
+                replay_cmd = replay
+                advisory = ""
+            }
+        }
+        PbtObligResult {
+            fn_name = fn_name
+            line = clause_line
+            status = PbtStatus.PbtPassed
+            seed = seed
+            trials_run = final_trials
+            shrink_steps = 0
+            bindings = ""
+            return_val = ""
+            predicate = ""
+            replay_cmd = replay
+            advisory = "tested (x" ++ text.from_int(final_trials) ++ ", seed " ++ text.from_int(seed.raw()) ++ ") — NOT proved"
+        }
+    }
+
+    /// Runs deterministic PBT + minimal counterexample shrinking over all `Unknown` (`ClauseStatus.Unsupported`)
+    /// obligations in `rep`.
+    /// ABSOLUTE SOUNDNESS INVARIANT:
+    ///   - `result.report.clauses_proved == rep.clauses_proved` (PBT NEVER increases proved count!)
+    ///   - `!rep.ok => !result.report.ok` (PBT NEVER turns a failing check into a passing check!)
+    pub pure fn run_on_unknowns(
+        parsed syntax.ParseOutput,
+        src Text,
+        rep VerifyReport,
+        seed PbtSeed,
+        target_path Text
+    ) PbtRunOutcome
+        ensures result.clauses_proved == rep.clauses_proved
+    {
+        var pbt_rep = PbtProgramReport.empty(seed)
+        if rep.ok && rep.clauses_unsupported == 0 {
+            return PbtRunOutcome {
+                report = rep
+                pbt = pbt_rep
+                clauses_proved = rep.clauses_proved
+                ok = rep.ok
+            }
+        }
+        var out_diags = rep.diagnostics
+        var out_cos = rep.clause_outcomes
+        var out_refuted = rep.clauses_refuted
+        var out_unsup = rep.clauses_unsupported
+        var i = 0
+        while i < out_cos.len() {
+            let co = out_cos[i]
+            if co.status.tag() == ClauseStatus.Unsupported.tag()
+                && (co.kind.tag() == ClauseKind.ClauseEnsures.tag()
+                || co.kind.tag() == ClauseKind.ClauseAssert.tag()) {
+                let res = PbtShrinkRunner.run_for_obligation(
+                    parsed, src, rep.hir.types, co.fn_name, co.kind, co.line, seed, target_path
+                )
+                pbt_rep.obligations_tried = v_inc(pbt_rep.obligations_tried)
+                pbt_rep.results.push(res)
+                let next_st = co.status.apply_pbt(res.status)
+                match res.status {
+                    PbtStatus.PbtCounterexampleFound => {
+                        pbt_rep.counterexamples = v_inc(pbt_rep.counterexamples)
+                        out_cos[i] = ClauseOutcome {
+                            fn_name = co.fn_name, kind = co.kind, status = next_st
+                            detail = res.bindings ++ " => result = " ++ res.return_val ++ " violates `" ++ res.predicate ++ "`"
+                            line = res.line
+                        }
+                        if out_unsup > 0 { out_unsup = v_dec(out_unsup) }
+                        out_refuted = v_inc(out_refuted)
+                        let marker = "`" ++ co.fn_name ++ "`"
+                        var replaced = false
+                        var di = 0
+                        while di < out_diags.len() {
+                            let dd = out_diags[di]
+                            let is_unk = dd.code.tag() == DiagCode.E0411.tag() || dd.code.tag() == DiagCode.E0410.tag()
+                            if is_unk && dd.message.contains(marker) && (co.line <= 0 || dd.line == co.line) {
+                                out_diags[di] = Diag {
+                                    code = DiagCode.E0414
+                                    message = "PBT shrunk counterexample disproves `" ++ res.predicate ++ "` on `"
+                                        ++ co.fn_name ++ "` (" ++ text.from_int(res.shrink_steps)
+                                        ++ " shrink steps): " ++ res.bindings ++ " => result = " ++ res.return_val
+                                    hint = res.replay_cmd
+                                    line = res.line
+                                    col = dd.col
+                                }
+                                replaced = true
+                                break
+                            }
+                            di = v_inc(di)
+                        }
+                        if !replaced {
+                            out_diags.push(Diag {
+                                    code = DiagCode.E0414
+                                    message = "PBT shrunk counterexample disproves `" ++ res.predicate ++ "` on `"
+                                    ++ co.fn_name ++ "` (" ++ text.from_int(res.shrink_steps)
+                                    ++ " shrink steps): " ++ res.bindings ++ " => result = " ++ res.return_val
+                                    hint = res.replay_cmd
+                                    line = res.line
+                                    col = 1
+                            })
+                        }
+                    }
+                    PbtStatus.PbtPassed => {
+                        pbt_rep.passed_not_proved = v_inc(pbt_rep.passed_not_proved)
+                        // ABSOLUTE SOUNDNESS BARRIER: leave `ClauseStatus.Unsupported`, `E0411`/`E0410`,
+                        // `clauses_proved`, and `ok == false` untouched; append strictly advisory note!
+                        let marker = "`" ++ co.fn_name ++ "`"
+                        var di = 0
+                        while di < out_diags.len() {
+                            let dd = out_diags[di]
+                            let is_unk = dd.code.tag() == DiagCode.E0411.tag() || dd.code.tag() == DiagCode.E0410.tag()
+                            if is_unk && dd.message.contains(marker) && (co.line <= 0 || dd.line == co.line) {
+                                let sep = if dd.hint.is_empty() { "" } else { "; " }
+                                out_diags[di] = Diag {
+                                    code = dd.code
+                                    message = dd.message
+                                    hint = dd.hint ++ sep ++ "pbt: " ++ res.advisory
+                                    line = dd.line
+                                    col = dd.col
+                                }
+                                break
+                            }
+                            di = v_inc(di)
+                        }
+                    }
+                    PbtStatus.PbtSkipped => {
+                        pbt_rep.skipped = v_inc(pbt_rep.skipped)
+                    }
+                }
+            }
+            i = v_inc(i)
+        }
+        let final_ok = if !rep.ok { false } else { out_diags.len() == 0 && out_refuted == 0 && out_unsup == 0 }
+        let next_rep = VerifyReport {
+            ok = final_ok
+            diagnostics = out_diags
+            warnings = rep.warnings
+            proofs = rep.proofs
+            clause_outcomes = out_cos
+            l0_proofs = rep.l0_proofs
+            farkas_certified = rep.farkas_certified
+            bv_certified = rep.bv_certified
+            dep_kernel_certs = rep.dep_kernel_certs
+            dep_kernel_theorems = rep.dep_kernel_theorems
+            dep_certs = rep.dep_certs
+            dep_arm_failures = rep.dep_arm_failures
+            proof_step_certs = rep.proof_step_certs
+            proof_step_replayed = rep.proof_step_replayed
+            sorry_taint = rep.sorry_taint
+            p3 = rep.p3
+            lean_imports = rep.lean_imports
+            clauses_proved = rep.clauses_proved
+            clauses_refuted = out_refuted
+            clauses_unsupported = out_unsup
+            hir = rep.hir
+        }
+        PbtRunOutcome {
+            report = next_rep
+            pbt = pbt_rep
+            clauses_proved = rep.clauses_proved
+            ok = final_ok
+        }
+    }
+}

@@ -1,0 +1,266 @@
+// packages/taut-compiler/verify/proofs/parallel_gid_pbt_modelcheck.taut
+// Exhaustive L2-b `@verify.model_check` Protocol Verification (Positive + Red-Formal Fault Controls)
+// for the Stage-3 256-Bit Parallel GID Merger & Hermit-Style PBT Counterexample Shrinker.
+//
+// Zero handwritten `.lean` / TLA+ files — 100% Pure Taut verified by `tautc modelcheck`!
+
+import std.verify
+
+// ============================================================================
+// Protocol 1: Hermit PBT Absolute Soundness Barrier & Guarded Shrinker
+// ============================================================================
+
+pub enum PbtBarrierEvent {
+    VerifyClauseProved
+    VerifyClauseUnknown
+    PbtPassOnUnknown
+    PbtCexOnUnknown
+    ShrinkGuardedStep
+    UnsoundPromotePbtPass
+    UnfilteredShrinkDropRequires
+}
+
+pub enum PbtBarrierReject {
+    Disabled
+}
+
+pub record PbtBarrierState {
+    pub proved_before  Int
+    pub proved_after   Int
+    pub unknown_count  Int
+    pub refuted_count  Int
+    pub shrink_val     Int
+    pub shrink_req_ok  Bool
+    pub shrink_cex_ok  Bool
+}
+
+pub pure fn init_pbt_barrier() PbtBarrierState {
+    PbtBarrierState {
+        proved_before = 1
+        proved_after = 1
+        unknown_count = 0
+        refuted_count = 0
+        shrink_val = 4
+        shrink_req_ok = true
+        shrink_cex_ok = true
+    }
+}
+
+pub pure fn pbt_barrier_safe_events(s PbtBarrierState) List[PbtBarrierEvent] {
+    [
+        PbtBarrierEvent.VerifyClauseProved,
+        PbtBarrierEvent.VerifyClauseUnknown,
+        PbtBarrierEvent.PbtPassOnUnknown,
+        PbtBarrierEvent.PbtCexOnUnknown,
+        PbtBarrierEvent.ShrinkGuardedStep
+    ]
+}
+
+pub pure fn pbt_barrier_fault_promote_events(s PbtBarrierState) List[PbtBarrierEvent] {
+    [
+        PbtBarrierEvent.VerifyClauseUnknown,
+        PbtBarrierEvent.PbtPassOnUnknown,
+        PbtBarrierEvent.UnsoundPromotePbtPass
+    ]
+}
+
+pub pure fn pbt_barrier_fault_shrink_events(s PbtBarrierState) List[PbtBarrierEvent] {
+    [
+        PbtBarrierEvent.VerifyClauseUnknown,
+        PbtBarrierEvent.PbtCexOnUnknown,
+        PbtBarrierEvent.ShrinkGuardedStep,
+        PbtBarrierEvent.UnfilteredShrinkDropRequires
+    ]
+}
+
+pub pure fn inv_proved_never_inflated(s PbtBarrierState) Bool {
+    s.proved_after == s.proved_before
+}
+
+pub pure fn inv_shrink_preserves_valid_cex(s PbtBarrierState) Bool {
+    s.shrink_req_ok && s.shrink_cex_ok && s.shrink_val >= 0
+}
+
+@verify.model_check(
+    name = "safe_pbt_soundness_barrier",
+    init = init_pbt_barrier,
+    events = pbt_barrier_safe_events,
+    invariants = [inv_proved_never_inflated, inv_shrink_preserves_valid_cex],
+    max_states = 256
+)
+@verify.model_check(
+    name = "fault_unsound_pbt_promote",
+    baseline = safe_pbt_soundness_barrier,
+    fault_action = UnsoundPromotePbtPass,
+    init = init_pbt_barrier,
+    events = pbt_barrier_fault_promote_events,
+    invariants = [inv_proved_never_inflated, inv_shrink_preserves_valid_cex],
+    expect_violation = "inv_proved_never_inflated",
+    max_states = 256
+)
+@verify.model_check(
+    name = "fault_unfiltered_shrink",
+    baseline = safe_pbt_soundness_barrier,
+    fault_action = UnfilteredShrinkDropRequires,
+    init = init_pbt_barrier,
+    events = pbt_barrier_fault_shrink_events,
+    invariants = [inv_proved_never_inflated, inv_shrink_preserves_valid_cex],
+    expect_violation = "inv_shrink_preserves_valid_cex",
+    max_states = 256
+)
+impl StateMachine for PbtBarrierState {
+    type Event = PbtBarrierEvent
+    type Rejection = PbtBarrierReject
+
+    pub pure fn step(self, ev PbtBarrierEvent) Result[PbtBarrierState, PbtBarrierReject] {
+        match ev {
+            PbtBarrierEvent.VerifyClauseProved => if self.proved_before < 2 {
+                Ok(PbtBarrierState { ..self, proved_before = self.proved_before + 1, proved_after = self.proved_after + 1 })
+            } else {
+                Err(PbtBarrierReject.Disabled)
+            }
+            PbtBarrierEvent.VerifyClauseUnknown => if self.unknown_count < 2 {
+                Ok(PbtBarrierState { ..self, unknown_count = self.unknown_count + 1 })
+            } else {
+                Err(PbtBarrierReject.Disabled)
+            }
+            PbtBarrierEvent.PbtPassOnUnknown => if self.unknown_count > 0 {
+                // ABSOLUTE SOUNDNESS BARRIER: passing PBT trials NEVER promote Unknown to Proved!
+                Ok(self)
+            } else {
+                Err(PbtBarrierReject.Disabled)
+            }
+            PbtBarrierEvent.PbtCexOnUnknown => if self.unknown_count > 0 && self.refuted_count < 2 {
+                Ok(PbtBarrierState { ..self, unknown_count = self.unknown_count - 1, refuted_count = self.refuted_count + 1 })
+            } else {
+                Err(PbtBarrierReject.Disabled)
+            }
+            PbtBarrierEvent.ShrinkGuardedStep => if self.refuted_count > 0 && self.shrink_val > 1 {
+                Ok(PbtBarrierState { ..self, shrink_val = self.shrink_val - 1, shrink_req_ok = true, shrink_cex_ok = true })
+            } else {
+                Err(PbtBarrierReject.Disabled)
+            }
+            PbtBarrierEvent.UnsoundPromotePbtPass => if self.unknown_count > 0 {
+                Ok(PbtBarrierState { ..self, unknown_count = self.unknown_count - 1, proved_after = self.proved_after + 1 })
+            } else {
+                Err(PbtBarrierReject.Disabled)
+            }
+            PbtBarrierEvent.UnfilteredShrinkDropRequires => if self.refuted_count > 0 && self.shrink_val > 0 {
+                Ok(PbtBarrierState { ..self, shrink_val = 0, shrink_req_ok = false })
+            } else {
+                Err(PbtBarrierReject.Disabled)
+            }
+        }
+    }
+}
+
+// ============================================================================
+// Protocol 2: 256-Bit `SymbolGid` Deterministic Parallel Worker Merge
+// ============================================================================
+
+pub enum GidMergeEvent {
+    Worker1ThenWorker2Sorted
+    Worker2ThenWorker1Sorted
+    AssignFastGid
+    AssignSlowGid
+    UnsortedWorker2First
+}
+
+pub enum GidMergeReject {
+    Disabled
+}
+
+pub record GidMergeState {
+    pub first_gid     Int
+    pub second_gid    Int
+    pub merged        Bool
+    pub fast_w2       Int
+    pub slow_w2       Int
+}
+
+pub pure fn init_gid_merge() GidMergeState {
+    GidMergeState {
+        first_gid = 0
+        second_gid = 0
+        merged = false
+        fast_w2 = 10
+        slow_w2 = -10
+    }
+}
+
+pub pure fn gid_merge_safe_events(s GidMergeState) List[GidMergeEvent] {
+    [
+        GidMergeEvent.Worker1ThenWorker2Sorted,
+        GidMergeEvent.Worker2ThenWorker1Sorted,
+        GidMergeEvent.AssignFastGid,
+        GidMergeEvent.AssignSlowGid
+    ]
+}
+
+pub pure fn gid_merge_fault_events(s GidMergeState) List[GidMergeEvent] {
+    [
+        GidMergeEvent.Worker1ThenWorker2Sorted,
+        GidMergeEvent.UnsortedWorker2First
+    ]
+}
+
+pub pure fn inv_merge_order_deterministic(s GidMergeState) Bool {
+    !s.merged || (s.first_gid == 10 && s.second_gid == 20 && s.first_gid < s.second_gid)
+}
+
+pub pure fn inv_bit63_fast_slow_disjoint(s GidMergeState) Bool {
+    s.fast_w2 >= 0 && s.slow_w2 < 0 && s.fast_w2 != s.slow_w2
+}
+
+@verify.model_check(
+    name = "safe_gid_parallel_merge",
+    init = init_gid_merge,
+    events = gid_merge_safe_events,
+    invariants = [inv_merge_order_deterministic, inv_bit63_fast_slow_disjoint],
+    max_states = 256
+)
+@verify.model_check(
+    name = "fault_unsorted_worker_merge",
+    baseline = safe_gid_parallel_merge,
+    fault_action = UnsortedWorker2First,
+    init = init_gid_merge,
+    events = gid_merge_fault_events,
+    invariants = [inv_merge_order_deterministic, inv_bit63_fast_slow_disjoint],
+    expect_violation = "inv_merge_order_deterministic",
+    max_states = 256
+)
+impl StateMachine for GidMergeState {
+    type Event = GidMergeEvent
+    type Rejection = GidMergeReject
+
+    pub pure fn step(self, ev GidMergeEvent) Result[GidMergeState, GidMergeReject] {
+        match ev {
+            GidMergeEvent.Worker1ThenWorker2Sorted => if !self.merged {
+                Ok(GidMergeState { ..self, first_gid = 10, second_gid = 20, merged = true })
+            } else {
+                Err(GidMergeReject.Disabled)
+            }
+            GidMergeEvent.Worker2ThenWorker1Sorted => if !self.merged {
+                // Canonical GID sort orders `(20, 10) -> (10, 20)` regardless of worker arrival order!
+                Ok(GidMergeState { ..self, first_gid = 10, second_gid = 20, merged = true })
+            } else {
+                Err(GidMergeReject.Disabled)
+            }
+            GidMergeEvent.AssignFastGid => if self.fast_w2 < 12 {
+                Ok(GidMergeState { ..self, fast_w2 = self.fast_w2 + 1 })
+            } else {
+                Err(GidMergeReject.Disabled)
+            }
+            GidMergeEvent.AssignSlowGid => if self.slow_w2 > -12 {
+                Ok(GidMergeState { ..self, slow_w2 = self.slow_w2 - 1 })
+            } else {
+                Err(GidMergeReject.Disabled)
+            }
+            GidMergeEvent.UnsortedWorker2First => if !self.merged {
+                Ok(GidMergeState { ..self, first_gid = 20, second_gid = 10, merged = true })
+            } else {
+                Err(GidMergeReject.Disabled)
+            }
+        }
+    }
+}

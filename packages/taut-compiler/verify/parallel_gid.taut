@@ -1,0 +1,1128 @@
+// packages/taut-compiler/verify/parallel_gid.taut
+// Vx-Style 256-Bit Content-Addressed Symbol GID & 8-Rule Frozen Parallel-Frontend Checker.
+//
+// Architectural provenance:
+//   - Flat 256-bit `SymbolGid` (`w0` module hash, `w1` local symbol hash, `w2` bit-63-tagged
+//     fast/slow generic-context word, `w3` visibility/policy/ABI flags) and the 8-Rule Frozen
+//     Parallel-Frontend invariants are inspired by `vx-lang/Vx`
+//     (`docs/language_rules_for_a_parallel_compiler.md`), engineered cleanly in 100% Pure Taut
+//     with 0 `unsafe`, 0 closed-enum `_ =>` wildcards (`H22`), and self-host `cli.taut` parity.
+//
+// Certified natively in Pure Taut + `taut-lean --strict` (`parallel_gid_pbt_proofs.taut`).
+
+import std.ffi
+import std.text
+import taut_compiler.syntax
+
+pub const GID_DOM_MOD Int = 5871781006564002453
+pub const GID_DOM_SYM Int = -7723592293110705685
+pub const GID_DOM_ARG Int = 2685821657736338717
+pub const GID_SLOW_BIT Int = -9223372036854775808
+pub const GID_LOW63_MASK Int = 9223372036854775807
+pub const GID_MASK16 Int = 65535
+pub const GID_MASK15 Int = 32767
+pub const GID_FAST_MAX_ARGS Int = 4
+pub const GID_FREEZE_RULE_COUNT Int = 8
+
+// ============================================================================
+// 1. Nominal IDs & `@ffi.repr(UInt8)` Tags (`D-54`, `D-60`)
+// ============================================================================
+
+@derive(Eq, Ord, Hash, Display)
+pub type GidArenaIdx = Int where self >= 0
+
+@derive(Eq, Ord, Hash, Display)
+pub type GidFlagBits = Int where self >= 0
+
+@derive(Eq, Ord, Hash, Display)
+pub type ParallelFreezeRuleId = Int where self >= 1 && self <= 8
+
+@ffi.repr(UInt8)
+@derive(Eq, EnumName)
+pub enum GidDeclTag {
+    GidFn        = 0
+    GidMethod    = 1
+    GidRecord    = 2
+    GidEnum      = 3
+    GidTrait     = 4
+    GidTypeAlias = 5
+    GidConst     = 6
+    GidExternFn  = 7
+}
+
+impl GidDeclTag {
+    @deny(wildcard_match)
+    pub pure fn slug(self) Text {
+        match self {
+            GidDeclTag.GidFn => "fn"
+            GidDeclTag.GidMethod => "method"
+            GidDeclTag.GidRecord => "record"
+            GidDeclTag.GidEnum => "enum"
+            GidDeclTag.GidTrait => "trait"
+            GidDeclTag.GidTypeAlias => "type"
+            GidDeclTag.GidConst => "const"
+            GidDeclTag.GidExternFn => "extern_fn"
+        }
+    }
+}
+
+/// Closed 8-Rule Frozen Parallel-Frontend Classification (inspired by Vx parallel compiler rules).
+@ffi.repr(UInt8)
+@derive(Eq, EnumName)
+pub enum FreezeRuleKind {
+    Rule1ExplicitParamRetTypes = 1
+    Rule2KnownTypeLayouts      = 2
+    Rule3ClosedGenericBounds   = 3
+    Rule4SingleNameDispatch    = 4
+    Rule5ExplicitCasts         = 5
+    Rule6TypeOwnedDrop         = 6
+    Rule7PreResolvedMacros     = 7
+    Rule8NoBodyGlobalDecls     = 8
+}
+
+impl FreezeRuleKind {
+    @deny(wildcard_match)
+    pub pure fn rule_id(self) ParallelFreezeRuleId {
+        match self {
+            FreezeRuleKind.Rule1ExplicitParamRetTypes => ParallelFreezeRuleId.from(1)
+            FreezeRuleKind.Rule2KnownTypeLayouts => ParallelFreezeRuleId.from(2)
+            FreezeRuleKind.Rule3ClosedGenericBounds => ParallelFreezeRuleId.from(3)
+            FreezeRuleKind.Rule4SingleNameDispatch => ParallelFreezeRuleId.from(4)
+            FreezeRuleKind.Rule5ExplicitCasts => ParallelFreezeRuleId.from(5)
+            FreezeRuleKind.Rule6TypeOwnedDrop => ParallelFreezeRuleId.from(6)
+            FreezeRuleKind.Rule7PreResolvedMacros => ParallelFreezeRuleId.from(7)
+            FreezeRuleKind.Rule8NoBodyGlobalDecls => ParallelFreezeRuleId.from(8)
+        }
+    }
+
+    pub pure fn from_rule_id(id Int) Option[FreezeRuleKind]
+        ensures match result {
+        Some(_) => id >= 1 && id <= 8
+        None => true
+    }
+    {
+        if id == 1 {
+            Some(FreezeRuleKind.Rule1ExplicitParamRetTypes)
+        } else if id == 2 {
+            Some(FreezeRuleKind.Rule2KnownTypeLayouts)
+        } else if id == 3 {
+            Some(FreezeRuleKind.Rule3ClosedGenericBounds)
+        } else if id == 4 {
+            Some(FreezeRuleKind.Rule4SingleNameDispatch)
+        } else if id == 5 {
+            Some(FreezeRuleKind.Rule5ExplicitCasts)
+        } else if id == 6 {
+            Some(FreezeRuleKind.Rule6TypeOwnedDrop)
+        } else if id == 7 {
+            Some(FreezeRuleKind.Rule7PreResolvedMacros)
+        } else if id == 8 {
+            Some(FreezeRuleKind.Rule8NoBodyGlobalDecls)
+        } else {
+            None
+        }
+    }
+
+    @deny(wildcard_match)
+    pub pure fn code_str(self) Text {
+        match self {
+            FreezeRuleKind.Rule1ExplicitParamRetTypes => "PF01"
+            FreezeRuleKind.Rule2KnownTypeLayouts => "PF02"
+            FreezeRuleKind.Rule3ClosedGenericBounds => "PF03"
+            FreezeRuleKind.Rule4SingleNameDispatch => "PF04"
+            FreezeRuleKind.Rule5ExplicitCasts => "PF05"
+            FreezeRuleKind.Rule6TypeOwnedDrop => "PF06"
+            FreezeRuleKind.Rule7PreResolvedMacros => "PF07"
+            FreezeRuleKind.Rule8NoBodyGlobalDecls => "PF08"
+        }
+    }
+
+    @deny(wildcard_match)
+    pub pure fn title(self) Text {
+        match self {
+            FreezeRuleKind.Rule1ExplicitParamRetTypes => "explicit-param-return-types"
+            FreezeRuleKind.Rule2KnownTypeLayouts => "known-type-layouts"
+            FreezeRuleKind.Rule3ClosedGenericBounds => "closed-generic-bounds"
+            FreezeRuleKind.Rule4SingleNameDispatch => "single-name-dispatch"
+            FreezeRuleKind.Rule5ExplicitCasts => "explicit-casts"
+            FreezeRuleKind.Rule6TypeOwnedDrop => "type-owned-drop"
+            FreezeRuleKind.Rule7PreResolvedMacros => "pre-resolved-macros"
+            FreezeRuleKind.Rule8NoBodyGlobalDecls => "no-body-global-decls"
+        }
+    }
+}
+
+@ffi.repr(UInt8)
+@derive(Eq, EnumName)
+pub enum FreezeSeverity {
+    SeverityAdvisory = 0
+    SeverityError    = 1
+}
+
+impl FreezeSeverity {
+    @deny(wildcard_match)
+    pub pure fn label(self) Text {
+        match self {
+            FreezeSeverity.SeverityAdvisory => "advisory"
+            FreezeSeverity.SeverityError => "error"
+        }
+    }
+}
+
+// ============================================================================
+// 2. Flat 256-Bit Content-Addressed `SymbolGid` (`w0, w1, w2, w3`)
+// ============================================================================
+
+/// Flat 256-bit content-addressed symbol identity:
+///   - `w0`: 64-bit module-path content hash
+///   - `w1`: 64-bit local-symbol content hash (decl kind + owner + name + signature)
+///   - `w2`: 64-bit generic-context bitfield:
+///       * bit 63 = 0 (`w2 >= 0`): fast-path encoding `<= 4` type-arg hashes in 16+16+16+15 bits
+///       * bit 63 = 1 (`w2 < 0`):  slow-path 63-bit `GidArenaIdx` for `> 4` type args
+///   - `w3`: 64-bit visibility / declaration kind / policy / ABI flag bitfield
+pub record SymbolGid {
+    pub w0 Int
+    pub w1 Int
+    pub w2 Int
+    pub w3 Int
+}
+
+impl SymbolGid {
+    pub pure fn zero() SymbolGid
+        ensures result.w0 == 0 && result.w1 == 0 && result.w2 == 0 && result.w3 == 0
+    {
+        SymbolGid { w0 = 0, w1 = 0, w2 = 0, w3 = 0 }
+    }
+
+    /// Packs `<= 4` generic type-argument hashes into the bit-63-clear fast-path word (`16+16+16+15` bits).
+    pub pure fn pack_fast_w2(h0 Int, h1 Int, h2 Int, h3 Int) Int
+        ensures result >= 0
+    {
+        let a0 = h0 & GID_MASK16
+        let a1 = h1 & GID_MASK16
+        let a2 = h2 & GID_MASK16
+        let a3 = h3 & GID_MASK15
+        let packed = wrapping { a0 | (a1 << 16) | (a2 << 32) | (a3 << 48) }
+        let clean = packed & GID_LOW63_MASK
+        if clean >= 0 { clean } else { 0 }
+    }
+
+    /// Packs a 63-bit slow-path generic-argument arena index with bit 63 set (`w2 < 0`).
+    pub pure fn pack_slow_w2(arena_idx GidArenaIdx) Int
+        ensures result < 0
+    {
+        let masked = arena_idx.raw() & GID_LOW63_MASK
+        let tagged = wrapping { GID_SLOW_BIT | masked }
+        if tagged < 0 { tagged } else { -1 }
+    }
+
+    /// Returns `true` iff bit 63 of `w2` is set (`> 4` type args stored in `SymbolGidArena`).
+    pub pure fn is_slow_generic(self) Bool
+        ensures result == (self.w2 < 0)
+    {
+        self.w2 < 0
+    }
+
+    /// Decodes the 63-bit arena index when bit 63 is set, or `None` on the fast path.
+    pub pure fn slow_arena_idx(self) Option[GidArenaIdx]
+        ensures match result {
+        Some(_) => self.w2 < 0
+        None => self.w2 >= 0
+    }
+    {
+        if self.w2 < 0 {
+            let raw = self.w2 & GID_LOW63_MASK
+            let safe = if raw >= 0 { raw } else { 0 }
+            Some(GidArenaIdx.from(safe))
+        } else {
+            None
+        }
+    }
+
+    /// Decodes fast-path slot 0 (bits 0..15, 16 bits).
+    pub pure fn fast_arg0(self) Int
+        ensures result >= 0 && result <= GID_MASK16
+    {
+        let v = self.w2 & GID_MASK16
+        if v >= 0 && v <= GID_MASK16 { v } else { 0 }
+    }
+
+    /// Decodes fast-path slot 1 (bits 16..31, 16 bits).
+    pub pure fn fast_arg1(self) Int
+        ensures result >= 0 && result <= GID_MASK16
+    {
+        let v = syntax.FastHash64.lshr64(self.w2, 16) & GID_MASK16
+        if v >= 0 && v <= GID_MASK16 { v } else { 0 }
+    }
+
+    /// Decodes fast-path slot 2 (bits 32..47, 16 bits).
+    pub pure fn fast_arg2(self) Int
+        ensures result >= 0 && result <= GID_MASK16
+    {
+        let v = syntax.FastHash64.lshr64(self.w2, 32) & GID_MASK16
+        if v >= 0 && v <= GID_MASK16 { v } else { 0 }
+    }
+
+    /// Decodes fast-path slot 3 (bits 48..62, 15 bits).
+    pub pure fn fast_arg3(self) Int
+        ensures result >= 0 && result <= GID_MASK15
+    {
+        let v = syntax.FastHash64.lshr64(self.w2, 48) & GID_MASK15
+        if v >= 0 && v <= GID_MASK15 { v } else { 0 }
+    }
+
+    /// Packs visibility, decl tag, purity/effect/ABI flags, and clamped generic arity into `w3`.
+    pub pure fn pack_flags_w3(
+        vis syntax.VisKind,
+        dtag GidDeclTag,
+        is_pure Bool,
+        is_async Bool,
+        is_unsafe Bool,
+        is_ghost Bool,
+        is_proof Bool,
+        has_ensures Bool,
+        is_extern_abi Bool,
+        type_arg_count Int
+    ) Int
+        ensures result >= 0
+    {
+        let vis_b = match vis {
+            syntax.VisKind.VisPrivate => 0
+            syntax.VisKind.VisPub => 1
+            syntax.VisKind.VisPubPkg => 2
+        }
+        let dt_b = match dtag {
+            GidDeclTag.GidFn => 0
+            GidDeclTag.GidMethod => 1
+            GidDeclTag.GidRecord => 2
+            GidDeclTag.GidEnum => 3
+            GidDeclTag.GidTrait => 4
+            GidDeclTag.GidTypeAlias => 5
+            GidDeclTag.GidConst => 6
+            GidDeclTag.GidExternFn => 7
+        }
+        let ac = if type_arg_count < 0 { 0 } else if type_arg_count > 15 { 15 } else { type_arg_count }
+        var bits = vis_b | (dt_b << 3)
+        if is_pure { bits = bits | 128 }
+        if is_async { bits = bits | 256 }
+        if is_unsafe { bits = bits | 512 }
+        if is_ghost { bits = bits | 1024 }
+        if is_proof { bits = bits | 2048 }
+        if has_ensures { bits = bits | 4096 }
+        if is_extern_abi { bits = bits | 8192 }
+        bits = bits | (ac << 14)
+        if bits >= 0 { bits } else { 0 }
+    }
+
+    pub pure fn eq(self, other SymbolGid) Bool
+        ensures result == (self.w0 == other.w0 && self.w1 == other.w1 && self.w2 == other.w2 && self.w3 == other.w3)
+    {
+        self.w0 == other.w0 && self.w1 == other.w1 && self.w2 == other.w2 && self.w3 == other.w3
+    }
+
+    /// Strict total lexicographic comparator (`-1` if `<`, `0` if `==`, `1` if `>`).
+    pub pure fn cmp(self, other SymbolGid) Int
+        ensures result >= -1 && result <= 1
+    {
+        if self.w0 < other.w0 { return -1 }
+        if self.w0 > other.w0 { return 1 }
+        if self.w1 < other.w1 { return -1 }
+        if self.w1 > other.w1 { return 1 }
+        if self.w2 < other.w2 { return -1 }
+        if self.w2 > other.w2 { return 1 }
+        if self.w3 < other.w3 { return -1 }
+        if self.w3 > other.w3 { return 1 }
+        0
+    }
+
+    /// Fast 63-bit non-negative hash mix directly over the four 64-bit words (zero string hashing!).
+    pub pure fn hash64(self) Int
+        ensures result >= 0
+    {
+        let m0 = syntax.FastHash64.fmix64(self.w0 ^ GID_DOM_MOD)
+        let m1 = syntax.FastHash64.fmix64(self.w1 ^ m0)
+        let m2 = syntax.FastHash64.fmix64(self.w2 ^ m1)
+        let raw = syntax.FastHash64.fmix64(self.w3 ^ m2) & GID_LOW63_MASK
+        if raw >= 0 { raw } else { 0 }
+    }
+
+    /// Canonical 64-character lowercase hexadecimal representation of the 256-bit `SymbolGid`.
+    pub pure fn to_hex64(self) Text
+        ensures result.len() >= 0
+    {
+        let b = text.TextBuilder.new()
+        gid_push_hex16(b, self.w0)
+        gid_push_hex16(b, self.w1)
+        gid_push_hex16(b, self.w2)
+        gid_push_hex16(b, self.w3)
+        b.finish()
+    }
+}
+
+pure fn gid_nibble_byte(v Int) Int
+    ensures result >= 48 && result <= 102
+{
+    let n = v & 15
+    if n < 10 { 48 + n } else { 87 + n }
+}
+
+pure fn gid_push_hex16(tb text.TextBuilder, x Int) {
+    var shift = 60
+    while shift >= 0
+        invariant shift <= 60
+    {
+        let nib = if shift == 0 {
+            x & 15
+        } else {
+            syntax.FastHash64.lshr64(x, shift) & 15
+        }
+        tb.push_byte(gid_nibble_byte(nib))
+        shift = shift - 4
+    }
+}
+
+// ============================================================================
+// 3. Slow-Path Generic Arena & O(1) 256-Bit `SymbolGidIndex` (Zero String Re-Hashing)
+// ============================================================================
+
+/// Deduplicated overflow arena for generic symbols with `> 4` type parameters (`bit 63 = 1`).
+pub record SymbolGidArena {
+    pub lists     List[List[Text]]
+    pub keys      List[Text]
+    key_idx       StrIndex
+}
+
+impl SymbolGidArena {
+    pub pure fn new() SymbolGidArena
+        ensures result.lists.len() == 0 && result.keys.len() == 0
+    {
+        SymbolGidArena { lists = [], keys = [], key_idx = StrIndex.with_capacity(16) }
+    }
+
+    pure fn canonical_join(args List[Text]) Text {
+        let b = text.TextBuilder.new()
+        var i = 0
+        while i < args.len() {
+            if i > 0 { b.push(",") }
+            b.push(args[i])
+            i = v_inc(i)
+        }
+        b.finish()
+    }
+
+    /// Interns an overflow generic argument list (`> 4` args) and returns its canonical `GidArenaIdx`.
+    pub pure fn intern(inout self, args List[Text]) GidArenaIdx
+        ensures self.lists.len() >= old(self.lists.len()) && self.lists.len() > 0
+    {
+        let k = SymbolGidArena.canonical_join(args)
+        let hit = self.key_idx.get(k)
+        if hit >= 0 && hit < self.lists.len() {
+            return GidArenaIdx.from(hit)
+        }
+        let idx = self.lists.len()
+        self.lists.push(args)
+        self.keys.push(k)
+        self.key_idx.insert_if_absent(k, idx)
+        GidArenaIdx.from(idx)
+    }
+
+    pub pure fn get(self, idx GidArenaIdx) Option[List[Text]]
+        ensures match result {
+        Some(_) => idx.raw() < self.lists.len()
+        None => idx.raw() >= self.lists.len()
+    }
+    {
+        let r = idx.raw()
+        if r >= 0 && r < self.lists.len() {
+            Some(self.lists[r])
+        } else {
+            None
+        }
+    }
+}
+
+/// Open-addressed hash index keyed directly by 256-bit `SymbolGid` (zero string hashing on lookup).
+pub record SymbolGidIndex {
+    pub cap    Int
+    pub count  Int
+    slot_used  List[Bool]
+    slot_w0    List[Int]
+    slot_w1    List[Int]
+    slot_w2    List[Int]
+    slot_w3    List[Int]
+    slot_vals  List[Int]
+}
+
+impl SymbolGidIndex {
+    pub pure fn with_capacity(expected Int) SymbolGidIndex
+        ensures result.cap >= 16 && result.count == 0
+    {
+        var cap = 16
+        let want = if expected <= 0 { 16 } else { expected * 2 + 8 }
+        while cap < want && cap < 131072
+            invariant cap >= 16
+        {
+            cap = cap * 2
+        }
+        SymbolGidIndex {
+            cap = cap
+            count = 0
+            slot_used = List.filled(cap, false)
+            slot_w0 = List.filled(cap, 0)
+            slot_w1 = List.filled(cap, 0)
+            slot_w2 = List.filled(cap, 0)
+            slot_w3 = List.filled(cap, 0)
+            slot_vals = List.filled(cap, -1)
+        }
+    }
+
+    pure fn probe_start(cap Int, gid SymbolGid) Int
+        requires cap >= 1
+        ensures result >= 0 && result < cap
+    {
+        let h = gid.hash64() & GID_LOW63_MASK
+        let m = h % cap
+        if m >= 0 && m < cap { m } else { 0 }
+    }
+
+    pure fn grow(inout self)
+        ensures self.count == old(self.count)
+    {
+        let old_cap = self.cap
+        if old_cap <= 0 || old_cap >= 131072 {
+            return
+        }
+        let next_cap = old_cap * 2
+        var nu = List.filled(next_cap, false)
+        var n0 = List.filled(next_cap, 0)
+        var n1 = List.filled(next_cap, 0)
+        var n2 = List.filled(next_cap, 0)
+        var n3 = List.filled(next_cap, 0)
+        var nv = List.filled(next_cap, -1)
+        var i = 0
+        while i < old_cap && i < self.slot_used.len() && i < self.slot_vals.len()
+            && i < self.slot_w0.len() && i < self.slot_w1.len()
+            && i < self.slot_w2.len() && i < self.slot_w3.len()
+        {
+            if self.slot_used[i] {
+                let g = SymbolGid {
+                    w0 = self.slot_w0[i]
+                    w1 = self.slot_w1[i]
+                    w2 = self.slot_w2[i]
+                    w3 = self.slot_w3[i]
+                }
+                var pos = SymbolGidIndex.probe_start(next_cap, g)
+                var steps = 0
+                while steps < next_cap && pos >= 0 && pos < nu.len() {
+                    if !nu[pos] {
+                        nu[pos] = true
+                        n0[pos] = g.w0
+                        n1[pos] = g.w1
+                        n2[pos] = g.w2
+                        n3[pos] = g.w3
+                        nv[pos] = self.slot_vals[i]
+                        break
+                    }
+                    pos = v_inc(pos)
+                    if pos >= next_cap { pos = 0 }
+                    steps = v_inc(steps)
+                }
+            }
+            i = v_inc(i)
+        }
+        self.cap = next_cap
+        self.slot_used = nu
+        self.slot_w0 = n0
+        self.slot_w1 = n1
+        self.slot_w2 = n2
+        self.slot_w3 = n3
+        self.slot_vals = nv
+    }
+
+    pub pure fn insert_if_absent(inout self, gid SymbolGid, val Int) Bool
+        ensures self.count >= old(self.count)
+    {
+        let orig_count = self.count
+        let next_count = if orig_count < VERIFY_I64_MAX { orig_count + 1 } else { orig_count }
+        if self.cap <= 0 {
+            return false
+        }
+        if self.count * 2 >= self.cap && self.cap < 131072 {
+            self.grow()
+        }
+        let c = self.cap
+        var inserted = false
+        if c > 0 {
+            var pos = SymbolGidIndex.probe_start(c, gid)
+            var steps = 0
+            while steps < c && pos >= 0 && pos < self.slot_used.len() && pos < self.slot_vals.len()
+                && pos < self.slot_w0.len() && pos < self.slot_w1.len()
+                && pos < self.slot_w2.len() && pos < self.slot_w3.len()
+            {
+                if !self.slot_used[pos] {
+                    self.slot_used[pos] = true
+                    self.slot_w0[pos] = gid.w0
+                    self.slot_w1[pos] = gid.w1
+                    self.slot_w2[pos] = gid.w2
+                    self.slot_w3[pos] = gid.w3
+                    self.slot_vals[pos] = val
+                    inserted = true
+                    break
+                }
+                if self.slot_w0[pos] == gid.w0 && self.slot_w1[pos] == gid.w1
+                    && self.slot_w2[pos] == gid.w2 && self.slot_w3[pos] == gid.w3 {
+                    break
+                }
+                pos = v_inc(pos)
+                if pos >= c { pos = 0 }
+                steps = v_inc(steps)
+            }
+        }
+        if inserted {
+            self.count = next_count
+        } else {
+            self.count = orig_count
+        }
+        inserted
+    }
+
+    pub pure fn get(self, gid SymbolGid) Int
+        ensures self.count == 0 => result == -1
+    {
+        if self.count == 0 || self.cap <= 0 {
+            return -1
+        }
+        let c = self.cap
+        var pos = SymbolGidIndex.probe_start(c, gid)
+        var steps = 0
+        while steps < c && pos >= 0 && pos < self.slot_used.len() && pos < self.slot_vals.len()
+            && pos < self.slot_w0.len() && pos < self.slot_w1.len()
+            && pos < self.slot_w2.len() && pos < self.slot_w3.len()
+        {
+            if !self.slot_used[pos] {
+                return -1
+            }
+            if self.slot_w0[pos] == gid.w0 && self.slot_w1[pos] == gid.w1
+                && self.slot_w2[pos] == gid.w2 && self.slot_w3[pos] == gid.w3 {
+                return self.slot_vals[pos]
+            }
+            pos = v_inc(pos)
+            if pos >= c { pos = 0 }
+            steps = v_inc(steps)
+        }
+        -1
+    }
+}
+
+// ============================================================================
+// 4. `SymbolGidEntry` & Deterministic Content-Addressed `SymbolGidTable`
+// ============================================================================
+
+pub record SymbolGidEntry {
+    pub gid            SymbolGid
+    pub decl_tag       GidDeclTag
+    pub qual_name      Text
+    pub module_path    Text
+    pub decl_idx       Int
+    pub method_idx     Int
+    pub is_method      Bool
+    pub type_arg_count Int
+}
+
+pub record SymbolGidTable {
+    pub module_path  Text
+    pub entries      List[SymbolGidEntry]
+    pub sorted_order List[Int]
+    pub gid_index    SymbolGidIndex
+    pub name_index   StrIndex
+    pub arena        SymbolGidArena
+    pub digest_hex   Text
+}
+
+pure fn gid_type_signature_text(arena syntax.AstArena, tid syntax.TypeId, depth Int) Text {
+    if !tid.is_some() || depth > 8 {
+        return "_"
+    }
+    let idx = tid.raw() - 1
+    if idx < 0 || idx >= arena.types.len() {
+        return "_"
+    }
+    let tn = arena.types[idx]
+    let b = text.TextBuilder.new()
+    match tn.kind {
+        syntax.TypeKind.TyNamed => {
+            b.push(tn.name)
+            if tn.args.len() > 0 {
+                b.push("[")
+                var i = 0
+                while i < tn.args.len() {
+                    if i > 0 { b.push(",") }
+                    b.push(gid_type_signature_text(arena, tn.args[i], v_inc(depth)))
+                    i = v_inc(i)
+                }
+                b.push("]")
+            }
+        }
+        syntax.TypeKind.TyTuple => {
+            b.push("(")
+            var i = 0
+            while i < tn.args.len() {
+                if i > 0 { b.push(",") }
+                b.push(gid_type_signature_text(arena, tn.args[i], v_inc(depth)))
+                i = v_inc(i)
+            }
+            b.push(")")
+        }
+        syntax.TypeKind.TyArray => {
+            b.push("[")
+            if tn.args.len() > 0 {
+                b.push(gid_type_signature_text(arena, tn.args[0], v_inc(depth)))
+            }
+            b.push("]")
+        }
+        syntax.TypeKind.TyFn => {
+            b.push("fn(")
+            var i = 0
+            while i < tn.args.len() {
+                if i > 0 { b.push(",") }
+                b.push(gid_type_signature_text(arena, tn.args[i], v_inc(depth)))
+                i = v_inc(i)
+            }
+            b.push(")->")
+            b.push(gid_type_signature_text(arena, tn.ret_ty, v_inc(depth)))
+        }
+        syntax.TypeKind.TyDyn => {
+            b.push("dyn ")
+            b.push(tn.name)
+        }
+        syntax.TypeKind.TyInferred => b.push("_")
+    }
+    b.finish()
+}
+
+pure fn gid_decl_sig_text(arena syntax.AstArena, owner Text, d syntax.DeclNode, dtag GidDeclTag) Text {
+    let b = text.TextBuilder.new()
+    b.push(dtag.slug())
+    b.push(":")
+    if !owner.is_empty() {
+        b.push(owner)
+        b.push(".")
+    }
+    b.push(d.name)
+    b.push("(")
+    var pi = 0
+    while pi < d.params.len() {
+        if pi > 0 { b.push(",") }
+        if d.params[pi].is_inout { b.push("inout ") }
+        b.push(gid_type_signature_text(arena, d.params[pi].ty, 0))
+        pi = v_inc(pi)
+    }
+    b.push(")->")
+    b.push(gid_type_signature_text(arena, d.ret_ty, 0))
+    b.finish()
+}
+
+pure fn gid_entry_less(entries List[SymbolGidEntry], ia Int, ib Int) Bool {
+    if ia < 0 || ia >= entries.len() || ib < 0 || ib >= entries.len() {
+        return ia < ib
+    }
+    let ea = entries[ia]
+    let eb = entries[ib]
+    let c = ea.gid.cmp(eb.gid)
+    if c < 0 { return true }
+    if c > 0 { return false }
+    if ea.qual_name != eb.qual_name {
+        return ea.qual_name < eb.qual_name
+    }
+    ia < ib
+}
+
+/// Deterministic O(N log N) bottom-up merge sort producing canonical `SymbolGid`-sorted indices.
+pure fn sort_gid_entry_indices(entries List[SymbolGidEntry]) List[Int]
+    ensures result.len() == entries.len()
+{
+    let n = entries.len()
+    var arr List[Int] = []
+    var i = 0
+    while i < n
+        invariant i >= 0 && i <= n && arr.len() == i
+    {
+        arr.push(i)
+        i = v_inc(i)
+    }
+    if n <= 1 {
+        return arr
+    }
+    var buf = List.filled(n, 0)
+    var width = 1
+    while width < n
+        invariant width >= 1 && arr.len() == n && buf.len() == n
+    {
+        var left = 0
+        while left < n
+            invariant left >= 0 && arr.len() == n && buf.len() == n
+        {
+            let mid_raw = left + width
+            let mid = if mid_raw < n { mid_raw } else { n }
+            let right_raw = mid + width
+            let right = if right_raw < n { right_raw } else { n }
+            var li = left
+            var ri = mid
+            var out_i = left
+            while out_i < right && out_i < buf.len()
+                invariant out_i >= left && li >= left && ri >= mid
+            {
+                let take_left = if li < mid && ri < right && li < arr.len() && ri < arr.len() {
+                    gid_entry_less(entries, arr[li], arr[ri])
+                } else {
+                    li < mid
+                }
+                if take_left && li < arr.len() {
+                    buf[out_i] = arr[li]
+                    li = v_inc(li)
+                } else if ri < arr.len() {
+                    buf[out_i] = arr[ri]
+                    ri = v_inc(ri)
+                }
+                out_i = v_inc(out_i)
+            }
+            var ci = left
+            while ci < right && ci < arr.len() && ci < buf.len() {
+                arr[ci] = buf[ci]
+                ci = v_inc(ci)
+            }
+            let nxt_left = left + width + width
+            if nxt_left <= left { break }
+            left = nxt_left
+        }
+        let nxt_w = width * 2
+        if nxt_w <= width { break }
+        width = nxt_w
+    }
+    arr
+}
+
+impl SymbolGidTable {
+    /// Computes a flat 256-bit `SymbolGid` for one symbol with explicit generic type arguments.
+    pub pure fn compute_gid(
+        module_path Text,
+        dtag GidDeclTag,
+        sig_text Text,
+        type_args List[Text],
+        flags_w3 Int,
+        inout arena SymbolGidArena
+    ) SymbolGid
+        ensures result.w3 == flags_w3
+    {
+        let w0 = syntax.FastHash64.hash_text_seeded(module_path, GID_DOM_MOD)
+        let w1 = syntax.FastHash64.hash_text_seeded(sig_text, GID_DOM_SYM)
+        var w2 = 0
+        if type_args.len() <= GID_FAST_MAX_ARGS {
+            var h0 = 0
+            var h1 = 0
+            var h2 = 0
+            var h3 = 0
+            if type_args.len() >= 1 { h0 = syntax.FastHash64.hash_text_seeded(type_args[0], GID_DOM_ARG) }
+            if type_args.len() >= 2 { h1 = syntax.FastHash64.hash_text_seeded(type_args[1], GID_DOM_ARG) }
+            if type_args.len() >= 3 { h2 = syntax.FastHash64.hash_text_seeded(type_args[2], GID_DOM_ARG) }
+            if type_args.len() >= 4 { h3 = syntax.FastHash64.hash_text_seeded(type_args[3], GID_DOM_ARG) }
+            w2 = SymbolGid.pack_fast_w2(h0, h1, h2, h3)
+        } else {
+            let aidx = arena.intern(type_args)
+            w2 = SymbolGid.pack_slow_w2(aidx)
+        }
+        SymbolGid { w0 = w0, w1 = w1, w2 = w2, w3 = flags_w3 }
+    }
+
+    pure fn collect_decl_generic_names(d syntax.DeclNode, owner_tps List[Text]) List[Text] {
+        var out List[Text] = []
+        var oi = 0
+        while oi < owner_tps.len() {
+            out.push(owner_tps[oi])
+            oi = v_inc(oi)
+        }
+        var i = 0
+        while i < d.type_params.len() {
+            out.push(d.type_params[i])
+            i = v_inc(i)
+        }
+        out
+    }
+
+    /// Builds the complete deterministic 256-bit `SymbolGidTable` for `prog` under `module_path`.
+    pub pure fn build_for_program(
+        arena syntax.AstArena,
+        prog syntax.ProgramNode,
+        module_path Text
+    ) SymbolGidTable
+        ensures result.sorted_order.len() == result.entries.len()
+    {
+        var entries List[SymbolGidEntry] = []
+        var gid_arena = SymbolGidArena.new()
+        var di = 0
+        while di < prog.decls.len() {
+            match arena_get_decl(arena, prog.decls[di]) {
+                Some(d) => {
+                    match d.kind {
+                        syntax.DeclKind.DkFn => {
+                            let tps = SymbolGidTable.collect_decl_generic_names(d, [])
+                            let has_ens = decl_has_ensures_spec(d)
+                            let sig = gid_decl_sig_text(arena, "", d, GidDeclTag.GidFn)
+                            let w3 = SymbolGid.pack_flags_w3(
+                                d.vis, GidDeclTag.GidFn, d.is_pure, d.is_async, d.is_unsafe,
+                                d.is_ghost, d.is_proof, has_ens, false, tps.len()
+                            )
+                            let gid = SymbolGidTable.compute_gid(module_path, GidDeclTag.GidFn, sig, tps, w3, gid_arena)
+                            entries.push(SymbolGidEntry {
+                                    gid = gid, decl_tag = GidDeclTag.GidFn, qual_name = d.name
+                                    module_path = module_path, decl_idx = di, method_idx = -1
+                                    is_method = false, type_arg_count = tps.len()
+                            })
+                        }
+                        syntax.DeclKind.DkImpl => {
+                            var mi = 0
+                            while mi < d.methods.len() {
+                                match arena_get_decl(arena, d.methods[mi]) {
+                                    Some(md) => {
+                                        if md.kind.tag() == syntax.DeclKind.DkFn.tag() {
+                                            let qn = if d.name.is_empty() { md.name } else { d.name ++ "." ++ md.name }
+                                            let tps = SymbolGidTable.collect_decl_generic_names(md, d.type_params)
+                                            let has_ens = decl_has_ensures_spec(md)
+                                            let sig = gid_decl_sig_text(arena, d.name, md, GidDeclTag.GidMethod)
+                                            let w3 = SymbolGid.pack_flags_w3(
+                                                md.vis, GidDeclTag.GidMethod, md.is_pure, md.is_async, md.is_unsafe,
+                                                md.is_ghost, md.is_proof, has_ens, false, tps.len()
+                                            )
+                                            let gid = SymbolGidTable.compute_gid(
+                                                module_path, GidDeclTag.GidMethod, sig, tps, w3, gid_arena
+                                            )
+                                            entries.push(SymbolGidEntry {
+                                                    gid = gid, decl_tag = GidDeclTag.GidMethod, qual_name = qn
+                                                    module_path = module_path, decl_idx = di, method_idx = mi
+                                                    is_method = true, type_arg_count = tps.len()
+                                            })
+                                        }
+                                    }
+                                    None => {}
+                                }
+                                mi = v_inc(mi)
+                            }
+                        }
+                        syntax.DeclKind.DkRecord => {
+                            let tps = SymbolGidTable.collect_decl_generic_names(d, [])
+                            let sig = "record:" ++ d.name
+                            let w3 = SymbolGid.pack_flags_w3(
+                                d.vis, GidDeclTag.GidRecord, false, false, false,
+                                d.is_ghost, false, d.clauses.len() > 0, false, tps.len()
+                            )
+                            let gid = SymbolGidTable.compute_gid(
+                                module_path,
+                                GidDeclTag.GidRecord,
+                                sig,
+                                tps,
+                                w3,
+                                gid_arena
+                            )
+                            entries.push(SymbolGidEntry {
+                                    gid = gid, decl_tag = GidDeclTag.GidRecord, qual_name = d.name
+                                    module_path = module_path, decl_idx = di, method_idx = -1
+                                    is_method = false, type_arg_count = tps.len()
+                            })
+                        }
+                        syntax.DeclKind.DkEnum => {
+                            let tps = SymbolGidTable.collect_decl_generic_names(d, [])
+                            let sig = "enum:" ++ d.name
+                            let w3 = SymbolGid.pack_flags_w3(
+                                d.vis, GidDeclTag.GidEnum, false, false, false,
+                                d.is_ghost, false, false, false, tps.len()
+                            )
+                            let gid = SymbolGidTable.compute_gid(
+                                module_path,
+                                GidDeclTag.GidEnum,
+                                sig,
+                                tps,
+                                w3,
+                                gid_arena
+                            )
+                            entries.push(SymbolGidEntry {
+                                    gid = gid, decl_tag = GidDeclTag.GidEnum, qual_name = d.name
+                                    module_path = module_path, decl_idx = di, method_idx = -1
+                                    is_method = false, type_arg_count = tps.len()
+                            })
+                        }
+                        syntax.DeclKind.DkTrait => {
+                            let tps = SymbolGidTable.collect_decl_generic_names(d, [])
+                            let sig = "trait:" ++ d.name
+                            let w3 = SymbolGid.pack_flags_w3(
+                                d.vis, GidDeclTag.GidTrait, false, false, false,
+                                false, false, false, false, tps.len()
+                            )
+                            let gid = SymbolGidTable.compute_gid(
+                                module_path,
+                                GidDeclTag.GidTrait,
+                                sig,
+                                tps,
+                                w3,
+                                gid_arena
+                            )
+                            entries.push(SymbolGidEntry {
+                                    gid = gid, decl_tag = GidDeclTag.GidTrait, qual_name = d.name
+                                    module_path = module_path, decl_idx = di, method_idx = -1
+                                    is_method = false, type_arg_count = tps.len()
+                            })
+                        }
+                        syntax.DeclKind.DkTypeAlias => {
+                            let tps = SymbolGidTable.collect_decl_generic_names(d, [])
+                            let sig = "type:" ++ d.name
+                            let w3 = SymbolGid.pack_flags_w3(
+                                d.vis, GidDeclTag.GidTypeAlias, false, false, false,
+                                false, false, d.clauses.len() > 0, false, tps.len()
+                            )
+                            let gid = SymbolGidTable.compute_gid(
+                                module_path,
+                                GidDeclTag.GidTypeAlias,
+                                sig,
+                                tps,
+                                w3,
+                                gid_arena
+                            )
+                            entries.push(SymbolGidEntry {
+                                    gid = gid, decl_tag = GidDeclTag.GidTypeAlias, qual_name = d.name
+                                    module_path = module_path, decl_idx = di, method_idx = -1
+                                    is_method = false, type_arg_count = tps.len()
+                            })
+                        }
+                        syntax.DeclKind.DkConst => {
+                            let sig = "const:" ++ d.name ++ ":" ++ gid_type_signature_text(arena, d.ret_ty, 0)
+                            let w3 = SymbolGid.pack_flags_w3(
+                                d.vis, GidDeclTag.GidConst, true, false, false,
+                                false, false, false, false, 0
+                            )
+                            let gid = SymbolGidTable.compute_gid(
+                                module_path,
+                                GidDeclTag.GidConst,
+                                sig,
+                                [],
+                                w3,
+                                gid_arena
+                            )
+                            entries.push(SymbolGidEntry {
+                                    gid = gid, decl_tag = GidDeclTag.GidConst, qual_name = d.name
+                                    module_path = module_path, decl_idx = di, method_idx = -1
+                                    is_method = false, type_arg_count = 0
+                            })
+                        }
+                        syntax.DeclKind.DkExtern => {
+                            var emi = 0
+                            while emi < d.methods.len() {
+                                match arena_get_decl(arena, d.methods[emi]) {
+                                    Some(md) => {
+                                        if md.kind.tag() == syntax.DeclKind.DkFn.tag() {
+                                            let sig = gid_decl_sig_text(arena, "", md, GidDeclTag.GidExternFn)
+                                            let w3 = SymbolGid.pack_flags_w3(
+                                                md.vis, GidDeclTag.GidExternFn, false, false, true,
+                                                false, false, false, true, 0
+                                            )
+                                            let gid = SymbolGidTable.compute_gid(
+                                                module_path, GidDeclTag.GidExternFn, sig, [], w3, gid_arena
+                                            )
+                                            entries.push(SymbolGidEntry {
+                                                    gid = gid, decl_tag = GidDeclTag.GidExternFn, qual_name = md.name
+                                                    module_path = module_path, decl_idx = di, method_idx = emi
+                                                    is_method = true, type_arg_count = 0
+                                            })
+                                        }
+                                    }
+                                    None => {}
+                                }
+                                emi = v_inc(emi)
+                            }
+                        }
+                        syntax.DeclKind.DkImport | syntax.DeclKind.DkUnion | syntax.DeclKind.DkStaticVar
+                            | syntax.DeclKind.DkMacro | syntax.DeclKind.DkAttr
+                            | syntax.DeclKind.DkComptime | syntax.DeclKind.DkMacroCall => {}
+                    }
+                }
+                None => {}
+            }
+            di = v_inc(di)
+        }
+        let sorted = sort_gid_entry_indices(entries)
+        var gidx = SymbolGidIndex.with_capacity(entries.len())
+        var nidx = StrIndex.with_capacity(entries.len())
+        var ei = 0
+        while ei < entries.len() {
+            discard gidx.insert_if_absent(entries[ei].gid, ei)
+            nidx.insert_if_absent(entries[ei].qual_name, ei)
+            ei = v_inc(ei)
+        }
+        let db = text.TextBuilder.new()
+        var si = 0
+        while si < sorted.len() {
+            let idx = sorted[si]
+            if idx >= 0 && idx < entries.len() {
+                if si > 0 { db.push("|") }
+                db.push(entries[idx].gid.to_hex64())
+                db.push(":")
+                db.push(entries[idx].qual_name)
+            }
+            si = v_inc(si)
+        }
+        let digest = syntax.FastHash64.hash_text_hex32(db.finish())
+        SymbolGidTable {
+            module_path = module_path
+            entries = entries
+            sorted_order = sorted
+            gid_index = gidx
+            name_index = nidx
+            arena = gid_arena
+            digest_hex = digest
+        }
+    }
+
+    pub pure fn lookup_by_gid(self, gid SymbolGid) Option[SymbolGidEntry]
+        ensures match result {
+        Some(_) => self.entries.len() > 0
+        None => true
+    }
+    {
+        if self.entries.len() == 0 { return None }
+        let idx = self.gid_index.get(gid)
+        if idx >= 0 && idx < self.entries.len() {
+            Some(self.entries[idx])
+        } else {
+            None
+        }
+    }
+
+    pub pure fn lookup_by_name(self, qual_name Text) Option[SymbolGidEntry]
+        ensures match result {
+        Some(_) => self.entries.len() > 0
+        None => true
+    }
+    {
+        if self.entries.len() == 0 { return None }
+        let idx = self.name_index.get(qual_name)
+        if idx >= 0 && idx < self.entries.len() {
+            Some(self.entries[idx])
+        } else {
+            None
+        }
+    }
+
+    pub pure fn sorted_entries(self) List[SymbolGidEntry]
+        ensures result.len() <= self.sorted_order.len()
+    {
+        var out List[SymbolGidEntry] = []
+        var i = 0
+        while i < self.sorted_order.len()
+            invariant i >= 0 && i <= self.sorted_order.len() && out.len() <= i
+        {
+            let idx = self.sorted_order[i]
+            if idx >= 0 && idx < self.entries.len() {
+                out.push(self.entries[idx])
+            }
+            i = i + 1
+        }
+        out
+    }
+}

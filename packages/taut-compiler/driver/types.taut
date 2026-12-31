@@ -375,6 +375,9 @@ pub record CompileOptions {
     pub mc_jit                     Bool
     pub mc_explain_deopt           Bool
     pub mc_explain_slow            Bool
+    pub parallel_gid               Bool
+    pub pbt_on_unknown             Bool
+    pub pbt_seed                   Int
 }
 
 impl CompileOptions {
@@ -478,6 +481,9 @@ impl CompileOptions {
             mc_jit = true
             mc_explain_deopt = false
             mc_explain_slow = false
+            parallel_gid = false
+            pbt_on_unknown = false
+            pbt_seed = 42
         }
     }
 
@@ -589,6 +595,9 @@ impl CompileOptions {
             mc_jit = self.mc_jit
             mc_explain_deopt = self.mc_explain_deopt
             mc_explain_slow = self.mc_explain_slow
+            parallel_gid = self.parallel_gid
+            pbt_on_unknown = self.pbt_on_unknown
+            pbt_seed = self.pbt_seed
         }
     }
 }

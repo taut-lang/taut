@@ -1,0 +1,832 @@
+// packages/taut-compiler/verify/pbt_eval.taut
+// Flattened Scalar/Record Schema & Bounded Pure Expression/Statement Evaluator (`<= 1024` steps)
+// for Hermit-Style Deterministic PBT Counterexample Search (split from `pbt_shrink.taut` per H15).
+// 100% Pure Taut, 0 `unsafe`, 0 host side effects, 0 closed-enum `_ =>` wildcards (`H22`).
+
+import std.text
+import taut_compiler.syntax
+
+pub const PBT_MAX_EXEC_STEPS Int = 1024
+pub const PBT_MAX_EVAL_DEPTH Int = 24
+pub const PBT_MAX_CALL_DEPTH Int = 8
+pub const PBT_MAX_SLOTS Int = 8
+
+// ============================================================================
+// 3. Flattened Parameter & Flat-Record Schema
+// ============================================================================
+
+pub record PbtSlot {
+    pub param_idx  Int
+    pub param_name Text
+    pub field_name Text
+    pub bind_key   Text
+    pub kind       PbtSlotKind
+    pub lo         Int
+    pub hi         Int
+}
+
+pub record PbtParamDesc {
+    pub name        Text
+    pub is_record   Bool
+    pub record_name Text
+    pub field_names List[Text]
+    pub slot_start  Int
+    pub slot_count  Int
+}
+
+pub record PbtFnSchema {
+    pub ok           Bool
+    pub params       List[PbtParamDesc]
+    pub slots        List[PbtSlot]
+    pub where_checks List[(Text, syntax.ExprId)]
+    pub rec_wheres   List[(Text, syntax.ExprId)]
+}
+
+pure fn pbt_scalar_slot_spec(
+    arena syntax.AstArena,
+    types TypeTable,
+    ty_name Text,
+    depth Int
+) Option[(PbtSlotKind, Int, Int, Option[syntax.ExprId])] {
+    if depth > 6 || ty_name.is_empty() {
+        return None
+    }
+    let cname = canonical_prim_type_name(ty_name)
+    if cname == "Bool" {
+        return Some((PbtSlotKind.SlotBool, 0, 1, None))
+    }
+    if cname.match("Int" | "Int64" | "ISize") {
+        return Some((PbtSlotKind.SlotInt, VERIFY_I64_MIN, VERIFY_I64_MAX, None))
+    }
+    if cname.match("Int8" | "Int16" | "Int32" | "UInt8" | "UInt16" | "UInt32" | "UInt64" | "USize" | "Byte") {
+        let iv = int_width_bounds_for_head(cname)
+        if !iv.empty {
+            return Some((PbtSlotKind.SlotInt, iv.lo, iv.hi, None))
+        }
+        return None
+    }
+    match types.find_distinct(ty_name) {
+        Some(di) => {
+            let base = types.get(di.base_ty)
+            match pbt_scalar_slot_spec(arena, types, base.name, v_inc(depth)) {
+                Some((sk, blo, bhi, _)) => {
+                    let lo = if di.has_bounds && di.bound_lo > blo { di.bound_lo } else { blo }
+                    let hi = if di.has_bounds && di.bound_hi < bhi { di.bound_hi } else { bhi }
+                    if lo > hi { return None }
+                    let wopt = if di.where_expr.is_some() { Some(di.where_expr) } else { None }
+                    Some((sk, lo, hi, wopt))
+                }
+                None => None
+            }
+        }
+        None => None
+    }
+}
+
+pure fn pbt_type_head_name(arena syntax.AstArena, tid syntax.TypeId) Text {
+    if !tid.is_some() { return "" }
+    let idx = tid.raw() - 1
+    if idx < 0 || idx >= arena.types.len() { return "" }
+    let tn = arena.types[idx]
+    match tn.kind {
+        syntax.TypeKind.TyNamed => tn.name
+        syntax.TypeKind.TyTuple | syntax.TypeKind.TyArray | syntax.TypeKind.TyFn
+            | syntax.TypeKind.TyDyn | syntax.TypeKind.TyInferred => ""
+    }
+}
+
+pure fn pbt_build_fn_schema(
+    arena syntax.AstArena,
+    types TypeTable,
+    d syntax.DeclNode,
+    owner_type Text
+) PbtFnSchema {
+    var pdescs List[PbtParamDesc] = []
+    var slots List[PbtSlot] = []
+    var where_checks List[(Text, syntax.ExprId)] = []
+    var rec_wheres List[(Text, syntax.ExprId)] = []
+    var pi = 0
+    while pi < d.params.len() {
+        let p = d.params[pi]
+        if p.is_inout {
+            return PbtFnSchema { ok = false, params = [], slots = [], where_checks = [], rec_wheres = [] }
+        }
+        let tname = if p.name == "self" && !owner_type.is_empty() {
+            owner_type
+        } else {
+            pbt_type_head_name(arena, p.ty)
+        }
+        if tname.is_empty() {
+            return PbtFnSchema { ok = false, params = [], slots = [], where_checks = [], rec_wheres = [] }
+        }
+        match pbt_scalar_slot_spec(arena, types, tname, 0) {
+            Some((sk, lo, hi, dw_opt)) => {
+                if slots.len() >= PBT_MAX_SLOTS {
+                    return PbtFnSchema { ok = false, params = [], slots = [], where_checks = [], rec_wheres = [] }
+                }
+                let s0 = slots.len()
+                slots.push(PbtSlot {
+                        param_idx = pi, param_name = p.name, field_name = ""
+                        bind_key = p.name, kind = sk, lo = lo, hi = hi
+                })
+                pdescs.push(PbtParamDesc {
+                        name = p.name, is_record = false, record_name = ""
+                        field_names = [], slot_start = s0, slot_count = 1
+                })
+                match dw_opt { Some(we) => where_checks.push((p.name, we)), None => {} }
+                if p.where_expr.is_some() { where_checks.push((p.name, p.where_expr)) }
+            }
+            None => match types.find_record(tname) {
+                Some(ri) => {
+                    if ri.is_ghost || ri.fields.len() == 0 {
+                        return PbtFnSchema { ok = false, params = [], slots = [], where_checks = [], rec_wheres = [] }
+                    }
+                    let s0 = slots.len()
+                    var fnames List[Text] = []
+                    var fi = 0
+                    while fi < ri.fields.len() {
+                        let fld = ri.fields[fi]
+                        if !fld.is_ghost {
+                            let fty = types.get(fld.ty)
+                            match pbt_scalar_slot_spec(arena, types, fty.name, 0) {
+                                Some((fsk, flo, fhi, fdw)) => {
+                                    if slots.len() >= PBT_MAX_SLOTS {
+                                        return PbtFnSchema { ok = false, params = [], slots = [], where_checks = [], rec_wheres = [] }
+                                    }
+                                    let bk = p.name ++ "." ++ fld.name
+                                    slots.push(PbtSlot {
+                                            param_idx = pi, param_name = p.name, field_name = fld.name
+                                            bind_key = bk, kind = fsk, lo = flo, hi = fhi
+                                    })
+                                    fnames.push(fld.name)
+                                    match fdw { Some(fwe) => where_checks.push((bk, fwe)), None => {} }
+                                }
+                                None => {
+                                    return PbtFnSchema { ok = false, params = [], slots = [], where_checks = [], rec_wheres = [] }
+                                }
+                            }
+                        }
+                        fi = v_inc(fi)
+                    }
+                    if fnames.len() == 0 {
+                        return PbtFnSchema { ok = false, params = [], slots = [], where_checks = [], rec_wheres = [] }
+                    }
+                    pdescs.push(PbtParamDesc {
+                            name = p.name, is_record = true, record_name = ri.name
+                            field_names = fnames, slot_start = s0, slot_count = fnames.len()
+                    })
+                    var wi = 0
+                    while wi < ri.where_exprs.len() {
+                        if ri.where_exprs[wi].is_some() {
+                            rec_wheres.push((p.name, ri.where_exprs[wi]))
+                        }
+                        wi = v_inc(wi)
+                    }
+                }
+                None => {
+                    return PbtFnSchema { ok = false, params = [], slots = [], where_checks = [], rec_wheres = [] }
+                }
+            }
+        }
+        pi = v_inc(pi)
+    }
+    PbtFnSchema {
+        ok = slots.len() > 0
+        params = pdescs
+        slots = slots
+        where_checks = where_checks
+        rec_wheres = rec_wheres
+    }
+}
+
+// ============================================================================
+// 4. Safe Bounded Pure Evaluator (`<= 1024` Steps, Zero Side Effects)
+// ============================================================================
+
+pub record PbtVal {
+    pub kind        PbtValKind
+    pub int_val     Int
+    pub bool_val    Bool
+    pub rec_name    Text
+    pub field_names List[Text]
+    pub field_vals  List[PbtVal]
+}
+
+impl PbtVal {
+    pub pure fn of_int(v Int) PbtVal {
+        PbtVal { kind = PbtValKind.ValInt, int_val = v, bool_val = false, rec_name = "", field_names = [], field_vals = [] }
+    }
+
+    pure fn of_bool(b Bool) PbtVal {
+        PbtVal { kind = PbtValKind.ValBool, int_val = if b { 1 } else { 0 }, bool_val = b, rec_name = "", field_names = [], field_vals = [] }
+    }
+
+    pub pure fn of_unit() PbtVal {
+        PbtVal { kind = PbtValKind.ValUnit, int_val = 0, bool_val = false, rec_name = "", field_names = [], field_vals = [] }
+    }
+
+    pub pure fn of_record(name Text, fnames List[Text], fvals List[PbtVal]) PbtVal {
+        PbtVal { kind = PbtValKind.ValRecord, int_val = 0, bool_val = false, rec_name = name, field_names = fnames, field_vals = fvals }
+    }
+
+    pub pure fn get_field(self, fname Text) Option[PbtVal] {
+        if self.kind.tag() != PbtValKind.ValRecord.tag() { return None }
+        var i = 0
+        while i < self.field_names.len() && i < self.field_vals.len() {
+            if self.field_names[i] == fname {
+                return Some(self.field_vals[i])
+            }
+            i = v_inc(i)
+        }
+        None
+    }
+
+    pure fn format(self) Text {
+        match self.kind {
+            PbtValKind.ValInt => text.from_int(self.int_val)
+            PbtValKind.ValBool => if self.bool_val { "true" } else { "false" }
+            PbtValKind.ValUnit => "()"
+            PbtValKind.ValRecord => {
+                let b = text.TextBuilder.new()
+                b.push(self.rec_name)
+                b.push(" { ")
+                var i = 0
+                while i < self.field_names.len() && i < self.field_vals.len() {
+                    if i > 0 { b.push(", ") }
+                    b.push(self.field_names[i])
+                    b.push(" = ")
+                    b.push(self.field_vals[i].format_scalar())
+                    i = v_inc(i)
+                }
+                b.push(" }")
+                b.finish()
+            }
+        }
+    }
+
+    pure fn format_scalar(self) Text {
+        match self.kind {
+            PbtValKind.ValInt => text.from_int(self.int_val)
+            PbtValKind.ValBool => if self.bool_val { "true" } else { "false" }
+            PbtValKind.ValUnit => "()"
+            PbtValKind.ValRecord => self.rec_name ++ " { ... }"
+        }
+    }
+}
+
+record PbtEnvBinding {
+    name Text
+    val  PbtVal
+}
+
+record PbtEvalCtx {
+    steps      Int
+    step_limit Int
+    call_depth Int
+}
+
+record PbtStmtOut {
+    status      PbtExecStatus
+    val         PbtVal
+    assert_line Int
+    assert_pred Text
+}
+
+pure fn pbt_env_get(env List[PbtEnvBinding], name Text) Option[PbtVal] {
+    var i = env.len()
+    while i > 0 {
+        let idx = v_dec(i)
+        if env[idx].name == name {
+            return Some(env[idx].val)
+        }
+        i = idx
+    }
+    None
+}
+
+pure fn pbt_env_set(inout env List[PbtEnvBinding], name Text, v PbtVal) Bool {
+    var i = env.len()
+    while i > 0 {
+        let idx = v_dec(i)
+        if env[idx].name == name {
+            env[idx] = PbtEnvBinding { name = name, val = v }
+            return true
+        }
+        i = idx
+    }
+    false
+}
+
+pure fn pbt_env_trunc(inout env List[PbtEnvBinding], mark Int) {
+    let m = if mark < 0 { 0 } else { mark }
+    while env.len() > m {
+        discard env.pop()
+    }
+}
+
+pure fn pbt_tick(inout ctx PbtEvalCtx) Bool {
+    if ctx.steps >= ctx.step_limit {
+        return false
+    }
+    ctx.steps = v_inc(ctx.steps)
+    true
+}
+
+pure fn pbt_find_pure_fn(
+    arena syntax.AstArena,
+    prog syntax.ProgramNode,
+    owner Text,
+    name Text
+) Option[syntax.DeclNode] {
+    var i = 0
+    while i < prog.decls.len() {
+        match arena_get_decl(arena, prog.decls[i]) {
+            Some(d) => {
+                if owner.is_empty() && d.kind.tag() == syntax.DeclKind.DkFn.tag()
+                    && d.name == name && d.is_pure && d.body.len() > 0 {
+                    return Some(d)
+                }
+                if !owner.is_empty() && d.kind.tag() == syntax.DeclKind.DkImpl.tag() && d.name == owner {
+                    var mi = 0
+                    while mi < d.methods.len() {
+                        match arena_get_decl(arena, d.methods[mi]) {
+                            Some(md) => if md.kind.tag() == syntax.DeclKind.DkFn.tag()
+                                && md.name == name && md.is_pure && md.body.len() > 0 {
+                                return Some(md)
+                            }
+                            None => {}
+                        }
+                        mi = v_inc(mi)
+                    }
+                }
+            }
+            None => {}
+        }
+        i = v_inc(i)
+    }
+    None
+}
+
+pure fn pbt_eval_bin_int(op syntax.BinOpKind, a Int, b Int) Option[PbtVal] {
+    match op {
+        syntax.BinOpKind.BinAdd => match v_checked_add(a, b) { Some(v) => Some(PbtVal.of_int(v)), None => None }
+        syntax.BinOpKind.BinSub => match v_checked_sub(a, b) { Some(v) => Some(PbtVal.of_int(v)), None => None }
+        syntax.BinOpKind.BinMul => match v_checked_mul(a, b) { Some(v) => Some(PbtVal.of_int(v)), None => None }
+        syntax.BinOpKind.BinDiv => if b == 0
+            || (a == VERIFY_I64_MIN && b == -1) { None } else { Some(PbtVal.of_int(safe_i64_div(a, b))) }
+        syntax.BinOpKind.BinRem => if b == 0
+            || (a == VERIFY_I64_MIN && b == -1) { None } else { Some(PbtVal.of_int(safe_i64_rem(a, b))) }
+        syntax.BinOpKind.BinBitAnd => Some(PbtVal.of_int(a & b))
+        syntax.BinOpKind.BinBitOr => Some(PbtVal.of_int(a | b))
+        syntax.BinOpKind.BinBitXor => Some(PbtVal.of_int(a ^ b))
+        syntax.BinOpKind.BinShl => if b < 0 || b >= 64 { None } else { Some(PbtVal.of_int(wrapping { a << b })) }
+        syntax.BinOpKind.BinShr => if b < 0 || b >= 64 { None } else { Some(PbtVal.of_int(a >> b)) }
+        syntax.BinOpKind.BinEq => Some(PbtVal.of_bool(a == b))
+        syntax.BinOpKind.BinNe => Some(PbtVal.of_bool(a != b))
+        syntax.BinOpKind.BinLt => Some(PbtVal.of_bool(a < b))
+        syntax.BinOpKind.BinLe => Some(PbtVal.of_bool(a <= b))
+        syntax.BinOpKind.BinGt => Some(PbtVal.of_bool(a > b))
+        syntax.BinOpKind.BinGe => Some(PbtVal.of_bool(a >= b))
+        syntax.BinOpKind.BinNone | syntax.BinOpKind.BinOr | syntax.BinOpKind.BinAnd
+            | syntax.BinOpKind.BinConcat | syntax.BinOpKind.BinMatMul => None
+    }
+}
+
+pure fn pbt_eval_expr(
+    arena syntax.AstArena,
+    prog syntax.ProgramNode,
+    eid syntax.ExprId,
+    inout env List[PbtEnvBinding],
+    inout ctx PbtEvalCtx,
+    depth Int
+) PbtStmtOut
+    ensures depth > PBT_MAX_EVAL_DEPTH => result.assert_line == 0
+{
+    let abort = PbtStmtOut { status = PbtExecStatus.ExecAborted, val = PbtVal.of_unit(), assert_line = 0, assert_pred = "" }
+    if depth > PBT_MAX_EVAL_DEPTH {
+        return abort
+    }
+    if !eid.is_some() || !pbt_tick(ctx) {
+        return abort
+    }
+    let en = match arena_get_expr(arena, eid) {
+        Some(n) => n
+        None => { return abort }
+    }
+    let nd = v_inc(depth)
+    match en.kind {
+        syntax.ExprKind.ExInt => match parse_int_lit(en.text) {
+            Some(v) => PbtStmtOut { status = PbtExecStatus.ExecOk, val = PbtVal.of_int(v), assert_line = 0, assert_pred = "" }
+            None => abort
+        }
+        syntax.ExprKind.ExBool => PbtStmtOut {
+            status = PbtExecStatus.ExecOk, val = PbtVal.of_bool(en.text == "true"), assert_line = 0, assert_pred = ""
+        }
+        syntax.ExprKind.ExIdent => match pbt_env_get(env, en.text) {
+            Some(v) => PbtStmtOut { status = PbtExecStatus.ExecOk, val = v, assert_line = 0, assert_pred = "" }
+            None => abort
+        }
+        syntax.ExprKind.ExField => {
+            let base = pbt_eval_expr(arena, prog, en.lhs, env, ctx, nd)
+            if base.status.tag() != PbtExecStatus.ExecOk.tag() { return base }
+            match base.val.get_field(en.text) {
+                Some(fv) => PbtStmtOut { status = PbtExecStatus.ExecOk, val = fv, assert_line = 0, assert_pred = "" }
+                None => abort
+            }
+        }
+        syntax.ExprKind.ExRecordLit => {
+            var fnames List[Text] = []
+            var fvals List[PbtVal] = []
+            if en.rhs.is_some() {
+                let bu = pbt_eval_expr(arena, prog, en.rhs, env, ctx, nd)
+                if bu.status.tag() != PbtExecStatus.ExecOk.tag() || bu.val.kind.tag() != PbtValKind.ValRecord.tag() {
+                    return abort
+                }
+                fnames = bu.val.field_names
+                fvals = bu.val.field_vals
+            }
+            var ai = 0
+            while ai < en.args.len() && ai < en.arg_names.len() {
+                let fv = pbt_eval_expr(arena, prog, en.args[ai], env, ctx, nd)
+                if fv.status.tag() != PbtExecStatus.ExecOk.tag() { return fv }
+                let fnm = en.arg_names[ai]
+                var replaced = false
+                var fi = 0
+                while fi < fnames.len() && fi < fvals.len() {
+                    if fnames[fi] == fnm {
+                        fvals[fi] = fv.val
+                        replaced = true
+                        break
+                    }
+                    fi = v_inc(fi)
+                }
+                if !replaced {
+                    fnames.push(fnm)
+                    fvals.push(fv.val)
+                }
+                ai = v_inc(ai)
+            }
+            PbtStmtOut {
+                status = PbtExecStatus.ExecOk
+                val = PbtVal.of_record(en.text, fnames, fvals)
+                assert_line = 0
+                assert_pred = ""
+            }
+        }
+        syntax.ExprKind.ExUnary => {
+            let sub = pbt_eval_expr(arena, prog, en.lhs, env, ctx, nd)
+            if sub.status.tag() != PbtExecStatus.ExecOk.tag() { return sub }
+            match en.un_op {
+                syntax.UnOpKind.UnNeg => if sub.val.kind.tag() == PbtValKind.ValInt.tag() {
+                    match v_checked_sub(0, sub.val.int_val) {
+                        Some(nv) => PbtStmtOut { status = PbtExecStatus.ExecOk, val = PbtVal.of_int(nv), assert_line = 0, assert_pred = "" }
+                        None => abort
+                    }
+                } else { abort }
+                syntax.UnOpKind.UnNot => if sub.val.kind.tag() == PbtValKind.ValBool.tag() {
+                    PbtStmtOut { status = PbtExecStatus.ExecOk, val = PbtVal.of_bool(!sub.val.bool_val), assert_line = 0, assert_pred = "" }
+                } else { abort }
+                syntax.UnOpKind.UnBitNot => if sub.val.kind.tag() == PbtValKind.ValInt.tag() {
+                    PbtStmtOut { status = PbtExecStatus.ExecOk, val = PbtVal.of_int(wrapping { -1 - sub.val.int_val }), assert_line = 0, assert_pred = "" }
+                } else { abort }
+                syntax.UnOpKind.UnAwait => abort
+            }
+        }
+        syntax.ExprKind.ExImplies => {
+            let lhs = pbt_eval_expr(arena, prog, en.lhs, env, ctx, nd)
+            if lhs.status.tag() != PbtExecStatus.ExecOk.tag() || lhs.val.kind.tag() != PbtValKind.ValBool.tag() {
+                return abort
+            }
+            if !lhs.val.bool_val {
+                return PbtStmtOut { status = PbtExecStatus.ExecOk, val = PbtVal.of_bool(true), assert_line = 0, assert_pred = "" }
+            }
+            pbt_eval_expr(arena, prog, en.rhs, env, ctx, nd)
+        }
+        syntax.ExprKind.ExBinary => {
+            if en.bin_op.tag() == syntax.BinOpKind.BinAnd.tag() {
+                let lhs = pbt_eval_expr(arena, prog, en.lhs, env, ctx, nd)
+                if lhs.status.tag() != PbtExecStatus.ExecOk.tag() || lhs.val.kind.tag() != PbtValKind.ValBool.tag() {
+                    return abort
+                }
+                if !lhs.val.bool_val {
+                    return PbtStmtOut { status = PbtExecStatus.ExecOk, val = PbtVal.of_bool(false), assert_line = 0, assert_pred = "" }
+                }
+                return pbt_eval_expr(arena, prog, en.rhs, env, ctx, nd)
+            }
+            if en.bin_op.tag() == syntax.BinOpKind.BinOr.tag() {
+                let lhs = pbt_eval_expr(arena, prog, en.lhs, env, ctx, nd)
+                if lhs.status.tag() != PbtExecStatus.ExecOk.tag() || lhs.val.kind.tag() != PbtValKind.ValBool.tag() {
+                    return abort
+                }
+                if lhs.val.bool_val {
+                    return PbtStmtOut { status = PbtExecStatus.ExecOk, val = PbtVal.of_bool(true), assert_line = 0, assert_pred = "" }
+                }
+                return pbt_eval_expr(arena, prog, en.rhs, env, ctx, nd)
+            }
+            let lhs = pbt_eval_expr(arena, prog, en.lhs, env, ctx, nd)
+            if lhs.status.tag() != PbtExecStatus.ExecOk.tag() { return lhs }
+            let rhs = pbt_eval_expr(arena, prog, en.rhs, env, ctx, nd)
+            if rhs.status.tag() != PbtExecStatus.ExecOk.tag() { return rhs }
+            if lhs.val.kind.tag() == PbtValKind.ValInt.tag() && rhs.val.kind.tag() == PbtValKind.ValInt.tag() {
+                return match pbt_eval_bin_int(en.bin_op, lhs.val.int_val, rhs.val.int_val) {
+                    Some(v) => PbtStmtOut { status = PbtExecStatus.ExecOk, val = v, assert_line = 0, assert_pred = "" }
+                    None => abort
+                }
+            }
+            if lhs.val.kind.tag() == PbtValKind.ValBool.tag() && rhs.val.kind.tag() == PbtValKind.ValBool.tag() {
+                if en.bin_op.tag() == syntax.BinOpKind.BinEq.tag() {
+                    return PbtStmtOut { status = PbtExecStatus.ExecOk, val = PbtVal.of_bool(lhs.val.bool_val == rhs.val.bool_val), assert_line = 0, assert_pred = "" }
+                }
+                if en.bin_op.tag() == syntax.BinOpKind.BinNe.tag() {
+                    return PbtStmtOut { status = PbtExecStatus.ExecOk, val = PbtVal.of_bool(lhs.val.bool_val != rhs.val.bool_val), assert_line = 0, assert_pred = "" }
+                }
+            }
+            abort
+        }
+        syntax.ExprKind.ExIf => {
+            let c = pbt_eval_expr(arena, prog, en.cond, env, ctx, nd)
+            if c.status.tag() != PbtExecStatus.ExecOk.tag() || c.val.kind.tag() != PbtValKind.ValBool.tag() {
+                return abort
+            }
+            if c.val.bool_val {
+                pbt_eval_stmts(arena, prog, en.stmts, env, ctx, nd)
+            } else if en.rhs.is_some() {
+                pbt_eval_expr(arena, prog, en.rhs, env, ctx, nd)
+            } else {
+                PbtStmtOut { status = PbtExecStatus.ExecOk, val = PbtVal.of_unit(), assert_line = 0, assert_pred = "" }
+            }
+        }
+        syntax.ExprKind.ExBlock => pbt_eval_stmts(arena, prog, en.stmts, env, ctx, nd)
+        syntax.ExprKind.ExWrapping => if en.stmts.len() > 0 {
+            pbt_eval_stmts(arena, prog, en.stmts, env, ctx, nd)
+        } else {
+            pbt_eval_expr(arena, prog, en.lhs, env, ctx, nd)
+        }
+        syntax.ExprKind.ExCast => {
+            let sub = pbt_eval_expr(arena, prog, en.lhs, env, ctx, nd)
+            if sub.status.tag() != PbtExecStatus.ExecOk.tag() || sub.val.kind.tag() != PbtValKind.ValInt.tag() {
+                return abort
+            }
+            let th = pbt_type_head_name(arena, en.ty)
+            if th.is_empty() { return sub }
+            let cname = canonical_prim_type_name(th)
+            if cname.match("Int" | "Int64" | "ISize") { return sub }
+            let iv = int_width_bounds_for_head(cname)
+            if !iv.empty && sub.val.int_val >= iv.lo && sub.val.int_val <= iv.hi {
+                return sub
+            }
+            abort
+        }
+        syntax.ExprKind.ExCall => {
+            let callee = match arena_get_expr(arena, en.lhs) {
+                Some(cn) => if cn.kind.tag() == syntax.ExprKind.ExIdent.tag() { cn.text } else { "" }
+                None => ""
+            }
+            if callee.is_empty() || ctx.call_depth >= PBT_MAX_CALL_DEPTH { return abort }
+            let fn_decl = match pbt_find_pure_fn(arena, prog, "", callee) {
+                Some(fd) => fd
+                None => { return abort }
+            }
+            if fn_decl.params.len() != en.args.len() { return abort }
+            var call_env List[PbtEnvBinding] = []
+            var ai = 0
+            while ai < en.args.len() {
+                let av = pbt_eval_expr(arena, prog, en.args[ai], env, ctx, nd)
+                if av.status.tag() != PbtExecStatus.ExecOk.tag() { return av }
+                call_env.push(PbtEnvBinding { name = fn_decl.params[ai].name, val = av.val })
+                ai = v_inc(ai)
+            }
+            ctx.call_depth = v_inc(ctx.call_depth)
+            let res = pbt_eval_stmts(arena, prog, fn_decl.body, call_env, ctx, 0)
+            ctx.call_depth = v_dec(ctx.call_depth)
+            if res.status.tag() == PbtExecStatus.ExecReturn.tag() {
+                PbtStmtOut { status = PbtExecStatus.ExecOk, val = res.val, assert_line = 0, assert_pred = "" }
+            } else {
+                res
+            }
+        }
+        syntax.ExprKind.ExMethodCall => {
+            if en.text == "raw" && en.args.len() == 0 {
+                return pbt_eval_expr(arena, prog, en.lhs, env, ctx, nd)
+            }
+            if en.text == "from" && en.args.len() == 1 {
+                return pbt_eval_expr(arena, prog, en.args[0], env, ctx, nd)
+            }
+            let recv = pbt_eval_expr(arena, prog, en.lhs, env, ctx, nd)
+            if recv.status.tag() != PbtExecStatus.ExecOk.tag() || recv.val.kind.tag() != PbtValKind.ValRecord.tag()
+                || ctx.call_depth >= PBT_MAX_CALL_DEPTH {
+                return abort
+            }
+            let mdecl = match pbt_find_pure_fn(arena, prog, recv.val.rec_name, en.text) {
+                Some(md) => md
+                None => { return abort }
+            }
+            if mdecl.params.len() == 0 || mdecl.params.len() != en.args.len() + 1 || mdecl.params[0].name != "self" {
+                return abort
+            }
+            var call_env List[PbtEnvBinding] = [PbtEnvBinding { name = "self", val = recv.val }]
+            var ai = 0
+            while ai < en.args.len() {
+                let av = pbt_eval_expr(arena, prog, en.args[ai], env, ctx, nd)
+                if av.status.tag() != PbtExecStatus.ExecOk.tag() { return av }
+                let pidx = ai + 1
+                if pidx >= mdecl.params.len() { return abort }
+                call_env.push(PbtEnvBinding { name = mdecl.params[pidx].name, val = av.val })
+                ai = v_inc(ai)
+            }
+            ctx.call_depth = v_inc(ctx.call_depth)
+            let res = pbt_eval_stmts(arena, prog, mdecl.body, call_env, ctx, 0)
+            ctx.call_depth = v_dec(ctx.call_depth)
+            if res.status.tag() == PbtExecStatus.ExecReturn.tag() {
+                PbtStmtOut { status = PbtExecStatus.ExecOk, val = res.val, assert_line = 0, assert_pred = "" }
+            } else {
+                res
+            }
+        }
+        syntax.ExprKind.ExFloat | syntax.ExprKind.ExStr | syntax.ExprKind.ExCStr | syntax.ExprKind.ExByteStr
+            | syntax.ExprKind.ExFStr | syntax.ExprKind.ExRange | syntax.ExprKind.ExCoalesce
+            | syntax.ExprKind.ExTupleIdx | syntax.ExprKind.ExIndex | syntax.ExprKind.ExSlice
+            | syntax.ExprKind.ExTry | syntax.ExprKind.ExAwait | syntax.ExprKind.ExMacroCall
+            | syntax.ExprKind.ExMatch | syntax.ExprKind.ExTuple | syntax.ExprKind.ExList
+            | syntax.ExprKind.ExArrayRepeat | syntax.ExprKind.ExLambda | syntax.ExprKind.ExComptime
+            | syntax.ExprKind.ExUnsafe | syntax.ExprKind.ExOld | syntax.ExprKind.ExPackBits
+            | syntax.ExprKind.ExQuote | syntax.ExprKind.ExUnquote | syntax.ExprKind.ExForall
+            | syntax.ExprKind.ExExists | syntax.ExprKind.ExBreak | syntax.ExprKind.ExContinue => abort
+    }
+}
+
+pure fn pbt_eval_stmts(
+    arena syntax.AstArena,
+    prog syntax.ProgramNode,
+    stmts List[syntax.StmtId],
+    inout env List[PbtEnvBinding],
+    inout ctx PbtEvalCtx,
+    depth Int
+) PbtStmtOut
+    ensures stmts.len() == 0 => result.assert_line == 0
+{
+    let abort = PbtStmtOut { status = PbtExecStatus.ExecAborted, val = PbtVal.of_unit(), assert_line = 0, assert_pred = "" }
+    if depth > PBT_MAX_EVAL_DEPTH {
+        return abort
+    }
+    if stmts.len() == 0 {
+        return PbtStmtOut { status = PbtExecStatus.ExecOk, val = PbtVal.of_unit(), assert_line = 0, assert_pred = "" }
+    }
+    let mark = env.len()
+    let nd = v_inc(depth)
+    var last_val = PbtVal.of_unit()
+    var i = 0
+    while i < stmts.len() {
+        if !pbt_tick(ctx) {
+            pbt_env_trunc(env, mark)
+            return abort
+        }
+        let st = match arena_get_stmt(arena, stmts[i]) {
+            Some(s) => s
+            None => {
+                pbt_env_trunc(env, mark)
+                return abort
+            }
+        }
+        match st.kind {
+            syntax.StmtKind.StLet | syntax.StmtKind.StVar => {
+                if st.name.is_empty() || st.else_body.len() > 0 {
+                    pbt_env_trunc(env, mark)
+                    return abort
+                }
+                let ev = pbt_eval_expr(arena, prog, st.expr, env, ctx, nd)
+                if ev.status.tag() != PbtExecStatus.ExecOk.tag() {
+                    pbt_env_trunc(env, mark)
+                    return ev
+                }
+                env.push(PbtEnvBinding { name = st.name, val = ev.val })
+                last_val = PbtVal.of_unit()
+            }
+            syntax.StmtKind.StAssign => {
+                let target = match arena_get_expr(arena, st.lhs) {
+                    Some(ln) => if ln.kind.tag() == syntax.ExprKind.ExIdent.tag() { ln.text } else { "" }
+                    None => ""
+                }
+                if target.is_empty() {
+                    pbt_env_trunc(env, mark)
+                    return abort
+                }
+                let rv = pbt_eval_expr(arena, prog, st.expr, env, ctx, nd)
+                if rv.status.tag() != PbtExecStatus.ExecOk.tag() {
+                    pbt_env_trunc(env, mark)
+                    return rv
+                }
+                var new_v = rv.val
+                if st.assign_op.tag() != syntax.AssignOpKind.AssignEq.tag() {
+                    let cur = match pbt_env_get(env, target) {
+                        Some(cv) => cv
+                        None => {
+                            pbt_env_trunc(env, mark)
+                            return abort
+                        }
+                    }
+                    if cur.kind.tag() != PbtValKind.ValInt.tag() || rv.val.kind.tag() != PbtValKind.ValInt.tag() {
+                        pbt_env_trunc(env, mark)
+                        return abort
+                    }
+                    let bop = match st.assign_op {
+                        syntax.AssignOpKind.AssignAdd => syntax.BinOpKind.BinAdd
+                        syntax.AssignOpKind.AssignSub => syntax.BinOpKind.BinSub
+                        syntax.AssignOpKind.AssignMul => syntax.BinOpKind.BinMul
+                        syntax.AssignOpKind.AssignDiv => syntax.BinOpKind.BinDiv
+                        syntax.AssignOpKind.AssignBitAnd => syntax.BinOpKind.BinBitAnd
+                        syntax.AssignOpKind.AssignBitOr => syntax.BinOpKind.BinBitOr
+                        syntax.AssignOpKind.AssignBitXor => syntax.BinOpKind.BinBitXor
+                        syntax.AssignOpKind.AssignShl => syntax.BinOpKind.BinShl
+                        syntax.AssignOpKind.AssignShr => syntax.BinOpKind.BinShr
+                        syntax.AssignOpKind.AssignEq => syntax.BinOpKind.BinNone
+                    }
+                    match pbt_eval_bin_int(bop, cur.int_val, rv.val.int_val) {
+                        Some(nv) => { new_v = nv }
+                        None => {
+                            pbt_env_trunc(env, mark)
+                            return abort
+                        }
+                    }
+                }
+                if !pbt_env_set(env, target, new_v) {
+                    pbt_env_trunc(env, mark)
+                    return abort
+                }
+                last_val = PbtVal.of_unit()
+            }
+            syntax.StmtKind.StReturn => {
+                let rv = if st.expr.is_some() {
+                    pbt_eval_expr(arena, prog, st.expr, env, ctx, nd)
+                } else {
+                    PbtStmtOut { status = PbtExecStatus.ExecOk, val = PbtVal.of_unit(), assert_line = 0, assert_pred = "" }
+                }
+                pbt_env_trunc(env, mark)
+                if rv.status.tag() != PbtExecStatus.ExecOk.tag() { return rv }
+                return PbtStmtOut { status = PbtExecStatus.ExecReturn, val = rv.val, assert_line = 0, assert_pred = "" }
+            }
+            syntax.StmtKind.StAssert => {
+                let av = pbt_eval_expr(arena, prog, st.expr, env, ctx, nd)
+                if av.status.tag() != PbtExecStatus.ExecOk.tag() || av.val.kind.tag() != PbtValKind.ValBool.tag() {
+                    pbt_env_trunc(env, mark)
+                    return abort
+                }
+                if !av.val.bool_val {
+                    pbt_env_trunc(env, mark)
+                    return PbtStmtOut {
+                        status = PbtExecStatus.ExecAssertFail
+                        val = PbtVal.of_bool(false)
+                        assert_line = st.span.line
+                        assert_pred = syntax.SyntaxFmt.expr_to_text(arena, st.expr)
+                    }
+                }
+                last_val = PbtVal.of_unit()
+            }
+            syntax.StmtKind.StWhile => {
+                var iter = 0
+                while iter < 256 {
+                    if !pbt_tick(ctx) {
+                        pbt_env_trunc(env, mark)
+                        return abort
+                    }
+                    let cv = pbt_eval_expr(arena, prog, st.expr, env, ctx, nd)
+                    if cv.status.tag() != PbtExecStatus.ExecOk.tag() || cv.val.kind.tag() != PbtValKind.ValBool.tag() {
+                        pbt_env_trunc(env, mark)
+                        return abort
+                    }
+                    if !cv.val.bool_val { break }
+                    let bv = pbt_eval_stmts(arena, prog, st.body, env, ctx, nd)
+                    if bv.status.tag() != PbtExecStatus.ExecOk.tag() {
+                        pbt_env_trunc(env, mark)
+                        return bv
+                    }
+                    iter = v_inc(iter)
+                }
+                if iter >= 256 {
+                    pbt_env_trunc(env, mark)
+                    return abort
+                }
+                last_val = PbtVal.of_unit()
+            }
+            syntax.StmtKind.StExpr => {
+                let ev = pbt_eval_expr(arena, prog, st.expr, env, ctx, nd)
+                if ev.status.tag() != PbtExecStatus.ExecOk.tag() {
+                    pbt_env_trunc(env, mark)
+                    return ev
+                }
+                last_val = ev.val
+            }
+            syntax.StmtKind.StGhost | syntax.StmtKind.StProof | syntax.StmtKind.StDiscard => {
+                last_val = PbtVal.of_unit()
+            }
+            syntax.StmtKind.StFor | syntax.StmtKind.StBreak | syntax.StmtKind.StContinue
+                | syntax.StmtKind.StDefer | syntax.StmtKind.StPhase | syntax.StmtKind.StDecl => {
+                pbt_env_trunc(env, mark)
+                return abort
+            }
+        }
+        i = v_inc(i)
+    }
+    pbt_env_trunc(env, mark)
+    PbtStmtOut { status = PbtExecStatus.ExecOk, val = last_val, assert_line = 0, assert_pred = "" }
+}
