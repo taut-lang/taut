@@ -6,36 +6,36 @@
 import std.text
 import taut_compiler.syntax
 
-pub const PBT_MAX_EXEC_STEPS Int = 1024
-pub const PBT_MAX_EVAL_DEPTH Int = 24
-pub const PBT_MAX_CALL_DEPTH Int = 8
-pub const PBT_MAX_SLOTS Int = 8
+pub const PBT_MAX_EXEC_STEPS int = 1024
+pub const PBT_MAX_EVAL_DEPTH int = 24
+pub const PBT_MAX_CALL_DEPTH int = 8
+pub const PBT_MAX_SLOTS int = 8
 
 // ============================================================================
 // 3. Flattened Parameter & Flat-Record Schema
 // ============================================================================
 
 pub record PbtSlot {
-    pub param_idx  Int
+    pub param_idx  int
     pub param_name Text
     pub field_name Text
     pub bind_key   Text
     pub kind       PbtSlotKind
-    pub lo         Int
-    pub hi         Int
+    pub lo         int
+    pub hi         int
 }
 
 pub record PbtParamDesc {
     pub name        Text
-    pub is_record   Bool
+    pub is_record   bool
     pub record_name Text
     pub field_names List[Text]
-    pub slot_start  Int
-    pub slot_count  Int
+    pub slot_start  int
+    pub slot_count  int
 }
 
 pub record PbtFnSchema {
-    pub ok           Bool
+    pub ok           bool
     pub params       List[PbtParamDesc]
     pub slots        List[PbtSlot]
     pub where_checks List[(Text, syntax.ExprId)]
@@ -46,8 +46,8 @@ pure fn pbt_scalar_slot_spec(
     arena syntax.AstArena,
     types TypeTable,
     ty_name Text,
-    depth Int
-) Option[(PbtSlotKind, Int, Int, Option[syntax.ExprId])] {
+    depth int
+) Option[(PbtSlotKind, int, int, Option[syntax.ExprId])] {
     if depth > 6 || ty_name.is_empty() {
         return None
     }
@@ -205,19 +205,19 @@ pure fn pbt_build_fn_schema(
 
 pub record PbtVal {
     pub kind        PbtValKind
-    pub int_val     Int
-    pub bool_val    Bool
+    pub int_val     int
+    pub bool_val    bool
     pub rec_name    Text
     pub field_names List[Text]
     pub field_vals  List[PbtVal]
 }
 
 impl PbtVal {
-    pub pure fn of_int(v Int) PbtVal {
+    pub pure fn of_int(v int) PbtVal {
         PbtVal { kind = PbtValKind.ValInt, int_val = v, bool_val = false, rec_name = "", field_names = [], field_vals = [] }
     }
 
-    pure fn of_bool(b Bool) PbtVal {
+    pure fn of_bool(b bool) PbtVal {
         PbtVal { kind = PbtValKind.ValBool, int_val = if b { 1 } else { 0 }, bool_val = b, rec_name = "", field_names = [], field_vals = [] }
     }
 
@@ -280,15 +280,15 @@ record PbtEnvBinding {
 }
 
 record PbtEvalCtx {
-    steps      Int
-    step_limit Int
-    call_depth Int
+    steps      int
+    step_limit int
+    call_depth int
 }
 
 record PbtStmtOut {
     status      PbtExecStatus
     val         PbtVal
-    assert_line Int
+    assert_line int
     assert_pred Text
 }
 
@@ -304,7 +304,7 @@ pure fn pbt_env_get(env List[PbtEnvBinding], name Text) Option[PbtVal] {
     None
 }
 
-pure fn pbt_env_set(inout env List[PbtEnvBinding], name Text, v PbtVal) Bool {
+pure fn pbt_env_set(inout env List[PbtEnvBinding], name Text, v PbtVal) bool {
     var i = env.len()
     while i > 0 {
         let idx = v_dec(i)
@@ -317,14 +317,14 @@ pure fn pbt_env_set(inout env List[PbtEnvBinding], name Text, v PbtVal) Bool {
     false
 }
 
-pure fn pbt_env_trunc(inout env List[PbtEnvBinding], mark Int) {
+pure fn pbt_env_trunc(inout env List[PbtEnvBinding], mark int) {
     let m = if mark < 0 { 0 } else { mark }
     while env.len() > m {
         discard env.pop()
     }
 }
 
-pure fn pbt_tick(inout ctx PbtEvalCtx) Bool {
+pure fn pbt_tick(inout ctx PbtEvalCtx) bool {
     if ctx.steps >= ctx.step_limit {
         return false
     }
@@ -367,7 +367,7 @@ pure fn pbt_find_pure_fn(
     None
 }
 
-pure fn pbt_eval_bin_int(op syntax.BinOpKind, a Int, b Int) Option[PbtVal] {
+pure fn pbt_eval_bin_int(op syntax.BinOpKind, a int, b int) Option[PbtVal] {
     match op {
         syntax.BinOpKind.BinAdd => match v_checked_add(a, b) { Some(v) => Some(PbtVal.of_int(v)), None => None }
         syntax.BinOpKind.BinSub => match v_checked_sub(a, b) { Some(v) => Some(PbtVal.of_int(v)), None => None }
@@ -398,7 +398,7 @@ pure fn pbt_eval_expr(
     eid syntax.ExprId,
     inout env List[PbtEnvBinding],
     inout ctx PbtEvalCtx,
-    depth Int
+    depth int
 ) PbtStmtOut
     ensures depth > PBT_MAX_EVAL_DEPTH => result.assert_line == 0
 {
@@ -661,7 +661,7 @@ pure fn pbt_eval_stmts(
     stmts List[syntax.StmtId],
     inout env List[PbtEnvBinding],
     inout ctx PbtEvalCtx,
-    depth Int
+    depth int
 ) PbtStmtOut
     ensures stmts.len() == 0 => result.assert_line == 0
 {

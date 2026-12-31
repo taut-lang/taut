@@ -22,11 +22,11 @@ import std.time
 
 /// Explicit IEEE-754 `totalOrder` wrapper for `OrderedMap` / `algo.sort` (`D-80`).
 pub record TotalFloat {
-    pub val Float
+    pub val float
 }
 
 impl ops.PartialEq for TotalFloat {
-    pub pure fn eq(self, other TotalFloat) Bool {
+    pub pure fn eq(self, other TotalFloat) bool {
         self.val.total_cmp(other.val) == 0
     }
 }
@@ -34,18 +34,18 @@ impl ops.PartialEq for TotalFloat {
 impl ops.Eq for TotalFloat {}
 
 impl ops.PartialOrd for TotalFloat {
-    pub pure fn partial_cmp(self, other TotalFloat) Option[Int] {
+    pub pure fn partial_cmp(self, other TotalFloat) Option[int] {
         Some(self.val.total_cmp(other.val))
     }
 }
 
 impl ops.Ord for TotalFloat {
-    pub pure fn cmp(self, other TotalFloat) Int {
+    pub pure fn cmp(self, other TotalFloat) int {
         self.val.total_cmp(other.val)
     }
 }
 
-pub fn test_core_and_list() Int {
+pub fn test_core_and_list() int {
     assert math.clamp(-5, 0, 10) == 0
     assert math.clamp(25, 0, 10) == 10
     assert math.clamp(7, 0, 10) == 7
@@ -72,13 +72,13 @@ pub fn test_core_and_list() Int {
     assert "apple".cmp("banana") < 0
     assert "zebra".cmp("apple") > 0
 
-    let o1 Option[Int] = Some(21)
+    let o1 Option[int] = Some(21)
     let o2 = o1.map(|x| x * 2)
     assert o2.unwrap_or(0) == 42
-    let o3 Option[Int] = None
+    let o3 Option[int] = None
     assert o3.unwrap_or(99) == 99
 
-    let r1 Result[Int, Text] = Ok(10)
+    let r1 Result[int, Text] = Ok(10)
     let r2 = r1.map(|x| x + 5)
     assert r2.unwrap_or(0) == 15
 
@@ -98,8 +98,8 @@ pub fn test_core_and_list() Int {
     1
 }
 
-pub fn test_map_and_set() Int {
-    var m = map.Map[Int, Int].with_capacity(16)
+pub fn test_map_and_set() int {
+    var m = map.Map[int, int].with_capacity(16)
     var i = 0
     while i < 200 {
         m.set(i, i * 10)
@@ -123,11 +123,11 @@ pub fn test_map_and_set() Int {
     assert m.get_or(43, -1) == 430
 
     // Set algebra
-    var a = set.Set[Int].new()
+    var a = set.Set[int].new()
     a.insert(1)
     a.insert(2)
     a.insert(3)
-    var b = set.Set[Int].new()
+    var b = set.Set[int].new()
     b.insert(2)
     b.insert(3)
     b.insert(4)
@@ -145,8 +145,8 @@ pub fn test_map_and_set() Int {
     1
 }
 
-pub fn test_deque_and_heap() Int {
-    var dq = deque.Deque[Int].new()
+pub fn test_deque_and_heap() int {
+    var dq = deque.Deque[int].new()
     var i = 0
     while i < 64 {
         dq.push_back(i)
@@ -172,7 +172,7 @@ pub fn test_deque_and_heap() Int {
     assert dq.front().unwrap_or(0) == 32
 
     // MinHeap & MaxHeap
-    var min_h = heap.MinHeap[Int].from_list([40, 10, 30, 50, 20, 5, 15])
+    var min_h = heap.MinHeap[int].from_list([40, 10, 30, 50, 20, 5, 15])
     assert min_h.peek().unwrap_or(-1) == 5
     min_h.push(1)
     assert min_h.pop().unwrap_or(-1) == 1
@@ -182,7 +182,7 @@ pub fn test_deque_and_heap() Int {
     assert algo.is_sorted(sorted_asc)
     assert len(sorted_asc) == 5 && sorted_asc[0] == 15 && sorted_asc[4] == 50
 
-    var max_h = heap.MaxHeap[Int].new()
+    var max_h = heap.MaxHeap[int].new()
     max_h.push(3)
     max_h.push(99)
     max_h.push(42)
@@ -193,9 +193,9 @@ pub fn test_deque_and_heap() Int {
     1
 }
 
-pub fn test_algo_and_rng() Int {
+pub fn test_algo_and_rng() int {
     var rng = rngmod.Rng.from_seed(123456789)
-    var arr List[Int] = []
+    var arr List[int] = []
     var i = 0
     while i < 256 {
         arr = push(arr, rng.range_int(-1000, 1000))
@@ -228,7 +228,7 @@ pub fn test_algo_and_rng() Int {
     // Wide-interval range_int (hi - lo > i64::MAX) MUST NOT overflow or collapse near `lo`
     let wide_lo = -9223372036854775807
     let wide_hi = 9223372036854775807
-    var wide_samples List[Int] = []
+    var wide_samples List[int] = []
     var neg_large = 0
     var pos_large = 0
     var w = 0
@@ -273,9 +273,9 @@ pub fn test_algo_and_rng() Int {
     1
 }
 
-pub fn test_ordered_map_lru_store_bytes() Int {
+pub fn test_ordered_map_lru_store_bytes() int {
     // OrderedMap (32-way B-Tree): multi-level splits, overwrites, borrows, merges, root collapse, COW & RC keys
-    var om = ordered_map.OrderedMap[Int, Int].new()
+    var om = ordered_map.OrderedMap[int, int].new()
     var rng = rngmod.Rng.from_seed(42)
     var i = 0
     while i < 1200 {
@@ -342,7 +342,7 @@ pub fn test_ordered_map_lru_store_bytes() Int {
     assert omt.len() == 45 && omt.get_or("k20", "") == "v20"
     assert omt.remove("k20").unwrap_or("") == "v20" && omt.len() == 44
 
-    var om2 = ordered_map.OrderedMap[Int, Int].new()
+    var om2 = ordered_map.OrderedMap[int, int].new()
     om2.set(50, 500)
     om2.set(20, 200)
     om2.set(80, 800)
@@ -366,13 +366,13 @@ pub fn test_ordered_map_lru_store_bytes() Int {
     // inserting NaN MUST NOT overwrite existing finite keys!
     // Use explicit canonical +qNaN (`0x7ff8000000000000`) because x86_64 `0.0 / 0.0` produces -qNaN
     // while ARM64 produces +qNaN, and exact IEEE-754 `totalOrder` places `-NaN < -Inf < ... < +Inf < +NaN`.
-    let nan_val = TotalFloat { val = Float.from_bits(9221120237041090560) }
-    let neg_nan_val = TotalFloat { val = Float.from_bits(0 - 2251799813685248) }
+    let nan_val = TotalFloat { val = float.from_bits(9221120237041090560) }
+    let neg_nan_val = TotalFloat { val = float.from_bits(0 - 2251799813685248) }
     assert neg_nan_val.val.is_nan() && neg_nan_val.cmp(TotalFloat { val = -1.5 }) < 0
     assert nan_val.val.is_nan() && nan_val.cmp(TotalFloat { val = 3.0 }) > 0
     let f1 = TotalFloat { val = 1.0 }
     let fm5 = TotalFloat { val = -5.0 }
-    var omf = ordered_map.OrderedMap[TotalFloat, Int].new()
+    var omf = ordered_map.OrderedMap[TotalFloat, int].new()
     omf.set(f1, 10)
     omf.set(nan_val, 20)
     omf.set(fm5, 30)
@@ -400,7 +400,7 @@ pub fn test_ordered_map_lru_store_bytes() Int {
     assert flts[0].val == -1.5 && flts[3].val == 3.0 && flts[4].val.is_nan() && flts[5].val.is_nan()
 
     // LruCache
-    var lru = lru_mod.LruCache[Text, Int].new(2)
+    var lru = lru_mod.LruCache[Text, int].new(2)
     assert lru.put("a", 1).is_none()
     assert lru.put("b", 2).is_none()
     assert lru.get("a").unwrap_or(-1) == 1
@@ -414,7 +414,7 @@ pub fn test_ordered_map_lru_store_bytes() Int {
     assert len(mru) == 2 && mru[0] == "c" && mru[1] == "a"
 
     // Store (generational SlotMap)
-    var st = store.Store[Int].new()
+    var st = store.Store[int].new()
     let h1 = st.insert(100)
     let h2 = st.insert(200)
     assert st.len() == 2
@@ -429,7 +429,7 @@ pub fn test_ordered_map_lru_store_bytes() Int {
 
     // Store.clear() MUST bump generations above max_gen so pre-clear handles NEVER resurrect
     // after remove()+reinsert()+clear()+reinsert(), while releasing cleared element buffers!
-    var st2 = store.Store[Int].new()
+    var st2 = store.Store[int].new()
     let old_h = st2.insert(10)
     assert st2.get(old_h).unwrap_or(-1) == 10
     assert st2.remove(old_h)
@@ -455,9 +455,9 @@ pub fn test_ordered_map_lru_store_bytes() Int {
 
     // Bytes hex & endian I/O
     var b = Bytes.zeroed(4)
-    b.write_u32_be(0, 305419896.as(UInt32)) // 0x12345678
+    b.write_u32_be(0, 305419896.as(u32)) // 0x12345678
     assert b.to_hex() == "12345678"
-    assert (b.read_u32_be(0).as(Int)) == 305419896
+    assert (b.read_u32_be(0).as(int)) == 305419896
     let b2 = match Bytes.from_hex("deadbeef") {
         Ok(x) => x
         Err(_) => Bytes.new(0)
@@ -466,7 +466,7 @@ pub fn test_ordered_map_lru_store_bytes() Int {
     1
 }
 
-pub fn test_math_text_path_time() Int {
+pub fn test_math_text_path_time() int {
     // Math
     assert math.gcd(48, 18) == 6
     assert math.lcm(12, 18) == 36
@@ -543,7 +543,7 @@ pub fn test_math_text_path_time() Int {
     1
 }
 
-pub fn main() Int {
+pub fn main() int {
     var ok = test_core_and_list()
     ok += test_map_and_set()
     ok += test_deque_and_heap()

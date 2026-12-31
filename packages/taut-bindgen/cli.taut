@@ -31,8 +31,8 @@ pub record GeneratedArtifact {
 
 /// Structured result returned by `BindgenCli.run_args` and `BindgenCli.run_import_c`.
 pub record BindgenCliResult {
-    ok        Bool
-    exit_code Int
+    ok        bool
+    exit_code int
     artifacts List[GeneratedArtifact]
     message   Text
     where exit_code >= 0 && exit_code <= 2 && (!ok || exit_code == 0) && (ok || exit_code > 0)
@@ -78,7 +78,7 @@ impl TargetLang {
         Err("unknown --lang target `" ++ raw ++ "` (expected: c|python|rust|ts|go|swift|kotlin|all)")
     }
 
-    pub pure fn expected_artifact_count(self) Int
+    pub pure fn expected_artifact_count(self) int
         ensures result == 1 || result == 7
     {
         match self {

@@ -14,20 +14,20 @@ import std.verify
 @ddl.table("derived_orders")
 pub record DerivedOrder {
     @ddl.primary_key
-    pub id     Int where self > 0
+    pub id     int where self > 0
     @ddl.unique
     @ddl.col("order_sku")
     pub sku    Text
-    pub qty    Int where self >= 1
+    pub qty    int where self >= 1
     pub note   Option[Text]
 }
 
 pub record OrderRow {
-    id    Int where self > 0
-    price Int where self >= 1 && self <= 1000000
+    id    int where self > 0
+    price int where self >= 1 && self <= 1000000
 }
 
-pure fn pg_u32_frame(tag UInt8, code Int) Bytes {
+pure fn pg_u32_frame(tag u8, code int) Bytes {
     var b = bytes_new(9)
     b.push(tag)
     b.push_u32_be(8)
@@ -74,7 +74,7 @@ pure fn mock_extract_scram_client_first(pkt Bytes) (Text, Text) {
             if n - pos < 4 {
                 return ("", "")
             }
-            let dlen = bytes_read_u32_be(p, pos).as(Int)
+            let dlen = bytes_read_u32_be(p, pos).as(int)
             pos += 4
             if dlen <= 3 || n - pos < dlen {
                 return ("", "")
@@ -100,7 +100,7 @@ pure fn mock_extract_scram_client_first(pkt Bytes) (Text, Text) {
 /// Performs one mock-server SCRAM-SHA-256 handshake over `cfd`.
 /// `sig_mode`: `0` = valid ServerSignature, `1` = tampered signature, `2` = omit AuthenticationSASLFinal.
 /// Returns the client's extracted nonce (empty on failure).
-fn mock_pg_scram_handshake(cfd Int, password Text, sig_mode Int) Text {
+fn mock_pg_scram_handshake(cfd int, password Text, sig_mode int) Text {
     // 1. Read StartupMessage
     let st = net_read(cfd, 1024)
     if st.len() == 0 { return "" }
@@ -121,7 +121,7 @@ fn mock_pg_scram_handshake(cfd Int, password Text, sig_mode Int) Text {
     var ssig = pg_scram_compute_server_sig(password, pg_base64_decode("c2FsdDEyMzQ="), 2, auth_msg)
     if sig_mode == 1 {
         // Flip 1 bit of ServerSignature to simulate MITM / forged server!
-        let b0 = bytes_get(ssig, 0).as(Int) ^ 1
+        let b0 = bytes_get(ssig, 0).as(int) ^ 1
         ssig = bytes_set(ssig, 0, b0)
     }
     if sig_mode != 2 {
@@ -154,12 +154,12 @@ pub enum PoolModelReject {
 }
 
 pub record DbPoolModelState {
-    max_size  Int
-    idle      Int
-    active    Int
-    creating  Int
-    closed    Bool
-    allow_bug Bool
+    max_size  int
+    idle      int
+    active    int
+    creating  int
+    closed    bool
+    allow_bug bool
 }
 
 pub pure fn init_pool_model_safe() DbPoolModelState {
@@ -199,15 +199,15 @@ pub pure fn pool_model_events(s DbPoolModelState) List[PoolModelEvent] {
     ]
 }
 
-pub pure fn pool_counts_non_negative(s DbPoolModelState) Bool {
+pub pure fn pool_counts_non_negative(s DbPoolModelState) bool {
     s.idle >= 0 && s.active >= 0 && s.creating >= 0
 }
 
-pub pure fn pool_bounded_capacity(s DbPoolModelState) Bool {
+pub pure fn pool_bounded_capacity(s DbPoolModelState) bool {
     s.idle + s.active + s.creating <= s.max_size
 }
 
-pub pure fn pool_closed_drains_idle(s DbPoolModelState) Bool {
+pub pure fn pool_closed_drains_idle(s DbPoolModelState) bool {
     !s.closed || s.idle == 0
 }
 
@@ -414,7 +414,7 @@ fn test_postgres_all_15_oids_binary_and_text_codecs() {
     assert match pg_decode_value_text(PgOid.OidInt8, "-123456789012345") { Ok(PgValue.PgInt8(v)) => v == -123456789012345 _ => false }
 
     // 4. FLOAT4 / FLOAT8
-    let f4_val Float32 = 3.5
+    let f4_val f32 = 3.5
     let f4_bin = match pg_encode_value_binary(PgValue.PgFloat4(f4_val)) { Some(b) => b None => { assert false; Bytes.new(0) } }
     assert match pg_decode_value_binary(PgOid.OidFloat4, f4_bin) { Ok(PgValue.PgFloat4(v)) => v == f4_val _ => false }
     let f8_bin = match pg_encode_value_binary(PgValue.PgFloat8(-42.25)) { Some(b) => b None => { assert false; Bytes.new(0) } }
@@ -504,14 +504,14 @@ fn test_postgres_live_scram_csprng_and_server_signature_verification() {
             let n1 = mock_pg_scram_handshake(c1, "s3cr3t", 0)
             discard nonce_ch.send(n1)
             let q1 = net_read(c1, 2048)
-            let ok_p1 = q1.len() > 0 && bytes_get(q1, 0).as(Int) == 80
+            let ok_p1 = q1.len() > 0 && bytes_get(q1, 0).as(int) == 80
             discard net_write(c1, pg_encode_row_desc(["id", "price"]))
             discard net_write(c1, pg_encode_data_row([Some("42"), Some("50000")]))
             discard net_write(c1, pg_encode_ready_for_query(73))
 
             // Typed binary query on c1
             let q2 = net_read(c1, 2048)
-            let ok_p2 = q2.len() > 0 && bytes_get(q2, 0).as(Int) == 80
+            let ok_p2 = q2.len() > 0 && bytes_get(q2, 0).as(int) == 80
             let cols_meta = [
                 PgColumnMeta { name = "ok", oid = PgOid.OidBool.tag(), format_code = 1i16 },
                 PgColumnMeta { name = "qty", oid = PgOid.OidInt4.tag(), format_code = 1i16 },
@@ -555,8 +555,8 @@ fn test_postgres_live_scram_csprng_and_server_signature_verification() {
     // Verify SSLRequest wire frame encoding
     let ssl_req = pg_encode_ssl_request()
     assert ssl_req.len() == 8
-    assert bytes_read_u32_be(ssl_req, 0).as(Int) == 8
-    assert bytes_read_u32_be(ssl_req, 4).as(Int) == 80877103
+    assert bytes_read_u32_be(ssl_req, 0).as(int) == 8
+    assert bytes_read_u32_be(ssl_req, 4).as(int) == 80877103
 
     // 1. Valid connection + named query + binary typed query
     var cli1 = match PgClient.connect(addr, "taut", "s3cr3t", "trading") {
@@ -800,10 +800,10 @@ fn test_postgres_r1_p1_parse_oids_stale_tx_gen_and_write_deadline() {
         Ok(f) => {
             assert f.tag == 80
             let off = 19
-            assert bytes_read_u16_be(f.payload, off).as(Int) == 3
-            assert bytes_read_u32_be(f.payload, off + 2).as(Int) == 23
-            assert bytes_read_u32_be(f.payload, off + 6).as(Int) == 16
-            assert bytes_read_u32_be(f.payload, off + 10).as(Int) == 0
+            assert bytes_read_u16_be(f.payload, off).as(int) == 3
+            assert bytes_read_u32_be(f.payload, off + 2).as(int) == 23
+            assert bytes_read_u32_be(f.payload, off + 6).as(int) == 16
+            assert bytes_read_u32_be(f.payload, off + 10).as(int) == 0
         }
         Err(_) => { assert false }
     }
@@ -827,9 +827,9 @@ fn test_postgres_r1_p1_parse_oids_stale_tx_gen_and_write_deadline() {
             match pg_decode_frame(qt, 0) {
                 Ok(pf) => {
                     if pf.tag == 80 && pf.payload.len() >= 25 {
-                        let cnt = bytes_read_u16_be(pf.payload, 15).as(Int)
-                        let o0 = bytes_read_u32_be(pf.payload, 17).as(Int)
-                        let o1 = bytes_read_u32_be(pf.payload, 21).as(Int)
+                        let cnt = bytes_read_u16_be(pf.payload, 15).as(int)
+                        let o0 = bytes_read_u32_be(pf.payload, 17).as(int)
+                        let o1 = bytes_read_u32_be(pf.payload, 21).as(int)
                         if cnt == 2 && o0 == 23 && o1 == 0 {
                             parsed_oid_ok.store(1, sync.ORDER_SEQ_CST)
                         }
@@ -977,7 +977,7 @@ fn test_db_pool_contention_timeout_health_eviction_and_linear_lease() {
     let poison_id = AtomicInt.new(0)
 
     let cfg = PoolConfig.new(PoolCapacity.from(2), AcquireTimeoutMs.from(500))
-    let pool = DbPool[Int].new(
+    let pool = DbPool[int].new(
         cfg,
         || { Ok(next_id.fetch_add(1, sync.ORDER_SEQ_CST) + 1) },
         |id| id != poison_id.load(sync.ORDER_ACQUIRE),
@@ -1100,8 +1100,8 @@ fn test_db_pool_r1_p1_reentrant_health_check_and_slow_factory_timeout() {
     let id_gen = AtomicInt.new(0)
     let re_closed = AtomicInt.new(0)
     let p_cfg = PoolConfig.new(PoolCapacity.from(2), AcquireTimeoutMs.from(500))
-    let pool_box Channel[DbPool[Int]] = chan_bounded(1)
-    let p1 = DbPool[Int].new(
+    let pool_box Channel[DbPool[int]] = chan_bounded(1)
+    let p1 = DbPool[int].new(
         p_cfg,
         || { Ok(id_gen.fetch_add(1, sync.ORDER_SEQ_CST) + 1) },
         |cid| {
@@ -1155,7 +1155,7 @@ fn test_db_pool_r1_p1_reentrant_health_check_and_slow_factory_timeout() {
     // 2. POOL-2: Slow `factory()` exceeding `AcquireTimeoutMs` MUST discard late connection,
     //    release pool capacity, and return `PoolError.TimedOut`!
     let late_closed = AtomicInt.new(0)
-    let p2 = DbPool[Int].new(
+    let p2 = DbPool[int].new(
         PoolConfig.new(PoolCapacity.from(1), AcquireTimeoutMs.from(20)),
         || {
             sync.sleep_ms(55)
@@ -1184,7 +1184,7 @@ fn test_db_pool_r1_p1_reentrant_health_check_and_slow_factory_timeout() {
 
 @test
 fn test_conn_pool_and_refinement_sql_ddl() {
-    let pool = ConnPool[Int].new([101, 102])
+    let pool = ConnPool[int].new([101, 102])
     assert pool.active_count() == 0
     let c1 = match pool.acquire() { Some(v) => v None => 0 }
     let c2 = match pool.acquire() { Some(v) => v None => 0 }

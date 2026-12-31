@@ -19,13 +19,13 @@ pub record WasmMirRtIds {
     pub list_push   WasmFuncIdx
 }
 
-pure fn rt_l(idx Int) WasmLocalIdx
+pure fn rt_l(idx int) WasmLocalIdx
     requires idx >= 0
 {
     WasmLocalIdx.from(idx)
 }
 
-pure fn rt_off(off Int) WasmMemOffset
+pure fn rt_off(off int) WasmMemOffset
     requires off >= 0
 {
     WasmMemOffset.from(off)
@@ -60,7 +60,7 @@ pure fn emit_rt_alloc_body() Bytes {
     b.emit_local_set(rt_l(2))
     // cur_bytes = memory.size << 16
     b.push_op(OpMemorySize)
-    b.push_u8(0.as(UInt8))
+    b.push_u8(0.as(u8))
     b.emit_i32_const(16)
     b.push_op(OpI32Shl)
     b.emit_local_set(rt_l(3))
@@ -79,7 +79,7 @@ pure fn emit_rt_alloc_body() Bytes {
     b.emit_local_set(rt_l(4))
     b.emit_local_get(rt_l(4))
     b.push_op(OpMemoryGrow)
-    b.push_u8(0.as(UInt8))
+    b.push_u8(0.as(u8))
     b.emit_i32_const(-1)
     b.push_op(OpI32Eq)
     b.emit_if(ValVoid)

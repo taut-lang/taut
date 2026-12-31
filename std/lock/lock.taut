@@ -16,7 +16,7 @@ comptime fn _lock_span_json(sp SpanInfo) Text {
     ",\"file_id\":" ++ Text.from_int(sp.file_id) ++ "}"
 }
 
-comptime fn _lock_lookup_idx(keys List[Text], target Text) Int {
+comptime fn _lock_lookup_idx(keys List[Text], target Text) int {
     var i = 0
     while i < len(keys) {
         if keys[i] == target {
@@ -30,11 +30,11 @@ comptime fn _lock_lookup_idx(keys List[Text], target Text) Int {
 comptime fn _lock_case_json(
     protocol Text,
     case_name Text,
-    passed Bool,
-    states Int,
+    passed bool,
+    states int,
     violated_inv Text,
     reason Text,
-    has_span Bool,
+    has_span bool,
     sp SpanInfo
 ) Text {
     let verdict = if passed { "ExhaustiveInModel" } else { "CounterexampleFound" }
@@ -67,7 +67,7 @@ pub comptime fn verify_lock_lattice() {
     let lattice_enums = enums_with_attr(a_lattice)
     var rank_keys List[Text] = []
     var rank_lattices List[Text] = []
-    var rank_vals List[Int] = []
+    var rank_vals List[int] = []
     var cases List[Text] = []
 
     // 1. Validate `@lock.lattice` enums and build variant rank map (`Variant` + `Enum.Variant`).

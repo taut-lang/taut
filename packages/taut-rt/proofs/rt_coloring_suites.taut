@@ -296,7 +296,7 @@ pub pure fn audit_rt_zero_c_5color(kir_text Text, opt_tag Text) Result[RtColorSu
     })
 }
 
-pure fn assert_err_contains(res Result[Bool, Text], code Text, label Text) Result[Bool, Text] {
+pure fn assert_err_contains(res Result[bool, Text], code Text, label Text) Result[bool, Text] {
     match res {
         Ok(_) => Err(f"E_SELFTEST_MISSED_FAULT: negative control `{label}` unexpectedly PASSED (expected `{code}`)")
         Err(msg) => {
@@ -309,7 +309,7 @@ pure fn assert_err_contains(res Result[Bool, Text], code Text, label Text) Resul
     }
 }
 
-pure fn assert_lock_err_contains(res Result[LockAuditStats, Text], code Text, label Text) Result[Bool, Text] {
+pure fn assert_lock_err_contains(res Result[LockAuditStats, Text], code Text, label Text) Result[bool, Text] {
     match res {
         Ok(_) => Err(f"E_SELFTEST_MISSED_FAULT: lock negative control `{label}` unexpectedly PASSED (expected `{code}`)")
         Err(msg) => {
@@ -324,7 +324,7 @@ pure fn assert_lock_err_contains(res Result[LockAuditStats, Text], code Text, la
 
 /// Mandatory mutated negative controls + positive control verifying fail-closed detection across all
 /// 5 effect colors, `-O2` lower-bound retention, and Universal Transitive CFG Lock-Held Non-Reentrancy.
-pub pure fn run_rt_coloring_self_test() Result[Int, Text]
+pub pure fn run_rt_coloring_self_test() Result[int, Text]
     ensures match result {
     Ok(n) => n == 19
     Err(_) => true

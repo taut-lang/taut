@@ -22,7 +22,7 @@ pub enum BarrierAgentState {
 }
 
 pub enum BarrierEvent {
-    ToolCompletes(Int)
+    ToolCompletes(int)
     SendDeadlineWarn
     SendBarrierTimeout
     SendCancel
@@ -44,60 +44,60 @@ pub enum BarrierReject {
     NoControlPending
 }
 
-pub pure fn is_waiting(st BarrierAgentState) Bool {
+pub pure fn is_waiting(st BarrierAgentState) bool {
     match st {
         WaitingBarrier => true
         _ => false
     }
 }
 
-pub pure fn is_llm_emitted(st BarrierAgentState) Bool {
+pub pure fn is_llm_emitted(st BarrierAgentState) bool {
     match st {
         LlmEmitted => true
         _ => false
     }
 }
 
-pub pure fn is_timed_out(st BarrierAgentState) Bool {
+pub pure fn is_timed_out(st BarrierAgentState) bool {
     match st {
         BarrierTimedOut => true
         _ => false
     }
 }
 
-pub pure fn is_cancelled(st BarrierAgentState) Bool {
+pub pure fn is_cancelled(st BarrierAgentState) bool {
     match st {
         Cancelled => true
         _ => false
     }
 }
 
-pub pure fn all_tools() set.Set[Int] {
-    set.Set[Int].from_list([1, 2, 3])
+pub pure fn all_tools() set.Set[int] {
+    set.Set[int].from_list([1, 2, 3])
 }
 
 pub record BarrierProtocol {
-    allow_partial_emit Bool
+    allow_partial_emit bool
     agent_state BarrierAgentState
-    barrier_set set.Set[Int]
-    tool_done set.Set[Int]
-    recorded_results set.Set[Int]
-    inbox_tool_done set.Set[Int]
-    inbox_deadline_warn Bool
-    inbox_barrier_timeout Bool
-    inbox_cancel Bool
-    llm_result_count Int
+    barrier_set set.Set[int]
+    tool_done set.Set[int]
+    recorded_results set.Set[int]
+    inbox_tool_done set.Set[int]
+    inbox_deadline_warn bool
+    inbox_barrier_timeout bool
+    inbox_cancel bool
+    llm_result_count int
     where self.llm_result_count >= 0 && self.llm_result_count <= 3
 }
 
-pub pure fn make_barrier(allow_partial_emit Bool) BarrierProtocol {
+pub pure fn make_barrier(allow_partial_emit bool) BarrierProtocol {
     BarrierProtocol {
         allow_partial_emit,
         agent_state = WaitingBarrier,
         barrier_set = all_tools(),
-        tool_done = set.Set[Int].new(),
-        recorded_results = set.Set[Int].new(),
-        inbox_tool_done = set.Set[Int].new(),
+        tool_done = set.Set[int].new(),
+        recorded_results = set.Set[int].new(),
+        inbox_tool_done = set.Set[int].new(),
         inbox_deadline_warn = false,
         inbox_barrier_timeout = false,
         inbox_cancel = false,
@@ -194,8 +194,8 @@ impl ops.StateMachine for BarrierProtocol {
                 Ok(BarrierProtocol {
                     ..self,
                     agent_state = Cancelled,
-                    barrier_set = set.Set[Int].new(),
-                    inbox_tool_done = set.Set[Int].new(),
+                    barrier_set = set.Set[int].new(),
+                    inbox_tool_done = set.Set[int].new(),
                     inbox_deadline_warn = false,
                     inbox_barrier_timeout = false,
                     inbox_cancel = false,
@@ -219,15 +219,15 @@ impl ops.StateMachine for BarrierProtocol {
                 var next = self
                 if emit_now && rec_len <= 3 {
                     next.agent_state = LlmEmitted
-                    next.barrier_set = set.Set[Int].new()
+                    next.barrier_set = set.Set[int].new()
                     next.recorded_results = new_rec
-                    next.inbox_tool_done = set.Set[Int].new()
+                    next.inbox_tool_done = set.Set[int].new()
                     next.llm_result_count = rec_len
                 } else {
                     next.agent_state = WaitingBarrier
                     next.barrier_set = rem_bar
                     next.recorded_results = new_rec
-                    next.inbox_tool_done = set.Set[Int].new()
+                    next.inbox_tool_done = set.Set[int].new()
                     next.llm_result_count = 0
                 }
                 Ok(next)
@@ -248,7 +248,7 @@ impl ops.StateMachine for BarrierProtocol {
                 var next = self
                 if self.inbox_barrier_timeout {
                     next.agent_state = BarrierTimedOut
-                    next.barrier_set = set.Set[Int].new()
+                    next.barrier_set = set.Set[int].new()
                     next.inbox_deadline_warn = false
                     next.inbox_barrier_timeout = false
                 } else {
@@ -262,7 +262,7 @@ impl ops.StateMachine for BarrierProtocol {
 
 // --- Safety Invariants (1-to-1 with BarrierProtocol.tla) ---
 
-pub pure fn no_partial_tool_results_to_llm(s BarrierProtocol) Bool {
+pub pure fn no_partial_tool_results_to_llm(s BarrierProtocol) bool {
     if is_llm_emitted(s.agent_state) {
         s.llm_result_count == 3 && s.recorded_results.len() == 3 && all_tools().is_subset(s.recorded_results)
     } else {
@@ -270,7 +270,7 @@ pub pure fn no_partial_tool_results_to_llm(s BarrierProtocol) Bool {
     }
 }
 
-pub pure fn barrier_tracks_unrecorded(s BarrierProtocol) Bool {
+pub pure fn barrier_tracks_unrecorded(s BarrierProtocol) bool {
     if is_waiting(s.agent_state) {
         let expected = all_tools().difference(s.recorded_results)
         s.barrier_set.is_subset(expected) && expected.is_subset(s.barrier_set)
@@ -279,27 +279,27 @@ pub pure fn barrier_tracks_unrecorded(s BarrierProtocol) Bool {
     }
 }
 
-pub pure fn waiting_barrier_non_empty(s BarrierProtocol) Bool {
+pub pure fn waiting_barrier_non_empty(s BarrierProtocol) bool {
     !is_waiting(s.agent_state) || !s.barrier_set.is_empty()
 }
 
 // --- Liveness Property ---
 
-pub pure fn eventually_resolved(s BarrierProtocol) Bool {
+pub pure fn eventually_resolved(s BarrierProtocol) bool {
     is_llm_emitted(s.agent_state) || is_timed_out(s.agent_state) || is_cancelled(s.agent_state)
 }
 
 // --- Reachability Witnesses ---
 
-pub pure fn witness_llm_emitted(s BarrierProtocol) Bool {
+pub pure fn witness_llm_emitted(s BarrierProtocol) bool {
     is_llm_emitted(s.agent_state) && s.llm_result_count == 3
 }
 
-pub pure fn witness_timed_out(s BarrierProtocol) Bool {
+pub pure fn witness_timed_out(s BarrierProtocol) bool {
     is_timed_out(s.agent_state)
 }
 
-pub pure fn witness_cancelled(s BarrierProtocol) Bool {
+pub pure fn witness_cancelled(s BarrierProtocol) bool {
     is_cancelled(s.agent_state)
 }
 
@@ -314,7 +314,7 @@ pub pure fn witness_cancelled(s BarrierProtocol) Bool {
     weak_fair = [each(ToolCompletes), StepCancel, StepHandleToolDone, StepHandleControl],
     max_states = 5000
 )
-pub pure fn verify_barrier_safe() Bool { true }
+pub pure fn verify_barrier_safe() bool { true }
 
 @verify.model_check(
     baseline = verify_barrier_safe,
@@ -324,7 +324,7 @@ pub pure fn verify_barrier_safe() Bool { true }
     expect_violation = "no_partial_tool_results_to_llm",
     max_states = 5000
 )
-pub pure fn verify_barrier_partial_emit_bug_caught() Bool { true }
+pub pure fn verify_barrier_partial_emit_bug_caught() bool { true }
 
 @verify.model_check(
     init = init_barrier_safe,
@@ -335,9 +335,9 @@ pub pure fn verify_barrier_partial_emit_bug_caught() Bool { true }
     expect_violation = "eventually::eventually_resolved",
     max_states = 5000
 )
-pub pure fn verify_barrier_missing_handler_fairness_fails_liveness() Bool { true }
+pub pure fn verify_barrier_missing_handler_fairness_fails_liveness() bool { true }
 
-pub fn main() Int {
+pub fn main() int {
     // Production execution: deadline_warn + partial tool completions NEVER emit LLM early!
     let r = ops.replay(
         init_barrier_safe(),

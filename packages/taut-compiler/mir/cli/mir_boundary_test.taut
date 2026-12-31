@@ -12,7 +12,7 @@ import std.os.process
 import std.text
 import taut_compiler.mir
 
-pure fn bytes_equal_exact(a Bytes, b Bytes) Bool {
+pure fn bytes_equal_exact(a Bytes, b Bytes) bool {
     if len(a) != len(b) {
         return false
     }
@@ -31,7 +31,7 @@ pure fn bytes_hex_short(bs Bytes) Text {
     let tb = text.TextBuilder.new()
     var i = 0
     while i < len(bs) {
-        let v = bs[i].as(Int)
+        let v = bs[i].as(int)
         let hi = (v >> 4) & 15
         let lo = v & 15
         tb.push_byte(hex.byte_at(hi))
@@ -41,19 +41,19 @@ pure fn bytes_hex_short(bs Bytes) Text {
     tb.finish()
 }
 
-pure fn mk_const_int(dst mir.MirValId, ty mir.MirType, v Int) mir.MirInst {
+pure fn mk_const_int(dst mir.MirValId, ty mir.MirType, v int) mir.MirInst {
     var ins = mir.MirInst.make(dst, mir.MirOpKind.OpConstInt, ty)
     ins.imm_int = v
     ins
 }
 
-pure fn mk_const_bool(dst mir.MirValId, v Bool) mir.MirInst {
+pure fn mk_const_bool(dst mir.MirValId, v bool) mir.MirInst {
     var ins = mir.MirInst.make(dst, mir.MirOpKind.OpConstBool, mir.MirType.bool_ty())
     ins.imm_int = if v { 1 } else { 0 }
     ins
 }
 
-fn run_kbc_native_opt(tag Text, kbc Bytes, opt_flag Text) (Int, Text) {
+fn run_kbc_native_opt(tag Text, kbc Bytes, opt_flag Text) (int, Text) {
     let kova = find_kova_for_mir_test()
     assert kova == "kova" || fs.is_file(kova)
     let target = detect_kova_target_for_mir_test()
@@ -87,10 +87,10 @@ fn run_kbc_native_opt(tag Text, kbc Bytes, opt_flag Text) (Int, Text) {
 
 pure fn make_switch_dispatch_module(
     scrut_ty mir.MirType,
-    scrut_val Int,
-    case_keys List[Int],
-    default_ret Int,
-    case_rets List[Int]
+    scrut_val int,
+    case_keys List[int],
+    default_ret int,
+    case_rets List[int]
 ) mir.MirModule {
     var m = mir.MirModule.new("switch_mod")
     var f = mir.MirFunc.new(mir.MirFuncId.zero(), "main", mir.MirType.int64(), false)
@@ -430,7 +430,7 @@ fn test_kbc_os_random_bytes_returns_result_abi() {
     // Regression for S2 SIGSEGV: `std_shim_crypto_src()` + `__mir_os_random_bytes` MUST wrap
     // bytes in `Result[Bytes, CryptoError]` (`Ok(bs)` / `Err(CryptoError.RngFailure(_))`),
     // matching `std/crypto/x25519.taut` so S2 `make_unique_temp_dir` never dereferences raw `Bytes*` as `Result`!
-    let src = "import std.crypto\nimport std.os.io\nimport std.text\npub fn main() Int {\n"
+    let src = "import std.crypto\nimport std.os.io\nimport std.text\npub fn main() int {\n"
         ++ "    let hex8 = match crypto.random_bytes(8) {\n"
         ++ "        Ok(bs) => if bs.len() == 8 { crypto.crypto_bytes_to_hex(bs) } else { \"BADLEN\" }\n"
         ++ "        Err(_) => \"ERR8\"\n"

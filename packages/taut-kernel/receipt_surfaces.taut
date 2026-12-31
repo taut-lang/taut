@@ -19,7 +19,7 @@ pub const THREE_SURFACE_SCHEMA Text = "taut-receipt-v2"
 // 1. Closed `@ffi.repr(UInt8)` Three-Surface Enums (`@deny(wildcard_match)`)
 // =========================================================================
 
-@ffi.repr(UInt8)
+@ffi.repr(u8)
 @derive(Eq)
 pub enum ObligationKind {
     Requires  = 0
@@ -62,7 +62,7 @@ impl ObligationKind {
     }
 }
 
-@ffi.repr(UInt8)
+@ffi.repr(u8)
 @derive(Eq)
 pub enum CheckerLayerKind {
     L0Fast         = 0
@@ -108,14 +108,14 @@ impl CheckerLayerKind {
     }
 
     @deny(wildcard_match)
-    pub pure fn is_proved_checker(self) Bool
+    pub pure fn is_proved_checker(self) bool
         ensures result == (self.tag() != CheckerLayerKind.Unproved.tag())
     {
         self.tag() != CheckerLayerKind.Unproved.tag()
     }
 }
 
-@ffi.repr(UInt8)
+@ffi.repr(u8)
 @derive(Eq)
 pub enum RequirementStatus {
     ProvenBySpec        = 0
@@ -152,7 +152,7 @@ impl RequirementStatus {
     }
 
     @deny(wildcard_match)
-    pub pure fn is_gap(self) Bool
+    pub pure fn is_gap(self) bool
         ensures result == (self.tag() == RequirementStatus.MissingFromSpec.tag()
         || self.tag() == RequirementStatus.CounterexampleFound.tag())
     {
@@ -161,7 +161,7 @@ impl RequirementStatus {
     }
 }
 
-@ffi.repr(UInt8)
+@ffi.repr(u8)
 @derive(Eq)
 pub enum SurfaceAdequacyVerdict {
     Adequate         = 0
@@ -213,18 +213,18 @@ impl SurfaceAdequacyVerdict {
 ///   - legitimate tautology / unit-return exemption with 0 gaps -> `TautologyExempt` / `NonApplicable`
 ///   - unaudited adequacy or remaining `unknown_gaps` / `unknown_reqs` -> `Unknown` (NEVER `Adequate`)
 pub pure fn classify_three_surface_verdict(
-    surface_a_green Bool,
-    surface_b_bound Bool,
-    adequacy_audited Bool,
-    tautology_exempt Bool,
-    non_applicable Bool,
-    missing_or_cex_reqs Int,
-    unknown_reqs Int,
-    survived_mutants Int,
-    bypass_cex_count Int,
-    unknown_gaps Int,
-    proven_reqs Int,
-    pos_witnesses Int
+    surface_a_green bool,
+    surface_b_bound bool,
+    adequacy_audited bool,
+    tautology_exempt bool,
+    non_applicable bool,
+    missing_or_cex_reqs int,
+    unknown_reqs int,
+    survived_mutants int,
+    bypass_cex_count int,
+    unknown_gaps int,
+    proven_reqs int,
+    pos_witnesses int
 ) SurfaceAdequacyVerdict
     requires missing_or_cex_reqs >= 0 && unknown_reqs >= 0 && survived_mutants >= 0
     requires bypass_cex_count >= 0 && unknown_gaps >= 0 && proven_reqs >= 0 && pos_witnesses >= 0
@@ -265,7 +265,7 @@ pub pure fn classify_three_surface_verdict(
     SurfaceAdequacyVerdict.Adequate
 }
 
-pure fn is_disallowed_surface_axiom(ax Text) Bool {
+pure fn is_disallowed_surface_axiom(ax Text) bool {
     ax.match("sorryAx" | "sorry" | "admit" | "Taut.CertifiedOmega" | "unsafe" | "implemented_by" | "native_decide")
 }
 
@@ -274,11 +274,11 @@ pure fn is_disallowed_surface_axiom(ax Text) Bool {
 // =========================================================================
 
 pub record ReceiptSurfacesCanon {
-    pub strict Bool
+    pub strict bool
 }
 
 impl ReceiptSurfacesCanon {
-    pure fn push_surface_a(b text.TextBuilder, sa json.JsonValue) Result[Bool, KernelErr] {
+    pure fn push_surface_a(b text.TextBuilder, sa json.JsonValue) Result[bool, KernelErr] {
         if !json_is_object(sa) {
             return Err(KernelErr.new(InvalidFormat, "`surfaces.surface_a` must be an object"))
         }
@@ -333,7 +333,7 @@ impl ReceiptSurfacesCanon {
         Ok(true)
     }
 
-    pure fn push_surface_b(b text.TextBuilder, sb json.JsonValue) Result[Bool, KernelErr] {
+    pure fn push_surface_b(b text.TextBuilder, sb json.JsonValue) Result[bool, KernelErr] {
         if !json_is_object(sb) {
             return Err(KernelErr.new(InvalidFormat, "`surfaces.surface_b` must be an object"))
         }
@@ -412,7 +412,7 @@ impl ReceiptSurfacesCanon {
         Ok(true)
     }
 
-    pure fn push_requirements(b text.TextBuilder, val json.JsonValue) Result[Bool, KernelErr] {
+    pure fn push_requirements(b text.TextBuilder, val json.JsonValue) Result[bool, KernelErr] {
         let arr = json_as_array_strict(val) ?? return Err(KernelErr.new(InvalidFormat, "`independent_requirements` must be an array"))
         b.push_byte(91)
         var i = 0
@@ -445,7 +445,7 @@ impl ReceiptSurfacesCanon {
         Ok(true)
     }
 
-    pure fn push_pos_witnesses(b text.TextBuilder, val json.JsonValue) Result[Bool, KernelErr] {
+    pure fn push_pos_witnesses(b text.TextBuilder, val json.JsonValue) Result[bool, KernelErr] {
         let arr = json_as_array_strict(val) ?? return Err(KernelErr.new(InvalidFormat, "`positive_witnesses` must be an array"))
         b.push_byte(91)
         var i = 0
@@ -472,7 +472,7 @@ impl ReceiptSurfacesCanon {
         Ok(true)
     }
 
-    pure fn push_neg_witnesses(b text.TextBuilder, val json.JsonValue) Result[Bool, KernelErr] {
+    pure fn push_neg_witnesses(b text.TextBuilder, val json.JsonValue) Result[bool, KernelErr] {
         let arr = json_as_array_strict(val) ?? return Err(KernelErr.new(InvalidFormat, "`negative_witnesses` must be an array"))
         b.push_byte(91)
         var i = 0
@@ -514,7 +514,7 @@ impl ReceiptSurfacesCanon {
         Ok(true)
     }
 
-    pure fn push_mutation_audit(b text.TextBuilder, ma json.JsonValue) Result[Bool, KernelErr] {
+    pure fn push_mutation_audit(b text.TextBuilder, ma json.JsonValue) Result[bool, KernelErr] {
         if !json_is_object(ma) {
             return Err(KernelErr.new(InvalidFormat, "`mutation_audit` must be an object"))
         }
@@ -570,7 +570,7 @@ impl ReceiptSurfacesCanon {
         Ok(true)
     }
 
-    pure fn push_surface_c(b text.TextBuilder, sc json.JsonValue) Result[Bool, KernelErr] {
+    pure fn push_surface_c(b text.TextBuilder, sc json.JsonValue) Result[bool, KernelErr] {
         if !json_is_object(sc) {
             return Err(KernelErr.new(InvalidFormat, "`surfaces.surface_c` must be an object"))
         }
@@ -671,7 +671,7 @@ impl ReceiptSurfacesCanon {
 // =========================================================================
 
 pub record ThreeSurfaceAuditor {
-    pub strict Bool
+    pub strict bool
 }
 
 pure fn find_spec_surface_digests(root json.JsonValue, sym Text) Option[(Text, Text)] {
@@ -690,17 +690,17 @@ pure fn find_spec_surface_digests(root json.JsonValue, sym Text) Option[(Text, T
     None
 }
 
-const THREE_SURFACE_COUNT_MAX Int = 4611686018427387903
+const THREE_SURFACE_COUNT_MAX int = 4611686018427387903
 
 impl ThreeSurfaceAuditor {
     /// Permits pure Unit-return functions with zero obligations (`NoObligations`) and zero verifier
     /// failures to classify honestly as `NonApplicable` (NEVER `Adequate`, NEVER falsely rejected).
     pub pure fn allow_unit_no_obligations(
         sa_verdict CoverageVerdict,
-        sa_failed Int,
-        sa_unproved Int,
-        all_na Bool
-    ) Bool
+        sa_failed int,
+        sa_unproved int,
+        all_na bool
+    ) bool
         ensures result == (sa_verdict.tag() == CoverageVerdict.NoObligations.tag()
         && sa_failed == 0 && sa_unproved == 0 && all_na)
     {

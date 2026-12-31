@@ -22,7 +22,7 @@ impl AstLowerer {
         intr_name Text,
         param_tys List[MirType],
         ret_ty MirType
-    ) Int
+    ) int
         ensures result >= 0 && result < self.module.funcs.len()
     {
         let existing = self.module.find_func(intr_name)
@@ -130,7 +130,7 @@ impl AstLowerer {
         param_names List[Text],
         param_tys List[MirType],
         ret_ty MirType,
-        mark_noinline Bool
+        mark_noinline bool
     ) {
         if self.module.find_func(full_name) >= 0 {
             return
@@ -229,7 +229,7 @@ impl AstLowerer {
         }
     }
 
-    pure fn derived_fn_needs_body(self, full_name Text) Bool {
+    pure fn derived_fn_needs_body(self, full_name Text) bool {
         let fidx = self.module.find_func(full_name)
         fidx >= 0 && fidx < self.module.funcs.len()
             && !self.module.funcs[fidx].is_extern
@@ -295,7 +295,7 @@ impl AstLowerer {
         }
     }
 
-    pure fn begin_derived_fn(inout self, full_name Text, owner_ty Text) Int
+    pure fn begin_derived_fn(inout self, full_name Text, owner_ty Text) int
         ensures result >= -1
     {
         let fidx = self.module.find_func(full_name)
@@ -333,7 +333,7 @@ impl AstLowerer {
         fidx
     }
 
-    pure fn end_derived_fn(inout self, fidx Int) {
+    pure fn end_derived_fn(inout self, fidx int) {
         if fidx >= 0 && fidx < self.module.funcs.len() {
             self.module.funcs[fidx] = self.cur_fn
         }
@@ -667,7 +667,7 @@ impl AstLowerer {
         }
     }
 
-    pure fn variant_payload_slot_tys(self, ed MirEnumDef, vi Int) List[MirType] {
+    pure fn variant_payload_slot_tys(self, ed MirEnumDef, vi int) List[MirType] {
         if vi < 0 || vi >= ed.has_payload.len() || !ed.has_payload[vi] || vi >= ed.payload_tys.len() {
             return []
         }

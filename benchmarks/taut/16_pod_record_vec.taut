@@ -4,13 +4,13 @@ import std.core as types
 import std.random as rngmod
 
 pub record Order {
-    id    Int
-    price Int
-    qty   Int
-    side  Int
+    id    int
+    price int
+    qty   int
+    side  int
 }
 
-pub fn main() Int {
+pub fn main() int {
     let n = 500000
     var rng = rngmod.Rng.from_seed(7777777)
     var xs List[Order] = []

@@ -4,11 +4,11 @@ import std.collections
 import std.os.fs
 
 pub record SyntaxGates {
-    pub unit Int
+    pub unit int
 }
 
 impl SyntaxGates {
-    pure fn has_stale_kw_count(lower Text) Bool {
+    pure fn has_stale_kw_count(lower Text) bool {
         let nums = ["36", "40", "41"]
         let n = lower.len()
         var ni = 0
@@ -49,7 +49,7 @@ impl SyntaxGates {
         false
     }
 
-    pure fn has_legacy_tenon_url(lower Text) Bool {
+    pure fn has_legacy_tenon_url(lower Text) bool {
         let needle = "github.com/"
         let n = lower.len()
         var pos = 0
@@ -78,7 +78,7 @@ impl SyntaxGates {
         false
     }
 
-    pure fn contains_at_token(txt Text, token Text) Bool {
+    pure fn contains_at_token(txt Text, token Text) bool {
         let n = txt.len()
         let tlen = token.len()
         if tlen == 0 || tlen > n {
@@ -181,7 +181,7 @@ impl SyntaxGates {
         }
     }
 
-    pure fn match_retired_discard_at(txt Text, start Int) Bool {
+    pure fn match_retired_discard_at(txt Text, start int) bool {
         let n = txt.len()
         if start < 0 || start >= n {
             return false
@@ -216,7 +216,7 @@ impl SyntaxGates {
         false
     }
 
-    pure fn has_retired_discard(txt Text) Bool {
+    pure fn has_retired_discard(txt Text) bool {
         if !txt.contains("_") {
             return false
         }
@@ -316,7 +316,7 @@ impl SyntaxGates {
         s
     }
 
-    pure fn is_lower_alnum_tail(s Text, start Int) Bool {
+    pure fn is_lower_alnum_tail(s Text, start int) bool {
         let n = s.len()
         if start < 0 || start > n {
             return false
@@ -333,7 +333,7 @@ impl SyntaxGates {
         true
     }
 
-    pure fn is_firewalled_ident(name Text, exact_set collections.Set[Text]) Bool {
+    pure fn is_firewalled_ident(name Text, exact_set collections.Set[Text]) bool {
         if exact_set.contains(name) {
             return true
         }
@@ -398,7 +398,7 @@ impl SyntaxGates {
     pure fn find_first_firewalled_call(
         txt Text,
         exact_set collections.Set[Text],
-        skip_web_buf Bool
+        skip_web_buf bool
     ) Option[Text] {
         let n = txt.len()
         var i = 0
@@ -437,7 +437,7 @@ impl SyntaxGates {
         None
     }
 
-    pure fn has_any_word_call(txt Text, names List[Text]) Bool {
+    pure fn has_any_word_call(txt Text, names List[Text]) bool {
         let n = names.len()
         var i = 0
         while i < n
@@ -582,7 +582,7 @@ impl SyntaxGates {
         None
     }
 
-    pure fn is_trait_header_prefix(s Text) Bool {
+    pure fn is_trait_header_prefix(s Text) bool {
         let n = s.len()
         if n == 0 {
             return false

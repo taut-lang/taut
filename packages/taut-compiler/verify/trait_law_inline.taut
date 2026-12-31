@@ -27,7 +27,7 @@ pure fn alloc_int_expr(inout arena syntax.AstArena, lit Text, sp syntax.Span) sy
     arena.alloc_expr(syntax.ExprNode.make(nid, syntax.ExprKind.ExInt, lit, sp))
 }
 
-pure fn alloc_bool_expr(inout arena syntax.AstArena, val Bool, sp syntax.Span) syntax.ExprId {
+pure fn alloc_bool_expr(inout arena syntax.AstArena, val bool, sp syntax.Span) syntax.ExprId {
     let nid = arena.alloc_node_id()
     arena.alloc_expr(syntax.ExprNode.make(nid, syntax.ExprKind.ExBool, if val { "true" } else { "false" }, sp))
 }
@@ -82,7 +82,7 @@ pure fn clone_expr_list_subst_exprs(
     eids List[syntax.ExprId],
     from_names List[Text],
     to_exprs List[syntax.ExprId],
-    depth Int
+    depth int
 ) List[syntax.ExprId] {
     var out List[syntax.ExprId] = []
     var i = 0
@@ -98,7 +98,7 @@ pure fn clone_stmt_list_subst_exprs(
     sids List[syntax.StmtId],
     from_names List[Text],
     to_exprs List[syntax.ExprId],
-    depth Int
+    depth int
 ) List[syntax.StmtId] {
     var out List[syntax.StmtId] = []
     var i = 0
@@ -115,7 +115,7 @@ pure fn clone_expr_subst_exprs(
     eid syntax.ExprId,
     from_names List[Text],
     to_exprs List[syntax.ExprId],
-    depth Int
+    depth int
 ) syntax.ExprId {
     if !eid.is_some() || depth > 28 {
         return eid
@@ -244,7 +244,7 @@ pure fn clone_stmt_subst_exprs(
     sid syntax.StmtId,
     from_names List[Text],
     to_exprs List[syntax.ExprId],
-    depth Int
+    depth int
 ) syntax.StmtId {
     if !sid.is_some() || depth > 28 {
         return sid
@@ -310,8 +310,8 @@ pure fn clone_stmt_subst_exprs(
 pure fn normalize_pure_body_to_expr(
     inout arena syntax.AstArena,
     stmts List[syntax.StmtId],
-    start_idx Int,
-    depth Int
+    start_idx int,
+    depth int
 ) Option[syntax.ExprId] {
     if depth > 16 || start_idx < 0 || start_idx >= len(stmts) {
         return None
@@ -376,7 +376,7 @@ pure fn normalize_pure_body_to_expr(
 pure fn normalize_pure_expr_returns(
     inout arena syntax.AstArena,
     eid syntax.ExprId,
-    depth Int
+    depth int
 ) Option[syntax.ExprId] {
     if depth > 16 || !eid.is_some() {
         return None
@@ -414,8 +414,8 @@ pure fn expr_has_target_type_in_law(
     target_vars List[Text],
     reg TraitLawRegistry,
     trait_nm Text,
-    depth Int
-) Bool {
+    depth int
+) bool {
     if depth > 8 || !eid.is_some() { return false }
     let en = match arena_get_expr(arena, eid) { Some(n) => n, None => { return false } }
     if en.kind.tag() == syntax.ExprKind.ExIdent.tag() {
@@ -458,7 +458,7 @@ pure fn project_record_field_in_law(
     recv syntax.ExprId,
     fname Text,
     sp syntax.Span,
-    depth Int
+    depth int
 ) syntax.ExprId {
     if depth > 12 || !recv.is_some() {
         let nid = arena.alloc_node_id()
@@ -516,7 +516,7 @@ pure fn inline_impl_methods_for_law(
     target_vars List[Text],
     eid syntax.ExprId,
     types TypeTable,
-    depth Int
+    depth int
 ) Option[syntax.ExprId] {
     if !eid.is_some() || depth > 14 {
         return None
@@ -806,7 +806,7 @@ pure fn inline_impl_methods_for_law(
 }
 
 /// Finds an innermost `ExIf(cond, then, else)` (whose `cond` contains no nested `ExIf`) for path-splitting.
-pure fn find_innermost_if_expr(arena syntax.AstArena, eid syntax.ExprId, depth Int) Option[syntax.ExprId] {
+pure fn find_innermost_if_expr(arena syntax.AstArena, eid syntax.ExprId, depth int) Option[syntax.ExprId] {
     if depth > 20 || !eid.is_some() { return None }
     let en = match arena_get_expr(arena, eid) { Some(n) => n, None => { return None } }
     let d1 = v_inc(depth)
@@ -862,9 +862,9 @@ pure fn collapse_if_cond_in_expr(
     inout arena syntax.AstArena,
     eid syntax.ExprId,
     target_cond syntax.ExprId,
-    take_then Bool,
+    take_then bool,
     env L0Env,
-    depth Int
+    depth int
 ) syntax.ExprId {
     if depth > 24 || !eid.is_some() { return eid }
     let en = match arena_get_expr(arena, eid) { Some(n) => n, None => { return eid } }
@@ -932,7 +932,7 @@ impl L0Verifier {
         target_method Text,
         visited List[Text],
         inout next List[Text]
-    ) Bool {
+    ) bool {
         var calls List[Text] = []
         ag_stmts_collect_callees(arena, body, calls, 0)
         var ci = 0
@@ -953,7 +953,7 @@ impl L0Verifier {
         target_method Text,
         visited List[Text],
         inout next List[Text]
-    ) Bool {
+    ) bool {
         if self.method_decl_idx.indexed {
             let idxs = self.method_decl_idx.decl_indices_for_name(cur)
             var ii = 0

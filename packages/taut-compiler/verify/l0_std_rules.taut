@@ -10,7 +10,7 @@ import taut_compiler.syntax
 pure fn check_diff_pair_old_len_and_3hop(
     lin_env L0Env,
     dp DiffPair,
-    op_tag UInt8
+    op_tag u8
 ) Option[AtomicCheckRes] {
     // 1. `old(len(arr))` == `#len:arr` (unmutated `arr`) and `old(len(arr))` == `#old_len:arr` (mutated `arr`)!
     var eff_lhs = dp.lhs
@@ -149,7 +149,7 @@ pure fn collect_preserved_len_and_scalar_conjuncts(
     eid syntax.ExprId,
     inout out_lens List[Text],
     inout out_scalars List[Text],
-    depth Int
+    depth int
 ) {
     if depth > 12 || !eid.is_some() { return }
     let en = match arena_get_expr(arena, eid) { Some(n) => n, None => { return } }
@@ -210,7 +210,7 @@ impl L0Verifier {
         w_env L0Env,
         entry_w_env L0Env,
         types TypeTable,
-        depth Int
+        depth int
     ) AtomicCheckRes {
         if self.eval_rec_depth >= L0_MAX_REC_DEPTH {
             return AtomicCheckRes.unsupported("verification recursion depth limit exceeded")
@@ -242,7 +242,7 @@ impl L0Verifier {
         w_env L0Env,
         entry_w_env L0Env,
         types TypeTable,
-        depth Int
+        depth int
     ) AtomicCheckRes {
         if depth > 24 || !wexpr.is_some() {
             return self.verify_record_where_conjunct(arena, pfx, wexpr, w_env, entry_w_env, types, 0)
@@ -303,7 +303,7 @@ impl L0Verifier {
 
 /// Converts a pure affine integer expression into `LinExpr` keeping local/field identifiers unexpanded
 /// so 3+ term (`start + sz <= cap`) and same-sign sum (`total + chunk <= CAP`) bounds land in `lin_le_facts`.
-pure fn expr_to_raw_lin(arena syntax.AstArena, eid syntax.ExprId, env L0Env, depth Int) Option[LinExpr] {
+pure fn expr_to_raw_lin(arena syntax.AstArena, eid syntax.ExprId, env L0Env, depth int) Option[LinExpr] {
     if depth > 12 || !eid.is_some() { return None }
     let en = match arena_get_expr(arena, eid) { Some(n) => n, None => { return None } }
     if en.kind.tag() == syntax.ExprKind.ExInt.tag() {
@@ -338,7 +338,7 @@ pure fn expr_to_raw_lin(arena syntax.AstArena, eid syntax.ExprId, env L0Env, dep
 
 /// Records unexpanded 3+ term or same-sign 2-term sum comparisons into `env.ext.lin_le_facts`.
 pure fn refine_raw_multi_lin_cmp(
-    arena syntax.AstArena, lhs syntax.ExprId, rhs syntax.ExprId, op_tag UInt8, inout env L0Env
+    arena syntax.AstArena, lhs syntax.ExprId, rhs syntax.ExprId, op_tag u8, inout env L0Env
 ) {
     let ll = expr_to_raw_lin(arena, lhs, env, 0) ?? return
     let rl = expr_to_raw_lin(arena, rhs, env, 0) ?? return
@@ -350,7 +350,7 @@ pure fn refine_raw_multi_lin_cmp(
 }
 
 /// Checks whether record `rec_nm` declares an `Int` field named `"len"` (e.g. `Span`, `MutSpan`, `BytesView`).
-pure fn record_has_int_len_field(types TypeTable, rec_nm Text) Bool {
+pure fn record_has_int_len_field(types TypeTable, rec_nm Text) bool {
     if rec_nm.is_empty() { return false }
     match types.find_record(rec_nm) {
         Some(ri) => {
@@ -409,7 +409,7 @@ pure fn is_ast_span_or_mutspan_expr(
     eid syntax.ExprId,
     short_owner Text,
     types TypeTable
-) Bool {
+) bool {
     if short_owner.match("Span" | "MutSpan") { return true }
     let en = match arena_get_expr(arena, eid) { Some(n) => n, None => { return false } }
     if en.kind.tag() == syntax.ExprKind.ExField.tag() {
@@ -428,7 +428,7 @@ pure fn is_ast_span_or_mutspan_expr(
 }
 
 /// Pure discrete-integer `StdIntrinsic` calls guaranteed to return a non-Float integer scalar.
-pure fn is_proven_int_std_call(arena syntax.AstArena, en syntax.ExprNode) Bool {
+pure fn is_proven_int_std_call(arena syntax.AstArena, en syntax.ExprNode) bool {
     match arena_get_expr(arena, en.lhs) {
         Some(cn) => cn.kind.tag() == syntax.ExprKind.ExIdent.tag() && cn.text.match(
             "ctz" | "clz" | "popcnt" | "bytes_get" | "byte_at" | "str_byte_at"
@@ -563,7 +563,7 @@ pure fn seed_nonneg_bitand_upper_bound(
 /// Sound 3-term linear monotonicity lemma:
 ///   1. `p - n1 - n2 + k <= 0` when `p <= n1 - k` and `n2 >= 0` (or swapped) (`Slice.subslice`, `view_sub`)
 ///   2. `p1 + p2 - n0 + k <= 0` when `p2 <= d` and `sym_lin[d] + p1 == n0` (or swapped) (`bytes_view`)
-pure fn check_lin_le_3term_monotone(lin_env L0Env, diff LinExpr, op_tag UInt8) Option[AtomicCheckRes] {
+pure fn check_lin_le_3term_monotone(lin_env L0Env, diff LinExpr, op_tag u8) Option[AtomicCheckRes] {
     if diff.terms.len() != 3 { return None }
     let eff = if op_tag == syntax.BinOpKind.BinLe.tag() { diff }
     else if op_tag == syntax.BinOpKind.BinLt.tag() { diff.add(LinExpr.constant(1)) ?? return None }
@@ -654,7 +654,7 @@ pure fn expr_type_head_name(arena syntax.AstArena, eid syntax.ExprId) Text {
     expr_type_head_name_d(arena, eid, 0)
 }
 
-pure fn expr_type_head_name_d(arena syntax.AstArena, eid syntax.ExprId, depth Int) Text {
+pure fn expr_type_head_name_d(arena syntax.AstArena, eid syntax.ExprId, depth int) Text {
     if depth > 16 || !eid.is_some() { return "" }
     match arena_get_expr(arena, eid) {
         Some(rn) => if rn.kind.match(syntax.ExprKind.ExIdent | syntax.ExprKind.ExField) {

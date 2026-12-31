@@ -5,47 +5,47 @@ import std.core as types
 
 pub const H2_CLIENT_PREFACE Text = "PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n"
 
-pub const H2_FRAME_DATA          Int = 0
-pub const H2_FRAME_HEADERS       Int = 1
-pub const H2_FRAME_PRIORITY      Int = 2
-pub const H2_FRAME_RST_STREAM    Int = 3
-pub const H2_FRAME_SETTINGS      Int = 4
-pub const H2_FRAME_PUSH_PROMISE  Int = 5
-pub const H2_FRAME_PING          Int = 6
-pub const H2_FRAME_GOAWAY        Int = 7
-pub const H2_FRAME_WINDOW_UPDATE Int = 8
-pub const H2_FRAME_CONTINUATION  Int = 9
+pub const H2_FRAME_DATA          int = 0
+pub const H2_FRAME_HEADERS       int = 1
+pub const H2_FRAME_PRIORITY      int = 2
+pub const H2_FRAME_RST_STREAM    int = 3
+pub const H2_FRAME_SETTINGS      int = 4
+pub const H2_FRAME_PUSH_PROMISE  int = 5
+pub const H2_FRAME_PING          int = 6
+pub const H2_FRAME_GOAWAY        int = 7
+pub const H2_FRAME_WINDOW_UPDATE int = 8
+pub const H2_FRAME_CONTINUATION  int = 9
 
-pub const H2_FLAG_ACK         Int = 1
-pub const H2_FLAG_END_STREAM  Int = 1
-pub const H2_FLAG_END_HEADERS Int = 4
+pub const H2_FLAG_ACK         int = 1
+pub const H2_FLAG_END_STREAM  int = 1
+pub const H2_FLAG_END_HEADERS int = 4
 
-pub const H2_ERR_NO_ERROR            Int = 0
-pub const H2_ERR_PROTOCOL_ERROR      Int = 1
-pub const H2_ERR_FLOW_CONTROL_ERROR  Int = 3
-pub const H2_ERR_REFUSED_STREAM      Int = 7
+pub const H2_ERR_NO_ERROR            int = 0
+pub const H2_ERR_PROTOCOL_ERROR      int = 1
+pub const H2_ERR_FLOW_CONTROL_ERROR  int = 3
+pub const H2_ERR_REFUSED_STREAM      int = 7
 
-pub const H2_MAX_FRAME_PAYLOAD   Int = 16777215
-pub const H2_MAX_WINDOW_SIZE     Int = 2147483647
-pub const H2_DEFAULT_WINDOW_SIZE Int = 65535
+pub const H2_MAX_FRAME_PAYLOAD   int = 16777215
+pub const H2_MAX_WINDOW_SIZE     int = 2147483647
+pub const H2_DEFAULT_WINDOW_SIZE int = 65535
 
-pub const H2_SETTING_HEADER_TABLE_SIZE      Int = 1
-pub const H2_SETTING_MAX_CONCURRENT_STREAMS Int = 3
-pub const H2_SETTING_INITIAL_WINDOW_SIZE    Int = 4
-pub const H2_SETTING_MAX_FRAME_SIZE         Int = 5
+pub const H2_SETTING_HEADER_TABLE_SIZE      int = 1
+pub const H2_SETTING_MAX_CONCURRENT_STREAMS int = 3
+pub const H2_SETTING_INITIAL_WINDOW_SIZE    int = 4
+pub const H2_SETTING_MAX_FRAME_SIZE         int = 5
 
 pub record H2Frame {
-    pub frame_type Int where self >= 0 && self <= 255
-    pub flags      Int where self >= 0 && self <= 255
-    pub stream_id  types.NonNegative[Int]
+    pub frame_type int where self >= 0 && self <= 255
+    pub flags      int where self >= 0 && self <= 255
+    pub stream_id  types.NonNegative[int]
     pub payload    Bytes
-    pub consumed   types.NonNegative[Int]
+    pub consumed   types.NonNegative[int]
 }
 
 pure fn _h2_encode_frame_impl(
-    frame_type Int where self >= 0 && self <= 255,
-    flags Int where self >= 0 && self <= 255,
-    stream_id types.NonNegative[Int],
+    frame_type int where self >= 0 && self <= 255,
+    flags int where self >= 0 && self <= 255,
+    stream_id types.NonNegative[int],
     payload Bytes,
 ) Bytes {
     let plen = payload.len()
@@ -61,16 +61,16 @@ pure fn _h2_encode_frame_impl(
 
 /// Encodes an RFC 9113 HTTP/2 frame: 24-bit payload length + 8-bit type + 8-bit flags + 31-bit stream_id + payload.
 pub pure fn h2_encode_frame(
-    frame_type Int where self >= 0 && self <= 255,
-    flags Int where self >= 0 && self <= 255,
-    stream_id types.NonNegative[Int],
+    frame_type int where self >= 0 && self <= 255,
+    flags int where self >= 0 && self <= 255,
+    stream_id types.NonNegative[int],
     payload Bytes,
 ) Bytes {
     _h2_encode_frame_impl(frame_type, flags, stream_id, payload)
 }
 
 /// Decodes one RFC 9113 HTTP/2 frame starting at `offset` in `buf`.
-pub pure fn h2_decode_frame(buf Bytes, offset types.NonNegative[Int]) Result[H2Frame, Text]
+pub pure fn h2_decode_frame(buf Bytes, offset types.NonNegative[int]) Result[H2Frame, Text]
     ensures match result {
     Ok(f) => f.frame_type >= 0 && f.frame_type <= 255 && f.flags >= 0 && f.flags <= 255 && f.consumed >= 9
     Err(_) => true
@@ -80,10 +80,10 @@ pub pure fn h2_decode_frame(buf Bytes, offset types.NonNegative[Int]) Result[H2F
     if offset > n || n - offset < 9 {
         return Err("http2: incomplete 9-byte frame header")
     }
-    let plen = ((buf[offset].as(Int)) << 16) | (bytes_read_u16_be(buf, offset + 1).as(Int))
-    let ftype = (buf[offset + 3].as(Int)) & 255
-    let flags = (buf[offset + 4].as(Int)) & 255
-    let sid = (bytes_read_u32_be(buf, offset + 5).as(Int)) & 0x7FFFFFFF
+    let plen = ((buf[offset].as(int)) << 16) | (bytes_read_u16_be(buf, offset + 1).as(int))
+    let ftype = (buf[offset + 3].as(int)) & 255
+    let flags = (buf[offset + 4].as(int)) & 255
+    let sid = (bytes_read_u32_be(buf, offset + 5).as(int)) & 0x7FFFFFFF
     let body_start = offset + 9
     if plen < 0 || plen > n - body_start {
         return Err("http2: truncated frame payload")
@@ -107,7 +107,7 @@ pub pure fn h2_encode_settings_ack() Bytes {
     _h2_encode_settings_ack_impl()
 }
 
-pure fn _h2_encode_setting_impl(id types.NonNegative[Int], value types.NonNegative[Int]) Bytes {
+pure fn _h2_encode_setting_impl(id types.NonNegative[int], value types.NonNegative[int]) Bytes {
     var p = bytes_new(6)
     p = bytes_push_u16_be(p, id)
     p = bytes_push_u32_be(p, value)
@@ -115,11 +115,11 @@ pure fn _h2_encode_setting_impl(id types.NonNegative[Int], value types.NonNegati
 }
 
 /// Encodes a single-entry HTTP/2 SETTINGS frame (15 bytes).
-pub pure fn h2_encode_setting(id types.NonNegative[Int], value types.NonNegative[Int]) Bytes {
+pub pure fn h2_encode_setting(id types.NonNegative[int], value types.NonNegative[int]) Bytes {
     _h2_encode_setting_impl(id, value)
 }
 
-pure fn _h2_encode_ping_impl(ack Bool, opaque8 Bytes) Bytes {
+pure fn _h2_encode_ping_impl(ack bool, opaque8 Bytes) Bytes {
     var p = bytes_new(8)
     let take = if opaque8.len() < 8 { opaque8.len() } else { 8 }
     p = bytes_append_range(p, opaque8, 0, take)
@@ -135,31 +135,31 @@ pure fn _h2_encode_ping_impl(ack Bool, opaque8 Bytes) Bytes {
 }
 
 /// Encodes an HTTP/2 PING (or PING ACK) frame with 8-byte opaque payload.
-pub pure fn h2_encode_ping(ack Bool, opaque8 Bytes) Bytes {
+pub pure fn h2_encode_ping(ack bool, opaque8 Bytes) Bytes {
     _h2_encode_ping_impl(ack, opaque8)
 }
 
-pure fn _h2_encode_window_update_impl(stream_id types.NonNegative[Int], increment types.Positive[Int]) Bytes {
+pure fn _h2_encode_window_update_impl(stream_id types.NonNegative[int], increment types.Positive[int]) Bytes {
     let p = bytes_push_u32_be(bytes_new(4), increment & 0x7FFFFFFF)
     h2_encode_frame(H2_FRAME_WINDOW_UPDATE, 0, stream_id, p)
 }
 
 /// Encodes an HTTP/2 WINDOW_UPDATE frame (`stream_id`, 31-bit `increment > 0`, 13 bytes).
-pub pure fn h2_encode_window_update(stream_id types.NonNegative[Int], increment types.Positive[Int]) Bytes {
+pub pure fn h2_encode_window_update(stream_id types.NonNegative[int], increment types.Positive[int]) Bytes {
     _h2_encode_window_update_impl(stream_id, increment)
 }
 
-pure fn _h2_encode_rst_stream_impl(stream_id types.Positive[Int], error_code types.NonNegative[Int]) Bytes {
+pure fn _h2_encode_rst_stream_impl(stream_id types.Positive[int], error_code types.NonNegative[int]) Bytes {
     let p = bytes_push_u32_be(bytes_new(4), error_code)
     h2_encode_frame(H2_FRAME_RST_STREAM, 0, stream_id, p)
 }
 
 /// Encodes an HTTP/2 RST_STREAM frame (13 bytes).
-pub pure fn h2_encode_rst_stream(stream_id types.Positive[Int], error_code types.NonNegative[Int]) Bytes {
+pub pure fn h2_encode_rst_stream(stream_id types.Positive[int], error_code types.NonNegative[int]) Bytes {
     _h2_encode_rst_stream_impl(stream_id, error_code)
 }
 
-pure fn _h2_encode_goaway_impl(last_stream_id types.NonNegative[Int], error_code types.NonNegative[Int]) Bytes {
+pure fn _h2_encode_goaway_impl(last_stream_id types.NonNegative[int], error_code types.NonNegative[int]) Bytes {
     var p = bytes_new(8)
     p = bytes_push_u32_be(p, last_stream_id & 0x7FFFFFFF)
     p = bytes_push_u32_be(p, error_code)
@@ -167,7 +167,7 @@ pure fn _h2_encode_goaway_impl(last_stream_id types.NonNegative[Int], error_code
 }
 
 /// Encodes an HTTP/2 GOAWAY frame (`last_stream_id`, `error_code`, 17 bytes) for graceful shutdown.
-pub pure fn h2_encode_goaway(last_stream_id types.NonNegative[Int], error_code types.NonNegative[Int]) Bytes {
+pub pure fn h2_encode_goaway(last_stream_id types.NonNegative[int], error_code types.NonNegative[int]) Bytes {
     _h2_encode_goaway_impl(last_stream_id, error_code)
 }
 
@@ -181,7 +181,7 @@ pub record H2Header {
 }
 
 /// RFC 7541 §4.1 entry overhead = 32 octets + name + value byte lengths.
-pub pure fn hpack_entry_size(h H2Header) types.Positive[Int]
+pub pure fn hpack_entry_size(h H2Header) types.Positive[int]
     ensures result >= 32
 {
     let nlen = len(h.name)
@@ -199,12 +199,12 @@ pub pure fn hpack_entry_size(h H2Header) types.Positive[Int]
 /// Bounded HPACK Dynamic Table maintaining `current_bytes <= max_bytes` on every insertion/resize.
 pub record HpackTable {
     pub entries       List[H2Header]
-    pub current_bytes types.NonNegative[Int]
-    pub max_bytes     types.NonNegative[Int]
+    pub current_bytes types.NonNegative[int]
+    pub max_bytes     types.NonNegative[int]
     where current_bytes <= max_bytes
 }
 
-pub pure fn hpack_table_new(max_bytes types.NonNegative[Int]) HpackTable
+pub pure fn hpack_table_new(max_bytes types.NonNegative[int]) HpackTable
     ensures result.current_bytes == 0 && result.max_bytes == max_bytes
 {
     HpackTable { entries = [], current_bytes = 0, max_bytes }
@@ -244,7 +244,7 @@ pub pure fn hpack_table_insert(tbl HpackTable, h H2Header) HpackTable
 }
 
 /// RFC 7541 Appendix A Static Table (61 standard entries).
-pub pure fn hpack_static_lookup(idx types.Positive[Int]) Option[H2Header] {
+pub pure fn hpack_static_lookup(idx types.Positive[int]) Option[H2Header] {
     match idx {
         1 => Some(H2Header { name = ":authority", value = "" })
         2 => Some(H2Header { name = ":method", value = "GET" })
@@ -277,7 +277,7 @@ pub pure fn hpack_static_lookup(idx types.Positive[Int]) Option[H2Header] {
     }
 }
 
-pub pure fn hpack_static_find_exact(name Text, value Text) Int
+pub pure fn hpack_static_find_exact(name Text, value Text) int
     ensures result >= 0 && result <= 14
 {
     if name == ":method" && value == "GET" { return 2 }
@@ -294,7 +294,7 @@ pub pure fn hpack_static_find_exact(name Text, value Text) Int
     0
 }
 
-pure fn _hpack_table_get_impl(tbl HpackTable, index types.Positive[Int]) Option[H2Header] {
+pure fn _hpack_table_get_impl(tbl HpackTable, index types.Positive[int]) Option[H2Header] {
     if index <= 61 {
         hpack_static_lookup(index)
     } else {
@@ -307,15 +307,15 @@ pure fn _hpack_table_get_impl(tbl HpackTable, index types.Positive[Int]) Option[
     }
 }
 
-pub pure fn hpack_table_get(tbl HpackTable, index types.Positive[Int]) Option[H2Header] {
+pub pure fn hpack_table_get(tbl HpackTable, index types.Positive[int]) Option[H2Header] {
     _hpack_table_get_impl(tbl, index)
 }
 
 pure fn _hpack_push_int_impl(
     buf Bytes,
-    val types.NonNegative[Int],
-    prefix_bits Int where self >= 4 && self <= 8,
-    top_mask Int
+    val types.NonNegative[int],
+    prefix_bits int where self >= 4 && self <= 8,
+    top_mask int
 ) Bytes {
     let max_prefix = (1 << prefix_bits) - 1
     var out = buf
@@ -338,22 +338,22 @@ pure fn _hpack_push_int_impl(
 /// RFC 7541 §5.1 integer encoding with `prefix_bits` (4..8) and `mask_bits` top pattern.
 pub pure fn hpack_push_int(
     buf Bytes,
-    val types.NonNegative[Int],
-    prefix_bits Int where self >= 4 && self <= 8,
-    top_mask Int
+    val types.NonNegative[int],
+    prefix_bits int where self >= 4 && self <= 8,
+    top_mask int
 ) Bytes {
     _hpack_push_int_impl(buf, val, prefix_bits, top_mask)
 }
 
 pub record HpackIntDecoded {
-    pub value types.NonNegative[Int]
-    pub next  types.NonNegative[Int]
+    pub value types.NonNegative[int]
+    pub next  types.NonNegative[int]
 }
 
 pub pure fn hpack_read_int(
     buf Bytes,
-    off types.NonNegative[Int],
-    prefix_bits Int where self >= 4 && self <= 8
+    off types.NonNegative[int],
+    prefix_bits int where self >= 4 && self <= 8
 ) Result[HpackIntDecoded, Text]
     ensures match result {
     Ok(d) => d.value >= 0 && d.next > off
@@ -365,7 +365,7 @@ pub pure fn hpack_read_int(
         return Err("hpack: unexpected EOF reading integer")
     }
     let max_prefix = (1 << prefix_bits) - 1
-    let first = (bytes_get(buf, off).as(Int)) & max_prefix
+    let first = (bytes_get(buf, off).as(int)) & max_prefix
     if first < max_prefix {
         let nxt = off + 1
         if nxt > off && nxt <= n {
@@ -379,7 +379,7 @@ pub pure fn hpack_read_int(
     while pos < n && shift <= 28
         invariant val >= 0 && shift >= 0 && pos > off && pos <= n
     {
-        let b = bytes_get(buf, pos).as(Int)
+        let b = bytes_get(buf, pos).as(int)
         let term = (b & 127) << shift
         if term < 0 || val > 9223372036854775807 - term {
             return Err("hpack: truncated or overflowed varint")
@@ -412,10 +412,10 @@ pub pure fn hpack_push_str(buf Bytes, s Text) Bytes {
 
 pub record HpackStrDecoded {
     pub text Text
-    pub next types.NonNegative[Int]
+    pub next types.NonNegative[int]
 }
 
-pub pure fn hpack_read_str(buf Bytes, off types.NonNegative[Int]) Result[HpackStrDecoded, Text]
+pub pure fn hpack_read_str(buf Bytes, off types.NonNegative[int]) Result[HpackStrDecoded, Text]
     ensures match result {
     Ok(d) => d.next > off
     Err(_) => true
@@ -425,7 +425,7 @@ pub pure fn hpack_read_str(buf Bytes, off types.NonNegative[Int]) Result[HpackSt
     if off >= n {
         return Err("hpack: unexpected EOF reading string")
     }
-    let hbit = (bytes_get(buf, off).as(Int)) & 128
+    let hbit = (bytes_get(buf, off).as(int)) & 128
     if hbit != 0 {
         return Err("hpack: Huffman-encoded strings not enabled in literal decoder")
     }
@@ -512,11 +512,11 @@ pub pure fn hpack_decode_headers(tbl HpackTable, block Bytes) Result[HpackDecode
     var cur_tbl = tbl
     var headers List[H2Header] = []
     let n = block.len()
-    var pos types.NonNegative[Int] = 0
+    var pos types.NonNegative[int] = 0
     while pos < n
         invariant pos >= 0
     {
-        let b = bytes_get(block, pos).as(Int)
+        let b = bytes_get(block, pos).as(int)
         if (b & 128) != 0 {
             // Indexed Header Field (RFC 7541 §6.1)
             match hpack_read_int(block, pos, 7) {
@@ -614,21 +614,21 @@ pub enum H2StreamState {
 }
 
 pub record H2Stream {
-    pub id          types.Positive[Int]
+    pub id          types.Positive[int]
     pub state       H2StreamState
-    pub send_window Int
-    pub recv_window Int
+    pub send_window int
+    pub recv_window int
     pub headers     List[H2Header]
     pub body        Bytes
 }
 
 pub record H2Connection {
-    pub conn_send_window       Int
-    pub conn_recv_window       Int
-    pub initial_window_size    types.Positive[Int]
-    pub max_concurrent_streams types.Positive[Int]
-    pub last_stream_id         types.NonNegative[Int]
-    pub goaway_received        Bool
+    pub conn_send_window       int
+    pub conn_recv_window       int
+    pub initial_window_size    types.Positive[int]
+    pub max_concurrent_streams types.Positive[int]
+    pub last_stream_id         types.NonNegative[int]
+    pub goaway_received        bool
     pub hpack_enc              HpackTable
     pub hpack_dec              HpackTable
     pub streams                List[H2Stream]
@@ -650,10 +650,10 @@ pub pure fn h2_conn_new() H2Connection
     }
 }
 
-pub pure fn h2_count_active_streams(streams List[H2Stream]) types.NonNegative[Int]
+pub pure fn h2_count_active_streams(streams List[H2Stream]) types.NonNegative[int]
     ensures result >= 0 && result <= len(streams)
 {
-    var active types.NonNegative[Int] = 0
+    var active types.NonNegative[int] = 0
     var i = 0
     while i < len(streams)
         invariant 0 <= i && i <= len(streams) && active >= 0 && active <= i
@@ -689,7 +689,7 @@ pub pure fn h2_bytes_concat(a Bytes, b Bytes) Bytes {
 pub record H2StepResult {
     pub conn            H2Connection
     pub outbound_frames Bytes
-    pub completed_sid   types.NonNegative[Int]
+    pub completed_sid   types.NonNegative[int]
 }
 
 /// Processes a single incoming RFC 9113 HTTP/2 frame on `conn`, enforcing stream states,
@@ -717,11 +717,11 @@ pub pure fn h2_conn_process_frame(conn H2Connection, frame H2Frame) Result[H2Ste
         while plen - off >= 6
             invariant off >= 0 && off <= plen
         {
-            let sid = ((bytes_get(frame.payload, off).as(Int)) << 8) | (bytes_get(frame.payload, off + 1).as(Int))
-            let v0 = bytes_get(frame.payload, off + 2).as(Int)
-            let v1 = bytes_get(frame.payload, off + 3).as(Int)
-            let v2 = bytes_get(frame.payload, off + 4).as(Int)
-            let v3 = bytes_get(frame.payload, off + 5).as(Int)
+            let sid = ((bytes_get(frame.payload, off).as(int)) << 8) | (bytes_get(frame.payload, off + 1).as(int))
+            let v0 = bytes_get(frame.payload, off + 2).as(int)
+            let v1 = bytes_get(frame.payload, off + 3).as(int)
+            let v2 = bytes_get(frame.payload, off + 4).as(int)
+            let v3 = bytes_get(frame.payload, off + 5).as(int)
             let val = (v0 << 24) | (v1 << 16) | (v2 << 8) | v3
             if sid == H2_SETTING_INITIAL_WINDOW_SIZE && val > 0 && val <= H2_MAX_WINDOW_SIZE {
                 next_init_win = val
@@ -759,10 +759,10 @@ pub pure fn h2_conn_process_frame(conn H2Connection, frame H2Frame) Result[H2Ste
         if frame.payload.len() != 4 {
             return Err("http2: WINDOW_UPDATE must be 4 bytes")
         }
-        let w0 = (bytes_get(frame.payload, 0).as(Int)) & 127
-        let w1 = bytes_get(frame.payload, 1).as(Int)
-        let w2 = bytes_get(frame.payload, 2).as(Int)
-        let w3 = bytes_get(frame.payload, 3).as(Int)
+        let w0 = (bytes_get(frame.payload, 0).as(int)) & 127
+        let w1 = bytes_get(frame.payload, 1).as(int)
+        let w2 = bytes_get(frame.payload, 2).as(int)
+        let w3 = bytes_get(frame.payload, 3).as(int)
         let inc = (w0 << 24) | (w1 << 16) | (w2 << 8) | w3
         if inc <= 0 || inc > H2_MAX_WINDOW_SIZE {
             return Err("http2: WINDOW_UPDATE increment must be > 0")
@@ -905,7 +905,7 @@ pub pure fn h2_conn_process_frame(conn H2Connection, frame H2Frame) Result[H2Ste
 /// and transitioning `stream_id` to `StreamClosed`.
 pub pure fn h2_conn_encode_response(
     conn H2Connection,
-    stream_id types.Positive[Int],
+    stream_id types.Positive[int],
     headers List[H2Header],
     body Bytes,
 ) Result[H2StepResult, Text]

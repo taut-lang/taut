@@ -17,7 +17,7 @@ import taut_compiler.syntax
 @test
 fn test_mir_lowering_ssa_and_dump() {
     let src = """
-pub fn fib(n Int) Int {
+pub fn fib(n int) int {
     if n <= 1 {
         n
     } else {
@@ -25,7 +25,7 @@ pub fn fib(n Int) Int {
     }
 }
 
-pub fn main() Int {
+pub fn main() int {
     ghost {
         let g = 123
         discard g
@@ -113,7 +113,7 @@ fn test_mir_ssa_validator_rejects_broken_ir() {
 fn test_perceus_def134_borrowed_child_protection_and_uaf_rejection() {
     let src = """
 pub record Inner {
-    pub val Int
+    pub val int
 }
 
 pub record Outer {
@@ -124,7 +124,7 @@ pub fn make_outer() Outer {
     Outer { inner = Inner { val = 42 } }
 }
 
-pub fn read_nested() Int {
+pub fn read_nested() int {
     let v = make_outer().inner.val
     let extra = v + 10
     extra
@@ -185,11 +185,11 @@ pub fn read_nested() Int {
 fn test_perceus_shared_return_epilogue_and_ssa_validity() {
     let src = """
 pub record Boxed {
-    pub a Int
-    pub b Int
+    pub a int
+    pub b int
 }
 
-pub fn multi_exit(x Int) Int {
+pub fn multi_exit(x int) int {
     let b1 = Boxed { a = x, b = 10 }
     let b2 = Boxed { a = 20, b = x }
     if x < 0 {
@@ -231,23 +231,23 @@ pub fn multi_exit(x Int) Int {
 fn test_kbc_binary_emission_determinism_and_header_validation() {
     let src = """
 pub record Vec2 {
-    pub x Int
-    pub y Int
+    pub x int
+    pub y int
 }
 
 pub enum Tag {
     Zero
-    Val(Int)
+    Val(int)
 }
 
-pub fn eval_tag(t Tag) Int {
+pub fn eval_tag(t Tag) int {
     match t {
         Tag.Val(v) => v + 1
         Tag.Zero => 0
     }
 }
 
-pub fn main() Int {
+pub fn main() int {
     let v = Vec2 { x = 10, y = 31 }
     let t = Tag.Val(v.x + v.y)
     println("ok")
@@ -315,7 +315,7 @@ pub fn main() Int {
 @test
 fn test_containers_list_bytes_text_lowering_and_kbc() {
     let src = """
-pub fn main() Int {
+pub fn main() int {
     var xs = List.filled(4, 5)
     xs[1] = 12
     xs.push(9)
@@ -376,16 +376,16 @@ pub fn main() Int {
 @test
 fn test_distinct_zero_overhead_and_ffi_repr_roundtrip() {
     let src = """
-pub type Port = Int where self >= 1 && self <= 65535
+pub type Port = int where self >= 1 && self <= 65535
 
-@ffi.repr(UInt8)
+@ffi.repr(u8)
 pub enum OpTag {
     Nop = 0
     Add = 1
     Halt = 2
 }
 
-pub fn check_tag(v Int) Int {
+pub fn check_tag(v int) int {
     let p = match Port.try_from(v) {
         Some(port) => port.raw()
         None => 0
@@ -432,27 +432,27 @@ pub fn check_tag(v Int) Int {
 fn test_option_result_try_shared_epilogue_and_container_def134() {
     let src = """
 pub record ErrInfo {
-    pub code Int
+    pub code int
     pub msg  Text
 }
 
 pub record Inner {
-    pub val Int
+    pub val int
 }
 
 pub record Outer {
     pub inner Inner
 }
 
-pub fn parse_pos(x Int) Result[Int, ErrInfo] {
+pub fn parse_pos(x int) Result[int, ErrInfo] {
     if x < 0 {
         return Err(ErrInfo { code = 1, msg = "neg" })
     }
     Ok(x)
 }
 
-pub fn sum_two_try(a Int, b Int) Result[Int, ErrInfo] {
-    let scratch List[Int] = [1, 2, 3]
+pub fn sum_two_try(a int, b int) Result[int, ErrInfo] {
+    let scratch List[int] = [1, 2, 3]
     let x = parse_pos(a)?
     let y = parse_pos(b)?
     Ok(x + y + scratch[0])
@@ -462,7 +462,7 @@ pub fn make_outers() List[Outer] {
     [Outer { inner = Inner { val = 42 } }]
 }
 
-pub fn read_list_nested() Int {
+pub fn read_list_nested() int {
     let v = make_outers()[0].inner.val
     v + 1
 }
@@ -537,7 +537,7 @@ pub ghost pure fn lemma_farkas_sound(a Int, b Int)
     }
 }
 
-pub pure fn check_farkas_vec(coeffs List[Int], rhss List[Int], lams List[Int]) Bool {
+pub pure fn check_farkas_vec(coeffs List[int], rhss List[int], lams List[int]) bool {
     var i = 0
     var csum = 0
     var rsum = 0
@@ -558,7 +558,7 @@ pub pure fn check_farkas_vec(coeffs List[Int], rhss List[Int], lams List[Int]) B
 }
 """
     let mod_driver = """
-pub fn main() Int {
+pub fn main() int {
     let ok = check_farkas_vec([2, -2], [3, -4], [1, 1])
     let bad = check_farkas_vec([2, -2], [3, -2], [1, 1])
     if ok && !bad { 42 } else { 1 }
@@ -596,7 +596,7 @@ pub fn main() Int {
 @test
 fn test_d82_slice5_perceus_rc_cow_soundness_positive_and_negative_controls() {
     let src = """
-pub fn mutate_shared_list(xs List[Int]) List[Int] {
+pub fn mutate_shared_list(xs List[int]) List[int] {
     var b = xs
     b.push(100)
     b
@@ -689,18 +689,18 @@ pub fn mutate_shared_list(xs List[Int]) List[Int] {
 @test
 fn test_find_enum_variant_qualified_dot_split_and_unqualified_parity() {
     let src = """
-@ffi.repr(UInt8)
+@ffi.repr(u8)
 pub enum E {
     A = 3
     V = 7
 }
 
-@ffi.repr(UInt8)
+@ffi.repr(u8)
 pub enum Other {
     V = 99
 }
 
-pub fn use_both() Int {
+pub fn use_both() int {
     let q = E.V
     let u = V
     let o = Other.V
@@ -788,10 +788,10 @@ import std.text
 
 pub record Info {
     pub name Text
-    pub score Int
+    pub score int
 }
 
-pub pure fn lookup_info(flag Int) Result[Option[Info], Text] {
+pub pure fn lookup_info(flag int) Result[Option[Info], Text] {
     if flag == 0 {
         Ok(None)
     } else if flag == 1 {
@@ -801,7 +801,7 @@ pub pure fn lookup_info(flag Int) Result[Option[Info], Text] {
     }
 }
 
-pub pure fn extract_score(flag Int) Int {
+pub pure fn extract_score(flag int) int {
     match lookup_info(flag) {
         Ok(Some(ti)) => {
             let leaf = if ti.score > 0 {
@@ -820,21 +820,21 @@ pub pure fn extract_score(flag Int) Int {
     }
 }
 
-pub pure fn unpack_nested_tuple(opt Option[(Int, Int)]) Int {
+pub pure fn unpack_nested_tuple(opt Option[(int, int)]) int {
     match opt {
         Some((a, b)) => a + b
         None => 0
     }
 }
 
-pub pure fn let_else_nested(flag Int) Int {
+pub pure fn let_else_nested(flag int) int {
     let Ok(Some(ti)) = lookup_info(flag) else {
         return -99
     }
     ti.score
 }
 
-pub fn main() Int {
+pub fn main() int {
     extract_score(1) + unpack_nested_tuple(Some((10, 20))) + let_else_nested(1)
 }
 """
@@ -897,7 +897,7 @@ fn detect_kova_target_for_mir_test() Text {
     }
 }
 
-fn run_kbc_native_for_test(tag Text, kbc Bytes) (Int, Text) {
+fn run_kbc_native_for_test(tag Text, kbc Bytes) (int, Text) {
     let kova = find_kova_for_mir_test()
     assert kova == "kova" || fs.is_file(kova)
     let target = detect_kova_target_for_mir_test()
@@ -930,7 +930,7 @@ fn run_kbc_native_for_test(tag Text, kbc Bytes) (Int, Text) {
 fn test_wave_t4_codex_mir_soundness_and_live_kova_execution() {
     // Negative control #10: mismatched Or-pattern binding sets MUST fail closed
     let bad_or1 = """
-pub pure fn f(x Option[Int]) Int {
+pub pure fn f(x Option[int]) int {
     match x {
         Some(v) | None => 1
     }
@@ -942,8 +942,8 @@ pub pure fn f(x Option[Int]) Int {
     }
 
     let bad_or2 = """
-pub enum Ab { A(Int) B(Int) }
-pub pure fn f(e Ab) Int {
+pub enum Ab { A(int) B(int) }
+pub pure fn f(e Ab) int {
     match e {
         A(x) | B(y) => 1
     }
@@ -958,9 +958,9 @@ pub pure fn f(e Ab) Int {
     let deep_pat = """
 pub enum Nest {
     Wrap(Nest)
-    Leaf(Int)
+    Leaf(int)
 }
-pub pure fn f(x Nest) Int {
+pub pure fn f(x Nest) int {
     match x {
         Wrap(Wrap(Wrap(Wrap(Wrap(Wrap(Wrap(Wrap(Wrap(Wrap(Wrap(Wrap(Wrap(Wrap(Wrap(Wrap(Wrap(Wrap(Wrap(Wrap(Wrap(Wrap(Wrap(Wrap(Wrap(Wrap(Wrap(Wrap(Wrap(Wrap(Wrap(Wrap(Wrap(Wrap(Leaf(v))))))))))))))))))))))))))))))))))) => v
         _ => 0
@@ -977,33 +977,33 @@ pub pure fn f(x Nest) Int {
 import std.text
 
 pub enum Multi {
-    Pair(Int, Int)
-    Tagged(Text, Int)
+    Pair(int, int)
+    Tagged(Text, int)
 }
 
 pub trait Scorer {
-    pure fn score(self) Int
+    pure fn score(self) int
 }
 
 pub record Metric {
-    pub base Int
-    pub bonus Int
+    pub base int
+    pub bonus int
 }
 
 impl Scorer for Metric {
-    pub pure fn score(self) Int {
+    pub pure fn score(self) int {
         self.base * 10 + self.bonus
     }
 }
 
-pub pure fn or_bind_val(r Result[Option[Int], Int]) Int {
+pub pure fn or_bind_val(r Result[Option[int], int]) int {
     match r {
         Ok(Some(x)) | Err(x) => x
         Ok(None) => -1
     }
 }
 
-pub pure fn multi_match(m Multi) Int {
+pub pure fn multi_match(m Multi) int {
     match m {
         Pair(_, 42) => 100
         Pair(_, y) => y + 1
@@ -1011,7 +1011,7 @@ pub pure fn multi_match(m Multi) Int {
     }
 }
 
-pub pure fn diverging_match_in_if(flag Int, opt Option[Int]) Int {
+pub pure fn diverging_match_in_if(flag int, opt Option[int]) int {
     let lbl = if flag == 0 {
         match opt {
             Some(v) => { return v + 10 }
@@ -1023,7 +1023,7 @@ pub pure fn diverging_match_in_if(flag Int, opt Option[Int]) Int {
     lbl.len()
 }
 
-pub pure fn diverging_bool_opt_in_if(flag Int, opt Option[Bool]) Int {
+pub pure fn diverging_bool_opt_in_if(flag int, opt Option[bool]) int {
     let lbl = if flag == 0 {
         match opt {
             Some(true) => { return 11 }
@@ -1037,11 +1037,11 @@ pub pure fn diverging_bool_opt_in_if(flag Int, opt Option[Bool]) Int {
 }
 
 pub enum BoolPair {
-    BPair(Bool, Bool)
+    BPair(bool, bool)
     BEmpty
 }
 
-pub pure fn diverging_tuple_bool_in_if(flag Int, a Bool, b Bool) Int {
+pub pure fn diverging_tuple_bool_in_if(flag int, a bool, b bool) int {
     let lbl = if flag == 0 {
         match (a, b) {
             (true, true) => { return 1 }
@@ -1055,7 +1055,7 @@ pub pure fn diverging_tuple_bool_in_if(flag Int, a Bool, b Bool) Int {
     lbl.len()
 }
 
-pub pure fn diverging_enum_pair_in_if(flag Int, bp BoolPair) Int {
+pub pure fn diverging_enum_pair_in_if(flag int, bp BoolPair) int {
     let lbl = if flag == 0 {
         match bp {
             BPair(true, true) => { return 10 }
@@ -1071,11 +1071,11 @@ pub pure fn diverging_enum_pair_in_if(flag Int, bp BoolPair) Int {
 }
 
 pub enum WidePayload {
-    Wide34(Int, Int, Int, Int, Int, Int, Int, Int, Int, Int, Int, Int, Int, Int, Int, Int, Int, Int, Int, Int, Int, Int, Int, Int, Int, Int, Int, Int, Int, Int, Int, Int, Int, Bool)
-    WideAll(Int, Int, Int, Int, Int, Int, Int, Int, Int, Int, Int, Int, Int, Int, Int, Int, Int, Int, Int, Int, Int, Int, Int, Int, Int, Int, Int, Int, Int, Int, Int, Int, Int, Int)
+    Wide34(int, int, int, int, int, int, int, int, int, int, int, int, int, int, int, int, int, int, int, int, int, int, int, int, int, int, int, int, int, int, int, int, int, bool)
+    WideAll(int, int, int, int, int, int, int, int, int, int, int, int, int, int, int, int, int, int, int, int, int, int, int, int, int, int, int, int, int, int, int, int, int, int)
 }
 
-pub pure fn diverging_wide34_in_if(flag Int, w WidePayload) Int {
+pub pure fn diverging_wide34_in_if(flag int, w WidePayload) int {
     let lbl = if flag == 0 {
         match w {
             Wide34(_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, true) => { return 61 }
@@ -1088,7 +1088,7 @@ pub pure fn diverging_wide34_in_if(flag Int, w WidePayload) Int {
     lbl.len()
 }
 
-pub pure fn nested_merge_len(flag Int) Int {
+pub pure fn nested_merge_len(flag int) int {
     let nested = if flag == 1 {
         Some(Ok(1))
     } else {
@@ -1101,7 +1101,7 @@ pub pure fn nested_merge_len(flag Int) Int {
     }
 }
 
-pub fn main() Int {
+pub fn main() int {
     let o1 = or_bind_val(Ok(Some(5)))
     let o2 = or_bind_val(Err(7))
     let o3 = or_bind_val(Ok(None))
@@ -1129,19 +1129,19 @@ pub fn main() Int {
     let g2 = nested_merge_len(0)
     let met = Metric { base = 4, bonus = 2 }
     let tr = met.score()
-    let f1 = Text.from_float(Float.from_int(42))
-    let f2 = Text.from_float(Float.parse_lossy("3.25"))
-    let f3 = Text.from_float(Float.parse_lossy("-0.125"))
+    let f1 = Text.from_float(float.from_int(42))
+    let f2 = Text.from_float(float.parse_lossy("3.25"))
+    let f3 = Text.from_float(float.parse_lossy("-0.125"))
     let f4 = Text.from_float(1.5 + 2.75)
-    let f5 = Text.from_float(Float.from_bits(0x4009000000000000))
-    let f6 = Text.from_f32(Float32.from_bits(0x3FC00000))
+    let f5 = Text.from_float(float.from_bits(0x4009000000000000))
+    let f6 = Text.from_f32(f32.from_bits(0x3FC00000))
     let f7 = Text.from_f32(1.5f32 + 2.25f32)
-    let f32_b = Float32.from_bits(0x3FC00000).to_bits()
-    let f32_nb = Float32.from_bits(0xBFC00000).to_bits()
-    let f32_snan = Float32.from_bits(0x7F800001).to_bits()
-    let f64_b = Float.from_bits(0x4009000000000000).to_bits()
-    let fs1 = Text.from_float(Float.parse_lossy("0.0000001"))
-    let fs2 = Text.from_float(Float.parse_lossy("-0.00000025"))
+    let f32_b = f32.from_bits(0x3FC00000).to_bits()
+    let f32_nb = f32.from_bits(0xBFC00000).to_bits()
+    let f32_snan = f32.from_bits(0x7F800001).to_bits()
+    let f64_b = float.from_bits(0x4009000000000000).to_bits()
+    let fs1 = Text.from_float(float.parse_lossy("0.0000001"))
+    let fs2 = Text.from_float(float.parse_lossy("-0.00000025"))
     let fs3 = Text.from_float(0.0)
     println("OR=" ++ Text.from_int(o1) ++ "," ++ Text.from_int(o2) ++ "," ++ Text.from_int(o3))
     println("MULTI=" ++ Text.from_int(m1) ++ "," ++ Text.from_int(m2) ++ "," ++ Text.from_int(m3))
@@ -1217,13 +1217,13 @@ pub fn main() Int {
 
     // R2 #13: Ambiguous multiple trait impls fail closed (NEVER fall through to unqualified fn)
     let ambig_trait_src = """
-pub record Dup { pub x Int }
-pub trait T1 { fn tag(self) Int }
-pub trait T2 { fn tag(self) Int }
-impl T1 for Dup { pub pure fn tag(self) Int { 1 } }
-impl T2 for Dup { pub pure fn tag(self) Int { 2 } }
-pub pure fn tag(d Dup) Int { 99 }
-pub fn main() Int {
+pub record Dup { pub x int }
+pub trait T1 { fn tag(self) int }
+pub trait T2 { fn tag(self) int }
+impl T1 for Dup { pub pure fn tag(self) int { 1 } }
+impl T2 for Dup { pub pure fn tag(self) int { 2 } }
+pub pure fn tag(d Dup) int { 99 }
+pub fn main() int {
     let d = Dup { x = 1 }
     d.tag()
 }
@@ -1253,12 +1253,12 @@ fn test_ir1d_verified_hir_proved_nsw_nuw_and_fail_closed_controls() {
     // 1. Positive: `MirLowerConfig` with `has_hir = true` propagates verified `AmProvedNsw`/`AmProvedNuw`
     //    into SSA MIR & KBC v1 (`K_FLAG_NSW` / `K_FLAG_NUW`), passes `validate_ssa`, and executes natively!
     let src = """
-pub pure fn add_both(a Int, b Int, u UInt8, v UInt8) Int {
+pub pure fn add_both(a int, b int, u u8, v u8) int {
     let s = a + b
     let w = u + v
-    s + w.as(Int)
+    s + w.as(int)
 }
-pub fn main() Int {
+pub fn main() int {
     add_both(10, 20, 5u8, 7u8)
 }
 """
@@ -1400,7 +1400,7 @@ pub fn main() Int {
 @test
 fn test_prc_highmir_4table_provenance_and_core_export_invariants() {
     let src = """
-pub pure fn div_branch(x Int, d Int) Int
+pub pure fn div_branch(x int, d int) int
     requires d != 0
     ensures result == x / d || result == 0
 {
@@ -1411,7 +1411,7 @@ pub pure fn div_branch(x Int, d Int) Int
     }
 }
 
-pub pure fn count_down(n Int) Int
+pub pure fn count_down(n int) int
     requires n >= 0
     ensures result == 0
 {
@@ -1470,40 +1470,40 @@ fn test_s8_expr_density_mir_perceus_and_live_kova_native_exec() {
     let tq = "\"\"\""
     // 1. Live end-to-end MIR -> Perceus RC -> KBC -> Kova native execution exercising ALL 3 features
     //    together with managed heap allocations (Text/Option[Text]/Option[Int]/Result/Record)!
-    let src = "@ffi.repr(UInt8)\npub enum Mode {\n    Fast = 10\n    Safe = 20\n    Strict = 30\n}\n"
-        ++ "pub record Pair { pub tag Int\n pub val Int }\n"
-        ++ "pub fn lookup_msg(flag Bool) Option[Text] {\n"
+    let src = "@ffi.repr(u8)\npub enum Mode {\n    Fast = 10\n    Safe = 20\n    Strict = 30\n}\n"
+        ++ "pub record Pair { pub tag int\n pub val int }\n"
+        ++ "pub fn lookup_msg(flag bool) Option[Text] {\n"
         ++ "    if flag { Some(\"hello\" ++ \"_taut\") } else { None }\n"
         ++ "}\n"
-        ++ "pub fn opt_try_len(flag Bool) Option[Int] {\n"
+        ++ "pub fn opt_try_len(flag bool) Option[int] {\n"
         ++ "    let scratch = \"local_\" ++ \"owned\"\n"
         ++ "    let s = lookup_msg(flag)?\n"
         ++ "    Some(s.len() + scratch.len())\n"
         ++ "}\n"
-        ++ "pub fn test_let_else(flag Bool, p Pair) Int {\n"
+        ++ "pub fn test_let_else(flag bool, p Pair) int {\n"
         ++ "    let scratch = \"drop_\" ++ \"me\"\n"
         ++ "    let Some(s) = lookup_msg(flag) else { return 100 + scratch.len() }\n"
         ++ "    let Pair { tag = 7, val } = p else { return 200 }\n"
         ++ "    s.len() + val\n"
         ++ "}\n"
-        ++ "pub fn loop_let_else(n Int) Int {\n"
+        ++ "pub fn loop_let_else(n int) int {\n"
         ++ "    var i = 0\n"
         ++ "    var sum = 0\n"
         ++ "    while i < n {\n"
-        ++ "        let opt Option[Int] = if i < 3 { Some(i + 1) } else { None }\n"
+        ++ "        let opt Option[int] = if i < 3 { Some(i + 1) } else { None }\n"
         ++ "        let Some(v) = opt else { break }\n"
         ++ "        sum = sum + v\n"
         ++ "        i = i + 1\n"
         ++ "    }\n"
         ++ "    sum\n"
         ++ "}\n"
-        ++ "pub pure fn mode_eq_score(m Mode) Int {\n"
+        ++ "pub pure fn mode_eq_score(m Mode) int {\n"
         ++ "    if m == Mode.Fast && m != Mode.Safe { 1 }\n"
         ++ "    else if m == Mode.Safe { 2 }\n"
         ++ "    else if m == Mode.Strict { 3 }\n"
         ++ "    else { 99 }\n"
         ++ "}\n"
-        ++ "pub fn main() Int {\n"
+        ++ "pub fn main() int {\n"
         ++ "    let a = opt_try_len(true) ?? -1\n"
         ++ "    let b = opt_try_len(false) ?? 55\n"
         ++ "    let c = test_let_else(true, Pair { tag = 7, val = 10 })\n"
@@ -1546,16 +1546,16 @@ fn test_s8_expr_density_mir_perceus_and_live_kova_native_exec() {
     assert rc == 42 && out.contains("S8_MIR_E2E_OK")
 
     // 2. MIR fail-closed negative controls (direct lowering without verify!)
-    let bad_div = "pub fn main() Int { let opt = Some(1); let Some(x) = opt else { let y = 2 }; x }\n"
+    let bad_div = "pub fn main() int { let opt = Some(1); let Some(x) = opt else { let y = 2 }; x }\n"
     assert mir.AstLowerer.lower_source("bad_div", bad_div).is_err()
 
-    let bad_try_ret = "pub fn main() Int { let opt = Some(1); opt? }\n"
+    let bad_try_ret = "pub fn main() int { let opt = Some(1); opt? }\n"
     assert mir.AstLowerer.lower_source("bad_try_ret", bad_try_ret).is_err()
 
-    let bad_enum_cmp = "@ffi.repr(UInt8)\npub enum A { X = 0 }\n@ffi.repr(UInt8)\npub enum B { X = 0 }\npub fn main() Int { if A.X == B.X { 1 } else { 0 } }\n"
+    let bad_enum_cmp = "@ffi.repr(u8)\npub enum A { X = 0 }\n@ffi.repr(u8)\npub enum B { X = 0 }\npub fn main() int { if A.X == B.X { 1 } else { 0 } }\n"
     assert mir.AstLowerer.lower_source("bad_enum_cmp", bad_enum_cmp).is_err()
 
-    let bad_enum_int = "@ffi.repr(UInt8)\npub enum A { X = 0 }\npub fn main() Int { if A.X == 0 { 1 } else { 0 } }\n"
+    let bad_enum_int = "@ffi.repr(u8)\npub enum A { X = 0 }\npub fn main() int { if A.X == 0 { 1 } else { 0 } }\n"
     assert mir.AstLowerer.lower_source("bad_enum_int", bad_enum_int).is_err()
 }
 
@@ -1567,9 +1567,9 @@ import std.crypto
 import std.encoding.json
 
 pub const GREETING Text = "hello_taut"
-pub const FLAG_OK Bool = true
+pub const FLAG_OK bool = true
 
-pure fn bsearch_text(xs List[Text], key Text) Bool {
+pure fn bsearch_text(xs List[Text], key Text) bool {
     var lo = 0
     var hi = len(xs) - 1
     while lo <= hi {
@@ -1580,7 +1580,7 @@ pure fn bsearch_text(xs List[Text], key Text) Bool {
     false
 }
 
-pub fn main() Int {
+pub fn main() int {
     // 1. Lexicographic Text comparisons on freshly allocated heap strings (strcmp, NOT pointer order!)
     let a = "al" ++ "pha"
     let b = "be" ++ "ta"
@@ -1651,30 +1651,30 @@ pub fn main() Int {
 @test
 fn test_wave_l1b_param_binding_eval_order_defaults_kwonly_variadic_live_kova() {
     let src = """
-pub fn mark(inout log List[Int], tag Int) Int {
+pub fn mark(inout log List[int], tag int) int {
     log.push(tag)
     tag
 }
 
-pub pure fn pair_code(a Int, b Int) Int {
+pub pure fn pair_code(a int, b int) int {
     a * 10 + b
 }
 
-pub pure fn dep_chain(a Int, b Int = a, c Int = b + 1) Int {
+pub pure fn dep_chain(a int, b int = a, c int = b + 1) int {
     a * 100 + b * 10 + c
 }
 
-pub pure fn scale_kw(a Int, *, factor Int = 2) Int {
+pub pure fn scale_kw(a int, *, factor int = 2) int {
     a * factor
 }
 
-pub fn bump_pair(inout a Int, inout b Int) Int {
+pub fn bump_pair(inout a int, inout b int) int {
     a = a + 1
     b = b + 10
     a + b
 }
 
-pub pure fn sum_var(...xs Int, offset Int = 0) Int {
+pub pure fn sum_var(...xs int, offset int = 0) int {
     var acc = offset
     var i = 0
     while i < len(xs) {
@@ -1684,22 +1684,22 @@ pub pure fn sum_var(...xs Int, offset Int = 0) Int {
     acc
 }
 
-pub fn log_order(inout log List[Int], a Int, b Int = mark(log, 3), c Int = 0) Int {
+pub fn log_order(inout log List[int], a int, b int = mark(log, 3), c int = 0) int {
     a * 100 + b * 10 + c
 }
 
-pub pure fn connect(host Int, port Int, *, timeout_ms Int = 5000, mode Int) Int {
+pub pure fn connect(host int, port int, *, timeout_ms int = 5000, mode int) int {
     host * 100000 + port * 1000 + timeout_ms + mode
 }
 
-pub fn main() Int {
+pub fn main() int {
     // 1. Rule 1/2: f(b = mark(2), a = mark(1)) executes mark(2) BEFORE mark(1), passes (a=1, b=2)!
-    var log List[Int] = []
+    var log List[int] = []
     let code = pair_code(b = mark(log, 2), a = mark(log, 1))
     let order_ok = code == 12 && len(log) == 2 && log[0] == 2 && log[1] == 1
 
     // 1b. Rule 2: explicit args evaluate L->R BEFORE omitted defaults (decl order), then formal slots!
-    var log2 List[Int] = []
+    var log2 List[int] = []
     let code2 = log_order(log2, c = mark(log2, 2), a = mark(log2, 1))
     let def_order_ok = code2 == 132 && len(log2) == 3 && log2[0] == 2 && log2[1] == 1 && log2[2] == 3
 
@@ -1755,47 +1755,47 @@ pub fn main() Int {
     assert rc == 19 && out.contains("WAVE_L1B_LIVE_KOVA_OK")
 
     // Negative MIR controls: positional arg into `, *,` and missing required `, *,` fail closed!
-    let bad_kw = "pub pure fn scale_kw(a Int, *, factor Int = 2) Int { a * factor }\npub fn main() Int { scale_kw(5, 3) }\n"
+    let bad_kw = "pub pure fn scale_kw(a int, *, factor int = 2) int { a * factor }\npub fn main() int { scale_kw(5, 3) }\n"
     assert mir.AstLowerer.lower_source("bad_kw_mir", bad_kw).is_err()
-    let bad_req = "pub pure fn connect(h Int, p Int, *, timeout_ms Int = 5000, mode Int) Int { h + p + timeout_ms + mode }\npub fn main() Int { connect(1, 8, timeout_ms = 200) }\n"
+    let bad_req = "pub pure fn connect(h int, p int, *, timeout_ms int = 5000, mode int) int { h + p + timeout_ms + mode }\npub fn main() int { connect(1, 8, timeout_ms = 200) }\n"
     assert mir.AstLowerer.lower_source("bad_req_mir", bad_req).is_err()
 }
 
 @test
 fn test_const_eval_mcu32_shifts_bitwise_and_fail_closed_controls() {
     let src = """
-pub type IrqMask = UInt32
+pub type IrqMask = u32
 
-pub const ARMV7M_MPU_XN_BIT UInt32 = 1u32 << 28u32
-pub const RV32_MCAUSE_INT_BIT UInt32 = 1u32 << 31u32
-pub const CAST_XN UInt32 = 1.as(UInt32) << 28u32
-pub const BIT_A UInt32 = 1u32 << 1u32
-pub const BIT_B UInt32 = 1u32 << 5u32
-pub const CHAINED_MASK UInt32 = (BIT_A | BIT_B | (1u32 << 4u32)) ^ BIT_A
-pub const INV_U32 UInt32 = ~0u32
-pub const HALF_U32 UInt32 = (~0u32) >> 1u32
-pub const LOW_BYTE UInt32 = (~0u32) & 0xFFu32
-pub const HIGH_U64_SHIFTED UInt64 = (1u64 << 63u64) >> 1u64
-pub const U64_DIV_MAX UInt64 = 0xFFFFFFFFFFFFFFFFu64 / 2u64
-pub const U64_REM_MAX UInt64 = 0xFFFFFFFFFFFFFFFFu64 % 10u64
-pub const SIGNED_SHR Int32 = (-8i32) >> 1i32
-pub const DIV_RES Int = 43 / 5
-pub const REM_RES Int = 43 % 5
-pub const WRAP_NEG_U32 UInt32 = wrapping { -1u32 }
-pub const WRAP_CAST_U8 UInt8 = (-1).wrapping_as(UInt8)
+pub const ARMV7M_MPU_XN_BIT u32 = 1u32 << 28u32
+pub const RV32_MCAUSE_INT_BIT u32 = 1u32 << 31u32
+pub const CAST_XN u32 = 1.as(u32) << 28u32
+pub const BIT_A u32 = 1u32 << 1u32
+pub const BIT_B u32 = 1u32 << 5u32
+pub const CHAINED_MASK u32 = (BIT_A | BIT_B | (1u32 << 4u32)) ^ BIT_A
+pub const INV_U32 u32 = ~0u32
+pub const HALF_U32 u32 = (~0u32) >> 1u32
+pub const LOW_BYTE u32 = (~0u32) & 0xFFu32
+pub const HIGH_U64_SHIFTED u64 = (1u64 << 63u64) >> 1u64
+pub const U64_DIV_MAX u64 = 0xFFFFFFFFFFFFFFFFu64 / 2u64
+pub const U64_REM_MAX u64 = 0xFFFFFFFFFFFFFFFFu64 % 10u64
+pub const SIGNED_SHR i32 = (-8i32) >> 1i32
+pub const DIV_RES int = 43 / 5
+pub const REM_RES int = 43 % 5
+pub const WRAP_NEG_U32 u32 = wrapping { -1u32 }
+pub const WRAP_CAST_U8 u8 = (-1).wrapping_as(u8)
 pub const NOMINAL_IRQ IrqMask = IrqMask.from(1u32 << 8u32)
-pub const NOMINAL_PLUS UInt32 = NOMINAL_IRQ.raw() | 3u32
-pub const I64_MIN_LIT Int = -9223372036854775808
-pub const I64_MIN_EXPR Int = -9223372036854775807 - 1
-pub const RANGE_LO Int = 1 << 4
-pub const RANGE_HI Int = 1 << 5
+pub const NOMINAL_PLUS u32 = NOMINAL_IRQ.raw() | 3u32
+pub const I64_MIN_LIT int = -9223372036854775808
+pub const I64_MIN_EXPR int = -9223372036854775807 - 1
+pub const RANGE_LO int = 1 << 4
+pub const RANGE_HI int = 1 << 5
 
 pub enum ShiftTags {
     TagA = 1 << 4
     TagB = (1 << 5) | 1
 }
 
-pub pure fn armv7m_mpu_rasr_wx_safe(rasr UInt32) Bool {
+pub pure fn armv7m_mpu_rasr_wx_safe(rasr u32) bool {
     let ap = (rasr >> 24u32) & 7u32
     let is_reserved = ap == 4u32
     let is_ro = ap.match(5u32 | 6u32 | 7u32)
@@ -1803,22 +1803,22 @@ pub pure fn armv7m_mpu_rasr_wx_safe(rasr UInt32) Bool {
     !is_reserved && (is_ro || is_xn)
 }
 
-pub pure fn get_xn_bit() UInt32 {
+pub pure fn get_xn_bit() u32 {
     ARMV7M_MPU_XN_BIT
 }
 
-pub pure fn get_mcause_int_bit() UInt32 {
+pub pure fn get_mcause_int_bit() u32 {
     RV32_MCAUSE_INT_BIT
 }
 
-pub pure fn match_const_range(x Int) Int {
+pub pure fn match_const_range(x int) int {
     match x {
         RANGE_LO..=RANGE_HI => 1
         _ => 0
     }
 }
 
-pub fn main() Int {
+pub fn main() int {
     let rw_exec_unsafe = 1u32 << 24u32
     let rw_nx_safe = (1u32 << 24u32) | ARMV7M_MPU_XN_BIT
     let mpu_ok = !armv7m_mpu_rasr_wx_safe(rw_exec_unsafe) && armv7m_mpu_rasr_wx_safe(rw_nx_safe)
@@ -1890,20 +1890,20 @@ pub fn main() Int {
 
     // Fail-closed negative controls: EVERY invalid/unsupported const expr MUST return Err, NEVER silent 0!
     let bad_cases List[Text] = [
-        "pub const X Int = 10 / 0\npub fn main() Int { X }\n",
-        "pub const X Int = 10 % 0\npub fn main() Int { X }\n",
-        "pub const X UInt32 = 10u32 / 0u32\npub fn main() Int { 0 }\n",
-        "pub const X Int = (-9223372036854775807 - 1) / -1\npub fn main() Int { X }\n",
-        "pub const X Int = (-9223372036854775807 - 1) % -1\npub fn main() Int { X }\n",
-        "pub const X UInt32 = 1u32 << 32u32\npub fn main() Int { 0 }\n",
-        "pub const X UInt32 = 1u32 >> 32u32\npub fn main() Int { 0 }\n",
-        "pub const X Int = 1 << 64\npub fn main() Int { X }\n",
-        "pub const X Int = 1 << -1\npub fn main() Int { X }\n",
-        "pub const X Int = 1 >> -1\npub fn main() Int { X }\n",
-        "pub const X Int = UNDEFINED_CONST | 1\npub fn main() Int { X }\n",
-        "pub pure fn f(a Int) Int { a + 1 }\npub const X Int = f(1)\npub fn main() Int { X }\n",
-        "pub const X UInt32 = (-1).as!(UInt32)\npub fn main() Int { 0 }\n",
-        "pub enum BadDiscr { A = 1 / 0 }\npub fn main() Int { 0 }\n",
+        "pub const X int = 10 / 0\npub fn main() int { X }\n",
+        "pub const X int = 10 % 0\npub fn main() int { X }\n",
+        "pub const X u32 = 10u32 / 0u32\npub fn main() int { 0 }\n",
+        "pub const X int = (-9223372036854775807 - 1) / -1\npub fn main() int { X }\n",
+        "pub const X int = (-9223372036854775807 - 1) % -1\npub fn main() int { X }\n",
+        "pub const X u32 = 1u32 << 32u32\npub fn main() int { 0 }\n",
+        "pub const X u32 = 1u32 >> 32u32\npub fn main() int { 0 }\n",
+        "pub const X int = 1 << 64\npub fn main() int { X }\n",
+        "pub const X int = 1 << -1\npub fn main() int { X }\n",
+        "pub const X int = 1 >> -1\npub fn main() int { X }\n",
+        "pub const X int = UNDEFINED_CONST | 1\npub fn main() int { X }\n",
+        "pub pure fn f(a int) int { a + 1 }\npub const X int = f(1)\npub fn main() int { X }\n",
+        "pub const X u32 = (-1).as!(u32)\npub fn main() int { 0 }\n",
+        "pub enum BadDiscr { A = 1 / 0 }\npub fn main() int { 0 }\n",
     ]
     var bi = 0
     while bi < bad_cases.len() {
@@ -1926,26 +1926,26 @@ pub fn main() Int {
 @test
 fn test_const_pattern_matching_and_fail_closed_unknown_variant() {
     let src = """
-pub const K_TY_I8 Int = 1
-pub const K_TY_I16 Int = 2
-pub const K_TY_I32 Int = 3
-pub const K_TY_I64 Int = 4
-pub const BYTE_MARK UInt8 = 7u8
+pub const K_TY_I8 int = 1
+pub const K_TY_I16 int = 2
+pub const K_TY_I32 int = 3
+pub const K_TY_I64 int = 4
+pub const BYTE_MARK u8 = 7u8
 pub const TAG_ALPHA Text = "alpha"
 pub const TAG_BETA Text = "beta"
 
-pub pure fn is_narrow(ty Int) Bool {
+pub pure fn is_narrow(ty int) bool {
     ty.match(K_TY_I8 | K_TY_I16 | K_TY_I32)
 }
 
-pub pure fn classify_byte(b UInt8) Int {
+pub pure fn classify_byte(b u8) int {
     match b {
         BYTE_MARK => 10
         _ => 0
     }
 }
 
-pub pure fn classify_tag(s Text) Int {
+pub pure fn classify_tag(s Text) int {
     match s {
         TAG_ALPHA => 3
         TAG_BETA => 5
@@ -1953,7 +1953,7 @@ pub pure fn classify_tag(s Text) Int {
     }
 }
 
-pub fn main() Int {
+pub fn main() int {
     var score = 0
     if is_narrow(K_TY_I8) && is_narrow(K_TY_I16) && is_narrow(K_TY_I32) {
         score = score + 10
@@ -1993,10 +1993,10 @@ pub fn main() Int {
 
     // Fail-closed negative control: unknown constant/variant pattern MUST return Err, never silent 0!
     let bad_src = """
-pub pure fn bad(x Int) Bool {
+pub pure fn bad(x int) bool {
     x.match(NO_SUCH_CONST)
 }
-pub fn main() Int {
+pub fn main() int {
     if bad(0) { 1 } else { 0 }
 }
 """
@@ -2019,13 +2019,13 @@ pub trait MatMul[Rhs = Self] {
     pure fn matmul(self, other Rhs) Self.Output
 }
 
-pub record Matrix[M Int, N Int, DType = Float32] {
-    pub rows Int
-    pub cols Int
-    pub acc  Int
+pub record Matrix[M int, N int, DType = f32] {
+    pub rows int
+    pub cols int
+    pub acc  int
 }
 
-impl[M Int, K Int, N Int, DType] MatMul[Matrix[K, N, DType]] for Matrix[M, K, DType] {
+impl[M int, K int, N int, DType] MatMul[Matrix[K, N, DType]] for Matrix[M, K, DType] {
     type Output = Matrix[M, N, DType]
     pub pure fn matmul(self, other Matrix[K, N, DType]) Matrix[M, N, DType] {
         Matrix {
@@ -2040,7 +2040,7 @@ pub pure fn run_mm(a Matrix[2, 3], b Matrix[3, 4]) Matrix[2, 4] {
     a @ b
 }
 
-pub fn main() Int {
+pub fn main() int {
     let a = Matrix { rows = 2, cols = 3, acc = 5 }
     let b = Matrix { rows = 3, cols = 4, acc = 7 }
     let c = run_mm(a, b)
@@ -2076,7 +2076,7 @@ pub fn main() Int {
     discard out
 
     // Fail-closed negative control: `Int @ Int` with no MatMul impl MUST fail closed
-    let bad_mm = "pub fn bad(a Int, b Int) Int { a @ b }\n"
+    let bad_mm = "pub fn bad(a int, b int) int { a @ b }\n"
     match mir.AstLowerer.lower_source("bad_mm_int", bad_mm) {
         Ok(_) => { assert false }
         Err(msg) => { assert msg.contains("MatMul") }
@@ -2093,8 +2093,8 @@ fn test_record_lit_out_of_order_fields_and_update_e2e() {
         ++ "    pub items List[Int]\n"
         ++ "    pub label Text\n"
         ++ "}\n"
-        ++ "pub fn main() Int {\n"
-        ++ "    let xs List[Int] = [10, 20, 30]\n"
+        ++ "pub fn main() int {\n"
+        ++ "    let xs List[int] = [10, 20, 30]\n"
         ++ "    let r = PairRec { label = \"ok\", items = xs, tag = 7 }\n"
         ++ "    let r2 = PairRec { ..r, tag = 5 }\n"
         ++ "    r.tag + len(r.items) + r.items[1] + r.label.len() + r2.tag + len(r2.items) + r2.label.len()\n"
@@ -2126,12 +2126,12 @@ fn test_record_lit_out_of_order_fields_and_update_e2e() {
     discard out
 
     // Fail-closed negative controls: unknown field and missing field MUST return Err
-    let bad_unk = "pub record R { pub a Int\n pub b Int }\npub fn f() R { R { a = 1, z = 2 } }\n"
+    let bad_unk = "pub record R { pub a int\n pub b int }\npub fn f() R { R { a = 1, z = 2 } }\n"
     match mir.AstLowerer.lower_source("bad_rec_unk", bad_unk) {
         Ok(_) => { assert false }
         Err(msg) => { assert msg.contains("unknown field") }
     }
-    let bad_miss = "pub record R { pub a Int\n pub b Int }\npub fn f() R { R { a = 1 } }\n"
+    let bad_miss = "pub record R { pub a int\n pub b int }\npub fn f() R { R { a = 1 } }\n"
     match mir.AstLowerer.lower_source("bad_rec_miss", bad_miss) {
         Ok(_) => { assert false }
         Err(msg) => { assert msg.contains("missing required field") }
@@ -2141,23 +2141,23 @@ fn test_record_lit_out_of_order_fields_and_update_e2e() {
 @test
 fn test_d84_dyn_trait_vtable_dispatch_and_live_kova_exec() {
     let src = "pub trait Measurable {\n"
-        ++ "    fn area(self) Int\n"
-        ++ "    fn scaled(self, k Int) Int\n"
+        ++ "    fn area(self) int\n"
+        ++ "    fn scaled(self, k int) int\n"
         ++ "}\n"
-        ++ "pub record Rect { pub w Int, pub h Int }\n"
-        ++ "pub record Square { pub side Int }\n"
+        ++ "pub record Rect { pub w int, pub h int }\n"
+        ++ "pub record Square { pub side int }\n"
         ++ "impl Measurable for Rect {\n"
-        ++ "    pub fn area(self) Int { wrapping { self.w * self.h } }\n"
-        ++ "    pub fn scaled(self, k Int) Int { wrapping { self.w * self.h * k } }\n"
+        ++ "    pub fn area(self) int { wrapping { self.w * self.h } }\n"
+        ++ "    pub fn scaled(self, k int) int { wrapping { self.w * self.h * k } }\n"
         ++ "}\n"
         ++ "impl Measurable for Square {\n"
-        ++ "    pub fn area(self) Int { wrapping { self.side * self.side } }\n"
-        ++ "    pub fn scaled(self, k Int) Int { wrapping { self.side * self.side * k } }\n"
+        ++ "    pub fn area(self) int { wrapping { self.side * self.side } }\n"
+        ++ "    pub fn scaled(self, k int) int { wrapping { self.side * self.side * k } }\n"
         ++ "}\n"
-        ++ "pub fn eval_shape(s dyn Measurable, k Int) Int {\n"
+        ++ "pub fn eval_shape(s dyn Measurable, k int) int {\n"
         ++ "    wrapping { s.area() + s.scaled(k) }\n"
         ++ "}\n"
-        ++ "pub fn main() Int {\n"
+        ++ "pub fn main() int {\n"
         ++ "    let r = Rect { w = 3, h = 4 }\n"
         ++ "    let d1 = r.as(dyn Measurable)\n"
         ++ "    let sq = Square { side = 5 }\n"
@@ -2220,7 +2220,7 @@ fn test_d84_dyn_trait_vtable_dispatch_and_live_kova_exec() {
     discard out
 
     // Fail-closed negative control: concrete type missing `impl Measurable for Circle`
-    let bad_dyn = "pub trait Measurable { fn area(self) Int }\npub record Circle { pub r Int }\npub fn main() Int { let c = Circle { r = 2 }; let d = c.as(dyn Measurable); d.area() }\n"
+    let bad_dyn = "pub trait Measurable { fn area(self) int }\npub record Circle { pub r int }\npub fn main() int { let c = Circle { r = 2 }; let d = c.as(dyn Measurable); d.area() }\n"
     match mir.AstLowerer.lower_source("d84_dyn_neg", bad_dyn) {
         Ok(_) => { assert false }
         Err(msg) => { assert msg.contains("missing vtable") }
@@ -2229,10 +2229,10 @@ fn test_d84_dyn_trait_vtable_dispatch_and_live_kova_exec() {
 
 @test
 fn test_d84_escape_driven_stack_promotion_and_adversarial_negatives() {
-    let src = "pub record Pt { pub x Int, pub y Int }\n"
-        ++ "pub fn read_pt(p Pt) Int { wrapping { p.x + p.y } }\n"
+    let src = "pub record Pt { pub x int, pub y int }\n"
+        ++ "pub fn read_pt(p Pt) int { wrapping { p.x + p.y } }\n"
         ++ "pub fn keep_pt(p Pt) Pt { p }\n"
-        ++ "pub fn pos_non_esc_call() Int {\n"
+        ++ "pub fn pos_non_esc_call() int {\n"
         ++ "    let p = Pt { x = 10, y = 20 }\n"
         ++ "    read_pt(p)\n"
         ++ "}\n"
@@ -2240,23 +2240,23 @@ fn test_d84_escape_driven_stack_promotion_and_adversarial_negatives() {
         ++ "    let p = Pt { x = 1, y = 2 }\n"
         ++ "    p\n"
         ++ "}\n"
-        ++ "pub fn neg_branch_return(flag Bool) Pt {\n"
+        ++ "pub fn neg_branch_return(flag bool) Pt {\n"
         ++ "    let p = Pt { x = 3, y = 4 }\n"
         ++ "    if flag { return p }\n"
         ++ "    Pt { x = 0, y = 0 }\n"
         ++ "}\n"
-        ++ "pub fn neg_list_store() Int {\n"
+        ++ "pub fn neg_list_store() int {\n"
         ++ "    var xs List[Pt] = []\n"
         ++ "    let p = Pt { x = 5, y = 6 }\n"
         ++ "    xs.push(p)\n"
         ++ "    len(xs)\n"
         ++ "}\n"
-        ++ "pub fn neg_escaping_call() Int {\n"
+        ++ "pub fn neg_escaping_call() int {\n"
         ++ "    let p = Pt { x = 7, y = 8 }\n"
         ++ "    let q = keep_pt(p)\n"
         ++ "    q.x\n"
         ++ "}\n"
-        ++ "pub fn main() Int {\n"
+        ++ "pub fn main() int {\n"
         ++ "    let a = pos_non_esc_call()\n"
         ++ "    let b = neg_return_pt().x\n"
         ++ "    let c = neg_branch_return(true).y\n"
@@ -2327,21 +2327,21 @@ fn test_d84_escape_driven_stack_promotion_and_adversarial_negatives() {
 
 @test
 fn test_d84_closure_3_tiers_live_kova_exec() {
-    let src = "pub fn apply(f fn(Int) Int, x Int) Int { f(x) }\n"
-        ++ "pub fn make_adder(base Int) fn(Int) Int {\n"
+    let src = "pub fn apply(f fn(int) int, x int) int { f(x) }\n"
+        ++ "pub fn make_adder(base int) fn(int) int {\n"
         ++ "    |x Int| wrapping { x + base }\n"
         ++ "}\n"
-        ++ "pub fn tier1_local(k Int) Int {\n"
-        ++ "    let add_k = |x Int| wrapping { x + k }\n"
+        ++ "pub fn tier1_local(k int) int {\n"
+        ++ "    let add_k = |x int| wrapping { x + k }\n"
         ++ "    add_k(5)\n"
         ++ "}\n"
-        ++ "pub fn main() Int {\n"
-        ++ "    let dbl = |x Int| wrapping { x * 2 }\n"
+        ++ "pub fn main() int {\n"
+        ++ "    let dbl = |x int| wrapping { x * 2 }\n"
         ++ "    let t0 = dbl(10)\n"
         ++ "    let t1 = tier1_local(7)\n"
         ++ "    let add30 = make_adder(30)\n"
         ++ "    let t2 = add30(11)\n"
-        ++ "    let hof = apply(|x Int| wrapping { x + 1 }, 9)\n"
+        ++ "    let hof = apply(|x int| wrapping { x + 1 }, 9)\n"
         ++ "    wrapping { t0 + t1 + t2 + hof }\n"
         ++ "}\n"
     var m = match mir.AstLowerer.lower_source("d84_clos_mod", src) {
@@ -2397,7 +2397,7 @@ fn test_d84_closure_3_tiers_live_kova_exec() {
 @test
 fn test_def290_ffi_export_narrow_int_params_sext_zext_and_dirty_c_abi_live() {
     let src = "@ffi.export\n"
-        ++ "pub fn def290_probe(a Int32, b UInt32, c Int16, d UInt8) Int32 {\n"
+        ++ "pub fn def290_probe(a i32, b u32, c i16, d u8) i32 {\n"
         ++ "    let neg_a = if a < 0i32 { 100i32 } else { 0i32 }\n"
         ++ "    let neg_c = if c < 0i16 { 20i32 } else { 0i32 }\n"
         ++ "    let ok_b = if b == 1u32 { 4i32 } else { 0i32 }\n"
@@ -2461,13 +2461,13 @@ fn test_def290_ffi_export_narrow_int_params_sext_zext_and_dirty_c_abi_live() {
     let elen = encoded_fn.len()
     var bi = 0
     while bi + 16 <= elen {
-        let op_lo = encoded_fn[bi].as(Int)
-        let op_hi = encoded_fn[bi + 1].as(Int)
+        let op_lo = encoded_fn[bi].as(int)
+        let op_hi = encoded_fn[bi + 1].as(int)
         let op = op_lo | (op_hi << 8)
-        let ty_lo = encoded_fn[bi + 4].as(Int)
-        let ty_hi = encoded_fn[bi + 5].as(Int)
+        let ty_lo = encoded_fn[bi + 4].as(int)
+        let ty_hi = encoded_fn[bi + 5].as(int)
         let ty = ty_lo | (ty_hi << 8)
-        let a0 = encoded_fn[bi + 8].as(Int) | (encoded_fn[bi + 9].as(Int) << 8)
+        let a0 = encoded_fn[bi + 8].as(int) | (encoded_fn[bi + 9].as(int) << 8)
         if op == mir.K_OP_SEXT && ty == mir.K_TY_I64 && (a0 == 0 || a0 == 2) {
             sext_hits = sext_hits + 1
         }
@@ -2547,14 +2547,14 @@ fn test_def290_ffi_export_narrow_int_params_sext_zext_and_dirty_c_abi_live() {
 fn test_def306_mir_qualified_const_match_and_fail_closed_non_enum() {
     // 1. Positive: `op.match(m.REAL_CONST | m.OTHER_REAL_CONST)` lowers cleanly & runs natively (`live=0`)
     let pos_src = """
-pub const REAL_CONST Int = 11
-pub const OTHER_REAL_CONST Int = 29
+pub const REAL_CONST int = 11
+pub const OTHER_REAL_CONST int = 29
 
-pub pure fn is_real(op Int) Bool {
+pub pure fn is_real(op int) bool {
     op.match(m.REAL_CONST | m.OTHER_REAL_CONST)
 }
 
-pub fn main() Int {
+pub fn main() int {
     var score = 0
     if is_real(11) { score = score + 10 }
     if is_real(29) { score = score + 20 }
@@ -2586,11 +2586,11 @@ pub fn main() Int {
 
     // 2. Negative A: `op.match(m.NONEXISTENT_CONST)` on `Int` MUST return `Err` fail-closed!
     let neg_missing = """
-pub const REAL_CONST Int = 11
-pub pure fn bad(op Int) Bool {
+pub const REAL_CONST int = 11
+pub pure fn bad(op int) bool {
     op.match(m.NONEXISTENT_CONST)
 }
-pub fn main() Int { if bad(0) { 1 } else { 0 } }
+pub fn main() int { if bad(0) { 1 } else { 0 } }
 """
     match mir.AstLowerer.lower_source("def306_neg_miss", neg_missing) {
         Ok(_) => { assert false }
@@ -2606,10 +2606,10 @@ pub fn main() Int { if bad(0) { 1 } else { 0 } }
 pub enum TargetOp {
     M_INTRIN_VOID = 7
 }
-pub pure fn bad_enum_on_int(op Int) Bool {
+pub pure fn bad_enum_on_int(op int) bool {
     op.match(TargetOp.M_INTRIN_VOID)
 }
-pub fn main() Int { if bad_enum_on_int(7) { 1 } else { 0 } }
+pub fn main() int { if bad_enum_on_int(7) { 1 } else { 0 } }
 """
     match mir.AstLowerer.lower_source("def306_neg_enum", neg_enum_collision) {
         Ok(_) => { assert false }
@@ -2621,13 +2621,13 @@ pub fn main() Int { if bad_enum_on_int(7) { 1 } else { 0 } }
 
     // 4. Negative C: payload pattern `Some(x)` on `Int` scrutinee MUST fail closed!
     let neg_payload_on_int = """
-pub pure fn bad_some_on_int(op Int) Int {
+pub pure fn bad_some_on_int(op int) int {
     match op {
         Some(x) => x
         _ => 0
     }
 }
-pub fn main() Int { bad_some_on_int(1) }
+pub fn main() int { bad_some_on_int(1) }
 """
     match mir.AstLowerer.lower_source("def306_neg_payload", neg_payload_on_int) {
         Ok(_) => { assert false }
@@ -2644,7 +2644,7 @@ fn test_mir_bool_loop_flag_spec_dispatcher_polarity_and_o0_o2_parity() {
     // specialization (`tag0 = 0 = false`, `tag1 = 1 = true`) MUST route `pv == true` to `bb_t1`
     // (`true` clone) and `pv == false` to `bb_t0` (`false` clone) — never inverted!
     let src = """
-pub pure fn count_matching(xs List[Text], include_tests Bool) Int {
+pub pure fn count_matching(xs List[Text], include_tests bool) int {
     var n = 0
     var i = 0
     while i < xs.len() {
@@ -2659,14 +2659,14 @@ pub pure fn count_matching(xs List[Text], include_tests Bool) Int {
     n
 }
 
-pub pure fn run_dynamic(flag Bool) Int {
+pub pure fn run_dynamic(flag bool) int {
     let xs = ["sync.taut", "sched.taut", "sched_fairness_test.taut"]
     let n_false = count_matching(xs, flag && true)
     let n_true = count_matching(xs, !flag || false)
     n_false * 10 + n_true
 }
 
-pub fn main() Int {
+pub fn main() int {
     run_dynamic(false)
 }
 """
@@ -2729,7 +2729,7 @@ fn test_fs_rename_uses_native_rename_syscall_not_fork_mv() {
     let src = """
 import std.os.fs
 
-pub fn main() Int {
+pub fn main() int {
     let a = "/tmp/taut_mir_os_rename_src.txt"
     let b = "/tmp/taut_mir_os_rename_dst.txt"
     discard fs.remove_file(a)
@@ -2772,9 +2772,9 @@ fn test_sprint_b_mir_niche_try_from_and_gpu_graph_host_fusion() {
     //    and accept 16 (aligned non-zero), executing natively through KBC + Kova!
     let niche_src = """
 @layout.niche(0)
-pub type AlignedAtomicAddr8 = Int where self != 0 && (self & 7) == 0
+pub type AlignedAtomicAddr8 = int where self != 0 && (self & 7) == 0
 
-pub fn main() Int {
+pub fn main() int {
     let r0 = match AlignedAtomicAddr8.try_from(0) { Some(_) => 1, None => 0 }
     let r4 = match AlignedAtomicAddr8.try_from(4) { Some(_) => 1, None => 0 }
     let r16 = match AlignedAtomicAddr8.try_from(16) { Some(a) => a.raw(), None => -1 }
@@ -2805,24 +2805,24 @@ pub fn main() Int {
     //    - 1-layer Linear+ReLU lowers directly to `call @gpu_auto_linear_relu(...)`
     //    - 2-layer MLP lowers directly to `call @gpu_auto_mlp(...)`
     let gpu_src = """
-pub pure fn tensor2d_matmul(a Int, w Int) Int { a * w }
-pub pure fn tensor2d_add_relu(a Int, b Int) Int { a + b }
-pub pure fn gpu_auto_linear_relu(a Int, w Int, b Int) Int { 1000 + a * w + b }
-pub pure fn gpu_auto_mlp(a Int, w1 Int, b1 Int, w2 Int, b2 Int) Int { 2000 + (a * w1 + b1) * w2 + b2 }
+pub pure fn tensor2d_matmul(a int, w int) int { a * w }
+pub pure fn tensor2d_add_relu(a int, b int) int { a + b }
+pub pure fn gpu_auto_linear_relu(a int, w int, b int) int { 1000 + a * w + b }
+pub pure fn gpu_auto_mlp(a int, w1 int, b1 int, w2 int, b2 int) int { 2000 + (a * w1 + b1) * w2 + b2 }
 
 @gpu.graph
-pub pure fn fused_lr(a Int, w Int, b Int) Int {
+pub pure fn fused_lr(a int, w int, b int) int {
     let p = tensor2d_matmul(a, w)
     tensor2d_add_relu(p, b)
 }
 
 @gpu.graph("tensor_dataflow")
-pub pure fn fused_mlp(a Int, w1 Int, b1 Int, w2 Int, b2 Int) Int {
+pub pure fn fused_mlp(a int, w1 int, b1 int, w2 int, b2 int) int {
     let h = tensor2d_add_relu(tensor2d_matmul(a, w1), b1)
     tensor2d_add_relu(tensor2d_matmul(h, w2), b2)
 }
 
-pub fn main() Int {
+pub fn main() int {
     let v1 = fused_lr(2, 3, 4)
     let v2 = fused_mlp(2, 3, 4, 5, 6)
     if v1 == 1010 && v2 == 2056 { 0 } else { 1 }
@@ -2870,7 +2870,7 @@ pub enum GraphBackend {
 }
 
 impl GraphBackend {
-    pub pure fn code(self) Int {
+    pub pure fn code(self) int {
         match self {
             GraphBackend.CpuBackend => 0
             GraphBackend.MetalBackend => 1
@@ -2879,34 +2879,34 @@ impl GraphBackend {
     }
 }
 
-pub record Tensor2D[DType = Float32] {
-    pub rows Int
-    pub cols Int
+pub record Tensor2D[DType = f32] {
+    pub rows int
+    pub cols int
     pub data List[DType]
 }
 
-pub const MAGIC_BIAS Int = 7
+pub const MAGIC_BIAS int = 7
 
-pub pure fn tensor2d_matmul(a Int, w Int) Int { a * w }
-pub pure fn tensor2d_add_relu(a Int, b Int) Int { a + b }
-pub pure fn gpu_auto_linear_relu(a Int, w Int, b Int) Int { 100 + a * w + b }
-pub pure fn gpu_auto_mlp(a Int, w1 Int, b1 Int, w2 Int, b2 Int) Int { 200 + (a * w1 + b1) * w2 + b2 }
-pub pure fn bump(x Int) Int { x + 1 }
+pub pure fn tensor2d_matmul(a int, w int) int { a * w }
+pub pure fn tensor2d_add_relu(a int, b int) int { a + b }
+pub pure fn gpu_auto_linear_relu(a int, w int, b int) int { 100 + a * w + b }
+pub pure fn gpu_auto_mlp(a int, w1 int, b1 int, w2 int, b2 int) int { 200 + (a * w1 + b1) * w2 + b2 }
+pub pure fn bump(x int) int { x + 1 }
 
 @gpu.graph
-pub pure fn q_fused_lr(a Int, w Int, b Int) Int {
+pub pure fn q_fused_lr(a int, w int, b int) int {
     let p = tensor.tensor2d_matmul(a, w)
     tensor.tensor2d_add_relu(p, b)
 }
 
 @gpu.graph
-pub pure fn q_fused_mlp(a Int, w1 Int, b1 Int, w2 Int, b2 Int) Int {
+pub pure fn q_fused_mlp(a int, w1 int, b1 int, w2 int, b2 int) int {
     let hid = tensor.tensor2d_add_relu(tensor.tensor2d_matmul(a, w1), b1)
     tensor.tensor2d_add_relu(tensor.tensor2d_matmul(hid, w2), b2)
 }
 
-pub fn main() Int {
-    var buf List[Float32] = list_filled(2, 0.0)
+pub fn main() int {
+    var buf List[f32] = list_filled(2, 0.0)
     buf[0] = 3.5f32
     let t = tensor.Tensor2D { rows = 1, cols = 2, data = buf }
     let p = list_data_ptr(t.data)
@@ -2951,7 +2951,7 @@ pub fn main() Int {
     let neg_ambig = """
 import pkg_a.tensor
 import pkg_b.tensor
-pub fn main() Int { 0 }
+pub fn main() int { 0 }
 """
     match mir.AstLowerer.lower_source("neg_ambig_alias", neg_ambig) {
         Ok(_) => { assert false }
@@ -2960,8 +2960,8 @@ pub fn main() Int { 0 }
 
     // 3. Negative Control: unbound module qualifier in call fails closed
     let neg_call = """
-pub pure fn tensor2d_matmul(a Int, b Int) Int { a * b }
-pub fn main() Int { bogus.tensor2d_matmul(2, 3) }
+pub pure fn tensor2d_matmul(a int, b int) int { a * b }
+pub fn main() int { bogus.tensor2d_matmul(2, 3) }
 """
     match mir.AstLowerer.lower_source("neg_unbound_call", neg_call) {
         Ok(_) => { assert false }
@@ -2970,8 +2970,8 @@ pub fn main() Int { bogus.tensor2d_matmul(2, 3) }
 
     // 4. Negative Control: unbound module qualifier in record literal fails closed
     let neg_rec = """
-pub record Tensor2D { pub rows Int }
-pub fn main() Int { let t = bogus.Tensor2D { rows = 2 }; t.rows }
+pub record Tensor2D { pub rows int }
+pub fn main() int { let t = bogus.Tensor2D { rows = 2 }; t.rows }
 """
     match mir.AstLowerer.lower_source("neg_unbound_rec", neg_rec) {
         Ok(_) => { assert false }
@@ -2981,7 +2981,7 @@ pub fn main() Int { let t = bogus.Tensor2D { rows = 2 }; t.rows }
     // 5. Negative Control: unbound module qualifier in qualified enum fails closed
     let neg_enum_q = """
 pub enum GraphBackend { CpuBackend, MetalBackend }
-pub fn main() Int { let b = bogus.GraphBackend.MetalBackend; 0 }
+pub fn main() int { let b = bogus.GraphBackend.MetalBackend; 0 }
 """
     match mir.AstLowerer.lower_source("neg_unbound_enum", neg_enum_q) {
         Ok(_) => { assert false }
@@ -2992,7 +2992,7 @@ pub fn main() Int { let b = bogus.GraphBackend.MetalBackend; 0 }
     let neg_var = """
 import taut_gpu.runtime
 pub enum GraphBackend { CpuBackend, MetalBackend }
-pub fn main() Int { let b = runtime.GraphBackend.NoSuchBackend; 0 }
+pub fn main() int { let b = runtime.GraphBackend.NoSuchBackend; 0 }
 """
     match mir.AstLowerer.lower_source("neg_bad_variant", neg_var) {
         Ok(_) => { assert false }
@@ -3001,14 +3001,14 @@ pub fn main() Int { let b = runtime.GraphBackend.NoSuchBackend; 0 }
 
     // 7. Negative Control: unbound qualifier inside `@gpu.graph` refuses fusion and fails closed
     let neg_gpu = """
-pub pure fn tensor2d_matmul(a Int, w Int) Int { a * w }
-pub pure fn tensor2d_add_relu(a Int, b Int) Int { a + b }
-pub pure fn gpu_auto_linear_relu(a Int, w Int, b Int) Int { 100 + a * w + b }
+pub pure fn tensor2d_matmul(a int, w int) int { a * w }
+pub pure fn tensor2d_add_relu(a int, b int) int { a + b }
+pub pure fn gpu_auto_linear_relu(a int, w int, b int) int { 100 + a * w + b }
 @gpu.graph
-pub pure fn bad_layer(a Int, w Int, b Int) Int {
+pub pure fn bad_layer(a int, w int, b int) int {
     bogus.tensor2d_add_relu(bogus.tensor2d_matmul(a, w), b)
 }
-pub fn main() Int { bad_layer(1, 2, 3) }
+pub fn main() int { bad_layer(1, 2, 3) }
 """
     match mir.AstLowerer.lower_source("neg_gpu_unbound", neg_gpu) {
         Ok(_) => { assert false }
@@ -3017,9 +3017,9 @@ pub fn main() Int { bad_layer(1, 2, 3) }
 
     // 8. Negative Control: unbound 3-segment qualifier in `bogus.Tensor2D.make()` fails closed
     let neg_3seg = """
-pub record Tensor2D { pub rows Int }
-impl Tensor2D { pub pure fn make() Int { 1 } }
-pub fn main() Int { bogus.Tensor2D.make() }
+pub record Tensor2D { pub rows int }
+impl Tensor2D { pub pure fn make() int { 1 } }
+pub fn main() int { bogus.Tensor2D.make() }
 """
     match mir.AstLowerer.lower_source("neg_unbound_3seg", neg_3seg) {
         Ok(_) => { assert false }
@@ -3034,7 +3034,7 @@ fn test_d89_mir_main_return_wrapper_and_kbc_gate() {
 
     // 1. `fn main() Result[Unit, Text]` synthesizes `__taut_user_main` + hosted `main() -> Int32` + `__mir_os_write_fd`
     let s_ru = """
-pure fn step(ok Bool) Result[Int, Text] {
+pure fn step(ok bool) Result[int, Text] {
     if ok { Ok(1) } else { Err("disk full") }
 }
 fn main() Result[Unit, Text] {
@@ -3061,11 +3061,11 @@ fn main() Result[Unit, Text] {
 
     // 2. `fn main() Result[Int, MyErr]` with `to_text()`, `impl Display`, and opaque `MyErr`
     let s_ri_totext = """
-pub record MyErr { pub code Int }
+pub record MyErr { pub code int }
 impl MyErr {
     pub pure fn to_text(self) Text { "bad code" }
 }
-fn main() Result[Int, MyErr] {
+fn main() Result[int, MyErr] {
     Err(MyErr { code = 7 })
 }
 """
@@ -3087,7 +3087,7 @@ pub record DispErr { pub msg Text }
 impl Display for DispErr {
     pub pure fn display(self) Text { self.msg }
 }
-fn main() Result[Int, DispErr] {
+fn main() Result[int, DispErr] {
     Ok(42)
 }
 """
@@ -3104,8 +3104,8 @@ fn main() Result[Int, DispErr] {
     testing.assert_true(emitter.emit_module(m_ri2).is_ok(), "ri2 emit")
 
     let s_ri_opaque = """
-pub record OpaqueErr { pub x Int }
-fn main() Result[Int, OpaqueErr] {
+pub record OpaqueErr { pub x int }
+fn main() Result[int, OpaqueErr] {
     Err(OpaqueErr { x = 9 })
 }
 """

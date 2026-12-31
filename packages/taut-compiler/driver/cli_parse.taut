@@ -13,8 +13,8 @@ import std.text
 import taut_compiler_driver.spec
 
 pub record ParsedDriverCli {
-    pub want_help     Bool
-    pub exit_code     Int
+    pub want_help     bool
+    pub exit_code     int
     pub error_msg     Text
     pub target        Text
     pub extra_targets List[Text]
@@ -53,7 +53,7 @@ impl DriverCliParser {
     }
 
     @deny(wildcard_match)
-    pure fn cmd_allows_multi_target(cmd spec.DriverCmd) Bool {
+    pure fn cmd_allows_multi_target(cmd spec.DriverCmd) bool {
         match cmd {
             spec.DriverCmd.CmdFmt | spec.DriverCmd.CmdCheck | spec.DriverCmd.CmdTest => true
             spec.DriverCmd.CmdHelp | spec.DriverCmd.CmdBuild | spec.DriverCmd.CmdRun
@@ -66,7 +66,7 @@ impl DriverCliParser {
         }
     }
 
-    pure fn is_value_option(a Text) Bool {
+    pure fn is_value_option(a Text) bool {
         a.match(
             "-o" | "-l" | "-L" | "--backend" | "--c-src" | "--linker" | "--sysroot"
             | "--emit-kir" | "--emit-asm" | "--pins" | "--root" | "--scan" | "--filter"
@@ -83,11 +83,11 @@ impl DriverCliParser {
         )
     }
 
-    pure fn is_strict_value_option(a Text) Bool {
+    pure fn is_strict_value_option(a Text) bool {
         DriverCliParser.is_value_option(a) && a != "--profile-slow-fns" && a != "--mc-jit"
     }
 
-    pure fn parse_mc_jit_bool(val Text) Option[Bool]
+    pure fn parse_mc_jit_bool(val Text) Option[bool]
         ensures match result {
         Some(_) => val.len() > 0
         None => true
@@ -110,7 +110,7 @@ impl DriverCliParser {
         inout opts CompileOptions,
         key Text,
         val Text
-    ) Result[Bool, Text]
+    ) Result[bool, Text]
         ensures match result { Ok(_) => key.len() > 0, Err(_) => true }
     {
         if key.len() == 0 {

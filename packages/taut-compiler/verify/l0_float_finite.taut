@@ -15,7 +15,7 @@ impl L0Verifier {
         env L0Env,
         label Text,
         sp syntax.Span
-    ) Bool {
+    ) bool {
         if !oblig.active || self.suppress_diags || env.is_unreachable() {
             return true
         }
@@ -85,7 +85,7 @@ impl L0Verifier {
         types TypeTable,
         label Text,
         sp syntax.Span
-    ) Bool {
+    ) bool {
         if !oblig.active || self.suppress_diags || env.is_unreachable() {
             return true
         }
@@ -815,7 +815,7 @@ impl L0Verifier {
         eid syntax.ExprId,
         env L0Env,
         types TypeTable
-    ) Bool {
+    ) bool {
         self.eval_float_expr(arena, eid, env, types, FloatFmt.FmtNone, 0).is_non_nan
     }
 
@@ -826,7 +826,7 @@ impl L0Verifier {
         arg_eid syntax.ExprId,
         env L0Env,
         ret_eid syntax.ExprId,
-        allow_result Bool,
+        allow_result bool,
         types TypeTable
     ) FloatValFact {
         if allow_result && expr_is_ident_named(arena, arg_eid, "result") {
@@ -863,10 +863,10 @@ impl L0Verifier {
         inout self,
         arena syntax.AstArena,
         eid syntax.ExprId,
-        polarity Bool,
+        polarity bool,
         env L0Env,
         ret_eid syntax.ExprId,
-        allow_result Bool,
+        allow_result bool,
         types TypeTable
     ) Option[AtomicCheckRes] {
         let en = match arena_get_expr(arena, eid) { Some(n) => n, None => { return None } }
@@ -1029,16 +1029,16 @@ impl L0Verifier {
 /// Immutable program-wide resolved module `const` table (shared by O(1) RC ref across all `L0Env`s).
 pub record L0ConstTable {
     pub int_idx        StrIndex
-    pub int_vals       List[Int]
+    pub int_vals       List[int]
     pub list_len_idx   StrIndex
-    pub list_lens      List[Int]
+    pub list_lens      List[int]
     pub names          List[Text]
     pub pure_fn_idx    StrIndex
     pub non_inout_idx       StrIndex
     pub has_inout_idx       StrIndex
-    pub fn_meta_loaded      Bool
+    pub fn_meta_loaded      bool
     pub nominal_from_idx    StrIndex
-    pub nominal_from_loaded Bool
+    pub nominal_from_loaded bool
 }
 
 impl L0ConstTable {
@@ -1114,7 +1114,7 @@ impl L0ConstTable {
         tbl
     }
 
-    pure fn get_int(self, name Text) Option[Int] {
+    pure fn get_int(self, name Text) Option[int] {
         let idx = self.int_idx.get(name)
         if idx >= 0 && idx < len(self.int_vals) {
             return Some(self.int_vals[idx])
@@ -1122,11 +1122,11 @@ impl L0ConstTable {
         None
     }
 
-    pure fn has_int(self, name Text) Bool {
+    pure fn has_int(self, name Text) bool {
         self.int_idx.get(name) >= 0
     }
 
-    pure fn get_list_len(self, name Text) Option[Int] {
+    pure fn get_list_len(self, name Text) Option[int] {
         let idx = self.list_len_idx.get(name)
         if idx >= 0 && idx < len(self.list_lens) {
             return Some(self.list_lens[idx])
@@ -1176,15 +1176,15 @@ impl L0ConstTable {
 /// Precomputed O(1) index over `frame_summaries` by full `fn_name` AND by short method name (`*.<m>`).
 /// Eliminates all O(N) `ends_with("." ++ m)` scans in `walk_expr_effects_fast` & `method_is_known_pure_observer`.
 pub record L0FrameIndex {
-    pub indexed           Bool
+    pub indexed           bool
     pub frames            List[FnFrameSummary]
     pub fn_idx            StrIndex
     pub method_idx        StrIndex
-    pub method_frames     List[List[Int]]
-    pub method_has_inout  List[Bool]
-    pub method_self_inout List[Bool]
+    pub method_frames     List[List[int]]
+    pub method_has_inout  List[bool]
+    pub method_self_inout List[bool]
     pub free_idx          StrIndex
-    pub free_frames       List[List[Int]]
+    pub free_frames       List[List[int]]
 }
 
 impl L0FrameIndex {
@@ -1281,8 +1281,8 @@ impl L0FrameIndex {
         out
     }
 
-    pure fn matching_method_or_free(self, mname Text) List[Int] {
-        var out List[Int] = []
+    pure fn matching_method_or_free(self, mname Text) List[int] {
+        var out List[int] = []
         if self.indexed {
             let mb = self.method_idx.get(mname)
             if mb >= 0 && mb < len(self.method_frames) {
@@ -1319,13 +1319,13 @@ impl L0FrameIndex {
 /// Immutable program-wide O(1) index over all `@ffi.repr(...)` unit enum variants & discriminants.
 /// Unqualified ambiguous variants store sentinel `-2` to preserve exact `hits == 1` uniqueness.
 pub record L0ReprEnumIndex {
-    pub indexed     Bool
+    pub indexed     bool
     pub qual_idx    StrPairIndex
     pub unqual_idx  StrIndex
     pub entry_enum  List[Text]
-    pub entry_discr List[Int]
+    pub entry_discr List[int]
     pub enum_idx    StrIndex
-    pub enum_discrs List[List[Int]]
+    pub enum_discrs List[List[int]]
 }
 
 impl L0ReprEnumIndex {
@@ -1388,7 +1388,7 @@ impl L0ReprEnumIndex {
         out
     }
 
-    pure fn lookup(self, ename Text, vname Text) Option[(Text, Int)] {
+    pure fn lookup(self, ename Text, vname Text) Option[(Text, int)] {
         if vname.is_empty() {
             return None
         }
@@ -1403,7 +1403,7 @@ impl L0ReprEnumIndex {
         None
     }
 
-    pure fn get_discrs(self, ename Text) Option[List[Int]] {
+    pure fn get_discrs(self, ename Text) Option[List[int]] {
         let idx = self.enum_idx.get(ename)
         if idx >= 0 && idx < len(self.enum_discrs) {
             return Some(self.enum_discrs[idx])
@@ -1411,7 +1411,7 @@ impl L0ReprEnumIndex {
         None
     }
 
-    pure fn get_discrs_or_scan(self, arena syntax.AstArena, ename Text) List[Int] {
+    pure fn get_discrs_or_scan(self, arena syntax.AstArena, ename Text) List[int] {
         if self.indexed {
             return self.get_discrs(ename) ?? []
         }
@@ -1427,7 +1427,7 @@ impl L0ReprEnumIndex {
     }
 }
 
-pure fn decl_uses_float_types(arena syntax.AstArena, d syntax.DeclNode, types TypeTable) Bool {
+pure fn decl_uses_float_types(arena syntax.AstArena, d syntax.DeclNode, types TypeTable) bool {
     if float_ag_oblig_for_ast_type(arena, d.ret_ty, types, 0).active { return true }
     var pi = 0
     while pi < len(d.params) {

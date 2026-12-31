@@ -9,13 +9,13 @@ import std.text
 import taut_compiler.syntax
 
 pub record L0Verifier {
-    pub strict_overflow     Bool
-    pub ptr_width_bits      Int
-    pub in_wrapping         Bool
-    pub in_ghost            Bool
-    pub suppress_diags      Bool
+    pub strict_overflow     bool
+    pub ptr_width_bits      int
+    pub in_wrapping         bool
+    pub in_ghost            bool
+    pub suppress_diags      bool
     pub source              Text
-    pub source_len          Int
+    pub source_len          int
     pub const_inits         List[ConstInitEntry]
     pub const_table         L0ConstTable
     pub repr_enum_index     L0ReprEnumIndex
@@ -25,33 +25,33 @@ pub record L0Verifier {
     pub method_decl_idx     L0MethodDeclIndex
     pub verified_ensures_idx StrIndex
     pub failed_ensures_idx   StrIndex
-    pub has_user_raw_ov     Bool
+    pub has_user_raw_ov     bool
     pub nominal_from_cache  List[Text]
     pub nominal_raw_idx     StrIndex
     pub pos_dec_fns         List[Text]
     pub unit_inc_fns        List[Text]
-    pub pure_bool_fns       List[Int]
+    pub pure_bool_fns       List[int]
     pub non_inout_fns       List[Text]
     pub has_inout_fns       List[Text]
-    pub any_record_where    Bool
+    pub any_record_where    bool
     pub frame_summaries     List[FnFrameSummary]
     pub private_summaries   List[PrivateFnSummary]
-    pub defer_helper_ovf    Bool
+    pub defer_helper_ovf    bool
     pub fn_may_trap          List[FnTrapInfo]
     pub fn_safety_summaries  List[FnSafetySummary]
     pub verified_ensures_fns List[Text]
     pub failed_ensures_fns   List[Text]
     failed_fn_spans          List[FailedFnSpanRec]
-    pub active_may_trap     Bool
+    pub active_may_trap     bool
     pub diagnostics         List[Diag]
     pub proofs              List[ProofEntry]
     pub clause_outcomes     List[ClauseOutcome]
-    pub l0_proofs           Int
-    pub farkas_certified    Int
-    pub bv_certified        Int
-    pub clauses_proved      Int
-    pub clauses_refuted     Int
-    pub clauses_unsupported Int
+    pub l0_proofs           int
+    pub farkas_certified    int
+    pub bv_certified        int
+    pub clauses_proved      int
+    pub clauses_refuted     int
+    pub clauses_unsupported int
     pub active_fn_name      Text
     pub active_self_ty      Text
     pub active_var_names      List[Text]
@@ -69,7 +69,7 @@ pub record L0Verifier {
     pub param_where_recs      List[Text]
     pub param_where_prefixes  List[Text]
     pub param_where_exprs     List[syntax.ExprId]
-    pub active_in_test        Bool
+    pub active_in_test        bool
     pub active_body         List[syntax.StmtId]
     pub active_ensures      List[syntax.ExprId]
     pub active_requires     List[syntax.ExprId]
@@ -85,35 +85,35 @@ pub record L0Verifier {
     pub active_non_refl     List[Text]
     pub active_finite_vars  List[Text]
     pub active_bool_implies List[(Text, syntax.ExprId)]
-    pub has_loop_break      Bool
-    pub has_loop_break_lbl  Bool
+    pub has_loop_break      bool
+    pub has_loop_break_lbl  bool
     pub loop_break_env      L0Env
-    pub has_loop_cont       Bool
+    pub has_loop_cont       bool
     pub loop_cont_env       L0Env
-    pub proved_bits         List[Int]
-    pub tainted_bits        List[Int]
-    pub float_proved_bits   List[Int]
-    pub float_tainted_bits  List[Int]
+    pub proved_bits         List[int]
+    pub tainted_bits        List[int]
+    pub float_proved_bits   List[int]
+    pub float_tainted_bits  List[int]
     pub hir_expr_tys        List[SemTypeId]
-    pub has_last_call_lin   Bool
+    pub has_last_call_lin   bool
     pub last_call_eid       syntax.ExprId
     pub last_call_lin       LinExpr
     pub trait_state         L0TraitState
-    pub max_z3_per_fn       Int
-    pub dep_prefix_end_line Int
+    pub max_z3_per_fn       int
+    pub dep_prefix_end_line int
     pub fn_metrics          List[FnVerifyMetric]
     pub embed_lens          List[EmbedLenEntry]
-    pub eval_rec_depth      Int
+    pub eval_rec_depth      int
     pub proof_state         ProofStepState
     pub lean_import_env     LeanImportEnv
 }
 
 impl L0Verifier {
-    pub pure fn new(strict_overflow Bool) L0Verifier {
+    pub pure fn new(strict_overflow bool) L0Verifier {
         L0Verifier.with_source(strict_overflow, "")
     }
 
-    pub pure fn with_source(strict_overflow Bool, source Text) L0Verifier {
+    pub pure fn with_source(strict_overflow bool, source Text) L0Verifier {
         L0Verifier {
             strict_overflow = strict_overflow
             ptr_width_bits = 64
@@ -222,7 +222,7 @@ impl L0Verifier {
     }
 
     /// Attaches dense `VerifiedHir.expr_types` for O(1) exact integer width/signedness lookup (`IR-1D`).
-    pure fn with_hir_expr_types(inout self, entries List[ExprTypeEntry], expr_count Int) {
+    pure fn with_hir_expr_types(inout self, entries List[ExprTypeEntry], expr_count int) {
         let cap = v_inc(expr_count)
         var dense = List.filled(cap, SemTypeId.from(0))
         var i = 0
@@ -243,7 +243,7 @@ impl L0Verifier {
         arena syntax.AstArena,
         inout env L0Env,
         types TypeTable,
-        check_diags Bool
+        check_diags bool
     ) {
         self.apply_env_defers_depth(arena, env, types, check_diags, 0)
     }
@@ -253,8 +253,8 @@ impl L0Verifier {
         arena syntax.AstArena,
         inout env L0Env,
         types TypeTable,
-        check_diags Bool,
-        start_steps Int
+        check_diags bool,
+        start_steps int
     ) {
         if env.defers.len() == 0 {
             return
@@ -323,7 +323,7 @@ impl L0Verifier {
         arena syntax.AstArena,
         args List[syntax.ExprId],
         arg_names List[Text],
-        arg_offset Int,
+        arg_offset int,
         fsum FnFrameSummary,
         inout env L0Env
     ) {
@@ -366,7 +366,7 @@ impl L0Verifier {
         self,
         arena syntax.AstArena,
         arg_eid syntax.ExprId,
-        preserve_len Bool,
+        preserve_len bool,
         inout env L0Env
     ) {
         match expr_arr_key_in_env(arena, arg_eid, env) {
@@ -393,7 +393,7 @@ impl L0Verifier {
         arena syntax.AstArena,
         arg_eid syntax.ExprId,
         pf ParamFrame,
-        is_public Bool,
+        is_public bool,
         inout env L0Env
     ) {
         if !pf.is_inout {
@@ -519,7 +519,7 @@ impl L0Verifier {
         FnSummaryAnalyzer.find_summary(self.private_summaries, fn_name)
     }
 
-    pure fn is_unoverridden_nominal_raw_fast(self, tn Text, types TypeTable) Bool {
+    pure fn is_unoverridden_nominal_raw_fast(self, tn Text, types TypeTable) bool {
         if self.nominal_raw_idx.cap > 0 {
             return self.nominal_raw_idx.get(tn) >= 0
         }
@@ -1081,8 +1081,8 @@ impl L0Verifier {
         arena syntax.AstArena,
         var_name Text,
         actual Interval,
-        req_lo Int,
-        req_hi Int,
+        req_lo int,
+        req_hi int,
         body_expr syntax.ExprId,
         param_name Text,
         param_iv Interval,
@@ -1180,7 +1180,7 @@ impl L0Verifier {
         sym Text,
         a Interval,
         b Interval,
-        ovf_ok Bool,
+        ovf_ok bool,
         sp syntax.Span
     ) {
         if ovf_ok {
@@ -1213,7 +1213,7 @@ impl L0Verifier {
         op syntax.BinOpKind,
         a Interval,
         b Interval,
-        divisor_excludes_zero Bool,
+        divisor_excludes_zero bool,
         sp syntax.Span
     ) Interval {
         if op.tag() == syntax.BinOpKind.BinAdd.tag() {

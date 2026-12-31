@@ -14,7 +14,7 @@ import taut_compiler.loader
 import taut_compiler.syntax
 import taut_verify_pure as tv
 
-fn vel_write_file(path Text, content Text) Bool {
+fn vel_write_file(path Text, content Text) bool {
     let dir = loader.PathUtil.parent_dir(path)
     if !dir.is_empty() && !fs.is_dir(dir) {
         if !fs.mkdir_all(dir) {
@@ -78,21 +78,21 @@ fn test_sprint_a_verify_jobs_cli_shards_and_dag_waves() {
 
 @test
 fn test_sprint_a_parallel_shards_bit_exact_and_broken_ensures_fail_closed() {
-    let good_src = """pub pure fn clamp_pos(x Int) Int
+    let good_src = """pub pure fn clamp_pos(x int) int
     requires x <= 1000
     ensures result >= 0 && result <= 1000
 {
     if x < 0 { 0 } else { x }
 }
 
-pub pure fn bounded_add(a Int, b Int) Int
+pub pure fn bounded_add(a int, b int) int
     requires a >= 0 && a <= 1000 && b >= 0 && b <= 1000
     ensures result >= 0 && result <= 2000
 {
     clamp_pos(a) + clamp_pos(b)
 }
 
-pub pure fn double_clamped(n Int) Int
+pub pure fn double_clamped(n int) int
     requires n >= 0 && n <= 500
     ensures result >= 0 && result <= 2000
 {
@@ -100,18 +100,18 @@ pub pure fn double_clamped(n Int) Int
 }
 
 pub record Counter {
-    pub val Int where self >= 0 && self <= 1000
+    pub val int where self >= 0 && self <= 1000
 }
 
 impl Counter {
-    pub pure fn new(v Int) Counter
+    pub pure fn new(v int) Counter
         requires v >= 0 && v <= 1000
         ensures result.val >= 0 && result.val <= 1000
     {
         Counter { val = v }
     }
 
-    pub pure fn bumped(self) Int
+    pub pure fn bumped(self) int
         requires self.val >= 0 && self.val <= 1000
         ensures result >= 1 && result <= 1001
     {
@@ -119,7 +119,7 @@ impl Counter {
     }
 }
 
-pub pure fn pipeline_sum(x Int, y Int) Int
+pub pure fn pipeline_sum(x int, y int) int
     requires x >= 0 && x <= 500 && y >= 0 && y <= 500
     ensures result >= 1 && result <= 3001
 {
@@ -153,13 +153,13 @@ pub pure fn pipeline_sum(x Int, y Int) Int
     assert r1.hir.proved_sites.len() == r4.hir.proved_sites.len()
 
     // Adversarial negative control: broken `ensures` in shard 0 MUST NOT be trusted by caller in shard 1!
-    let bad_src = """pub pure fn lying_callee(x Int) Int
+    let bad_src = """pub pure fn lying_callee(x int) int
     ensures result >= 100
 {
     x
 }
 
-pub pure fn trusting_caller(x Int) Int
+pub pure fn trusting_caller(x int) int
     ensures result >= 100
 {
     lying_callee(x)
@@ -187,11 +187,11 @@ pub pure fn trusting_caller(x Int) Int
 @test
 fn test_sprint_a_dep_tautmeta_stub_and_seven_fail_closed_negatives() {
     let dep_src = """pub record Vec2 {
-    pub x Int where self >= 0
-    pub y Int where self >= 0
+    pub x int where self >= 0
+    pub y int where self >= 0
 }
 
-pub pure fn big_contracted(a Int, b Int) Int
+pub pure fn big_contracted(a int, b int) int
     requires a >= 0 && a <= 500 && b >= 0 && b <= 500
     ensures result >= 0 && result <= 1000
 {
@@ -201,7 +201,7 @@ pub pure fn big_contracted(a Int, b Int) Int
     s3
 }
 
-pub pure fn tiny_id(x Int) Int { x }
+pub pure fn tiny_id(x int) int { x }
 """
     let stub = DepTautMetaCache.extract_dep_verify_stub(dep_src)
     assert stub.eligible
@@ -211,7 +211,7 @@ pub pure fn tiny_id(x Int) Int { x }
     assert stub.stub_src.contains("pub pure fn tiny_id(x Int) Int { x }")
 
     // `sorry()`-tainted dep source MUST fail closed (`eligible == false`)!
-    let sorry_src = "pub pure fn bad(x Int) Int ensures result >= 0 { sorry() }\n"
+    let sorry_src = "pub pure fn bad(x int) int ensures result >= 0 { sorry() }\n"
     assert !DepTautMetaCache.extract_dep_verify_stub(sorry_src).eligible
 
     let src_sha = crypto.crypto_sha256_hex(dep_src)
@@ -321,7 +321,7 @@ fn test_sprint_a_cross_package_dep_tautmeta_e2e_parity_and_invalidation() {
         loader.PathUtil.join(base_dir, "taut.toml"),
         "[package]\nname = \"dep_base\"\nversion = \"0.1.0\"\n"
     )
-    let base_v1 = """pub pure fn base_clamp(x Int) Int
+    let base_v1 = """pub pure fn base_clamp(x int) int
     ensures result >= 0 && result <= 100
 {
     let a = if x < 0 { 0 } else { x }
@@ -337,7 +337,7 @@ fn test_sprint_a_cross_package_dep_tautmeta_e2e_parity_and_invalidation() {
     )
     let mid_src = """import dep_base
 
-pub pure fn mid_double(x Int) Int
+pub pure fn mid_double(x int) int
     ensures result >= 0 && result <= 200
 {
     let c = dep_base.base_clamp(x)
@@ -352,13 +352,13 @@ pub pure fn mid_double(x Int) Int
     )
     let app_src = """import dep_mid
 
-pub pure fn app_score(v Int) Int
+pub pure fn app_score(v int) int
     ensures result >= 1 && result <= 201
 {
     dep_mid.mid_double(v) + 1
 }
 
-pub pure fn app_forward(v Int) Int {
+pub pure fn app_forward(v int) int {
     app_score(v)
 }
 """
@@ -452,7 +452,7 @@ pub pure fn app_forward(v Int) Int {
     assert b_tamp.corrupt_rejects >= 1
 
     // Run 5 (Transitive invalidation): mutate `dep_base` -> BOTH `dep_base` & `dep_mid` invalidate!
-    let base_v2 = """pub pure fn base_clamp(x Int) Int
+    let base_v2 = """pub pure fn base_clamp(x int) int
     ensures result >= 0 && result <= 100
 {
     let a = if x < 0 { 0 } else { x }
@@ -473,7 +473,7 @@ pub pure fn app_forward(v Int) Int {
     assert b_inv.upstream_seals_sha != b1.upstream_seals_sha
 
     // Run 6 (Fail-closed broken dep): break `dep_base` contract -> `try_prepare_entry_with_dep_stubs` refuses!
-    let base_broken = """pub pure fn base_clamp(x Int) Int
+    let base_broken = """pub pure fn base_clamp(x int) int
     ensures result >= 0 && result <= 100
 {
     x

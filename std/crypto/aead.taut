@@ -8,7 +8,7 @@
 //   - Authenticate-then-decrypt in `open` (plaintext is never exposed on authentication failure)
 //   - Zero external dependencies; Perceus RC leak-free (`live_objects == 0`); `--strict-overflow` verified.
 
-pure fn chacha_qr(inout s List[Int], a Int, b Int, c Int, d Int)
+pure fn chacha_qr(inout s List[int], a int, b int, c int, d int)
     requires a >= 0 && a < 16 && b >= 0 && b < 16 && c >= 0 && c < 16 && d >= 0 && d < 16
     requires len(s) == 16
     ensures len(s) == 16
@@ -25,8 +25,8 @@ pure fn chacha_qr(inout s List[Int], a Int, b Int, c Int, d Int)
     }
 }
 
-pure fn chacha20_block(key Bytes, counter Int, nonce Bytes) Bytes {
-    var init List[Int] = list_filled(16, 0)
+pure fn chacha20_block(key Bytes, counter int, nonce Bytes) Bytes {
+    var init List[int] = list_filled(16, 0)
     init[0] = 1634760805
     init[1] = 857760878
     init[2] = 2036477234
@@ -35,7 +35,7 @@ pure fn chacha20_block(key Bytes, counter Int, nonce Bytes) Bytes {
     while ki < 8
         invariant 0 <= ki && ki <= 8 && len(init) == 16
     {
-        init[4 + ki] = bytes_read_u32_le(key, ki * 4).as(Int)
+        init[4 + ki] = bytes_read_u32_le(key, ki * 4).as(int)
         ki += 1
     }
     init[12] = cr_u32(counter)
@@ -43,10 +43,10 @@ pure fn chacha20_block(key Bytes, counter Int, nonce Bytes) Bytes {
     while ni < 3
         invariant 0 <= ni && ni <= 3 && len(init) == 16
     {
-        init[13 + ni] = bytes_read_u32_le(nonce, ni * 4).as(Int)
+        init[13 + ni] = bytes_read_u32_le(nonce, ni * 4).as(int)
         ni += 1
     }
-    var w List[Int] = list_filled(16, 0)
+    var w List[int] = list_filled(16, 0)
     var ci = 0
     while ci < 16
         invariant 0 <= ci && ci <= 16 && len(init) == 16 && len(w) == 16
@@ -81,7 +81,7 @@ pure fn chacha20_block(key Bytes, counter Int, nonce Bytes) Bytes {
 }
 
 /// Applies the RFC 8439 ChaCha20 keystream starting at `counter` to `data` (XOR).
-pub pure fn chacha20_xor(key Bytes, counter Int, nonce Bytes, data Bytes) Result[Bytes, CryptoError]
+pub pure fn chacha20_xor(key Bytes, counter int, nonce Bytes, data Bytes) Result[Bytes, CryptoError]
     ensures match result {
     Ok(_) => len(key) == 32 && len(nonce) == 12 && counter >= 0 && counter <= 4294967295
     Err(_) => true
@@ -114,9 +114,9 @@ pub pure fn chacha20_xor(key Bytes, counter Int, nonce Bytes, data Bytes) Result
         while j < chunk
             invariant 0 <= j && j <= chunk
         {
-            let db = bytes_get(data, off + j).as(Int)
-            let kb = bytes_get(ks, j).as(Int)
-            out = bytes_push(out, (db ^ kb).as!(UInt8))
+            let db = bytes_get(data, off + j).as(int)
+            let kb = bytes_get(ks, j).as(int)
+            out = bytes_push(out, (db ^ kb).as!(u8))
             j += 1
         }
         off += chunk
@@ -135,10 +135,10 @@ pub pure fn poly1305_mac(key Bytes, msg Bytes) Result[Bytes, CryptoError]
     if key.len() != 32 {
         return Err(CryptoError.InvalidKeyLength("Poly1305 one-time key must be exactly 32 bytes"))
     }
-    let t0 = (bytes_read_u32_le(key, 0).as(Int)) & 268435455
-    let t1 = (bytes_read_u32_le(key, 4).as(Int)) & 268435452
-    let t2 = (bytes_read_u32_le(key, 8).as(Int)) & 268435452
-    let t3 = (bytes_read_u32_le(key, 12).as(Int)) & 268435452
+    let t0 = (bytes_read_u32_le(key, 0).as(int)) & 268435455
+    let t1 = (bytes_read_u32_le(key, 4).as(int)) & 268435452
+    let t2 = (bytes_read_u32_le(key, 8).as(int)) & 268435452
+    let t3 = (bytes_read_u32_le(key, 12).as(int)) & 268435452
 
     let r0 = t0 & 67108863
     let r1 = ((t0 >> 26) | (t1 << 6)) & 67108863
@@ -165,7 +165,7 @@ pub pure fn poly1305_mac(key Bytes, msg Bytes) Result[Bytes, CryptoError]
         let rem = n - off
         let is_full = rem >= 16
         let take = if is_full { 16 } else { rem }
-        var blk = bytes_filled(16, 0.as(UInt8))
+        var blk = bytes_filled(16, 0.as(u8))
         var bi = 0
         while bi < take
             invariant 0 <= bi && bi <= take
@@ -174,12 +174,12 @@ pub pure fn poly1305_mac(key Bytes, msg Bytes) Result[Bytes, CryptoError]
             bi += 1
         }
         if !is_full {
-            blk = bytes_set(blk, take, 1.as(UInt8))
+            blk = bytes_set(blk, take, 1.as(u8))
         }
-        let m0 = bytes_read_u32_le(blk, 0).as(Int)
-        let m1 = bytes_read_u32_le(blk, 4).as(Int)
-        let m2 = bytes_read_u32_le(blk, 8).as(Int)
-        let m3 = bytes_read_u32_le(blk, 12).as(Int)
+        let m0 = bytes_read_u32_le(blk, 0).as(int)
+        let m1 = bytes_read_u32_le(blk, 4).as(int)
+        let m2 = bytes_read_u32_le(blk, 8).as(int)
+        let m3 = bytes_read_u32_le(blk, 12).as(int)
         let hibit = if is_full { 16777216 } else { 0 }
 
         wrapping {
@@ -262,10 +262,10 @@ pub pure fn poly1305_mac(key Bytes, msg Bytes) Result[Bytes, CryptoError]
         var f2 = ((h2 >> 12) | (h3 << 14)) & 4294967295
         var f3 = ((h3 >> 18) | (h4 << 8)) & 4294967295
 
-        f0 = f0 + (bytes_read_u32_le(key, 16).wrapping_as(Int))
-        f1 = f1 + (bytes_read_u32_le(key, 20).wrapping_as(Int)) + (f0 >> 32)
-        f2 = f2 + (bytes_read_u32_le(key, 24).wrapping_as(Int)) + (f1 >> 32)
-        f3 = f3 + (bytes_read_u32_le(key, 28).wrapping_as(Int)) + (f2 >> 32)
+        f0 = f0 + (bytes_read_u32_le(key, 16).wrapping_as(int))
+        f1 = f1 + (bytes_read_u32_le(key, 20).wrapping_as(int)) + (f0 >> 32)
+        f2 = f2 + (bytes_read_u32_le(key, 24).wrapping_as(int)) + (f1 >> 32)
+        f3 = f3 + (bytes_read_u32_le(key, 28).wrapping_as(int)) + (f2 >> 32)
 
         var tag = bytes_new(16)
         tag = bytes_push_u32_le(tag, cr_u32(f0))
@@ -292,7 +292,7 @@ pure fn aead_poly1305_tag(otk Bytes, aad Bytes, ciphertext Bytes) Result[Bytes, 
     while i < apad
         invariant 0 <= i && i <= apad
     {
-        mac_in = bytes_push(mac_in, 0.as(UInt8))
+        mac_in = bytes_push(mac_in, 0.as(u8))
         i += 1
     }
     mac_in = bytes_append(mac_in, ciphertext)
@@ -300,7 +300,7 @@ pure fn aead_poly1305_tag(otk Bytes, aad Bytes, ciphertext Bytes) Result[Bytes, 
     while j < cpad
         invariant 0 <= j && j <= cpad
     {
-        mac_in = bytes_push(mac_in, 0.as(UInt8))
+        mac_in = bytes_push(mac_in, 0.as(u8))
         j += 1
     }
     mac_in = bytes_push_u64_le(mac_in, alen)

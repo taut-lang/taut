@@ -6,20 +6,20 @@ import std.os.net as os_net
 
 attr lean_model(pin Text)
 
-pub const EVENT_READ  Int = 1
-pub const EVENT_WRITE Int = 2
-pub const EVENT_EOF   Int = 4
+pub const EVENT_READ  int = 1
+pub const EVENT_WRITE int = 2
+pub const EVENT_EOF   int = 4
 
 /// Opaque OS event-reactor handle (`kqueue`/`epoll`/`WSAPoll`), nominally distinct from sockets and bare `Int`.
 @derive(Eq, Ord, Hash, Display)
-pub type ReactorHandle = Int
+pub type ReactorHandle = int
 
 /// Re-exported nominal `SocketFd` (`>= 0`) and `Port` (`0..=65535`) shared with `std.os.net`.
 pub alias SocketFd = os_net.SocketFd
 pub alias Port = os_net.Port
 
 impl ReactorHandle {
-    pub pure fn is_valid(self) Bool
+    pub pure fn is_valid(self) bool
         ensures result == (self.raw() >= 0)
     {
         self.raw() >= 0
@@ -37,7 +37,7 @@ pub fn reactor_open() Result[Reactor, Text]
     Err(_) => true
 }
 {
-    let fd Int = reactor_new()
+    let fd int = reactor_new()
     if fd < 0 {
         Err("failed to create OS reactor (kqueue/epoll/WSAPoll)")
     } else {
@@ -45,31 +45,31 @@ pub fn reactor_open() Result[Reactor, Text]
     }
 }
 
-pub pure fn event_token(packed Int) Int
+pub pure fn event_token(packed int) int
     ensures packed < 0 || result >= 0
 {
     packed >> 8
 }
 
-pub pure fn event_flags(packed Int) Int
+pub pure fn event_flags(packed int) int
     ensures result >= 0 && result <= 255
 {
     packed & 255
 }
 
-pub pure fn event_is_readable(packed Int) Bool
+pub pure fn event_is_readable(packed int) bool
     ensures packed != 0 || !result
 {
     (packed & EVENT_READ) != 0
 }
 
-pub pure fn event_is_writable(packed Int) Bool
+pub pure fn event_is_writable(packed int) bool
     ensures packed != 0 || !result
 {
     (packed & EVENT_WRITE) != 0
 }
 
-pub pure fn event_is_eof(packed Int) Bool
+pub pure fn event_is_eof(packed int) bool
     ensures packed != 0 || !result
 {
     (packed & EVENT_EOF) != 0
@@ -88,7 +88,7 @@ impl Reactor {
         self.fd
     }
 
-    pub fn is_open(self) Bool
+    pub fn is_open(self) bool
         ensures !result || self.fd.raw() >= 0
     {
         if self.fd.raw() < 0 {
@@ -97,7 +97,7 @@ impl Reactor {
         atomic_load(self.open_state, 2) != 0
     }
 
-    pub fn register(self, sock_fd Int, events Int, token Int) Bool
+    pub fn register(self, sock_fd int, events int, token int) bool
         ensures !result || (self.fd.raw() >= 0 && sock_fd >= 0)
     {
         if self.fd.raw() < 0 || sock_fd < 0 || !self.is_open() {
@@ -106,7 +106,7 @@ impl Reactor {
         reactor_add(self.fd.raw(), sock_fd, events, token)
     }
 
-    pub fn register_socket(self, sock SocketFd, events Int, token Int) Bool
+    pub fn register_socket(self, sock SocketFd, events int, token int) bool
         ensures !result || self.fd.raw() >= 0
     {
         if self.fd.raw() < 0 || !self.is_open() {
@@ -115,7 +115,7 @@ impl Reactor {
         reactor_add(self.fd.raw(), sock.raw(), events, token)
     }
 
-    pub fn unregister(self, sock_fd Int) Bool
+    pub fn unregister(self, sock_fd int) bool
         ensures !result || (self.fd.raw() >= 0 && sock_fd >= 0)
     {
         if self.fd.raw() < 0 || sock_fd < 0 || !self.is_open() {
@@ -124,7 +124,7 @@ impl Reactor {
         reactor_del(self.fd.raw(), sock_fd)
     }
 
-    pub fn unregister_socket(self, sock SocketFd) Bool
+    pub fn unregister_socket(self, sock SocketFd) bool
         ensures !result || self.fd.raw() >= 0
     {
         if self.fd.raw() < 0 || !self.is_open() {
@@ -133,7 +133,7 @@ impl Reactor {
         reactor_del(self.fd.raw(), sock.raw())
     }
 
-    pub fn wait(self, timeout_ms Int, max_events Int) List[Int]
+    pub fn wait(self, timeout_ms int, max_events int) List[int]
         ensures (self.fd.raw() >= 0 && max_events > 0) || result.len() == 0
     {
         if self.fd.raw() < 0 || max_events <= 0 || !self.is_open() {

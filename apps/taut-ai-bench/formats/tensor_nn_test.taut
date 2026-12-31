@@ -6,7 +6,7 @@ import std.mem
 import std.text
 import taut_nn.*
 
-pure fn t_push_u64_le(inout b Bytes, v Int) {
+pure fn t_push_u64_le(inout b Bytes, v int) {
     var i = 0
     while i < 8 {
         b.push((v >> (i * 8)) & 255)

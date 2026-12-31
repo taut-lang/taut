@@ -9,55 +9,55 @@ import std.ffi
 
 attr lean_model(pin Text)
 
-pub const TPU_F32  Int = 0
-pub const TPU_BF16 Int = 1
-pub const TPU_F16  Int = 2
-pub const TPU_S32  Int = 3
-pub const TPU_S8   Int = 4
-pub const TPU_S4   Int = 5
+pub const TPU_F32  int = 0
+pub const TPU_BF16 int = 1
+pub const TPU_F16  int = 2
+pub const TPU_S32  int = 3
+pub const TPU_S8   int = 4
+pub const TPU_S4   int = 5
 
 @ffi.c_src("pjrt_tpu_shim.c")
 extern "C" {
-    fn tn_tpu_init() Int
-    fn tn_tpu_platform_name_cstr() Ptr[UInt8]
-    fn tn_tpu_device_kind_cstr() Ptr[UInt8]
-    fn tn_tpu_platform_ver_cstr() Ptr[UInt8]
-    fn tn_tpu_device_count() Int
-    fn tn_tpu_pjrt_major() Int
-    fn tn_tpu_pjrt_minor() Int
-    fn tn_tpu_buf_create_1d(data_ptr Ptr[UInt8], dtype Int, d0 Int) Int
-    fn tn_tpu_buf_create_2d(data_ptr Ptr[UInt8], dtype Int, d0 Int, d1 Int) Int
-    fn tn_tpu_buf_create_s8_from_i64_2d(i64_ptr Ptr[UInt8], rows Int, cols Int) Int
-    fn tn_tpu_buf_create_3d(data_ptr Ptr[UInt8], dtype Int, d0 Int, d1 Int, d2 Int) Int
-    fn tn_tpu_buf_create_scalar_i32(val Int) Int
-    fn tn_tpu_buf_zeros_1d(dtype Int, d0 Int) Int
-    fn tn_tpu_buf_zeros_2d(dtype Int, d0 Int, d1 Int) Int
-    fn tn_tpu_buf_zeros_3d(dtype Int, d0 Int, d1 Int, d2 Int) Int
-    fn tn_tpu_buf_read(handle Int, dst_ptr Ptr[UInt8], byte_len Int) Int
-    fn tn_tpu_buf_free(handle Int) Int
-    fn tn_tpu_compile_mlir(mlir_cstr Ptr[UInt8]) Int
-    fn tn_tpu_exec_free(exec_h Int) Int
-    fn tn_tpu_exec_2(exec_h Int, b0 Int, b1 Int) Int
-    fn tn_tpu_exec_3(exec_h Int, b0 Int, b1 Int, b2 Int) Int
-    fn tn_tpu_exec_many(exec_h Int, in_handles_ptr Ptr[UInt8], n_in Int, out_handles_ptr Ptr[UInt8], max_out Int) Int
-    fn tn_tpu_exec_pipelined(exec_h Int, in_handles_ptr Ptr[UInt8], n_in Int, chain_arg_idx Int, iters Int) Int
-    fn tn_tpu_f32_to_bf16(src_f32_ptr Ptr[UInt8], dst_bf16_ptr Ptr[UInt8], n Int) Int
-    fn tn_tpu_bf16_to_f32(src_bf16_ptr Ptr[UInt8], dst_f32_ptr Ptr[UInt8], n Int) Int
+    fn tn_tpu_init() int
+    fn tn_tpu_platform_name_cstr() Ptr[u8]
+    fn tn_tpu_device_kind_cstr() Ptr[u8]
+    fn tn_tpu_platform_ver_cstr() Ptr[u8]
+    fn tn_tpu_device_count() int
+    fn tn_tpu_pjrt_major() int
+    fn tn_tpu_pjrt_minor() int
+    fn tn_tpu_buf_create_1d(data_ptr Ptr[u8], dtype int, d0 int) int
+    fn tn_tpu_buf_create_2d(data_ptr Ptr[u8], dtype int, d0 int, d1 int) int
+    fn tn_tpu_buf_create_s8_from_i64_2d(i64_ptr Ptr[u8], rows int, cols int) int
+    fn tn_tpu_buf_create_3d(data_ptr Ptr[u8], dtype int, d0 int, d1 int, d2 int) int
+    fn tn_tpu_buf_create_scalar_i32(val int) int
+    fn tn_tpu_buf_zeros_1d(dtype int, d0 int) int
+    fn tn_tpu_buf_zeros_2d(dtype int, d0 int, d1 int) int
+    fn tn_tpu_buf_zeros_3d(dtype int, d0 int, d1 int, d2 int) int
+    fn tn_tpu_buf_read(handle int, dst_ptr Ptr[u8], byte_len int) int
+    fn tn_tpu_buf_free(handle int) int
+    fn tn_tpu_compile_mlir(mlir_cstr Ptr[u8]) int
+    fn tn_tpu_exec_free(exec_h int) int
+    fn tn_tpu_exec_2(exec_h int, b0 int, b1 int) int
+    fn tn_tpu_exec_3(exec_h int, b0 int, b1 int, b2 int) int
+    fn tn_tpu_exec_many(exec_h int, in_handles_ptr Ptr[u8], n_in int, out_handles_ptr Ptr[u8], max_out int) int
+    fn tn_tpu_exec_pipelined(exec_h int, in_handles_ptr Ptr[u8], n_in int, chain_arg_idx int, iters int) int
+    fn tn_tpu_f32_to_bf16(src_f32_ptr Ptr[u8], dst_bf16_ptr Ptr[u8], n int) int
+    fn tn_tpu_bf16_to_f32(src_bf16_ptr Ptr[u8], dst_f32_ptr Ptr[u8], n int) int
 }
 
 @linear
 pub record TpuBuffer {
-    pub handle   Int
-    pub n_elems  Int
-    pub dtype    Int
+    pub handle   int
+    pub n_elems  int
+    pub dtype    int
 }
 
 @linear
 pub record TpuExecutable {
-    pub handle Int
+    pub handle int
 }
 
-pub fn tpu_init() Bool {
+pub fn tpu_init() bool {
     unsafe { tn_tpu_init() != 0 }
 }
 
@@ -73,60 +73,60 @@ pub fn tpu_platform_version() Text {
     unsafe { cstr_to_text(tn_tpu_platform_ver_cstr()) }
 }
 
-pub fn tpu_device_count() Int {
+pub fn tpu_device_count() int {
     unsafe { tn_tpu_device_count() }
 }
 
-pub fn tpu_pjrt_major() Int {
+pub fn tpu_pjrt_major() int {
     unsafe { tn_tpu_pjrt_major() }
 }
 
-pub fn tpu_pjrt_minor() Int {
+pub fn tpu_pjrt_minor() int {
     unsafe { tn_tpu_pjrt_minor() }
 }
 
-pub fn f32_list_to_bf16(xs List[Float32]) List[BFloat16] {
-    var out List[BFloat16] = list_filled(xs.len(), 0.0.as!(BFloat16))
+pub fn f32_list_to_bf16(xs List[f32]) List[bf16] {
+    var out List[bf16] = list_filled(xs.len(), 0.0.as!(bf16))
     unsafe { tn_tpu_f32_to_bf16(list_data_ptr(xs), list_data_ptr(out), xs.len()) }
     out
 }
 
-pub fn bf16_list_to_f32(xs List[BFloat16]) List[Float32] {
-    var out List[Float32] = list_filled(xs.len(), 0.0)
+pub fn bf16_list_to_f32(xs List[bf16]) List[f32] {
+    var out List[f32] = list_filled(xs.len(), 0.0)
     unsafe { tn_tpu_bf16_to_f32(list_data_ptr(xs), list_data_ptr(out), xs.len()) }
     out
 }
 
 impl TpuBuffer {
-    pub fn from_f32_1d(xs List[Float32]) TpuBuffer {
+    pub fn from_f32_1d(xs List[f32]) TpuBuffer {
         let n = xs.len()
         let h = unsafe { tn_tpu_buf_create_1d(list_data_ptr(xs), TPU_F32, n) }
         TpuBuffer { handle = h, n_elems = n, dtype = TPU_F32 }
     }
 
-    pub fn from_f32_2d(xs List[Float32], rows Int, cols Int) TpuBuffer {
+    pub fn from_f32_2d(xs List[f32], rows int, cols int) TpuBuffer {
         let h = unsafe { tn_tpu_buf_create_2d(list_data_ptr(xs), TPU_F32, rows, cols) }
         TpuBuffer { handle = h, n_elems = rows * cols, dtype = TPU_F32 }
     }
 
-    pub fn from_bf16_1d(xs List[BFloat16]) TpuBuffer {
+    pub fn from_bf16_1d(xs List[bf16]) TpuBuffer {
         let n = xs.len()
         let h = unsafe { tn_tpu_buf_create_1d(list_data_ptr(xs), TPU_BF16, n) }
         TpuBuffer { handle = h, n_elems = n, dtype = TPU_BF16 }
     }
 
-    pub fn from_bf16_2d(xs List[BFloat16], rows Int, cols Int) TpuBuffer {
+    pub fn from_bf16_2d(xs List[bf16], rows int, cols int) TpuBuffer {
         let h = unsafe { tn_tpu_buf_create_2d(list_data_ptr(xs), TPU_BF16, rows, cols) }
         TpuBuffer { handle = h, n_elems = rows * cols, dtype = TPU_BF16 }
     }
 
-    pub fn from_s8_2d(xs List[Int], rows Int, cols Int) TpuBuffer {
+    pub fn from_s8_2d(xs List[int], rows int, cols int) TpuBuffer {
         let h = unsafe { tn_tpu_buf_create_s8_from_i64_2d(list_data_ptr(xs), rows, cols) }
         TpuBuffer { handle = h, n_elems = rows * cols, dtype = TPU_S8 }
     }
 
     @lean_model("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_gpu_tpu_s4_contract")
-    pub fn from_s4_2d(s8_vals List[Int], rows Int, cols Int) TpuBuffer {
+    pub fn from_s4_2d(s8_vals List[int], rows int, cols int) TpuBuffer {
         // Upload standard S8 (values in [-8..7]) then convert to native hardware TPU `i4` on-device via StableHLO!
         let tmp_s8 = TpuBuffer.from_s8_2d(s8_vals, rows, cols)
         let rs = text.from_int(rows)
@@ -143,18 +143,18 @@ impl TpuBuffer {
         out
     }
 
-    pub fn zeros_bf16_2d(rows Int, cols Int) TpuBuffer {
+    pub fn zeros_bf16_2d(rows int, cols int) TpuBuffer {
         let h = unsafe { tn_tpu_buf_zeros_2d(TPU_BF16, rows, cols) }
         TpuBuffer { handle = h, n_elems = rows * cols, dtype = TPU_BF16 }
     }
 
-    pub fn zeros_s8_2d(rows Int, cols Int) TpuBuffer {
+    pub fn zeros_s8_2d(rows int, cols int) TpuBuffer {
         let h = unsafe { tn_tpu_buf_zeros_2d(TPU_S8, rows, cols) }
         TpuBuffer { handle = h, n_elems = rows * cols, dtype = TPU_S8 }
     }
 
     @lean_model("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_gpu_tpu_s4_contract")
-    pub fn zeros_s4_2d(rows Int, cols Int) TpuBuffer {
+    pub fn zeros_s4_2d(rows int, cols int) TpuBuffer {
         let rs = text.from_int(rows)
         let cs = text.from_int(cols)
         let mlir = "module @taut_z_s4_2d {\n"
@@ -163,34 +163,34 @@ impl TpuBuffer {
             ++ "    return %z : tensor<" ++ rs ++ "x" ++ cs ++ "xi4>\n"
             ++ "  }\n}\n"
         var ex = TpuExecutable.compile_mlir(mlir)
-        let empty List[Int] = []
+        let empty List[int] = []
         let out = ex.run_many(empty, rows * cols, TPU_S4)
         ex.free()
         out
     }
 
-    pub fn scalar_i32(val Int) TpuBuffer {
+    pub fn scalar_i32(val int) TpuBuffer {
         let h = unsafe { tn_tpu_buf_create_scalar_i32(val) }
         TpuBuffer { handle = h, n_elems = 1, dtype = TPU_S32 }
     }
 
-    pub fn zeros_bf16_1d(d0 Int) TpuBuffer {
+    pub fn zeros_bf16_1d(d0 int) TpuBuffer {
         let h = unsafe { tn_tpu_buf_zeros_1d(TPU_BF16, d0) }
         TpuBuffer { handle = h, n_elems = d0, dtype = TPU_BF16 }
     }
 
-    pub fn zeros_bf16_3d(d0 Int, d1 Int, d2 Int) TpuBuffer {
+    pub fn zeros_bf16_3d(d0 int, d1 int, d2 int) TpuBuffer {
         let h = unsafe { tn_tpu_buf_zeros_3d(TPU_BF16, d0, d1, d2) }
         TpuBuffer { handle = h, n_elems = d0 * d1 * d2, dtype = TPU_BF16 }
     }
 
-    pub fn zeros_s8_3d(d0 Int, d1 Int, d2 Int) TpuBuffer {
+    pub fn zeros_s8_3d(d0 int, d1 int, d2 int) TpuBuffer {
         let h = unsafe { tn_tpu_buf_zeros_3d(TPU_S8, d0, d1, d2) }
         TpuBuffer { handle = h, n_elems = d0 * d1 * d2, dtype = TPU_S8 }
     }
 
     @lean_model("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_gpu_tpu_s4_contract")
-    pub fn zeros_s4_3d(d0 Int, d1 Int, d2 Int) TpuBuffer {
+    pub fn zeros_s4_3d(d0 int, d1 int, d2 int) TpuBuffer {
         let s0 = text.from_int(d0)
         let s1 = text.from_int(d1)
         let s2 = text.from_int(d2)
@@ -200,21 +200,21 @@ impl TpuBuffer {
             ++ "    return %z : tensor<" ++ s0 ++ "x" ++ s1 ++ "x" ++ s2 ++ "xi4>\n"
             ++ "  }\n}\n"
         var ex = TpuExecutable.compile_mlir(mlir)
-        let empty List[Int] = []
+        let empty List[int] = []
         let out = ex.run_many(empty, d0 * d1 * d2, TPU_S4)
         ex.free()
         out
     }
 
-    pub fn read_f32(inout self, dst List[Float32]) Int {
+    pub fn read_f32(inout self, dst List[f32]) int {
         unsafe { tn_tpu_buf_read(self.handle, list_data_ptr(dst), dst.len() * 4) }
     }
 
-    pub fn read_bf16(inout self, dst List[BFloat16]) Int {
+    pub fn read_bf16(inout self, dst List[bf16]) int {
         unsafe { tn_tpu_buf_read(self.handle, list_data_ptr(dst), dst.len() * 2) }
     }
 
-    pub fn free(self) Int {
+    pub fn free(self) int {
         unsafe { tn_tpu_buf_free(self.handle) }
     }
 }
@@ -225,34 +225,34 @@ impl TpuExecutable {
         TpuExecutable { handle = h }
     }
 
-    pub fn run_2(inout self, b0 Int, b1 Int, out_elems Int, out_dtype Int) TpuBuffer {
+    pub fn run_2(inout self, b0 int, b1 int, out_elems int, out_dtype int) TpuBuffer {
         let oh = unsafe { tn_tpu_exec_2(self.handle, b0, b1) }
         TpuBuffer { handle = oh, n_elems = out_elems, dtype = out_dtype }
     }
 
-    pub fn run_3(inout self, b0 Int, b1 Int, b2 Int, out_elems Int, out_dtype Int) TpuBuffer {
+    pub fn run_3(inout self, b0 int, b1 int, b2 int, out_elems int, out_dtype int) TpuBuffer {
         let oh = unsafe { tn_tpu_exec_3(self.handle, b0, b1, b2) }
         TpuBuffer { handle = oh, n_elems = out_elems, dtype = out_dtype }
     }
 
-    pub fn run_many(inout self, in_handles List[Int], out_elems Int, out_dtype Int) TpuBuffer {
+    pub fn run_many(inout self, in_handles List[int], out_elems int, out_dtype int) TpuBuffer {
         let oh = unsafe { tn_tpu_exec_many(self.handle, list_data_ptr(in_handles), in_handles.len(), null_ptr(), 0) }
         TpuBuffer { handle = oh, n_elems = out_elems, dtype = out_dtype }
     }
 
     pub fn run_pipelined(
         inout self,
-        in_handles List[Int],
-        chain_arg_idx Int,
-        iters Int,
-        out_elems Int,
-        out_dtype Int
+        in_handles List[int],
+        chain_arg_idx int,
+        iters int,
+        out_elems int,
+        out_dtype int
     ) TpuBuffer {
         let oh = unsafe { tn_tpu_exec_pipelined(self.handle, list_data_ptr(in_handles), in_handles.len(), chain_arg_idx, iters) }
         TpuBuffer { handle = oh, n_elems = out_elems, dtype = out_dtype }
     }
 
-    pub fn free(self) Int {
+    pub fn free(self) int {
         unsafe { tn_tpu_exec_free(self.handle) }
     }
 }

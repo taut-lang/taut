@@ -17,7 +17,7 @@ impl TopoNode {
 }
 
 pub record TopoResult {
-    pub ok    Bool
+    pub ok    bool
     pub order List[Text]
     pub cycle List[Text]
 }
@@ -37,7 +37,7 @@ impl TopoResult {
 }
 
 pub record TopoSorter {
-    pub strict Bool
+    pub strict bool
 }
 
 impl TopoSorter {
@@ -45,7 +45,7 @@ impl TopoSorter {
         TopoSorter { strict = true }
     }
 
-    pure fn find_key_idx(keys List[Text], key Text) Int {
+    pure fn find_key_idx(keys List[Text], key Text) int {
         var i = 0
         while i < len(keys) {
             if keys[i] == key {
@@ -85,15 +85,15 @@ impl TopoSorter {
     }
 
     pure fn dfs_visit(
-        idx Int,
+        idx int,
         keys List[Text],
-        adj List[List[Int]],
-        inout colors List[Int],
+        adj List[List[int]],
+        inout colors List[int],
         inout stack List[Text],
         inout order List[Text],
         inout cycle_out List[Text],
-        depth Int
-    ) Bool {
+        depth int
+    ) bool {
         if idx < 0 || idx >= len(colors) || idx >= len(keys) || idx >= len(adj) || depth > MAX_DFS_DEPTH {
             return true
         }
@@ -105,7 +105,7 @@ impl TopoSorter {
             cycle_out = TopoSorter.extract_cycle(stack, keys[idx])
             return false
         }
-        colors[idx] = col.advance().tag().as(Int)
+        colors[idx] = col.advance().tag().as(int)
         stack.push(keys[idx])
 
         let neighbors = adj[idx]
@@ -131,7 +131,7 @@ impl TopoSorter {
         stack = TopoSorter.pop_stack(stack)
         if idx < len(colors) {
             let cur_gray = VisitColor.from_raw(colors[idx])
-            colors[idx] = cur_gray.advance().tag().as(Int)
+            colors[idx] = cur_gray.advance().tag().as(int)
         }
         order.push(keys[idx])
         true
@@ -151,8 +151,8 @@ impl TopoSorter {
         }
         let keys = PathUtil.sort_unique(raw_keys)
         let n = len(keys)
-        var adj List[List[Int]] = []
-        var colors List[Int] = []
+        var adj List[List[int]] = []
+        var colors List[int] = []
         var ki = 0
         while ki < n {
             var deps_raw List[Text] = []
@@ -168,7 +168,7 @@ impl TopoSorter {
                 ni = sat_inc(ni)
             }
             let sorted_deps = PathUtil.sort_unique(deps_raw)
-            var dep_idxs List[Int] = []
+            var dep_idxs List[int] = []
             var si = 0
             while si < len(sorted_deps) {
                 let tidx = TopoSorter.find_key_idx(keys, sorted_deps[si])
@@ -178,7 +178,7 @@ impl TopoSorter {
                 si = sat_inc(si)
             }
             adj.push(dep_idxs)
-            colors.push(VisitColor.White.tag().as(Int))
+            colors.push(VisitColor.White.tag().as(int))
             ki = sat_inc(ki)
         }
 
@@ -222,9 +222,9 @@ impl TopoSorter {
 }
 
 pub record ResolvedTarget {
-    pub found  Bool
+    pub found  bool
     pub path   Text
-    pub is_dir Bool
+    pub is_dir bool
     pub origin DepOrigin
 }
 
@@ -233,7 +233,7 @@ impl ResolvedTarget {
         ResolvedTarget { found = false, path = "", is_dir = false, origin = DepOrigin.OriginLocal }
     }
 
-    pub pure fn ok(path Text, is_dir Bool, origin DepOrigin) ResolvedTarget
+    pub pure fn ok(path Text, is_dir bool, origin DepOrigin) ResolvedTarget
         ensures result.found && result.is_dir == is_dir
     {
         ResolvedTarget { found = true, path = PathUtil.normalize(path), is_dir = is_dir, origin = origin }
@@ -241,7 +241,7 @@ impl ResolvedTarget {
 }
 
 pub record ImportNormalizer {
-    pub strict Bool
+    pub strict bool
 }
 
 impl ImportNormalizer {

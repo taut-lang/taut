@@ -9,17 +9,17 @@ import std.math.{sqrt_nonnegative_float}
 import std.text
 
 pub record SolveResult {
-    pub x                List[Float]
-    pub scaled_residual  Float
-    pub max_abs_residual Float
-    pub min_pivot        Float
+    pub x                List[float]
+    pub scaled_residual  float
+    pub max_abs_residual float
+    pub min_pivot        float
 }
 
-pure fn abs_f(x Float) Float {
+pure fn abs_f(x float) float {
     if x < 0.0 { 0.0 - x } else { x }
 }
 
-pub pure fn vec_norm_inf(v List[Float]) Float
+pub pure fn vec_norm_inf(v List[float]) float
     ensures result >= 0.0
 {
     if len(v) == 0 {
@@ -40,7 +40,7 @@ pub pure fn vec_norm_inf(v List[Float]) Float
     0.0
 }
 
-pub pure fn mat_norm_inf(a List[Float], rows types.NonNegative[Int], cols types.NonNegative[Int]) Float
+pub pure fn mat_norm_inf(a List[float], rows types.NonNegative[int], cols types.NonNegative[int]) float
     ensures result >= 0.0
 {
     if rows == 0 {
@@ -78,16 +78,16 @@ pub pure fn mat_norm_inf(a List[Float], rows types.NonNegative[Int], cols types.
 }
 
 pub pure fn matvec_f64(
-    a List[Float],
-    x List[Float],
-    rows types.NonNegative[Int],
-    cols types.NonNegative[Int]
-) List[Float]
+    a List[float],
+    x List[float],
+    rows types.NonNegative[int],
+    cols types.NonNegative[int]
+) List[float]
     ensures len(result) == rows
 {
     let alen = len(a)
     let xlen = len(x)
-    var out List[Float] = list_filled(rows, 0.0)
+    var out List[float] = list_filled(rows, 0.0)
     var r = 0
     var row_off = 0
     while r < rows
@@ -117,7 +117,7 @@ pub pure fn matvec_f64(
 }
 
 /// Computes independent LAPACK scaled residual `||Ax - b||_inf / (||A||_inf * ||x||_inf + ||b||_inf)`.
-pub pure fn solve_scaled_residual(a List[Float], x List[Float], b List[Float], n types.Positive[Int]) (Float, Float)
+pub pure fn solve_scaled_residual(a List[float], x List[float], b List[float], n types.Positive[int]) (float, float)
     ensures len(b) != 0 || (result.0 >= 0.0 && result.0 <= 0.0)
 {
     if len(b) == 0 {
@@ -146,7 +146,7 @@ pub pure fn solve_scaled_residual(a List[Float], x List[Float], b List[Float], n
 
 /// Solves dense linear system `A x = b` (`n x n`) via Gaussian elimination with partial pivoting
 /// plus one step of iterative refinement. Fails closed on singular/rank-deficient matrices.
-pub pure fn lu_solve(a List[Float], b List[Float], n types.Positive[Int]) Result[SolveResult, Text]
+pub pure fn lu_solve(a List[float], b List[float], n types.Positive[int]) Result[SolveResult, Text]
     ensures match result { Ok(_) => len(b) == n && n <= 3037000499, Err(_) => true }
 {
     if n > 3037000499 || len(a) != n * n {
@@ -158,7 +158,7 @@ pub pure fn lu_solve(a List[Float], b List[Float], n types.Positive[Int]) Result
     // Copy A into working LU buffer and build permutation vector
     var lu = a
     let lulen = len(lu)
-    var perm List[Int] = []
+    var perm List[int] = []
     var i = 0
     while i < n
         invariant 0 <= i && i <= n && len(perm) == i
@@ -238,7 +238,7 @@ pub pure fn lu_solve(a List[Float], b List[Float], n types.Positive[Int]) Result
     }
 
     // Helper closure-free forward/backward substitution for `P b`
-    var y List[Float] = list_filled(n, 0.0)
+    var y List[float] = list_filled(n, 0.0)
     var r1 = 0
     while r1 < n
         invariant 0 <= r1 && r1 <= n && len(y) == n
@@ -258,8 +258,8 @@ pub pure fn lu_solve(a List[Float], b List[Float], n types.Positive[Int]) Result
         y[r1] = s
         r1 += 1
     }
-    var x List[Float] = list_filled(n, 0.0)
-    var r2 Int = n - 1
+    var x List[float] = list_filled(n, 0.0)
+    var r2 int = n - 1
     while r2 >= 0
         invariant -1 <= r2 && r2 < n && len(x) == n
     {
@@ -281,7 +281,7 @@ pub pure fn lu_solve(a List[Float], b List[Float], n types.Positive[Int]) Result
 
     // One step of iterative refinement: solve A * dx = b - A * x
     let ax0 = matvec_f64(a, x, n, n)
-    var res List[Float] = list_filled(n, 0.0)
+    var res List[float] = list_filled(n, 0.0)
     var ri = 0
     while ri < n
         invariant 0 <= ri && ri <= n && len(res) == n
@@ -291,7 +291,7 @@ pub pure fn lu_solve(a List[Float], b List[Float], n types.Positive[Int]) Result
         }
         ri += 1
     }
-    var dy List[Float] = list_filled(n, 0.0)
+    var dy List[float] = list_filled(n, 0.0)
     var r3 = 0
     while r3 < n
         invariant 0 <= r3 && r3 <= n && len(dy) == n
@@ -311,8 +311,8 @@ pub pure fn lu_solve(a List[Float], b List[Float], n types.Positive[Int]) Result
         dy[r3] = s
         r3 += 1
     }
-    var dx List[Float] = list_filled(n, 0.0)
-    var r4 Int = n - 1
+    var dx List[float] = list_filled(n, 0.0)
+    var r4 int = n - 1
     while r4 >= 0
         invariant -1 <= r4 && r4 < n && len(dx) == n
     {
@@ -350,7 +350,7 @@ pub pure fn lu_solve(a List[Float], b List[Float], n types.Positive[Int]) Result
 
 /// Solves symmetric positive-definite system `A x = b` via Cholesky `A = L L^T`.
 /// Rejects non-positive-definite or asymmetric matrices with explicit row diagnostics.
-pub pure fn cholesky_solve(a List[Float], b List[Float], n types.Positive[Int]) Result[SolveResult, Text]
+pub pure fn cholesky_solve(a List[float], b List[float], n types.Positive[int]) Result[SolveResult, Text]
     ensures match result { Ok(_) => len(b) == n && n <= 3037000499, Err(_) => true }
 {
     if n > 3037000499 || len(a) != n * n || len(b) != n {
@@ -358,7 +358,7 @@ pub pure fn cholesky_solve(a List[Float], b List[Float], n types.Positive[Int]) 
     }
     let nn = n * n
     let alen = len(a)
-    var l List[Float] = list_filled(nn, 0.0)
+    var l List[float] = list_filled(nn, 0.0)
     var min_piv = 1000000000000.0
     var i = 0
     while i < n
@@ -406,7 +406,7 @@ pub pure fn cholesky_solve(a List[Float], b List[Float], n types.Positive[Int]) 
         i += 1
     }
     // Solve L y = b
-    var y List[Float] = list_filled(n, 0.0)
+    var y List[float] = list_filled(n, 0.0)
     var r1 = 0
     while r1 < n
         invariant 0 <= r1 && r1 <= n && len(y) == n
@@ -427,8 +427,8 @@ pub pure fn cholesky_solve(a List[Float], b List[Float], n types.Positive[Int]) 
         r1 += 1
     }
     // Solve L^T x = y
-    var x List[Float] = list_filled(n, 0.0)
-    var r2 Int = n - 1
+    var x List[float] = list_filled(n, 0.0)
+    var r2 int = n - 1
     while r2 >= 0
         invariant -1 <= r2 && r2 < n && len(x) == n
     {

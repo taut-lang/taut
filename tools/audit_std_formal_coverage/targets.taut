@@ -3,8 +3,8 @@
 import std.encoding.json
 import std.text
 
-pub const AGGREGATE_MIN_PROVED Int = 2704
-pub const AGGREGATE_MIN_EXACT_CONTRACTS Int = 1824
+pub const AGGREGATE_MIN_PROVED int = 2704
+pub const AGGREGATE_MIN_EXACT_CONTRACTS int = 1824
 
 pub record CoverageGapItem {
     pub fn_name    Text
@@ -19,23 +19,23 @@ impl CoverageGapItem {
 
 pub record CoverageTarget {
     pub path      Text
-    pub min_count Int
+    pub min_count int
 }
 
 impl CoverageTarget {
-    pub pure fn new(path Text, min_count Int) CoverageTarget {
+    pub pure fn new(path Text, min_count int) CoverageTarget {
         CoverageTarget { path, min_count }
     }
 }
 
 pub record CoverageMetrics {
     pub target               Text
-    pub total_fns            Int
-    pub auto_proved          Int
-    pub external_lean        Int
-    pub needs_proof          Int
-    pub exact_auto_contracts Int
-    pub full_coverage_ok     Bool
+    pub total_fns            int
+    pub auto_proved          int
+    pub external_lean        int
+    pub needs_proof          int
+    pub exact_auto_contracts int
+    pub full_coverage_ok     bool
     pub error                Text
     pub uncovered            List[CoverageGapItem]
     pub raw_json             json.JsonValue
@@ -97,17 +97,17 @@ impl CoverageMetrics {
         }
     }
 
-    pub pure fn has_error(self) Bool
+    pub pure fn has_error(self) bool
         ensures result == (self.error.len() > 0)
     {
         self.error.len() > 0
     }
 
-    pub pure fn proved(self) Int {
+    pub pure fn proved(self) int {
         wrapping { self.auto_proved + self.external_lean }
     }
 
-    pub pure fn ffi_count(self) Int
+    pub pure fn ffi_count(self) int
         ensures result >= 0
     {
         var cnt = 0
@@ -125,7 +125,7 @@ impl CoverageMetrics {
         cnt
     }
 
-    pub pure fn safe_gap_count(self) Int
+    pub pure fn safe_gap_count(self) int
         ensures result >= 0
     {
         var cnt = 0
@@ -143,23 +143,23 @@ impl CoverageMetrics {
         cnt
     }
 
-    pub pure fn certified_ok(self, rc Int, min_fns Int) Bool {
+    pub pure fn certified_ok(self, rc int, min_fns int) bool {
         self.error.is_empty() && rc == 0 && self.full_coverage_ok && self.needs_proof == 0
             && self.total_fns >= min_fns
     }
 
-    pub pure fn floor_ok(self, min_proved Int) Bool {
+    pub pure fn floor_ok(self, min_proved int) bool {
         self.error.is_empty() && self.proved() >= min_proved
     }
 }
 
 pub record AggregateCounters {
-    pub total_fns            Int
-    pub auto_proved          Int
-    pub external_lean        Int
-    pub needs_proof          Int
-    pub exact_auto_contracts Int
-    pub populated            Bool
+    pub total_fns            int
+    pub auto_proved          int
+    pub external_lean        int
+    pub needs_proof          int
+    pub exact_auto_contracts int
+    pub populated            bool
 }
 
 impl AggregateCounters {
@@ -187,7 +187,7 @@ impl AggregateCounters {
         self.populated = true
     }
 
-    pub pure fn proved(self) Int {
+    pub pure fn proved(self) int {
         wrapping { self.auto_proved + self.external_lean }
     }
 

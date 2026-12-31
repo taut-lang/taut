@@ -10,7 +10,7 @@ impl AstLowerer {
         self.emit_const_float_lit_typed(raw, false)
     }
 
-    pure fn emit_const_float_lit_typed(inout self, raw Text, force_f32 Bool) MirValId {
+    pure fn emit_const_float_lit_typed(inout self, raw Text, force_f32 bool) MirValId {
         let is_f32 = force_f32 || raw.ends_with("f32") || raw.ends_with("F32")
         let tb = text.TextBuilder.new()
         var i = 0
@@ -92,7 +92,7 @@ impl AstLowerer {
         inout self,
         op_name Text,
         x MirValId,
-        allow_int_id Bool
+        allow_int_id bool
     ) MirValId {
         let xty = self.val_type(x)
         if op_name.match("sqrt_nonnegative_float" | "sqrt" | "__mir_fsqrt_nonneg") {
@@ -149,7 +149,7 @@ impl AstLowerer {
         mod_name Text,
         fn_name Text,
         arg_eids List[syntax.ExprId],
-        depth Int
+        depth int
     ) Result[Option[MirValId], Text] {
         if (mod_name == "math" || self.import_alias_is_mod(mod_name, "std.math")) && arg_eids.len() == 1
             && fn_name.match(
@@ -168,7 +168,7 @@ impl AstLowerer {
         Ok(None)
     }
 
-    pure fn lower_tuple_idx_expr(inout self, e syntax.ExprNode, depth Int) Result[MirValId, Text] {
+    pure fn lower_tuple_idx_expr(inout self, e syntax.ExprNode, depth int) Result[MirValId, Text] {
         let base_v = self.lower_expr(e.lhs, mir_inc(depth))?
         let foff = AstLowerer.parse_int_literal(e.text)
         let idx = if foff < 0 { 0 } else { foff }
@@ -187,20 +187,20 @@ impl AstLowerer {
         kind MirIntrinKind,
         res_ty MirType,
         args List[MirValId],
-        proved_safe Bool,
+        proved_safe bool,
         guard MirCowGuard
     ) MirValId {
         let is_v = kind.is_void()
         let dst = if is_v { MirValId.none() } else { self.fresh_val(res_ty) }
         var ins = MirInst.make_guarded(dst, MirOpKind.OpIntrin, if is_v { MirType.unit() } else { res_ty }, guard)
-        ins.imm_int = kind.tag().as(Int)
+        ins.imm_int = kind.tag().as(int)
         ins.args = args
         ins.proved_safe = proved_safe
         self.emit_inst(ins)
         if is_v { self.emit_const_unit() } else { dst }
     }
 
-    pure fn mir_const_int_expr(self, eid syntax.ExprId) Option[Int] {
+    pure fn mir_const_int_expr(self, eid syntax.ExprId) Option[int] {
         if !eid.is_some() { return None }
         let idx = eid.raw() - 1
         if idx < 0 || idx >= self.arena.exprs.len() { return None }
@@ -229,7 +229,7 @@ impl AstLowerer {
         eid syntax.ExprId,
         cname Text,
         arg_eids List[syntax.ExprId],
-        depth Int
+        depth int
     ) Result[Option[MirValId], Text] {
         let is_simd = cname.starts_with("simd_")
         let is_hw = cname.starts_with("__mir_aes_") || cname.starts_with("__mir_clmul_")
@@ -402,7 +402,7 @@ impl AstLowerer {
         cname Text,
         arg_eids List[syntax.ExprId],
         av List[MirValId],
-        bce Bool
+        bce bool
     ) Result[Option[MirValId], Text] {
         let na = av.len()
         if cname == "simd_i64x2_new" && na == 2 {
@@ -1136,7 +1136,7 @@ impl AstLowerer {
 }
 
 /// True iff `name` is an in-place mutating `Bytes` method requiring MVS CoW uniqueness enforcement.
-pure fn mir_is_mutating_bytes_method(name Text) Bool {
+pure fn mir_is_mutating_bytes_method(name Text) bool {
     name.match(
         "push" | "set" | "set_byte" | "append" | "push_text" | "append_text"
         | "push_u16_le" | "push_u16_be" | "push_u32_le" | "push_u32_be" | "push_u64_le" | "push_u64_be"

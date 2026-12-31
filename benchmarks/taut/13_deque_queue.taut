@@ -4,8 +4,8 @@ import std.core as types
 import std.core as ops
 import std.collections as deque
 
-pub fn main() Int {
-    var dq = deque.Deque[Int].new()
+pub fn main() int {
+    var dq = deque.Deque[int].new()
     var i = 0
     while i < 4096 {
         if (i & 1) == 0 {

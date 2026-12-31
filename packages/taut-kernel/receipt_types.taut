@@ -12,26 +12,26 @@ import std.text
 
 /// Non-negative obligation count inside a verification layer (`>= 0`).
 @derive(Eq, Ord, Hash, Display)
-pub type ObligationCount = Int where self >= 0
+pub type ObligationCount = int where self >= 0
 
 /// Non-negative count of skipped obligations inside a verification layer (`>= 0`).
 @derive(Eq, Ord, Hash, Display)
-pub type SkippedCount = Int where self >= 0
+pub type SkippedCount = int where self >= 0
 
 /// Non-negative count of public functions lacking `ensures` postconditions (`>= 0`).
 @derive(Eq, Ord, Hash, Display)
-pub type UnspecFnCount = Int where self >= 0
+pub type UnspecFnCount = int where self >= 0
 
 /// Zero-cost nominal byte offset into raw JSON text (`>= 0`).
 @derive(Eq, Ord, Hash, Display)
-pub type JsonByteOff = Int where self >= 0
+pub type JsonByteOff = int where self >= 0
 
 // =========================================================================
 // 2. Closed `@ffi.repr(UInt8)` Enums (Exhaustive `@deny(wildcard_match)`)
 // =========================================================================
 
 /// Closed audit outcome enum for fail-closed certificate & receipt verification.
-@ffi.repr(UInt8)
+@ffi.repr(u8)
 @derive(Eq)
 pub enum AuditStatus {
     Verified = 0
@@ -65,21 +65,21 @@ impl AuditStatus {
     }
 
     @deny(wildcard_match)
-    pub pure fn is_verified(self) Bool
+    pub pure fn is_verified(self) bool
         ensures result == (self.tag() == AuditStatus.Verified.tag())
     {
         self.tag() == AuditStatus.Verified.tag()
     }
 
     @deny(wildcard_match)
-    pub pure fn is_tampered(self) Bool
+    pub pure fn is_tampered(self) bool
         ensures result == (self.tag() == AuditStatus.Tampered.tag())
     {
         self.tag() == AuditStatus.Tampered.tag()
     }
 
     @deny(wildcard_match)
-    pub pure fn exit_code(self) Int
+    pub pure fn exit_code(self) int
         ensures result >= 0 && result <= 2
         ensures (self.tag() == AuditStatus.Verified.tag()) => result == 0
         ensures (self.tag() != AuditStatus.Verified.tag()) => result > 0
@@ -95,7 +95,7 @@ impl AuditStatus {
 }
 
 /// Proof endpoint reached by a verification layer (mirrors `taut-receipt-v1`).
-@ffi.repr(UInt8)
+@ffi.repr(u8)
 @derive(Eq)
 pub enum ProofEndpoint {
     Hir         = 0
@@ -132,9 +132,9 @@ impl ProofEndpoint {
     }
 
     @deny(wildcard_match)
-    pub pure fn rank(self) Int
+    pub pure fn rank(self) int
         ensures result >= 0 && result <= 5
-        ensures result == self.tag().as(Int)
+        ensures result == self.tag().as(int)
     {
         match self {
             ProofEndpoint.Hir => 0
@@ -150,7 +150,7 @@ impl ProofEndpoint {
 /// Non-generic closed optional endpoint enum (`@ffi.repr(UInt8)`) so `EndpointCoverageSummary`
 /// record `where` invariants are 100% statically SMT-verified by Z3 (binding endpoint presence
 /// directly to verdicts and coverage flags so inconsistent summaries cannot typecheck).
-@ffi.repr(UInt8)
+@ffi.repr(u8)
 @derive(Eq)
 pub enum OptionalEndpoint {
     None        = 0
@@ -194,7 +194,7 @@ impl OptionalEndpoint {
     }
 
     @deny(wildcard_match)
-    pub pure fn is_some(self) Bool {
+    pub pure fn is_some(self) bool {
         match self {
             OptionalEndpoint.None => false
             OptionalEndpoint.Hir
@@ -208,7 +208,7 @@ impl OptionalEndpoint {
 }
 
 /// Closed 5-state Lean 4 receipt status enum matching Rust `taut_prove::LeanReceiptState`.
-@ffi.repr(UInt8)
+@ffi.repr(u8)
 @derive(Eq)
 pub enum LeanReceiptStateKind {
     NotGenerated        = 0
@@ -244,7 +244,7 @@ impl LeanReceiptStateKind {
 
 /// Closed 3-state proof-coverage certification mode stamped into `taut-receipt-v1` (`Endgame #80`).
 /// `PartialCoverage` and `Unproved` receipts MUST NEVER pass strict full-coverage audit.
-@ffi.repr(UInt8)
+@ffi.repr(u8)
 @derive(Eq)
 pub enum ReceiptCoverageMode {
     FullCertified   = 0
@@ -272,14 +272,14 @@ impl ReceiptCoverageMode {
     }
 
     @deny(wildcard_match)
-    pub pure fn is_full_certified(self) Bool
+    pub pure fn is_full_certified(self) bool
         ensures result == (self.tag() == ReceiptCoverageMode.FullCertified.tag())
     {
         self.tag() == ReceiptCoverageMode.FullCertified.tag()
     }
 
     @deny(wildcard_match)
-    pub pure fn blocks_strict_gate(self) Bool
+    pub pure fn blocks_strict_gate(self) bool
         ensures result == (self.tag() != ReceiptCoverageMode.FullCertified.tag())
     {
         self.tag() != ReceiptCoverageMode.FullCertified.tag()
@@ -287,7 +287,7 @@ impl ReceiptCoverageMode {
 }
 
 /// Fail-closed per-layer coverage verdict (`0/0` ALWAYS yields `NoObligations`, NEVER `Covered`).
-@ffi.repr(UInt8)
+@ffi.repr(u8)
 @derive(Eq)
 pub enum CoverageVerdict {
     Covered         = 0
@@ -321,7 +321,7 @@ impl CoverageVerdict {
     }
 
     @deny(wildcard_match)
-    pub pure fn is_covered(self) Bool
+    pub pure fn is_covered(self) bool
         ensures result == (self.tag() == CoverageVerdict.Covered.tag())
     {
         match self {
@@ -334,7 +334,7 @@ impl CoverageVerdict {
     }
 
     @deny(wildcard_match)
-    pub pure fn is_no_obligations(self) Bool
+    pub pure fn is_no_obligations(self) bool
         ensures result == (self.tag() == CoverageVerdict.NoObligations.tag())
     {
         match self {
@@ -347,7 +347,7 @@ impl CoverageVerdict {
     }
 
     @deny(wildcard_match)
-    pub pure fn blocks_strict_gate(self) Bool
+    pub pure fn blocks_strict_gate(self) bool
         ensures result == (self.tag() != CoverageVerdict.Covered.tag())
     {
         match self {
@@ -361,7 +361,7 @@ impl CoverageVerdict {
 }
 
 /// Closed top-level verdict enum for `taut-receipt-v1`.
-@ffi.repr(UInt8)
+@ffi.repr(u8)
 @derive(Eq)
 pub enum ReceiptVerdict {
     ProvedClean           = 0
@@ -384,14 +384,14 @@ impl ReceiptVerdict {
     }
 
     @deny(wildcard_match)
-    pub pure fn is_failed(self) Bool
+    pub pure fn is_failed(self) bool
         ensures result == (self.tag() == ReceiptVerdict.Failed.tag())
     {
         self.tag() == ReceiptVerdict.Failed.tag()
     }
 
     @deny(wildcard_match)
-    pub pure fn claims_proved(self) Bool
+    pub pure fn claims_proved(self) bool
         ensures result == (self.tag() == ReceiptVerdict.ProvedClean.tag()
         || self.tag() == ReceiptVerdict.ProvedWithAssumptions.tag()
         || self.tag() == ReceiptVerdict.ProvedWithAxioms.tag())
@@ -403,7 +403,7 @@ impl ReceiptVerdict {
 }
 
 /// Orthogonal axiom policy status for formal/Lean layers.
-@ffi.repr(UInt8)
+@ffi.repr(u8)
 @derive(Eq)
 pub enum AxiomPolicyStatus {
     Compliant       = 0
@@ -423,7 +423,7 @@ impl AxiomPolicyStatus {
 }
 
 /// Closed semantic role classifying every canonical verification layer.
-@ffi.repr(UInt8)
+@ffi.repr(u8)
 @derive(Eq)
 pub enum LayerRole {
     FunctionalSpec = 0
@@ -457,7 +457,7 @@ impl LayerRole {
 
 /// Closed registry of canonical verification layers & their allowed endpoint ceilings.
 /// Unknown, non-canonical-cased, or whitespace-padded names NEVER parse (fail closed).
-@ffi.repr(UInt8)
+@ffi.repr(u8)
 @derive(Eq)
 pub enum CanonicalLayer {
     FrontendSmt       = 0
@@ -502,7 +502,7 @@ impl CanonicalLayer {
     /// Formally proves every canonical layer's allowed `ProofEndpoint` range.
     /// No static verification layer may fabricate `ProofEndpoint.Process`.
     @deny(wildcard_match)
-    pub pure fn allows_endpoint(self, ep ProofEndpoint) Bool
+    pub pure fn allows_endpoint(self, ep ProofEndpoint) bool
         ensures ep.tag() == ProofEndpoint.Process.tag() => !result
     {
         let r = ep.rank()
@@ -530,9 +530,9 @@ impl CanonicalLayer {
 ///   - `proved < expected` -> `Uncovered` (NEVER `Covered`),
 ///   - `Covered` iff `expected > 0 && skipped == 0 && proved >= expected`.
 pub pure fn classify_coverage_verdict(
-    expected Int,
-    proved Int,
-    skipped Int
+    expected int,
+    proved int,
+    skipped int
 ) CoverageVerdict
     requires expected >= 0 && proved >= 0 && skipped >= 0
     ensures skipped > 0 => result.tag() == CoverageVerdict.Uncovered.tag()
@@ -559,10 +559,10 @@ pub pure fn classify_coverage_verdict(
 ///   - `expected == 0` NEVER yields `Covered` (`NoObligations` when `skipped == 0`),
 ///   - `skipped > 0 || proved < expected` NEVER yields `Covered`.
 pub pure fn classify_functional_spec_verdict(
-    expected Int,
-    proved Int,
-    skipped Int,
-    unspec_pub_fns Int
+    expected int,
+    proved int,
+    skipped int,
+    unspec_pub_fns int
 ) CoverageVerdict
     requires expected >= 0 && proved >= 0 && skipped >= 0 && unspec_pub_fns >= 0
     ensures skipped > 0 => result.tag() == CoverageVerdict.Uncovered.tag()
@@ -587,13 +587,13 @@ pub pure fn classify_functional_spec_verdict(
 
 /// Pure fail-closed aggregate functional-specification verdict decision.
 pub pure fn classify_aggregate_functional_verdict(
-    receipt_failed Bool,
-    has_failed_layer Bool,
-    has_budget_layer Bool,
-    has_uncovered_layer Bool,
-    has_any_expected Bool,
-    has_any_unspec Bool,
-    has_covered_ep Bool
+    receipt_failed bool,
+    has_failed_layer bool,
+    has_budget_layer bool,
+    has_uncovered_layer bool,
+    has_any_expected bool,
+    has_any_unspec bool,
+    has_covered_ep bool
 ) CoverageVerdict
     ensures receipt_failed => result.tag() == CoverageVerdict.Failed.tag()
     ensures (receipt_failed || has_failed_layer) => result.tag() == CoverageVerdict.Failed.tag()
@@ -624,12 +624,12 @@ pub pure fn classify_aggregate_functional_verdict(
 /// Pure fail-closed aggregate safety/lowering verdict decision proving
 /// `Covered` can NEVER be returned without an achieved safety/lowering endpoint.
 pub pure fn classify_aggregate_safety_verdict(
-    receipt_failed Bool,
-    has_failed_layer Bool,
-    has_budget_layer Bool,
-    has_uncovered_layer Bool,
-    has_covered_ep Bool,
-    has_no_obl_layer Bool
+    receipt_failed bool,
+    has_failed_layer bool,
+    has_budget_layer bool,
+    has_uncovered_layer bool,
+    has_covered_ep bool,
+    has_no_obl_layer bool
 ) CoverageVerdict
     ensures receipt_failed => result.tag() == CoverageVerdict.Failed.tag()
     ensures (receipt_failed || has_failed_layer) => result.tag() == CoverageVerdict.Failed.tag()
@@ -659,7 +659,7 @@ pub pure fn classify_aggregate_safety_verdict(
 // 4. Strict JSON Field Extraction Helpers
 // =========================================================================
 
-pure fn parse_nonblank_text_list(v json.JsonValue, field Text, forbid_dups Bool) Result[List[Text], KernelErr] {
+pure fn parse_nonblank_text_list(v json.JsonValue, field Text, forbid_dups bool) Result[List[Text], KernelErr] {
     let arr = json_as_array_strict(v) ?? return Err(KernelErr.new(InvalidFormat, "`" ++ field ++ "` must be a JSON array"))
     var out List[Text] = []
     var i = 0
@@ -717,7 +717,7 @@ pure fn append_unique_texts(inout dst List[Text], src List[Text])
     }
 }
 
-pure fn text_list_has_blank_or_dup(xs List[Text]) Bool {
+pure fn text_list_has_blank_or_dup(xs List[Text]) bool {
     var seen List[Text] = []
     var i = 0
     while i < xs.len() {
@@ -746,9 +746,9 @@ pub record EndpointCoverageSummary {
     functional_spec_ep        OptionalEndpoint
     functional_spec_verdict   CoverageVerdict
     unspec_pub_fns            List[Text]
-    has_safety_lowering_flag  Bool
-    has_functional_spec_flag  Bool
-    functional_covered_flag   Bool
+    has_safety_lowering_flag  bool
+    has_functional_spec_flag  bool
+    functional_covered_flag   bool
     where match safety_lowering_ep {
         OptionalEndpoint.None => !has_safety_lowering_flag
         OptionalEndpoint.Hir
@@ -837,16 +837,16 @@ impl EndpointCoverageSummary {
         self.unspec_pub_fns
     }
 
-    pub pure fn has_safety_lowering(self) Bool {
+    pub pure fn has_safety_lowering(self) bool {
         self.has_safety_lowering_flag
     }
 
-    pub pure fn has_functional_spec(self) Bool {
+    pub pure fn has_functional_spec(self) bool {
         self.has_functional_spec_flag
     }
 
     @deny(wildcard_match)
-    pub pure fn is_functional_spec_covered(self) Bool
+    pub pure fn is_functional_spec_covered(self) bool
         ensures self.unspec_pub_fns.len() > 0 => !result
         ensures !self.has_functional_spec_flag => !result
         ensures !self.functional_covered_flag => !result
@@ -866,7 +866,7 @@ impl EndpointCoverageSummary {
     }
 
     @deny(wildcard_match)
-    pub pure fn is_safety_lowering_covered(self) Bool
+    pub pure fn is_safety_lowering_covered(self) bool
         ensures !self.has_safety_lowering_flag => !result
     {
         if !self.has_safety_lowering_flag {
@@ -888,7 +888,7 @@ impl EndpointCoverageSummary {
 // 6. Narrow Slice S-3b: Per-Property / `root_id` Receipt Endpoints
 // =========================================================================
 
-@ffi.repr(UInt8)
+@ffi.repr(u8)
 @derive(Eq)
 pub enum PropertyKind { Safety = 0, FunctionalSpec = 1, Frame = 2 }
 
@@ -902,7 +902,7 @@ impl PropertyKind {
     }
 }
 
-@ffi.repr(UInt8)
+@ffi.repr(u8)
 @derive(Eq)
 pub enum PropertySolverKind {
     L0Interval = 0, KernelFarkas = 1, KernelBvBounds = 2, L1Smt = 3, Lean4 = 4, TautLean = 5, MirVerify = 6, KovaTv = 7, DepKernel = 8, Unproved = 9
@@ -929,7 +929,7 @@ impl PropertySolverKind {
         }
     }
     @deny(wildcard_match)
-    pub pure fn is_proved(self) Bool ensures result == (self.tag() != PropertySolverKind.Unproved.tag()) {
+    pub pure fn is_proved(self) bool ensures result == (self.tag() != PropertySolverKind.Unproved.tag()) {
         self.tag() != PropertySolverKind.Unproved.tag()
     }
 }
@@ -989,7 +989,7 @@ impl PropertyEndpoint {
             None => None
         }
     }
-    pub pure fn is_proved(self) Bool { self.solver_kind.is_proved() && self.proved_endpoint.is_some() }
+    pub pure fn is_proved(self) bool { self.solver_kind.is_proved() && self.proved_endpoint.is_some() }
     pub pure fn to_json_value(self) json.JsonValue {
         let ep_j = match self.proved_endpoint.to_option() { Some(ep) => json.JStr(ep.label()), None => json.JNull }
         json.JsonValue.object().set("root_id", json.JStr(self.root_id)).set("fn_name", json.JStr(self.fn_name))

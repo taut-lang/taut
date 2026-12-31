@@ -34,7 +34,7 @@ pub record VDomPatch {
     pub path  Text   // Slash-separated index path, e.g. "/" or "/0/2"
     pub key   Text   // Prop name or child key
     pub value Text   // New text, prop value, or serialized HTML/JSON node
-    pub index Int    // Child index for insert/remove/move
+    pub index int    // Child index for insert/remove/move
 }
 
 pub record UiStateEntry {
@@ -44,7 +44,7 @@ pub record UiStateEntry {
 
 pub record UiStore {
     entries List[UiStateEntry]
-    version types.NonNegative[Int]
+    version types.NonNegative[int]
 }
 
 // =========================================================================
@@ -148,7 +148,7 @@ pub pure fn ui_store_set(store UiStore, key Text, value Text) UiStore
 // 3. Keyed Virtual DOM Differ (`diff_vdom`) — Bounded-Depth Total Termination
 // =========================================================================
 
-pure fn join_path(base Text, idx Int) Text {
+pure fn join_path(base Text, idx int) Text {
     if base == "/" {
         "/" ++ text.from_int(idx)
     } else {
@@ -208,7 +208,7 @@ pure fn diff_props(path Text, old_props List[VProp], new_props List[VProp], inou
     }
 }
 
-pure fn find_child_by_key(children List[VNode], key Text) Int {
+pure fn find_child_by_key(children List[VNode], key Text) int {
     if key.len() == 0 {
         return -1
     }
@@ -223,7 +223,7 @@ pure fn find_child_by_key(children List[VNode], key Text) Int {
 }
 
 @verify.lean("proofs/lean4/Tier2PackagesSoundness.lean#thm_diff_vdom_rec_contract")
-pure fn diff_vdom_rec(old_node VNode, new_node VNode, path Text, depth Int, acc List[VDomPatch]) List[VDomPatch] {
+pure fn diff_vdom_rec(old_node VNode, new_node VNode, path Text, depth int, acc List[VDomPatch]) List[VDomPatch] {
     var out = acc
     if depth <= 0 {
         out.push(VDomPatch {
@@ -420,7 +420,7 @@ pure fn push_json_quoted(inout tb builder.TextBuilder, s Text) {
 }
 
 @verify.lean("proofs/lean4/Tier2PackagesSoundness.lean#thm_vdom_bounded_depth_contract")
-pure fn vnode_to_html_rec(node VNode, depth Int, inout tb builder.TextBuilder) {
+pure fn vnode_to_html_rec(node VNode, depth int, inout tb builder.TextBuilder) {
     if depth <= 0 {
         return
     }

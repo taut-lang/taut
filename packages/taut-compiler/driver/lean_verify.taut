@@ -103,7 +103,7 @@ pub fn make_unique_temp_dir(prefix Text) Result[Text, Text]
 }
 
 /// Safely removes an isolated driver scratch directory created under `<temp_dir>/tautc_`.
-pub fn remove_temp_dir_best_effort(dir Text) Bool
+pub fn remove_temp_dir_best_effort(dir Text) bool
     ensures dir.len() == 0 => !result
 {
     var removed = false
@@ -123,22 +123,22 @@ pub record LeanExportResult {
     pub spec_path              Text
     pub kernel_bundle_path     Text
     pub manifest_sha256        Text
-    pub obligation_count       Int
-    pub frame_theorem_count    Int
-    pub contract_theorem_count Int
+    pub obligation_count       int
+    pub frame_theorem_count    int
+    pub contract_theorem_count int
 }
 
 pub record ProofVerifyReport {
-    pub ok                   Bool
+    pub ok                   bool
     pub solver               spec.ProofSolver
     pub dir                  Text
-    pub manifest_ok          Bool
-    pub hashes_ok            Bool
-    pub axioms_clean         Bool
-    pub solver_ok            Bool
-    pub non_empty            Bool
-    pub obligations_verified Int
-    pub files_checked        Int
+    pub manifest_ok          bool
+    pub hashes_ok            bool
+    pub axioms_clean         bool
+    pub solver_ok            bool
+    pub non_empty            bool
+    pub obligations_verified int
+    pub files_checked        int
     pub detail               Text
 }
 

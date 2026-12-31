@@ -7,21 +7,21 @@ import std.ffi
 import std.text
 import std.verify
 
-@ffi.repr(UInt8)
+@ffi.repr(u8)
 pub enum ShaderTarget {
     StMsl  = 0
     StWgsl = 1
 }
 
 impl ShaderTarget {
-    pub pure fn is_msl(self) Bool {
+    pub pure fn is_msl(self) bool {
         match self {
             StMsl => true
             StWgsl => false
         }
     }
 
-    pub pure fn is_wgsl(self) Bool {
+    pub pure fn is_wgsl(self) bool {
         match self {
             StMsl => false
             StWgsl => true
@@ -57,7 +57,7 @@ impl TextMap {
         None
     }
 
-    pub pure fn contains(self, key Text) Bool {
+    pub pure fn contains(self, key Text) bool {
         match self.get(key) {
             Some(_) => true
             None => false
@@ -90,7 +90,7 @@ impl TextSet {
         TextSet { items = [] }
     }
 
-    pub pure fn contains(self, key Text) Bool {
+    pub pure fn contains(self, key Text) bool {
         for it in self.items {
             if it == key {
                 return true
@@ -99,7 +99,7 @@ impl TextSet {
         false
     }
 
-    pub pure fn insert(inout self, key Text) Bool {
+    pub pure fn insert(inout self, key Text) bool {
         if self.contains(key) {
             return false
         }
@@ -121,7 +121,7 @@ impl TextSet {
 pub record PackedStructField {
     pub struct_name Text
     pub field_name  Text
-    pub byte_offset Int
+    pub byte_offset int
     pub kind        Text
 }
 
@@ -139,35 +139,35 @@ pub record ShaderParam {
     pub name      Text
     pub ty        Text
     pub elem_ty   Text
-    pub is_inout  Bool
-    pub is_buf    Bool
-    pub sw_bytes  Int
-    pub sw_signed Bool
-    pub bf16_buf  Bool
+    pub is_inout  bool
+    pub is_buf    bool
+    pub sw_bytes  int
+    pub sw_signed bool
+    pub bf16_buf  bool
 }
 
 pub record ShaderKernel {
     pub name          Text
-    pub has_wg        Bool
-    pub wg_x          Int
-    pub wg_y          Int
-    pub wg_z          Int
-    pub has_grid      Bool
-    pub grid_x        Int
-    pub grid_y        Int
-    pub grid_z        Int
-    pub is_bounded    Bool
-    pub simdgroup_mma Bool
+    pub has_wg        bool
+    pub wg_x          int
+    pub wg_y          int
+    pub wg_z          int
+    pub has_grid      bool
+    pub grid_x        int
+    pub grid_y        int
+    pub grid_z        int
+    pub is_bounded    bool
+    pub simdgroup_mma bool
     pub params        List[ShaderParam]
     pub body          json.JsonValue
 }
 
 pub record ShaderAstNode {
     pub kernel_name    Text
-    pub barrier_before Bool
-    pub fused          Bool
-    pub has_vram_slot  Bool
-    pub vram_slot      Int
+    pub barrier_before bool
+    pub fused          bool
+    pub has_vram_slot  bool
+    pub vram_slot      int
 }
 
 pub record ShaderFusion {
@@ -181,15 +181,15 @@ pub record ShaderFusion {
 
 pub record ShaderAstGraph {
     pub fn_name         Text
-    pub barriers        Int
-    pub vram_slots_used Int
+    pub barriers        int
+    pub vram_slots_used int
     pub nodes           List[ShaderAstNode]
     pub fusions         List[ShaderFusion]
 }
 
 pub record SharedArrDecl {
     pub name       Text
-    pub count      Int
+    pub count      int
     pub elem_taut  Text
     pub elem_wgsl  Text
     pub elem_glsl  Text
@@ -204,7 +204,7 @@ pub record ShaderBundle {
     pub tensor_graphs      List[json.JsonValue]
 }
 
-pure fn sh_parse_int3(val Option[json.JsonValue]) (Bool, Int, Int, Int) {
+pure fn sh_parse_int3(val Option[json.JsonValue]) (bool, int, int, int) {
     match val {
         Some(json.JArr(xs)) => {
             if xs.len() >= 3 {
@@ -459,7 +459,7 @@ pub pure fn sh_map_scalar(name Text, target ShaderTarget) Text {
 }
 
 @verify.lean("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_gpu_shader_lowering_contract")
-pub pure fn sh_is_known_scalar(name Text) Bool {
+pub pure fn sh_is_known_scalar(name Text) bool {
     name == "Float16" || name == "BFloat16" || name == "Float32" || name == "Float"
         || name == "Float64" || name == "Int32" || name == "Int" || name == "Int64"
         || name == "UInt32" || name == "UInt64" || name == "USize"
@@ -482,7 +482,7 @@ pub pure fn sh_join(xs List[Text], sep Text) Text {
 }
 
 @verify.lean("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_gpu_shader_lowering_contract")
-pub pure fn sh_align_up(off Int, align Int) Int {
+pub pure fn sh_align_up(off int, align int) int {
     if off < 0 || off >= 1048576 {
         return off
     }

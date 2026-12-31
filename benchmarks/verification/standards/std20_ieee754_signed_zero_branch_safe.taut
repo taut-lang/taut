@@ -2,14 +2,14 @@
 // Provenance: Clean-room MIT Taut port of IEEE-754-2019 Section 6.3 signed-zero sign bit laws (Berkeley TestFloat).
 // License: MIT
 
-pub pure fn clamped_reciprocal_pos(x Float64) Float64
+pub pure fn clamped_reciprocal_pos(x f64) f64
     requires x >= 1.0 && x <= 1000.0
     ensures result > 0.0 && result <= 1.0
 {
     1.0 / x
 }
 
-pub fn main() Int {
+pub fn main() int {
     let pz = 0.0
     let nz = -0.0
     // IEEE-754 Sec 6.3: 1.0 / +0.0 == +Inf, 1.0 / -0.0 == -Inf (distinguishing +0.0 vs -0.0)

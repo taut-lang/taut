@@ -8,11 +8,11 @@ import std.text
 import std.verify
 import taut_compiler.syntax
 
-pub const MAX_LOADER_INT Int = 9223372036854775807
-pub const MAX_DFS_DEPTH Int = 256
+pub const MAX_LOADER_INT int = 9223372036854775807
+pub const MAX_DFS_DEPTH int = 256
 
 /// Checked saturating non-negative increment for `--strict-overflow` loop counters.
-pub pure fn sat_inc(i Int) Int
+pub pure fn sat_inc(i int) int
     ensures result >= 0
 {
     if i < 0 {
@@ -25,7 +25,7 @@ pub pure fn sat_inc(i Int) Int
 }
 
 /// Checked saturating non-negative addition for `--strict-overflow` totals.
-pub pure fn sat_add(a Int, b Int) Int
+pub pure fn sat_add(a int, b int) int
     ensures result >= 0
 {
     let x = if a < 0 { 0 } else { a }
@@ -42,14 +42,14 @@ pub pure fn sat_add(a Int, b Int) Int
 }
 
 /// Checked non-negative decrement bounded below by 0.
-pub pure fn sat_dec(i Int) Int
+pub pure fn sat_dec(i int) int
     ensures result >= 0
 {
     if i <= 0 { 0 } else { i - 1 }
 }
 
 /// Safe clamped substring slice guaranteeing `0 <= lo <= hi <= s.len()`.
-pub pure fn safe_slice(s Text, start Int, end Int) Text
+pub pure fn safe_slice(s Text, start int, end int) Text
     ensures s.len() == 0 => result.len() == 0
 {
     let n = s.len()
@@ -87,7 +87,7 @@ pub pure fn safe_slice(s Text, start Int, end Int) Text
 /// Pinned kernel: in a valid topological compile order, every dependency's rank
 /// is non-negative and strictly precedes its importer's rank.
 @verify.lean("loader/proofs/lean4/LoaderLspMetatheory.lean#thm_toposort_edge_respects_order")
-pub pure fn toposort_edge_respects_order(dep_rank Int, user_rank Int) Bool
+pub pure fn toposort_edge_respects_order(dep_rank int, user_rank int) bool
     ensures result == (dep_rank >= 0 && user_rank > dep_rank)
 {
     dep_rank >= 0 && user_rank > dep_rank
@@ -96,7 +96,7 @@ pub pure fn toposort_edge_respects_order(dep_rank Int, user_rank Int) Bool
 /// Pinned kernel: 3-color DFS (`White=0`, `Gray=1`, `Black=2`) encounters a directed
 /// cycle iff an outgoing edge reaches a currently active `Gray` (`1`) ancestor.
 @verify.lean("loader/proofs/lean4/LoaderLspMetatheory.lean#thm_dfs_is_back_edge")
-pub pure fn dfs_is_back_edge(color_tag Int) Bool
+pub pure fn dfs_is_back_edge(color_tag int) bool
     ensures result == (color_tag == 1)
 {
     color_tag == 1
@@ -104,7 +104,7 @@ pub pure fn dfs_is_back_edge(color_tag Int) Bool
 
 /// Pinned kernel: monotonic 3-color DFS state progression `White(0) -> Gray(1) -> Black(2)`.
 @verify.lean("loader/proofs/lean4/LoaderLspMetatheory.lean#thm_dfs_next_color_monotone")
-pub pure fn dfs_next_color(color_tag Int) Int
+pub pure fn dfs_next_color(color_tag int) int
     requires color_tag >= 0 && color_tag <= 2
     ensures result >= 1 && result >= color_tag && result <= 2
 {
@@ -117,7 +117,7 @@ pub pure fn dfs_next_color(color_tag Int) Int
 
 /// Pinned kernel: valid topological rank bounds `0 <= rank < total`.
 @verify.lean("loader/proofs/lean4/LoaderLspMetatheory.lean#thm_topo_rank_valid")
-pub pure fn topo_rank_valid(rank Int, total Int) Bool
+pub pure fn topo_rank_valid(rank int, total int) bool
     ensures result == (0 <= rank && rank < total)
 {
     0 <= rank && rank < total
@@ -125,7 +125,7 @@ pub pure fn topo_rank_valid(rank Int, total Int) Bool
 
 /// Pinned kernel: fail-closed normalization of raw DFS color tags into `{0, 1, 2}`.
 @verify.lean("loader/proofs/lean4/LoaderLspMetatheory.lean#thm_visit_color_tag_safe")
-pub pure fn visit_color_tag_safe(raw Int) Int
+pub pure fn visit_color_tag_safe(raw int) int
     ensures result >= 0 && result <= 2
 {
     if raw == 1 {
@@ -142,19 +142,19 @@ pub pure fn visit_color_tag_safe(raw Int) Int
 // ============================================================================
 
 @derive(Eq, Ord, Hash, Display)
-pub type PkgId = Int where self >= 0
+pub type PkgId = int where self >= 0
 
 @derive(Eq, Ord, Hash, Display)
-pub type ModId = Int where self >= 0
+pub type ModId = int where self >= 0
 
 @derive(Eq, Ord, Hash, Display)
-pub type FileId = Int where self >= 0
+pub type FileId = int where self >= 0
 
 @derive(Eq, Ord, Hash, Display)
-pub type DepEdgeId = Int where self >= 0
+pub type DepEdgeId = int where self >= 0
 
 @derive(Eq, Ord, Hash, Display)
-pub type TopoRank = Int where self >= 0
+pub type TopoRank = int where self >= 0
 
 impl PkgId {
     pub pure fn root() PkgId {
@@ -179,7 +179,7 @@ impl TopoRank {
         TopoRank.from(0)
     }
 
-    pub pure fn is_valid_in(self, total Int) Bool {
+    pub pure fn is_valid_in(self, total int) bool {
         topo_rank_valid(self.raw(), total)
     }
 }
@@ -188,7 +188,7 @@ impl TopoRank {
 // @ffi.repr(UInt8) Tag Enums
 // ============================================================================
 
-@ffi.repr(UInt8)
+@ffi.repr(u8)
 @derive(EnumName)
 pub enum VisitColor {
     White = 0
@@ -197,7 +197,7 @@ pub enum VisitColor {
 }
 
 impl VisitColor {
-    pub pure fn from_raw(raw Int) VisitColor
+    pub pure fn from_raw(raw int) VisitColor
         ensures result.tag() <= 2
     {
         let safe = visit_color_tag_safe(raw)
@@ -210,7 +210,7 @@ impl VisitColor {
         }
     }
 
-    pub pure fn is_gray(self) Bool
+    pub pure fn is_gray(self) bool
         ensures result == (self.tag() == VisitColor.Gray.tag())
     {
         self.tag() == VisitColor.Gray.tag()
@@ -219,7 +219,7 @@ impl VisitColor {
     pub pure fn advance(self) VisitColor
         ensures result.tag() >= 1 && result.tag() <= 2
     {
-        let cur = visit_color_tag_safe(self.tag().as(Int))
+        let cur = visit_color_tag_safe(self.tag().as(int))
         let nxt = dfs_next_color(cur)
         if nxt == 1 {
             VisitColor.Gray
@@ -231,7 +231,7 @@ impl VisitColor {
     }
 }
 
-@ffi.repr(UInt8)
+@ffi.repr(u8)
 @derive(EnumName)
 pub enum DepOrigin {
     OriginLocal = 0
@@ -240,7 +240,7 @@ pub enum DepOrigin {
     OriginPathDep = 3
 }
 
-@ffi.repr(UInt8)
+@ffi.repr(u8)
 @derive(EnumName)
 pub enum LoaderErrKind {
     ErrIo = 0
@@ -361,15 +361,15 @@ impl DepSpec {
         }
     }
 
-    pub pure fn is_path(self) Bool {
+    pub pure fn is_path(self) bool {
         !self.path.is_empty()
     }
 
-    pub pure fn is_git(self) Bool {
+    pub pure fn is_git(self) bool {
         !self.git.is_empty()
     }
 
-    pub pure fn is_version(self) Bool {
+    pub pure fn is_version(self) bool {
         self.path.is_empty() && self.git.is_empty() && !self.version.is_empty()
     }
 
@@ -387,13 +387,13 @@ impl DepSpec {
 }
 
 pub record PolicyRule {
-    pub rule_index Int
+    pub rule_index int
     pub paths      List[Text]
     pub enforce    List[Text]
 }
 
 impl PolicyRule {
-    pub pure fn new(rule_index Int, paths List[Text], enforce List[Text]) PolicyRule {
+    pub pure fn new(rule_index int, paths List[Text], enforce List[Text]) PolicyRule {
         PolicyRule {
             rule_index = rule_index
             paths = paths
@@ -427,9 +427,9 @@ pub record LeanDepSpec {
     pub export_sha256       Text
     pub stubs_sha256        Text
     pub bundle_sha256       Text
-    pub strict_mode         Bool
-    pub verified_decl_count Int
-    pub exported_theorems   Int
+    pub strict_mode         bool
+    pub verified_decl_count int
+    pub exported_theorems   int
     pub modules             List[Text]
     pub axioms              List[Text]
 }
@@ -454,7 +454,7 @@ impl LeanDepSpec {
         }
     }
 
-    pub pure fn is_lower_hex_64(s Text) Bool
+    pub pure fn is_lower_hex_64(s Text) bool
         ensures result => s.len() == 64
     {
         if s.len() != 64 {
@@ -489,7 +489,7 @@ impl LeanDepSpec {
         if s.len() == 0 { s } else { out }
     }
 
-    pub pure fn matches_module(self, mod_name Text) Bool
+    pub pure fn matches_module(self, mod_name Text) bool
         ensures mod_name.len() == 0 => !result
     {
         if mod_name.len() == 0 {
@@ -611,12 +611,12 @@ pub record ImportRef {
     pub raw_path   Text
     pub module_key Text
     pub alias      Text
-    pub line       Int
-    pub col        Int
+    pub line       int
+    pub col        int
 }
 
 impl ImportRef {
-    pub pure fn new(raw_path Text, module_key Text, alias Text, line Int, col Int) ImportRef {
+    pub pure fn new(raw_path Text, module_key Text, alias Text, line int, col int) ImportRef {
         ImportRef {
             raw_path = raw_path
             module_key = module_key
@@ -638,11 +638,11 @@ pub record LoadedFile {
 }
 
 impl LoadedFile {
-    pub pure fn is_ok(self) Bool {
+    pub pure fn is_ok(self) bool {
         self.parse_errors.len() == 0
     }
 
-    pub pure fn decl_count(self) Int {
+    pub pure fn decl_count(self) int {
         self.program.decls.len()
     }
 }
@@ -683,11 +683,11 @@ pub record LoadedProject {
 }
 
 impl LoadedProject {
-    pub pure fn is_ok(self) Bool {
+    pub pure fn is_ok(self) bool {
         self.errors.len() == 0
     }
 
-    pub pure fn total_decls(self) Int
+    pub pure fn total_decls(self) int
         ensures result >= 0
     {
         var total = 0
@@ -701,7 +701,7 @@ impl LoadedProject {
         total
     }
 
-    pub pure fn total_nodes(self) Int
+    pub pure fn total_nodes(self) int
         ensures result >= 0
     {
         var total = 0
@@ -715,7 +715,7 @@ impl LoadedProject {
         total
     }
 
-    pub pure fn has_cycle_error(self) Bool
+    pub pure fn has_cycle_error(self) bool
         ensures self.errors.len() == 0 => !result
     {
         if self.errors.len() == 0 {

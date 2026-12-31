@@ -10,11 +10,11 @@ import std.text
 
 pure fn mir_find_loop_preheader(
     f MirFunc,
-    hdr Int,
-    in_loop List[Bool],
-    preds List[List[Int]]
-) Int {
-    var entry_preds List[Int] = []
+    hdr int,
+    in_loop List[bool],
+    preds List[List[int]]
+) int {
+    var entry_preds List[int] = []
     if hdr >= 0 && hdr < preds.len() {
         var epi = 0
         while epi < preds[hdr].len() {
@@ -36,9 +36,9 @@ pure fn mir_find_loop_preheader(
     -1
 }
 
-pure fn mir_build_reachable_preds(f MirFunc, reachable List[Bool]) List[List[Int]] {
+pure fn mir_build_reachable_preds(f MirFunc, reachable List[bool]) List[List[int]] {
     let nb = f.blocks.len()
-    var preds List[List[Int]] = []
+    var preds List[List[int]] = []
     var bi = 0
     while bi < nb {
         preds.push([])
@@ -63,16 +63,16 @@ pure fn mir_build_reachable_preds(f MirFunc, reachable List[Bool]) List[List[Int
 }
 
 record MirNatLoop {
-    hdr     Int
-    in_loop List[Bool]
-    size    Int
+    hdr     int
+    in_loop List[bool]
+    size    int
 }
 
 pure fn mir_find_natural_loops(
     f MirFunc,
-    idom List[Int],
-    reachable List[Bool],
-    preds List[List[Int]]
+    idom List[int],
+    reachable List[bool],
+    preds List[List[int]]
 ) List[MirNatLoop] {
     let nb = f.blocks.len()
     var hdr_to_idx = List.filled(if nb > 0 { nb } else { 1 }, -1)
@@ -98,7 +98,7 @@ pure fn mir_find_natural_loops(
                     }
                     if li >= 0 && li < loops.len() {
                         var lp = loops[li]
-                        var wl List[Int] = []
+                        var wl List[int] = []
                         if u < lp.in_loop.len() && !lp.in_loop[u] {
                             lp.in_loop[u] = true
                             lp.size = mir_inc(lp.size)
@@ -206,12 +206,12 @@ impl PerceusPlanner {
     pure fn hoist_local_container_in_loop(
         m MirModule,
         inout f MirFunc,
-        lid Int,
-        hdr Int,
-        pre_bb Int,
-        in_loop List[Bool],
-        idom List[Int],
-        reachable List[Bool]
+        lid int,
+        hdr int,
+        pre_bb int,
+        in_loop List[bool],
+        idom List[int],
+        reachable List[bool]
     ) {
         if lid < 0 || lid >= f.locals.len() { return }
         let loc = f.locals[lid]
@@ -315,7 +315,7 @@ impl PerceusPlanner {
                     if !blk_in || !mir_intrin_is_non_growing_container_arg0(ins)
                         || mir_val_list_tail_in_flag(ins.args, tracked) { safe = false }
                     else if ins.op.tag() == MirOpKind.OpIntrin.tag()
-                        && ins.imm_int == MirIntrinKind.MiSimdF32x4Store.tag().as(Int) {
+                        && ins.imm_int == MirIntrinKind.MiSimdF32x4Store.tag().as(int) {
                         has_inloop_mut = true
                     }
                 }
@@ -368,7 +368,7 @@ impl PerceusPlanner {
                             else if ai == 0 && mir_val_in_flag(ins.args[0], tracked) {
                                 ins.args[0] = u_pre
                                 if ins.op.tag() == MirOpKind.OpIntrin.tag()
-                                    && ins.imm_int == MirIntrinKind.MiSimdF32x4Store.tag().as(Int) {
+                                    && ins.imm_int == MirIntrinKind.MiSimdF32x4Store.tag().as(int) {
                                     ins.cow_guard = MirCowGuard.CgUnique
                                 }
                             }
@@ -390,12 +390,12 @@ impl PerceusPlanner {
     pure fn hoist_record_fields_in_loop(
         m MirModule,
         inout f MirFunc,
-        lid Int,
-        hdr Int,
-        pre_bb Int,
-        in_loop List[Bool],
-        idom List[Int],
-        reachable List[Bool]
+        lid int,
+        hdr int,
+        pre_bb int,
+        in_loop List[bool],
+        idom List[int],
+        reachable List[bool]
     ) {
         if lid < 0 || lid >= f.locals.len() { return }
         let loc = f.locals[lid]
@@ -409,10 +409,10 @@ impl PerceusPlanner {
         var out_bad = List.filled(cap, false)
         var drop_v = List.filled(cap, false)
         var val_foff = List.filled(cap, -1)
-        var mut_fields List[Int] = []
+        var mut_fields List[int] = []
         var mut_tys List[MirType] = []
-        var mut_scal_fields List[Int] = []
-        var ro_fields List[Int] = []
+        var mut_scal_fields List[int] = []
+        var ro_fields List[int] = []
         var ro_tys List[MirType] = []
         var has_dom_store = loc.is_inout
         var has_call_rec_addr = false
@@ -579,18 +579,18 @@ impl PerceusPlanner {
     pure fn audit_record_field_hoist_uses(
         m MirModule,
         f MirFunc,
-        in_loop List[Bool],
+        in_loop List[bool],
         val_tys List[MirType],
-        addr_in List[Bool],
-        rec_in List[Bool],
-        faddr_in List[Bool],
-        fval_in List[Bool],
-        fscal_in List[Bool],
-        out_bad List[Bool],
-        val_foff List[Int],
-        mut_fields List[Int],
-        mut_scal_fields List[Int]
-    ) Bool {
+        addr_in List[bool],
+        rec_in List[bool],
+        faddr_in List[bool],
+        fval_in List[bool],
+        fscal_in List[bool],
+        out_bad List[bool],
+        val_foff List[int],
+        mut_fields List[int],
+        mut_scal_fields List[int]
+    ) bool {
         var has_mut = false
         var bi = 0
         while bi < f.blocks.len() {
@@ -638,7 +638,7 @@ impl PerceusPlanner {
                 if mir_val_in_flag(ins.a0, faddr_in) && (!blk_in || ot != MirOpKind.OpCowEnsureUnique.tag()) {
                     return false
                 }
-                var call_io_foffs List[Int] = []
+                var call_io_foffs List[int] = []
                 if mir_val_list_any_in_flag(ins.args, faddr_in) {
                     if !blk_in || ot != MirOpKind.OpCall.tag() { return false }
                     let gidx = m.find_func(ins.imm_str)
@@ -660,7 +660,7 @@ impl PerceusPlanner {
                     if mir_intrin_is_non_growing_container_arg0(ins) {
                         if mir_val_list_tail_in_flag(ins.args, fval_in) { return false }
                         if ins.op.tag() == MirOpKind.OpIntrin.tag()
-                            && ins.imm_int == MirIntrinKind.MiSimdF32x4Store.tag().as(Int)
+                            && ins.imm_int == MirIntrinKind.MiSimdF32x4Store.tag().as(int)
                             && ins.args.len() > 0 {
                             let foff = mir_map_int(val_foff, ins.args[0].raw())
                             if mir_find_int_slot(mut_fields, foff) < 0 { return false }
@@ -702,21 +702,21 @@ impl PerceusPlanner {
 
     pure fn apply_record_field_hoist(
         inout f MirFunc,
-        lid Int,
-        pre_bb Int,
-        in_loop List[Bool],
-        mut_fields List[Int],
+        lid int,
+        pre_bb int,
+        in_loop List[bool],
+        mut_fields List[int],
         mut_tys List[MirType],
-        mut_scal_fields List[Int],
-        ro_fields List[Int],
+        mut_scal_fields List[int],
+        ro_fields List[int],
         ro_tys List[MirType],
-        drop_v List[Bool],
-        addr_in List[Bool],
-        rec_in List[Bool],
-        faddr_in List[Bool],
-        fval_in List[Bool],
-        fscal_in List[Bool],
-        val_foff List[Int]
+        drop_v List[bool],
+        addr_in List[bool],
+        rec_in List[bool],
+        faddr_in List[bool],
+        fval_in List[bool],
+        fscal_in List[bool],
+        val_foff List[int]
     ) {
         if lid < 0 || lid >= f.locals.len() || pre_bb < 0 { return }
         let rec_ty = f.locals[lid].ty
@@ -748,7 +748,7 @@ impl PerceusPlanner {
             mi = mir_inc(mi)
         }
 
-        var ro_only_fields List[Int] = []
+        var ro_only_fields List[int] = []
         var ro_vals List[MirValId] = []
         var ri = 0
         while ri < ro_fields.len() && ri < ro_tys.len() {
@@ -808,7 +808,7 @@ impl PerceusPlanner {
                                 if ms >= 0 && ms < mut_vals.len() {
                                     ins.args[ai] = mut_vals[ms]
                                     if ai == 0 && ins.op.tag() == MirOpKind.OpIntrin.tag()
-                                        && ins.imm_int == MirIntrinKind.MiSimdF32x4Store.tag().as(Int) {
+                                        && ins.imm_int == MirIntrinKind.MiSimdF32x4Store.tag().as(int) {
                                         ins.cow_guard = MirCowGuard.CgUnique
                                     }
                                 } else {
@@ -856,16 +856,16 @@ impl PerceusPlanner {
 
 pure fn mir_compute_cow_unique_region(
     f MirFunc,
-    def_b Int,
-    use_bi Int,
-    ur Int,
-    idom List[Int],
-    reachable List[Bool]
-) List[Bool] {
+    def_b int,
+    use_bi int,
+    ur int,
+    idom List[int],
+    reachable List[bool]
+) List[bool] {
     let nb = f.blocks.len()
     let preds = mir_build_reachable_preds(f, reachable)
     var in_region = List.filled(nb, false)
-    var wl List[Int] = []
+    var wl List[int] = []
     if use_bi >= 0 && use_bi < nb {
         in_region[use_bi] = true
         if use_bi != def_b { wl.push(use_bi) }
@@ -929,12 +929,12 @@ impl MirModule {
     pure fn verify_hoisted_cow_unique(
         self,
         f MirFunc,
-        use_bi Int,
+        use_bi int,
         u_val MirValId,
-        def_block List[Int],
-        idom List[Int],
-        reachable List[Bool]
-    ) Result[Bool, Text] {
+        def_block List[int],
+        idom List[int],
+        reachable List[bool]
+    ) Result[bool, Text] {
         let nb = f.blocks.len()
         let ur = u_val.raw()
         if !u_val.is_some() || ur < 0 || ur >= def_block.len() {
@@ -1001,15 +1001,15 @@ impl MirModule {
     pure fn verify_hoisted_local_cow_unique(
         self,
         f MirFunc,
-        use_bi Int,
-        ur Int,
-        def_b Int,
-        def_i Int,
+        use_bi int,
+        ur int,
+        def_b int,
+        def_i int,
         addr_v MirValId,
-        lid Int,
-        idom List[Int],
-        reachable List[Bool]
-    ) Result[Bool, Text] {
+        lid int,
+        idom List[int],
+        reachable List[bool]
+    ) Result[bool, Text] {
         if lid < 0 || lid >= f.locals.len() || !mir_is_cow_hoistable_container_ty(f.locals[lid].ty) {
             return Err("SSA error in `" ++ f.name ++ "`: CgUnique hoisted CoW requires local List/Bytes OpLocalAddr")
         }
@@ -1108,17 +1108,17 @@ impl MirModule {
     pure fn verify_hoisted_rec_field_cow_unique(
         self,
         f MirFunc,
-        use_bi Int,
-        ur Int,
-        def_b Int,
-        def_i Int,
+        use_bi int,
+        ur int,
+        def_b int,
+        def_i int,
         fa_v MirValId,
         u_rec MirValId,
-        foff Int,
-        def_block List[Int],
-        idom List[Int],
-        reachable List[Bool]
-    ) Result[Bool, Text] {
+        foff int,
+        def_block List[int],
+        idom List[int],
+        reachable List[bool]
+    ) Result[bool, Text] {
         let nb = f.blocks.len()
         if !u_rec.is_some() || u_rec.raw() >= def_block.len() || foff < 0 {
             return Err("SSA error in `" ++ f.name ++ "`: CgUnique nested CoW invalid record base or field offset")

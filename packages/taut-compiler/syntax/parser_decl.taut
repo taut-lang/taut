@@ -81,7 +81,7 @@ impl Parser {
     }
 
     /// Detects unqualified (`foo!(...)`) or qualified (`pkg.foo!(...)`, `a.b.foo!(...)`) macro calls.
-    pub pure fn at_macro_call_start(self) Bool
+    pub pure fn at_macro_call_start(self) bool
         ensures self.tokens.len() == 0 => !result
     {
         if self.tokens.len() == 0 {
@@ -102,7 +102,7 @@ impl Parser {
         self.peek_offset(off).is_kind(TokKind.Bang) && self.peek_offset(step_inc(off)).is_kind(TokKind.LParen)
     }
 
-    pure fn extract_macro_path_depth(self, eid ExprId, depth Int) Text {
+    pure fn extract_macro_path_depth(self, eid ExprId, depth int) Text {
         if depth > 64 || !eid.is_some() {
             return ""
         }
@@ -145,7 +145,7 @@ impl Parser {
         did
     }
 
-    pure fn is_block_item_start(self) Bool {
+    pure fn is_block_item_start(self) bool {
         let tok = self.peek()
         if tok.is_kind(TokKind.At) || tok.is_kind(TokKind.KwPub) || tok.is_kind(TokKind.KwImport)
             || tok.is_kind(TokKind.KwImpl) || tok.is_kind(TokKind.KwTrait) || tok.is_kind(TokKind.KwUnion)
@@ -599,7 +599,7 @@ impl Parser {
         Err(SyntaxError.new("E0013", "unexpected token `" ++ tok.text ++ "` at item position", tok.span))
     }
 
-    pure fn at_fn_start(self) Bool {
+    pure fn at_fn_start(self) bool {
         let tok = self.peek()
         if tok.is_kind(TokKind.KwFn) || tok.is_kind(TokKind.KwPure) || tok.is_kind(TokKind.KwAsync)
             || tok.is_kind(TokKind.KwUnsafe) || tok.is_kind(TokKind.KwComptime) {
@@ -805,7 +805,7 @@ impl Parser {
         inout self,
         vis VisKind,
         attrs List[AttrNode],
-        allow_bodyless Bool,
+        allow_bodyless bool,
         start_sp Span
     ) Result[DeclId, SyntaxError]
         ensures self.tokens.len() == old(self.tokens.len())
@@ -914,7 +914,7 @@ impl Parser {
         inout self,
         vis VisKind,
         attrs List[AttrNode],
-        is_comptime Bool,
+        is_comptime bool,
         start_sp Span
     ) Result[DeclId, SyntaxError]
         ensures self.tokens.len() == old(self.tokens.len())

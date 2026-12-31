@@ -13,23 +13,23 @@ import std.verify
 // =========================================================================
 
 @derive(Eq, Ord, Hash, Display)
-pub type EntityIdx = Int where self >= 0
+pub type EntityIdx = int where self >= 0
 
 @derive(Eq, Ord, Hash, Display)
-pub type EnumSchemaIdx = Int where self >= 0
+pub type EnumSchemaIdx = int where self >= 0
 
 @derive(Eq, Ord, Hash, Display)
-pub type FieldTag = Int where self >= 1
+pub type FieldTag = int where self >= 1
 
 @derive(Eq, Ord, Hash, Display)
-pub type SchemaRev = Int where self >= 1
+pub type SchemaRev = int where self >= 1
 
 @derive(Eq, Ord, Hash, Display)
-pub type LockSeq = Int where self >= 1
+pub type LockSeq = int where self >= 1
 
-pub const EVOLVE_SCHEMA_REV Int = 1
+pub const EVOLVE_SCHEMA_REV int = 1
 
-@ffi.repr(UInt8)
+@ffi.repr(u8)
 pub enum CompatVerdictKind {
     HotfixCompatible     = 0
     WideningBackwardSafe = 1
@@ -47,7 +47,7 @@ impl CompatVerdictKind {
         }
     }
 
-    pub pure fn is_safe(self) Bool {
+    pub pure fn is_safe(self) bool {
         match self {
             HotfixCompatible => true
             WideningBackwardSafe => true
@@ -57,7 +57,7 @@ impl CompatVerdictKind {
     }
 }
 
-@ffi.repr(UInt8)
+@ffi.repr(u8)
 pub enum EvolutionIssueKind {
     IssueInvalidTag              = 0
     IssueDuplicateTag            = 1
@@ -104,7 +104,7 @@ impl EvolutionIssueKind {
     }
 }
 
-@ffi.repr(UInt8)
+@ffi.repr(u8)
 pub enum EvolveMainCmd {
     MainCmdCheck         = 0
     MainCmdVerifyLock    = 1
@@ -141,10 +141,10 @@ impl EvolveMainCmd {
 // =========================================================================
 
 pub record RangeBounds {
-    pub has_min Bool
-    pub min_val Int
-    pub has_max Bool
-    pub max_val Int
+    pub has_min bool
+    pub min_val int
+    pub has_max bool
+    pub max_val int
 }
 
 impl RangeBounds {
@@ -152,15 +152,15 @@ impl RangeBounds {
         RangeBounds { has_min = false, min_val = 0, has_max = false, max_val = 0 }
     }
 
-    pub pure fn closed(lo Int, hi Int) RangeBounds {
+    pub pure fn closed(lo int, hi int) RangeBounds {
         RangeBounds { has_min = true, min_val = lo, has_max = true, max_val = hi }
     }
 
-    pub pure fn is_bounded(self) Bool {
+    pub pure fn is_bounded(self) bool {
         self.has_min || self.has_max
     }
 
-    pub pure fn equals(self, other RangeBounds) Bool {
+    pub pure fn equals(self, other RangeBounds) bool {
         self.has_min == other.has_min
             && self.has_max == other.has_max
             && (!self.has_min || self.min_val == other.min_val)
@@ -180,14 +180,14 @@ impl RangeBounds {
 }
 
 pub record EntityField {
-    pub tag          Int
+    pub tag          int
     pub name         Text
     pub type_name    Text
-    pub required     Bool
-    pub has_default  Bool
+    pub required     bool
+    pub has_default  bool
     pub default_sql  Text
     pub renamed_from Text
-    pub allow_loss   Bool
+    pub allow_loss   bool
     pub bounds       RangeBounds
 }
 
@@ -195,14 +195,14 @@ pub record LensDeclMeta {
     pub entity_id         Text
     pub from_ver          Text
     pub to_ver            Text
-    pub totality_proved   Bool
-    pub roundtrip_proved  Bool
+    pub totality_proved   bool
+    pub roundtrip_proved  bool
     pub retained_fields   List[Text]
     pub allow_loss_fields List[Text]
 }
 
 impl LensDeclMeta {
-    pub pure fn is_verified(self) Bool {
+    pub pure fn is_verified(self) bool {
         self.totality_proved && self.roundtrip_proved
     }
 
@@ -231,14 +231,14 @@ pub record EntitySchema {
     pub idx           EntityIdx
     pub entity_id     Text
     pub record_name   Text
-    pub version       Int
+    pub version       int
     pub fields        List[EntityField]
-    pub reserved_tags List[Int]
+    pub reserved_tags List[int]
     pub where_checks  List[Text]
 }
 
 impl EntitySchema {
-    pub pure fn find_field_by_tag(self, tag Int) Option[EntityField] {
+    pub pure fn find_field_by_tag(self, tag int) Option[EntityField] {
         for f in self.fields {
             if f.tag == tag {
                 return Some(f)
@@ -256,7 +256,7 @@ impl EntitySchema {
         None
     }
 
-    pub pure fn is_tag_reserved(self, tag Int) Bool {
+    pub pure fn is_tag_reserved(self, tag int) bool {
         for t in self.reserved_tags {
             if t == tag {
                 return true
@@ -267,7 +267,7 @@ impl EntitySchema {
 }
 
 pub record EnumVariantSchema {
-    pub tag           Int
+    pub tag           int
     pub name          Text
     pub payload_types List[Text]
 }
@@ -310,7 +310,7 @@ pub record ProgramSchema {
 // 3. Fail-Closed JSON Parser & Canonical Serializer (`ProgramSchema`)
 // =========================================================================
 
-pure fn ev_is_json_object(v json.JsonValue) Bool {
+pure fn ev_is_json_object(v json.JsonValue) bool {
     match v {
         json.JObj(_) => true
         _ => false
@@ -336,8 +336,8 @@ pure fn ev_parse_str_list(parent json.JsonValue, key Text) Result[List[Text], Te
     }
 }
 
-pure fn ev_parse_int_list(parent json.JsonValue, key Text) Result[List[Int], Text] {
-    var out List[Int] = []
+pure fn ev_parse_int_list(parent json.JsonValue, key Text) Result[List[int], Text] {
+    var out List[int] = []
     match parent.get(key) {
         None => Ok(out)
         Some(v) => match v {

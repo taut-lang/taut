@@ -10,7 +10,7 @@ import std.verify
 // 1. Browser WebGPU ESM Host Dispatcher (`createTautWebGpu`)
 // =========================================================================
 
-pure fn sh_parse_simd_lanes(ty Text) Int {
+pure fn sh_parse_simd_lanes(ty Text) int {
     match sh_strip_brackets(ty, "SimdVec[") {
         Some(inner) => {
             let parts = inner.split(",")
@@ -294,14 +294,14 @@ record PointwiseCtx {
     inputs     TextMap
     locals     TextMap
     lanes      TextSet
-    next_value Int
-    pw_depth   Int
+    next_value int
+    pw_depth   int
     ty         Text
     code       text.TextBuilder
 }
 
 impl PointwiseCtx {
-    pure fn is_lane(self, expr json.JsonValue) Bool {
+    pure fn is_lane(self, expr json.JsonValue) bool {
         let k = expr.get_str("k") ?? ""
         if k == "ident" {
             let s = expr.get_str("n") ?? ""

@@ -10,7 +10,7 @@ import std.text
 import taut_compiler.syntax
 
 pub record TargetDepReport {
-    pub is_target_dependent Bool
+    pub is_target_dependent bool
     pub reasons             List[Text]
 }
 
@@ -80,9 +80,9 @@ impl TargetDepAnalyzer {
         while i < n {
             let ch = s.byte_at(i)
             if ch >= b'A' && ch <= b'Z' {
-                b.push_byte(ch.as(Int) + 32)
+                b.push_byte(ch.as(int) + 32)
             } else {
-                b.push_byte(ch.as(Int))
+                b.push_byte(ch.as(int))
             }
             i = v_inc(i)
         }
@@ -98,7 +98,7 @@ impl TargetDepAnalyzer {
     /// Computes canonical verification cache target key:
     ///   - target-agnostic (`!is_target_dependent`) -> `"target=any"`
     ///   - target-dependent (`is_target_dependent`) -> `"target=<canonical_triple>"`
-    pub pure fn canonical_target_key(is_target_dependent Bool, target_triple Text) Text {
+    pub pure fn canonical_target_key(is_target_dependent bool, target_triple Text) Text {
         if !is_target_dependent {
             "target=any"
         } else {
@@ -106,7 +106,7 @@ impl TargetDepAnalyzer {
         }
     }
 
-    pure fn is_target_dep_type_name(raw Text) Bool {
+    pure fn is_target_dep_type_name(raw Text) bool {
         let leaf = canonical_prim_type_name(TargetDepAnalyzer.leaf_ident(raw))
         leaf.match(
             "ISize" | "USize" | "CLong" | "CULong" | "CSize" | "CSSize"
@@ -117,12 +117,12 @@ impl TargetDepAnalyzer {
         )
     }
 
-    pure fn is_fixed_width_repr_arg(raw Text) Bool {
+    pure fn is_fixed_width_repr_arg(raw Text) bool {
         let leaf = canonical_prim_type_name(TargetDepAnalyzer.leaf_ident(raw))
         leaf.match("Int8" | "UInt8" | "Int16" | "UInt16" | "Int32" | "UInt32" | "Int64" | "UInt64")
     }
 
-    pure fn is_target_dep_intrinsic_name(raw Text) Bool {
+    pure fn is_target_dep_intrinsic_name(raw Text) bool {
         let leaf = TargetDepAnalyzer.leaf_ident(raw)
         if leaf.match(
             "size_of" | "align_of" | "offset_of" | "bit_size_of" | "mem_size_of" | "mem_align_of"

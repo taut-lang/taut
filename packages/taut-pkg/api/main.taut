@@ -17,7 +17,7 @@ import std.verify
 
 attr lean_model(pin Text)
 
-@ffi.repr(UInt8)
+@ffi.repr(u8)
 @derive(EnumName)
 pub enum ApiCliCmd {
     AcCheck    = 0
@@ -53,8 +53,8 @@ pub record ApiCliConfig {
     pub pkg_filter   Text
     pub out_path     Text
     pub next_tag     Text
-    pub require_next Bool
-    pub as_json      Bool
+    pub require_next bool
+    pub as_json      bool
 }
 
 pub record ApiCli {
@@ -305,7 +305,7 @@ impl ApiCli {
 }
 
 @lean_model("proofs/lean4/Tier2PackagesSoundness.lean#thm_api_run_cli_contract")
-pub fn run_cli(argv List[Text]) Int {
+pub fn run_cli(argv List[Text]) int {
     let cli = ApiCli.new()
     let cfg = match cli.parse_config(argv) {
         Ok(c) => c
@@ -446,7 +446,7 @@ pub fn run_cli(argv List[Text]) Int {
     }
 }
 
-pub fn main() Int {
+pub fn main() int {
     let raw = args.argv()
     var tail List[Text] = []
     var i = 1

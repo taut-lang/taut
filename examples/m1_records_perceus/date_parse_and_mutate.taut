@@ -1,14 +1,14 @@
 // Taut M1 Demo: Reusable `Year`/`Month` Aliases, Records, Auto-Derived `Date.parse(...)`,
 // `inout`, `mutate`, Perceus Unique In-Place Reuse (FBIP) & MVS Copy-on-Write, Text & Lists!
 
-pub alias Year  = Int where 1 <= self && self <= 9999
-pub alias Month = Int where 1 <= self && self <= 12
+pub alias Year  = int where 1 <= self && self <= 9999
+pub alias Month = int where 1 <= self && self <= 12
 
-pub pure fn is_leap_year(y Int) Bool {
+pub pure fn is_leap_year(y int) bool {
     (y % 4 == 0 && y % 100 != 0) || (y % 400 == 0)
 }
 
-pub pure fn days_in_month(y Year, m Month) Int
+pub pure fn days_in_month(y Year, m Month) int
     ensures 28 <= result && result <= 31
 {
     match m {
@@ -21,7 +21,7 @@ pub pure fn days_in_month(y Year, m Month) Int
 pub record Date {
     year  Year
     month Month
-    day   Int where 1 <= self && self <= days_in_month(year, month)
+    day   int where 1 <= self && self <= days_in_month(year, month)
 }
 
 pub fn shift_to_prev_year_safe(inout d Date)
@@ -33,7 +33,7 @@ pub fn shift_to_prev_year_safe(inout d Date)
     }
 }
 
-pub fn main() Int {
+pub fn main() int {
     // 1. Statically verified leap Date -> unique `inout` + `mutate` triggers Perceus in-place reuse!
     var d Date = Date { year = 2024, month = 2, day = 29 }
     shift_to_prev_year_safe(d)

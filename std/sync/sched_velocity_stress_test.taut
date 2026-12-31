@@ -3,11 +3,11 @@
 
 import std.testing
 
-async fn tier3_zero_suspend_add(x Int) Int {
+async fn tier3_zero_suspend_add(x int) int {
     x * 3 + 7
 }
 
-async fn tier3_async_yield_steps(n Int) Int {
+async fn tier3_async_yield_steps(n int) int {
     var acc = 0
     var i = 0
     while i < n {
@@ -33,7 +33,7 @@ fn test_tier3_12k_mn_spawns_joins_and_nested_children_live_zero() {
     testing.assert_eq_int(s_acc, 16000000, "4k serial spawn+join checksum")
 
     // 2. 6,000 batched spawns joined in REVERSE order (exercises worker stealing, batch drain & join parking)
-    var handles List[Int] = []
+    var handles List[int] = []
     var b_i = 0
     while b_i < 6000 {
         let idx = b_i
@@ -50,7 +50,7 @@ fn test_tier3_12k_mn_spawns_joins_and_nested_children_live_zero() {
     testing.assert_eq_int(b_acc, 18003000, "6k reverse-order batch join checksum")
 
     // 3. 2,000 nested worker-spawns-child tasks (exercises per-P `runnext` fast handoff & direct chaining)
-    var nested List[Int] = []
+    var nested List[int] = []
     var n_i = 0
     while n_i < 500 {
         let base = n_i
@@ -83,8 +83,8 @@ fn test_tier3_solo_yield_and_2task_channel_ping_pong_live_zero() {
     }
 
     // 2. 2-task bounded-channel ping-pong across M:N workers (exercises M:N wake/park + yield)
-    let ping_ch = chan_bounded[Int](1)
-    let pong_ch = chan_bounded[Int](1)
+    let ping_ch = chan_bounded[int](1)
+    let pong_ch = chan_bounded[int](1)
     let hops = 500
     let p1 = spawn(|| {
             var acc = 0

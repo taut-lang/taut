@@ -10,9 +10,9 @@ import std.encoding.json
 import std.ffi
 import std.verify
 
-pub const WASM_IR_SCHEMA_VERSION Int = 1
+pub const WASM_IR_SCHEMA_VERSION int = 1
 
-@ffi.repr(UInt8)
+@ffi.repr(u8)
 pub enum WasmIrOp {
     IrOpSimple    = 0
     IrOpConstI32  = 1
@@ -35,14 +35,14 @@ pub enum WasmIrOp {
     IrOpMemCtrl   = 18
 }
 
-pure fn wasm_ir_is_obj(v json.JsonValue) Bool {
+pure fn wasm_ir_is_obj(v json.JsonValue) bool {
     match v {
         json.JObj(_) => true
         _ => false
     }
 }
 
-pure fn wasm_ir_hex_nibble(ch Int) Int {
+pure fn wasm_ir_hex_nibble(ch int) int {
     if ch >= 48 && ch <= 57 {
         return ch - 48
     }
@@ -69,18 +69,18 @@ pure fn wasm_ir_parse_hex(raw Text) Result[Bytes, Text] {
     let lim = n - 1
     var i = 0
     while i < lim {
-        let hi = wasm_ir_hex_nibble(b.get(i).as(Int))
-        let lo = wasm_ir_hex_nibble(b.get(i + 1).as(Int))
+        let hi = wasm_ir_hex_nibble(b.get(i).as(int))
+        let lo = wasm_ir_hex_nibble(b.get(i + 1).as(int))
         if hi < 0 || lo < 0 {
             return Err("invalid hex digit in data segment")
         }
-        out.push(((hi << 4) | lo).as!(UInt8))
+        out.push(((hi << 4) | lo).as!(u8))
         i += 2
     }
     Ok(out)
 }
 
-pure fn wasm_ir_find_name(names List[Text], target Text) Option[Int] {
+pure fn wasm_ir_find_name(names List[Text], target Text) Option[int] {
     var i = 0
     while i < names.len() {
         if names[i] == target {
@@ -91,11 +91,11 @@ pure fn wasm_ir_find_name(names List[Text], target Text) Option[Int] {
     None
 }
 
-pure fn wasm_ir_get_num_float(obj json.JsonValue, key Text) Option[Float] {
+pure fn wasm_ir_get_num_float(obj json.JsonValue, key Text) Option[float] {
     match obj.get_float(key) {
         Some(f) => Some(f)
         None => match obj.get_int(key) {
-            Some(n) => Some(n.as(Float))
+            Some(n) => Some(n.as(float))
             None => None
         }
     }
@@ -219,7 +219,7 @@ pure fn wasm_ir_lookup_mem_op(op Text) Option[WasmOpcode] {
     None
 }
 
-pure fn wasm_ir_default_align(op WasmOpcode) Int {
+pure fn wasm_ir_default_align(op WasmOpcode) int {
     match op {
         OpI32Load8S => 0
         OpI32Load8U => 0
@@ -356,8 +356,8 @@ pure fn wasm_ir_emit_ins_list(
     local_names List[Text],
     global_names List[Text],
     fn_names List[Text],
-    depth Int
-) Result[Int, Text]
+    depth int
+) Result[int, Text]
     ensures match result { Ok(cnt) => cnt >= 0, Err(_) => true }
 {
     if depth < 0 || depth > 64 {
@@ -565,7 +565,7 @@ pure fn wasm_ir_emit_ins_list(
                 } else {
                     b.push_op(OpMemoryGrow)
                 }
-                b.push_u8(0.as(UInt8))
+                b.push_u8(0.as(u8))
             }
         }
         if count < 1073741824 {

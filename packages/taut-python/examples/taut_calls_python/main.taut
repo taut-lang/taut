@@ -34,9 +34,9 @@ pub fn run() Result[Unit, Text] {
         assert !view.is_readonly()
         if !view.is_readonly() {
             for i in 0..n {
-                let b = view.get_u8(i).as(Int)
+                let b = view.get_u8(i).as(int)
                 // Convert ASCII lowercase 'a'..'z' to uppercase in-place!
-                view.set_u8(i, ((b - 32) & 255).as(UInt8))
+                view.set_u8(i, ((b - 32) & 255).as(u8))
             }
         }
     }

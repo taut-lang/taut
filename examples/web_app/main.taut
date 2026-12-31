@@ -71,7 +71,7 @@ pub fn build_app() WebApp {
         .use_mw(timing_middleware())
 }
 
-pub fn main() Int {
+pub fn main() int {
     let app = build_app()
     let port_box = AtomicInt.new(0)
     let stop_flag = AtomicInt.new(0)

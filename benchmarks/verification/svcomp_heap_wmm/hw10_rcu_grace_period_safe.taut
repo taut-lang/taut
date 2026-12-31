@@ -18,11 +18,11 @@ pub enum RcuRej {
 
 // ptr: 0=old_obj, 1=new_obj; r_held: -1=none, 0=reading old, 1=reading new; old_freed: Bool
 pub record RcuState {
-    ptr Int
-    r_held Int
-    grace_started Bool
-    grace_done Bool
-    old_freed Bool
+    ptr int
+    r_held int
+    grace_started bool
+    grace_done bool
+    old_freed bool
     where (ptr == 0 || ptr == 1) && -1 <= r_held && r_held <= 1
 }
 
@@ -35,7 +35,7 @@ pub pure fn rcu_evs(_s RcuState) List[RcuEv] {
 }
 
 // Zero Use-After-Free invariant: if old_freed is true, no reader may ever hold a reference to old_obj (0)!
-pub pure fn inv_rcu_no_uaf(s RcuState) Bool {
+pub pure fn inv_rcu_no_uaf(s RcuState) bool {
     !(s.old_freed && s.r_held == 0)
 }
 
@@ -72,4 +72,4 @@ impl StateMachine for RcuState {
     }
 }
 
-pub fn main() Int { 0 }
+pub fn main() int { 0 }

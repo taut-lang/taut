@@ -14,7 +14,7 @@ import taut_compiler.syntax
 /// Emits standalone, Kova-compilable Pure-Taut source code specialized to a compiled
 /// `@verify.model_check` protocol (`sTLA+` / `rattle-http1` style native flat-row stepper).
 pub record McKovaEmitter {
-    pub version Int
+    pub version int
 }
 
 impl McKovaEmitter {
@@ -41,8 +41,8 @@ impl McKovaEmitter {
     @deny(wildcard_match)
     pure fn emit_bytecode_op_taut(
         op McBytecodeOp,
-        imm Int,
-        aux Int,
+        imm int,
+        aux int,
         tb text.TextBuilder
     ) {
         match op {
@@ -55,12 +55,12 @@ impl McKovaEmitter {
             OpLoadCurSlot => {
                 tb.push("            stk[sp] = cur[cur_base + ")
                 tb.push_int(imm)
-                tb.push("].wrapping_as(Int); sp = sp + 1\n")
+                tb.push("].wrapping_as(int); sp = sp + 1\n")
             }
             OpLoadNextSlot => {
                 tb.push("            stk[sp] = nxt[")
                 tb.push_int(imm)
-                tb.push("].wrapping_as(Int); sp = sp + 1\n")
+                tb.push("].wrapping_as(int); sp = sp + 1\n")
             }
             OpLoadLocal => {
                 tb.push("            stk[sp] = loc[")
@@ -128,7 +128,7 @@ impl McKovaEmitter {
             OpStoreNextSlot => {
                 tb.push("            sp = sp - 1; nxt[")
                 tb.push_int(imm)
-                tb.push("] = stk[sp].wrapping_as(UInt64)\n")
+                tb.push("] = stk[sp].wrapping_as(u64)\n")
             }
             OpRetAccept => { tb.push("            return 1\n") }
             OpRetReject => { tb.push("            return 0\n") }
@@ -144,7 +144,7 @@ impl McKovaEmitter {
     ) {
         tb.push("pub pure fn ")
         tb.push(fn_name)
-        tb.push("(cur List[UInt64], cur_base Int, ev_tag Int, ev_p0 Int, ev_p1 Int, inout nxt List[UInt64]) Int {\n")
+        tb.push("(cur List[u64], cur_base int, ev_tag int, ev_p0 int, ev_p1 int, inout nxt List[u64]) int {\n")
         tb.push("    var stk = List.filled(64, 0)\n")
         tb.push("    var loc = List.filled(32, 0)\n")
         tb.push("    var sp = 0\n")
@@ -183,10 +183,10 @@ impl McKovaEmitter {
         tb.push("// Auto-generated Kova-ready specialized flat-row model-checker kernel for `")
         tb.push(prog.protocol)
         tb.push("`\n")
-        tb.push("// Zero per-state `McVal` heap allocations; direct unboxed `UInt64` stride layout.\n\n")
-        tb.push("pub const MC_STRIDE Int = ")
+        tb.push("// Zero per-state `McVal` heap allocations; direct unboxed `u64` stride layout.\n\n")
+        tb.push("pub const MC_STRIDE int = ")
         tb.push_int(prog.layout.stride)
-        tb.push("\npub const MC_EVENT_COUNT Int = ")
+        tb.push("\npub const MC_EVENT_COUNT int = ")
         tb.push_int(prog.static_events.len())
         tb.push("\n")
         var si = 0
@@ -195,19 +195,19 @@ impl McKovaEmitter {
         {
             tb.push("pub const MC_SLOT_")
             tb.push(McKovaEmitter.sanitize_ident(prog.layout.slots[si].name))
-            tb.push(" Int = ")
+            tb.push(" int = ")
             tb.push_int(si)
             tb.push("\n")
             si = si + 1
         }
-        tb.push("\npub pure fn mc_init_flat_row() List[UInt64] {\n    [")
+        tb.push("\npub pure fn mc_init_flat_row() List[u64] {\n    [")
         var ri = 0
         while ri < prog.init_row.len()
             invariant 0 <= ri && ri <= prog.init_row.len()
         {
             if ri > 0 { tb.push(", ") }
-            tb.push_int(prog.init_row[ri].wrapping_as(Int))
-            tb.push(".wrapping_as(UInt64)")
+            tb.push_int(prog.init_row[ri].wrapping_as(int))
+            tb.push(".wrapping_as(u64)")
             ri = ri + 1
         }
         tb.push("]\n}\n\n")
@@ -241,29 +241,29 @@ impl McKovaEmitter {
 pub record McDiffEquivReport {
     pub protocol             Text
     pub case_name            Text
-    pub used_flat_compiled   Bool
+    pub used_flat_compiled   bool
     pub fallback_reason      Option[Text]
-    pub equiv_ok             Bool
+    pub equiv_ok             bool
     pub mismatch_detail      Option[Text]
     pub verdict              McVerdict
-    pub states_explored      Int
-    pub transitions_explored Int
-    pub dedup_hits           Int
-    pub deadlock_states      Int
+    pub states_explored      int
+    pub transitions_explored int
+    pub dedup_hits           int
+    pub deadlock_states      int
     pub state_space_sha256   Text
-    pub flat_words_stored    Int
-    pub flat_val_allocs      Int
-    pub interp_val_allocs    Int
+    pub flat_words_stored    int
+    pub flat_val_allocs      int
+    pub interp_val_allocs    int
 }
 
 impl McDiffEquivReport {
-    pub pure fn is_exact_match(self) Bool {
+    pub pure fn is_exact_match(self) bool {
         self.equiv_ok
     }
 }
 
 pub record McDiffEquivOracle {
-    pub version Int
+    pub version int
 }
 
 impl McDiffEquivOracle {
@@ -437,7 +437,7 @@ impl McDiffEquivOracle {
         McDiffEquivOracle.verify_flat_vs_interp_equiv_impl(source_path, parsed, spec)
     }
 
-    pure fn verify_source_case_impl(src Text, case_idx Int) Result[McDiffEquivReport, Text] {
+    pure fn verify_source_case_impl(src Text, case_idx int) Result[McDiffEquivReport, Text] {
         let parsed = match syntax.Parser.parse_source(src) {
             Ok(p) => p
             Err(e) => { return Err(e.message) }
@@ -450,7 +450,7 @@ impl McDiffEquivOracle {
     }
 
     /// Convenience entrypoint verifying a single spec index from source text.
-    pub pure fn verify_source_case(src Text, case_idx Int) Result[McDiffEquivReport, Text] {
+    pub pure fn verify_source_case(src Text, case_idx int) Result[McDiffEquivReport, Text] {
         McDiffEquivOracle.verify_source_case_impl(src, case_idx)
     }
 }

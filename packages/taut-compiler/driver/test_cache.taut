@@ -37,24 +37,24 @@ pub record WatchedDirEntry {
 }
 
 pub record TestCacheHit {
-    pub test_count Int
+    pub test_count int
     pub stdout     Text
     pub stderr     Text
-    pub dep_count  Int
+    pub dep_count  int
 }
 
 pub record TestLookupOutcome {
     pub hit         Option[TestCacheHit]
-    pub corrupt_inc Int
+    pub corrupt_inc int
 }
 
 pub record TestRunOutcome {
-    pub exit_code       Int
-    pub test_count      Int
+    pub exit_code       int
+    pub test_count      int
     pub stdout          Text
     pub stderr          Text
-    pub cache_hit       Bool
-    pub corrupt_rejects Int
+    pub cache_hit       bool
+    pub corrupt_rejects int
     pub pkg_kbc_stats   PkgKbcCacheStats
 }
 
@@ -146,7 +146,7 @@ record TestReceiptData {
     compiler_ver Text
     flags_sha    Text
     env_sha      Text
-    test_count   Int
+    test_count   int
     stdout       Text
     stderr       Text
     watched_dirs List[WatchedDirEntry]
@@ -535,7 +535,7 @@ impl TestResultCache {
         inout fseen tv.StrIndex,
         inout wdirs List[Text],
         inout dseen tv.StrIndex
-    ) Int
+    ) int
         ensures result >= 0
     {
         var queue List[Text] = [TestResultCache.canonical_target_path(entry_file)]
@@ -653,7 +653,7 @@ impl TestResultCache {
     pub fn collect_dependency_closure_mode(
         path Text,
         opts CompileOptions,
-        include_tests Bool
+        include_tests bool
     ) Result[(List[TestDepEntry], List[WatchedDirEntry]), Text]
         ensures match result { Ok(_) => path.len() > 0, Err(_) => true }
     {
@@ -808,7 +808,7 @@ impl TestResultCache {
         Ok((dep_entries, dir_entries))
     }
 
-    fn invalidate_slot(path Text, opts CompileOptions, target_triple Text) Bool
+    fn invalidate_slot(path Text, opts CompileOptions, target_triple Text) bool
         ensures path.len() == 0 => !result
     {
         if path.len() == 0 {
@@ -835,10 +835,10 @@ impl TestResultCache {
         path Text,
         opts CompileOptions,
         target_triple Text,
-        test_count Int,
+        test_count int,
         stdout Text,
         stderr Text
-    ) Int
+    ) int
         ensures result >= 0 && result <= 1
     {
         var written = false
@@ -966,14 +966,14 @@ impl TestResultCache {
     }
 
     /// Expands `[workspace]` directories into member package directories for multi-package `tautc test`.
-    fn expand_test_targets(paths List[Text]) Result[(List[Text], List[Bool]), Text]
+    fn expand_test_targets(paths List[Text]) Result[(List[Text], List[bool]), Text]
         ensures match result { Ok(_) => true, Err(_) => paths.len() > 0 }
     {
         if paths.len() == 0 {
             return Ok(([], []))
         }
         var expanded List[Text] = []
-        var is_ws_member List[Bool] = []
+        var is_ws_member List[bool] = []
         var pi = 0
         while pi < paths.len()
             invariant pi >= 0
@@ -1011,7 +1011,7 @@ impl TestResultCache {
     }
 
     /// CLI entry point for `tautc test [--affected] [--force] [--no-cache] <path...>`.
-    pub fn run_workspace_or_multi(paths List[Text], opts CompileOptions) Int
+    pub fn run_workspace_or_multi(paths List[Text], opts CompileOptions) int
         ensures result >= 0
     {
         if paths.len() == 0 {

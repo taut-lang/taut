@@ -7,7 +7,7 @@ import std.text
 import taut_compiler.syntax
 
 pub record ProjectLoader {
-    pub strict Bool
+    pub strict bool
 }
 
 impl ProjectLoader {
@@ -184,7 +184,7 @@ impl ProjectLoader {
     }
 
     /// Lists `.taut` source files directly inside `dir` in deterministic sorted order.
-    fn list_module_taut_files(dir Text, include_tests Bool) List[Text]
+    fn list_module_taut_files(dir Text, include_tests bool) List[Text]
         ensures dir.len() == 0 => result.len() == 0
     {
         var found List[Text] = []
@@ -222,11 +222,11 @@ impl ProjectLoader {
         root_dir Text,
         cur_dir Text,
         rel_key Text,
-        include_tests Bool,
+        include_tests bool,
         inout out_keys List[Text],
         inout out_dirs List[Text],
         inout errors List[LoaderError],
-        depth Int
+        depth int
     )
         ensures cur_dir.len() == 0 => out_keys.len() == old(out_keys.len())
     {
@@ -288,7 +288,7 @@ impl ProjectLoader {
         }
     }
 
-    pure fn find_module_by_key(modules List[LoadedModule], key Text) Int {
+    pure fn find_module_by_key(modules List[LoadedModule], key Text) int {
         var i = 0
         while i < modules.len() {
             if modules[i].key == key {
@@ -299,7 +299,7 @@ impl ProjectLoader {
         -1
     }
 
-    pure fn find_module_by_dir(modules List[LoadedModule], norm_dir Text) Int {
+    pure fn find_module_by_dir(modules List[LoadedModule], norm_dir Text) int {
         var i = 0
         while i < modules.len() {
             if modules[i].dir_path == norm_dir {
@@ -320,7 +320,7 @@ impl ProjectLoader {
         -1
     }
 
-    pure fn path_matches_dir_or_member(queued_path Text, norm_res_path Text) Bool {
+    pure fn path_matches_dir_or_member(queued_path Text, norm_res_path Text) bool {
         let qn = PathUtil.normalize(queued_path)
         if qn == norm_res_path {
             return true
@@ -781,7 +781,7 @@ impl ProjectLoader {
     ///   - Rejects unresolved required imports, missing/cyclic dependencies, conflicting module keys, and budget exhaustion fail-closed
     ///   - Parses every `.taut` file via `taut_compiler.syntax`
     ///   - Computes deterministic topological compile order with fail-closed `E0102` cycle detection
-    pub fn load_project(root_dir Text, std_override Text, include_tests Bool) LoadedProject
+    pub fn load_project(root_dir Text, std_override Text, include_tests bool) LoadedProject
         ensures result.modules.len() <= 512
     {
         ProjectLoader.load_project_with_entry_and_std(root_dir, "", std_override, include_tests, [])
@@ -792,7 +792,7 @@ impl ProjectLoader {
     pub fn load_project_with_preloaded_std(
         root_dir Text,
         std_override Text,
-        include_tests Bool,
+        include_tests bool,
         preloaded_std List[PreloadedStdMod]
     ) LoadedProject
         ensures result.modules.len() <= 512
@@ -824,7 +824,7 @@ impl ProjectLoader {
         root_dir Text,
         single_entry_file Text,
         std_override Text,
-        include_tests Bool,
+        include_tests bool,
         preloaded_std List[PreloadedStdMod]
     ) LoadedProject
         ensures result.modules.len() <= 512

@@ -13,7 +13,7 @@ pub enum KernelLocks {
 }
 
 @lock.acquires(KernelLocks.SessionLock, KernelLocks.StorageTxnLock, KernelLocks.ReceiptLock)
-pub fn safe_multi_lock_step(x Int) Int {
+pub fn safe_multi_lock_step(x int) int {
     x + 1
 }
 
@@ -30,10 +30,10 @@ pub enum LeaseReject {
 }
 
 pub record CustomFencedLease {
-    auth_epoch   Int
-    w1_epoch     Int
-    w2_epoch     Int
-    stale_commit Bool
+    auth_epoch   int
+    w1_epoch     int
+    w2_epoch     int
+    stale_commit bool
 }
 
 pub pure fn init_lease() CustomFencedLease {
@@ -48,8 +48,8 @@ pub pure fn lease_fault_events(s CustomFencedLease) List[LeaseEvent] {
     [Worker2Takeover, Worker1FencedCommit, DropStorageFence]
 }
 
-pub pure fn no_stale_commit(s CustomFencedLease) Bool { !s.stale_commit }
-pub pure fn epoch_positive(s CustomFencedLease) Bool { s.auth_epoch >= 1 }
+pub pure fn no_stale_commit(s CustomFencedLease) bool { !s.stale_commit }
+pub pure fn epoch_positive(s CustomFencedLease) bool { s.auth_epoch >= 1 }
 
 @verify.model_check(
     name = "safe_lease",
@@ -113,8 +113,8 @@ pub enum QuotaReject {
 }
 
 pub record QuotaBudgetProtocol {
-    used  Int
-    limit Int
+    used  int
+    limit int
 }
 
 pub pure fn init_quota() QuotaBudgetProtocol {
@@ -129,7 +129,7 @@ pub pure fn quota_fault_events(s QuotaBudgetProtocol) List[QuotaEvent] {
     [Spend, Refund, UncheckedSpend]
 }
 
-pub pure fn within_budget(s QuotaBudgetProtocol) Bool {
+pub pure fn within_budget(s QuotaBudgetProtocol) bool {
     s.used >= 0 && s.used <= s.limit
 }
 

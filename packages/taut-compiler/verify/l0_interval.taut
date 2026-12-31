@@ -12,7 +12,7 @@ import taut_compiler.syntax
 
 /// Pinned kernel: an interval `[lo, hi]` is non-empty iff `lo <= hi`.
 @verify.lean("proofs/lean4/VerifyMetatheory.lean#thm_iv_valid_sound")
-pub pure fn iv_is_valid(lo Int, hi Int) Bool
+pub pure fn iv_is_valid(lo int, hi int) bool
     ensures result == (lo <= hi)
 {
     lo <= hi
@@ -20,7 +20,7 @@ pub pure fn iv_is_valid(lo Int, hi Int) Bool
 
 /// Pinned kernel: membership `x in [lo, hi]`.
 @verify.lean("proofs/lean4/VerifyMetatheory.lean#thm_iv_contains_sound")
-pub pure fn iv_contains(lo Int, hi Int, x Int) Bool
+pub pure fn iv_contains(lo int, hi int, x int) bool
     ensures result == (lo <= x && x <= hi)
 {
     lo <= x && x <= hi
@@ -28,7 +28,7 @@ pub pure fn iv_contains(lo Int, hi Int, x Int) Bool
 
 /// Pinned kernel: interval containment `[a_lo, a_hi] <= [b_lo, b_hi]`.
 @verify.lean("proofs/lean4/VerifyMetatheory.lean#thm_iv_subset_sound")
-pub pure fn iv_subset(a_lo Int, a_hi Int, b_lo Int, b_hi Int) Bool
+pub pure fn iv_subset(a_lo int, a_hi int, b_lo int, b_hi int) bool
     ensures result == (a_lo <= a_hi && b_lo <= b_hi && a_lo >= b_lo && a_hi <= b_hi)
 {
     a_lo <= a_hi && b_lo <= b_hi && a_lo >= b_lo && a_hi <= b_hi
@@ -36,7 +36,7 @@ pub pure fn iv_subset(a_lo Int, a_hi Int, b_lo Int, b_hi Int) Bool
 
 /// Pinned kernel: lower bound of lattice join `min(a_lo, b_lo)`.
 @verify.lean("proofs/lean4/VerifyMetatheory.lean#thm_iv_join_sound")
-pub pure fn iv_join_lo(a_lo Int, b_lo Int) Int
+pub pure fn iv_join_lo(a_lo int, b_lo int) int
     ensures result <= a_lo && result <= b_lo
 {
     if a_lo <= b_lo { a_lo } else { b_lo }
@@ -44,7 +44,7 @@ pub pure fn iv_join_lo(a_lo Int, b_lo Int) Int
 
 /// Pinned kernel: upper bound of lattice join `max(a_hi, b_hi)`.
 @verify.lean("proofs/lean4/VerifyMetatheory.lean#thm_iv_join_sound")
-pub pure fn iv_join_hi(a_hi Int, b_hi Int) Int
+pub pure fn iv_join_hi(a_hi int, b_hi int) int
     ensures result >= a_hi && result >= b_hi
 {
     if a_hi >= b_hi { a_hi } else { b_hi }
@@ -52,7 +52,7 @@ pub pure fn iv_join_hi(a_hi Int, b_hi Int) Int
 
 /// Pinned kernel: lower bound of lattice intersection `max(a_lo, b_lo)`.
 @verify.lean("proofs/lean4/VerifyMetatheory.lean#thm_iv_inter_sound")
-pub pure fn iv_inter_lo(a_lo Int, b_lo Int) Int
+pub pure fn iv_inter_lo(a_lo int, b_lo int) int
     ensures result >= a_lo && result >= b_lo
 {
     if a_lo >= b_lo { a_lo } else { b_lo }
@@ -60,7 +60,7 @@ pub pure fn iv_inter_lo(a_lo Int, b_lo Int) Int
 
 /// Pinned kernel: upper bound of lattice intersection `min(a_hi, b_hi)`.
 @verify.lean("proofs/lean4/VerifyMetatheory.lean#thm_iv_inter_sound")
-pub pure fn iv_inter_hi(a_hi Int, b_hi Int) Int
+pub pure fn iv_inter_hi(a_hi int, b_hi int) int
     ensures result <= a_hi && result <= b_hi
 {
     if a_hi <= b_hi { a_hi } else { b_hi }
@@ -68,7 +68,7 @@ pub pure fn iv_inter_hi(a_hi Int, b_hi Int) Int
 
 /// Pinned kernel: minimum of 4 corner products for interval multiplication.
 @verify.lean("proofs/lean4/VerifyMetatheory.lean#thm_iv_mul_corners_sound")
-pub pure fn iv_mul_min4(p1 Int, p2 Int, p3 Int, p4 Int) Int
+pub pure fn iv_mul_min4(p1 int, p2 int, p3 int, p4 int) int
     ensures result <= p1 && result <= p2 && result <= p3 && result <= p4
 {
     let m1 = if p1 <= p2 { p1 } else { p2 }
@@ -78,7 +78,7 @@ pub pure fn iv_mul_min4(p1 Int, p2 Int, p3 Int, p4 Int) Int
 
 /// Pinned kernel: maximum of 4 corner products for interval multiplication.
 @verify.lean("proofs/lean4/VerifyMetatheory.lean#thm_iv_mul_corners_sound")
-pub pure fn iv_mul_max4(p1 Int, p2 Int, p3 Int, p4 Int) Int
+pub pure fn iv_mul_max4(p1 int, p2 int, p3 int, p4 int) int
     ensures result >= p1 && result >= p2 && result >= p3 && result >= p4
 {
     let m1 = if p1 >= p2 { p1 } else { p2 }
@@ -88,7 +88,7 @@ pub pure fn iv_mul_max4(p1 Int, p2 Int, p3 Int, p4 Int) Int
 
 /// Pinned kernel: interval excludes zero iff `lo > 0 || hi < 0`.
 @verify.lean("proofs/lean4/VerifyMetatheory.lean#thm_iv_div_nonzero_sound")
-pub pure fn iv_div_nonzero(lo Int, hi Int) Bool
+pub pure fn iv_div_nonzero(lo int, hi int) bool
     ensures result == (lo <= hi && (lo > 0 || hi < 0))
 {
     lo <= hi && (lo > 0 || hi < 0)
@@ -96,7 +96,7 @@ pub pure fn iv_div_nonzero(lo Int, hi Int) Bool
 
 /// Pinned kernel: index interval `[idx_lo, idx_hi]` is strictly in bounds `[0, len_lo)`.
 @verify.lean("proofs/lean4/VerifyMetatheory.lean#thm_iv_bounds_safe_sound")
-pub pure fn iv_bounds_safe(idx_lo Int, idx_hi Int, len_lo Int) Bool
+pub pure fn iv_bounds_safe(idx_lo int, idx_hi int, len_lo int) bool
     ensures result == (idx_lo <= idx_hi && idx_lo >= 0 && idx_hi < len_lo)
 {
     idx_lo <= idx_hi && idx_lo >= 0 && idx_hi < len_lo
@@ -104,7 +104,7 @@ pub pure fn iv_bounds_safe(idx_lo Int, idx_hi Int, len_lo Int) Bool
 
 /// Pinned kernel: exact 64-bit signed addition overflow safety across intervals.
 @verify.lean("proofs/lean4/VerifyMetatheory.lean#thm_iv_add_sound")
-pub pure fn iv_overflow_add_safe(a_lo Int, a_hi Int, b_lo Int, b_hi Int) Bool {
+pub pure fn iv_overflow_add_safe(a_lo int, a_hi int, b_lo int, b_hi int) bool {
     a_lo <= a_hi
         && b_lo <= b_hi
         && (if b_lo < 0 { a_lo >= (-9223372036854775807 - 1) - b_lo } else { true })
@@ -113,7 +113,7 @@ pub pure fn iv_overflow_add_safe(a_lo Int, a_hi Int, b_lo Int, b_hi Int) Bool {
 
 /// Pinned kernel: exact 64-bit signed subtraction overflow safety across intervals.
 @verify.lean("proofs/lean4/VerifyMetatheory.lean#thm_iv_sub_sound")
-pub pure fn iv_overflow_sub_safe(a_lo Int, a_hi Int, b_lo Int, b_hi Int) Bool {
+pub pure fn iv_overflow_sub_safe(a_lo int, a_hi int, b_lo int, b_hi int) bool {
     a_lo <= a_hi
         && b_lo <= b_hi
         && (if b_hi > 0 { a_lo >= (-9223372036854775807 - 1) + b_hi } else { true })
@@ -125,14 +125,14 @@ pub pure fn iv_overflow_sub_safe(a_lo Int, a_hi Int, b_lo Int, b_hi Int) Bool {
 // ============================================================================
 
 pub record Interval {
-    pub lo    Int
-    pub hi    Int
-    pub empty Bool
+    pub lo    int
+    pub hi    int
+    pub empty bool
 }
 
 pub record IvOpResult {
     pub iv          Interval
-    pub overflow_ok Bool
+    pub overflow_ok bool
 }
 
 impl Interval {
@@ -146,13 +146,13 @@ impl Interval {
         Interval { lo = 1, hi = 0, empty = true }
     }
 
-    pub pure fn point(v Int) Interval
+    pub pure fn point(v int) Interval
         ensures !result.empty && result.lo == v && result.hi == v
     {
         Interval { lo = v, hi = v, empty = false }
     }
 
-    pub pure fn range(lo Int, hi Int) Interval
+    pub pure fn range(lo int, hi int) Interval
         ensures !iv_is_valid(lo, hi) => result.empty
         ensures result.empty || result.lo <= result.hi
     {
@@ -171,19 +171,19 @@ impl Interval {
         Interval { lo = 0, hi = MAX_ALLOC_LEN, empty = false }
     }
 
-    pub pure fn is_top(self) Bool {
+    pub pure fn is_top(self) bool {
         !self.empty && self.lo == VERIFY_I64_MIN && self.hi == VERIFY_I64_MAX
     }
 
-    pub pure fn is_point(self) Bool {
+    pub pure fn is_point(self) bool {
         !self.empty && self.lo == self.hi
     }
 
-    pub pure fn contains(self, x Int) Bool {
+    pub pure fn contains(self, x int) bool {
         !self.empty && iv_contains(self.lo, self.hi, x)
     }
 
-    pub pure fn subset_of(self, other Interval) Bool {
+    pub pure fn subset_of(self, other Interval) bool {
         if self.empty { return true }
         if other.empty { return false }
         iv_subset(self.lo, self.hi, other.lo, other.hi)
@@ -417,7 +417,7 @@ impl Interval {
         }
     }
 
-    pub pure fn refine_lt(self, c Int) Interval
+    pub pure fn refine_lt(self, c int) Interval
         ensures (self.empty || c == VERIFY_I64_MIN) => result.empty
         ensures result.empty || result.lo <= result.hi
     {
@@ -425,7 +425,7 @@ impl Interval {
         self.intersect(Interval.range(VERIFY_I64_MIN, wrapping { c - 1 }))
     }
 
-    pub pure fn refine_le(self, c Int) Interval
+    pub pure fn refine_le(self, c int) Interval
         ensures self.empty => result.empty
         ensures result.empty || result.lo <= result.hi
     {
@@ -433,7 +433,7 @@ impl Interval {
         self.intersect(Interval.range(VERIFY_I64_MIN, c))
     }
 
-    pub pure fn refine_gt(self, c Int) Interval
+    pub pure fn refine_gt(self, c int) Interval
         ensures (self.empty || c == VERIFY_I64_MAX) => result.empty
         ensures result.empty || result.lo <= result.hi
     {
@@ -441,7 +441,7 @@ impl Interval {
         self.intersect(Interval.range(wrapping { c + 1 }, VERIFY_I64_MAX))
     }
 
-    pub pure fn refine_ge(self, c Int) Interval
+    pub pure fn refine_ge(self, c int) Interval
         ensures self.empty => result.empty
         ensures result.empty || result.lo <= result.hi
     {
@@ -449,7 +449,7 @@ impl Interval {
         self.intersect(Interval.range(c, VERIFY_I64_MAX))
     }
 
-    pub pure fn refine_ne(self, c Int) Interval
+    pub pure fn refine_ne(self, c int) Interval
         ensures (self.empty || (self.lo == c && self.hi == c)) => result.empty
         ensures (self.empty || self.lo <= self.hi) => (result.empty || result.lo <= result.hi)
     {
@@ -472,7 +472,7 @@ impl Interval {
     }
 }
 
-pure fn refine_self_interval_pred(arena syntax.AstArena, eid syntax.ExprId, iv Interval, depth Int) Interval {
+pure fn refine_self_interval_pred(arena syntax.AstArena, eid syntax.ExprId, iv Interval, depth int) Interval {
     if depth > 16 || !eid.is_some() || iv.empty {
         return iv
     }

@@ -63,15 +63,18 @@ impl AstLowerer {
     /// Scans the program AST to determine whether any `std.text` helper methods
     /// (`trim`, `find`, `rfind`, `contains`, `split`, `lines`, `replace_all`, `strip_prefix`,
     /// `strip_suffix`) are called and not already defined in the module.
-    pure fn needs_builtin_text_helpers(self) Bool {
+    pure fn needs_builtin_text_helpers(self) bool {
         var i = 0
         while i < self.arena.exprs.len() {
             let en = self.arena.exprs[i]
             if en.kind.tag() == syntax.ExprKind.ExMethodCall.tag() {
                 let m = en.text
-                if m.match("trim" | "trim_end" | "parse_int" | "to_ascii_lower" | "to_ascii_upper" | "find" | "rfind"
-                    | "contains" | "split" | "lines" | "replace_all" | "strip_prefix" | "strip_suffix")
-                    && self.module.find_func("Text__" ++ m) < 0 {
+                if (m.match("trim" | "trim_start" | "trim_end" | "parse_int" | "to_ascii_lower" | "to_ascii_upper"
+                    | "find" | "find_from" | "find_byte" | "count_byte" | "rfind" | "contains" | "split" | "lines"
+                    | "replace_all" | "replace_first" | "repeat" | "strip_prefix" | "strip_suffix")
+                    && self.module.find_func("Text__" ++ m) < 0)
+                    || (m == "join_text" && self.module.find_func("join_text") < 0)
+                    || (m.match("filled" | "zeroed" | "write_u32_le") && self.module.find_func("Bytes__" ++ m) < 0) {
                     return true
                 }
             }
@@ -83,11 +86,11 @@ impl AstLowerer {
     /// Lazily lowers Pure-Taut `impl Text` stdlib helper methods on demand so multi-module
     /// self-hosted programs (`loader/toml`, `loader/topo`, `driver`, etc.) compile standalone
     /// without bloating small programs that do not call them.
-    pure fn maybe_lower_builtin_text_helpers(inout self) Result[Bool, Text] {
+    pure fn maybe_lower_builtin_text_helpers(inout self) Result[bool, Text] {
         self.maybe_lower_builtin_text_helpers_force(false)
     }
 
-    pure fn maybe_lower_builtin_text_helpers_force(inout self, force Bool) Result[Bool, Text] {
+    pure fn maybe_lower_builtin_text_helpers_force(inout self, force bool) Result[bool, Text] {
         if mir_text_list_has(self.skip_std_shim_mods, "std.text") {
             return Ok(false)
         }
@@ -125,7 +128,7 @@ impl AstLowerer {
         }
     }
 
-    pure fn attrs_contain(attrs List[syntax.AttrNode], path Text) Bool {
+    pure fn attrs_contain(attrs List[syntax.AttrNode], path Text) bool {
         var i = 0
         while i < attrs.len() {
             if attrs[i].path == path {
@@ -140,11 +143,11 @@ impl AstLowerer {
     pure fn extract_self_bounds(
         self,
         eid syntax.ExprId,
-        inout has_lo Bool,
-        inout lo Int,
-        inout has_hi Bool,
-        inout hi Int,
-        depth Int
+        inout has_lo bool,
+        inout lo int,
+        inout has_hi bool,
+        inout hi int,
+        depth int
     ) {
         if !eid.is_some() || depth > 16 {
             return
@@ -229,7 +232,7 @@ impl AstLowerer {
     }
 
     /// Lowers list literals `[e0, e1, ...]`, honoring `VerifiedHir` element type when present.
-    pure fn lower_list_lit_expr(inout self, eid syntax.ExprId, e syntax.ExprNode, depth Int) Result[MirValId, Text] {
+    pure fn lower_list_lit_expr(inout self, eid syntax.ExprId, e syntax.ExprNode, depth int) Result[MirValId, Text] {
         var elems List[MirValId] = []
         let hty = self.hint_expr_type(eid)
         var elem_name = if self.has_hir && hty.kind.tag() == MirTypeKind.MtList.tag() && !hty.elem_name.is_empty() {
@@ -264,7 +267,7 @@ impl AstLowerer {
 
     /// Lowers `xs[idx]` (and `s[lo..hi]` / `s[lo..=hi]` range slices) for `List[T]`, `Bytes`, and `Text`,
     /// attaching `VerifiedHir` proven-in-bounds metadata (`MirProvedFlag.MpfBounds`) fail-closed.
-    pure fn lower_index_expr(inout self, eid syntax.ExprId, e syntax.ExprNode, depth Int) Result[MirValId, Text] {
+    pure fn lower_index_expr(inout self, eid syntax.ExprId, e syntax.ExprNode, depth int) Result[MirValId, Text] {
         let base = self.lower_expr(e.lhs, mir_inc(depth))?
         let bty = self.val_type(base)
         // Check range slice `s[lo..hi]` / `s[lo..=hi]` parsed as `ExIndex(_, ExRange)`
@@ -337,7 +340,7 @@ impl AstLowerer {
     }
 
     /// Lowers open-start `s[..hi]` / `s[..=hi]` / `s[..]` slices on `Text`.
-    pure fn lower_slice_expr(inout self, e syntax.ExprNode, depth Int) Result[MirValId, Text] {
+    pure fn lower_slice_expr(inout self, e syntax.ExprNode, depth int) Result[MirValId, Text] {
         let base = self.lower_expr(e.lhs, mir_inc(depth))?
         let lo_v = self.emit_const_int(0)
         var hi_v = if e.rhs.is_some() {
@@ -364,7 +367,7 @@ impl AstLowerer {
     }
 
     /// Lowers `opt ?? fallback` null-coalescing on `Option[T]`.
-    pure fn lower_coalesce_expr(inout self, e syntax.ExprNode, depth Int) Result[MirValId, Text] {
+    pure fn lower_coalesce_expr(inout self, e syntax.ExprNode, depth int) Result[MirValId, Text] {
         let lhs = self.lower_expr(e.lhs, mir_inc(depth))?
         let sty = self.val_type(lhs)
         let pay_ty = if !sty.elem_name.is_empty() {
@@ -429,7 +432,7 @@ impl AstLowerer {
         type_name Text,
         method_name Text,
         arg_vals List[MirValId],
-        depth Int
+        depth int
     ) Result[MirValId, Text] {
         if depth > 64 { return Err("MIR lowering depth limit exceeded") }
         if type_name == "List" && (method_name == "new" || method_name == "with_capacity") {
@@ -566,7 +569,7 @@ impl AstLowerer {
         Ok(MirValId.none())
     }
 
-    pure fn emit_distinct_try_from(inout self, dd MirDistinctDef, v MirValId, depth Int) Result[MirValId, Text] {
+    pure fn emit_distinct_try_from(inout self, dd MirDistinctDef, v MirValId, depth int) Result[MirValId, Text] {
         if depth > 64 { return Err("MIR lowering depth limit exceeded") }
         if dd.where_expr_raw > 0
             && (dd.has_niche || (!dd.has_lo && !dd.has_hi) || self.distinct_where_has_extra_pred(dd.where_expr_raw)) {
@@ -844,6 +847,24 @@ impl AstLowerer {
                 )
                 ins.a0 = recv
                 ins.a1 = arg_vals[0]
+                self.emit_inst(ins)
+                return Ok(self.emit_const_unit())
+            }
+            if method_name == "push_slice" && arg_vals.len() == 3 {
+                let sl = self.fresh_val(MirType.text_ty())
+                var si = MirInst.make(sl, MirOpKind.OpTextSlice, MirType.text_ty())
+                si.a0 = arg_vals[0]
+                si.a1 = arg_vals[1]
+                si.args = [arg_vals[2]]
+                self.emit_inst(si)
+                var ins = MirInst.make_guarded(
+                    MirValId.none(),
+                    MirOpKind.OpTbPushStr,
+                    MirType.unit(),
+                    MirCowGuard.CgUnique
+                )
+                ins.a0 = recv
+                ins.a1 = sl
                 self.emit_inst(ins)
                 return Ok(self.emit_const_unit())
             }
@@ -1172,7 +1193,7 @@ impl AstLowerer {
         Ok(MirValId.none())
     }
 
-    pure fn attrs_has_derive(self, attrs List[syntax.AttrNode], derive_name Text) Bool {
+    pure fn attrs_has_derive(self, attrs List[syntax.AttrNode], derive_name Text) bool {
         var i = 0
         while i < attrs.len() {
             if attrs[i].path == "derive" {

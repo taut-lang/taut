@@ -123,16 +123,16 @@ impl MutantAuditRecord {
 pub record TargetSurfaceC {
     pub program_symbol           Text
     pub adequacy_verdict         taut_kernel.SurfaceAdequacyVerdict
-    pub tautology_exempt         Bool
+    pub tautology_exempt         bool
     pub tautology_reason         Text
     pub independent_requirements List[RequirementAuditEntry]
     pub positive_witnesses       List[PositiveWitnessEntry]
     pub negative_witnesses       List[NegativeWitnessEntry]
-    pub total_mutants            Int
-    pub killed_mutants           Int
-    pub survived_mutants         Int
-    pub equivalent_mutants       Int
-    pub skipped_mutants          Int
+    pub total_mutants            int
+    pub killed_mutants           int
+    pub survived_mutants         int
+    pub equivalent_mutants       int
+    pub skipped_mutants          int
     pub mutants                  List[MutantAuditRecord]
     pub unknown_gaps             List[Text]
     pub missing_properties       List[Text]
@@ -156,7 +156,7 @@ impl TargetSurfaceC {
         None
     }
 
-    pub pure fn has_missing_property(self, prop Text) Bool
+    pub pure fn has_missing_property(self, prop Text) bool
         ensures self.missing_properties.len() == 0 => !result
     {
         if self.missing_properties.len() == 0 {
@@ -244,7 +244,7 @@ impl TargetSurfaceC {
 pub record SurfaceCAdequacyAuditor {}
 
 impl SurfaceCAdequacyAuditor {
-    pure fn is_sorting_target(fn_name Text, sl AstFnBodySlice) Bool {
+    pure fn is_sorting_target(fn_name Text, sl AstFnBodySlice) bool {
         if fn_name.contains("sort") || fn_name.contains("Sort") {
             return true
         }
@@ -291,7 +291,7 @@ impl SurfaceCAdequacyAuditor {
         s
     }
 
-    pure fn is_reflexive_eq_expr(txt Text) Bool {
+    pure fn is_reflexive_eq_expr(txt Text) bool {
         let t = SurfaceCAdequacyAuditor.strip_outer_parens(txt)
         match t.find("==") {
             Some(pos) => {
@@ -303,7 +303,7 @@ impl SurfaceCAdequacyAuditor {
         }
     }
 
-    pure fn is_tautology_ensures_text(txt Text) Bool {
+    pure fn is_tautology_ensures_text(txt Text) bool {
         let t = SurfaceCAdequacyAuditor.strip_outer_parens(txt)
         if t == "true" || t == "result == true" {
             return true
@@ -325,7 +325,7 @@ impl SurfaceCAdequacyAuditor {
 
     /// Detects genuine `@verify.law` / Unit-return / tautological laws (e.g. `eq_refl`) WITHOUT ever
     /// misclassifying stateful `inout` functions (like `sort(inout a Arr2)`).
-    pure fn detect_tautology_or_unit_exemption(sl AstFnBodySlice) (Bool, Bool, Text) {
+    pure fn detect_tautology_or_unit_exemption(sl AstFnBodySlice) (bool, bool, Text) {
         if sl.is_law {
             return (true, false, "`@verify.law` algebraic law (valid tautological identity; negative witness exempt)")
         }
@@ -407,7 +407,7 @@ impl SurfaceCAdequacyAuditor {
                     var k = 0
                     while k < c2.len() && out.len() < 2 {
                         let pvals = if f.params.len() == 1 { [c0[i]] } else if f.params.len() == 2 { [c0[i], c1[j]] } else { [c0[i], c1[j], c2[k]] }
-                        var bds List[(Text, Int)] = []
+                        var bds List[(Text, int)] = []
                         let ib = text.TextBuilder.new()
                         var bi = 0
                         while bi < f.params.len() && bi < pvals.len() {
@@ -458,7 +458,7 @@ impl SurfaceCAdequacyAuditor {
                 let rv = rprobes[ri]
                 var si = 0
                 while si < sp.len() && out.len() < 2 {
-                    var old_bds List[(Text, Int)] = []
+                    var old_bds List[(Text, int)] = []
                     var fi = 0
                     while fi < rec.field_names.len() && fi < rv.len() {
                         old_bds.push((f.params[0].name ++ "." ++ rec.field_names[fi], rv[fi]))
@@ -471,7 +471,7 @@ impl SurfaceCAdequacyAuditor {
                     if PccMutateFast.check_clauses_all_true(parsed.arena, reqs, old_bds, old_bds, [], []) {
                         let ev = PccMutateFast.eval_mir_ext(orig_mod, f, sargs, rv, [], 0)
                         if ev.status.tag() == MirEvalStatus.EvOk.tag() {
-                            var post_bds List[(Text, Int)] = []
+                            var post_bds List[(Text, int)] = []
                             fi = 0
                             while fi < rec.field_names.len() && fi < ev.rec_out.len() {
                                 post_bds.push((f.params[0].name ++ "." ++ rec.field_names[fi], ev.rec_out[fi]))
@@ -503,7 +503,7 @@ impl SurfaceCAdequacyAuditor {
             var li = 0
             while li < lprobes.len() && out.len() < 2 {
                 let lv = lprobes[li]
-                var old_bds List[(Text, Int)] = []
+                var old_bds List[(Text, int)] = []
                 let sargs = if f.params.len() == 2 {
                     old_bds.push((f.params[1].name, 1))
                     [1, 1]
@@ -536,7 +536,7 @@ impl SurfaceCAdequacyAuditor {
         scoped_src Text,
         fn_name Text,
         probe AstMutant,
-        check_pcc Bool
+        check_pcc bool
     ) Option[NegativeWitnessEntry]
         ensures match result { Some(_) => probe.mutated_source.len() > 0, None => true }
     {
@@ -589,7 +589,7 @@ impl SurfaceCAdequacyAuditor {
         })
     }
 
-    pure fn ensures_mentions_order(enss List[Text]) Bool {
+    pure fn ensures_mentions_order(enss List[Text]) bool {
         var i = 0
         while i < enss.len() {
             let e = enss[i]
@@ -601,7 +601,7 @@ impl SurfaceCAdequacyAuditor {
         false
     }
 
-    pure fn ensures_mentions_length(enss List[Text]) Bool {
+    pure fn ensures_mentions_length(enss List[Text]) bool {
         var i = 0
         while i < enss.len() {
             let e = enss[i]
@@ -614,7 +614,7 @@ impl SurfaceCAdequacyAuditor {
         false
     }
 
-    pure fn ensures_mentions_multiset_or_perm(enss List[Text]) Bool {
+    pure fn ensures_mentions_multiset_or_perm(enss List[Text]) bool {
         var i = 0
         while i < enss.len() {
             let e = enss[i]
@@ -665,11 +665,11 @@ impl SurfaceCAdequacyAuditor {
         parsed syntax.ParseOutput,
         fn_name Text,
         sa_verdict taut_kernel.CoverageVerdict,
-        sa_all_green Bool,
-        sa_failed Int,
-        sa_unproved Int,
-        sb_all_bound Bool,
-        pcc_ok Bool,
+        sa_all_green bool,
+        sa_failed int,
+        sa_unproved int,
+        sb_all_bound bool,
+        pcc_ok bool,
         opts ThreeSurfaceOptions,
         inout mut_cache MutationAuditCache
     ) TargetSurfaceC

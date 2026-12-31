@@ -15,19 +15,19 @@ pub fn test_wave_l1a_transitive_supertrait_laws_and_cycles() {
 pub trait Key: Eq {}
 pub trait UltraKey: Key {}
 
-pub fn key_refl[K Key](k K) Bool
+pub fn key_refl[K Key](k K) bool
     ensures result == true
 {
     k == k
 }
 
-pub fn ultra_refl[U UltraKey](u U) Bool
+pub fn ultra_refl[U UltraKey](u U) bool
     ensures result == true
 {
     u == u
 }
 
-pub fn key_eq_method[K Key](k K) Bool
+pub fn key_eq_method[K Key](k K) bool
     ensures result == true
 {
     k.eq(k)
@@ -40,10 +40,10 @@ pub fn key_eq_method[K Key](k K) Bool
     // 2. Completely custom user-defined root trait with `@verify.law` (ZERO mention of prelude `Eq` anywhere!)
     let custom_src = """
 pub trait CustomTotalEq {
-    pure fn eq(self, other Self) Bool
+    pure fn eq(self, other Self) bool
 
     @verify.law
-    pure fn my_custom_refl_axiom(a Self) Bool
+    pure fn my_custom_refl_axiom(a Self) bool
         ensures result == true
     {
         a.eq(a)
@@ -52,7 +52,7 @@ pub trait CustomTotalEq {
 
 pub trait CustomKey: CustomTotalEq {}
 
-pub fn custom_key_refl[K CustomKey](k K) Bool
+pub fn custom_key_refl[K CustomKey](k K) bool
     ensures result == true
 {
     k == k
@@ -64,7 +64,7 @@ pub fn custom_key_refl[K CustomKey](k K) Bool
 
     // 3. Negative: `[T PartialEq]` has NO `law_refl` -> `ensures result == true { x == x }` MUST BE REJECTED!
     let bad_peq = """
-pub fn bad_refl[T PartialEq](x T) Bool
+pub fn bad_refl[T PartialEq](x T) bool
     ensures result == true
 {
     x == x
@@ -76,10 +76,10 @@ pub fn bad_refl[T PartialEq](x T) Bool
     // 4. Negative: custom trait WITHOUT `@verify.law` -> MUST BE REJECTED!
     let bad_custom = """
 pub trait WeakEq {
-    pure fn eq(self, other Self) Bool
+    pure fn eq(self, other Self) bool
 }
 pub trait WeakKey: WeakEq {}
-pub fn bad_weak[K WeakKey](k K) Bool
+pub fn bad_weak[K WeakKey](k K) bool
     ensures result == true
 {
     k == k
@@ -92,7 +92,7 @@ pub fn bad_weak[K WeakKey](k K) Bool
     let cyc_src = """
 pub trait CycA: CycB {}
 pub trait CycB: CycA {}
-pub fn f[T CycA](x T) Bool
+pub fn f[T CycA](x T) bool
     ensures result == true
 {
     x == x
@@ -113,12 +113,12 @@ pub fn test_wave_l1a_impl_side_law_obligations_positive_and_negative() {
 pub trait Key: Eq {}
 
 pub record GoodKey {
-    pub id  Int
-    pub tag Int
+    pub id  int
+    pub tag int
 }
 
 impl Eq for GoodKey {
-    pub pure fn eq(self, other GoodKey) Bool {
+    pub pure fn eq(self, other GoodKey) bool {
         self.id == other.id && self.tag == other.tag
     }
 }
@@ -126,11 +126,11 @@ impl Eq for GoodKey {
 impl Key for GoodKey {}
 
 pub record SplitKey {
-    pub v Int
+    pub v int
 }
 
 impl PartialEq for SplitKey {
-    pub pure fn eq(self, other SplitKey) Bool {
+    pub pure fn eq(self, other SplitKey) bool {
         self.v == other.v
     }
 }
@@ -139,11 +139,11 @@ impl Eq for SplitKey {}
 impl Key for SplitKey {}
 
 pub record SafeFloatKey {
-    pub score Finite[Float64]
+    pub score Finite[f64]
 }
 
 impl Eq for SafeFloatKey {
-    pub pure fn eq(self, other SafeFloatKey) Bool {
+    pub pure fn eq(self, other SafeFloatKey) bool {
         self.score == other.score
     }
 }
@@ -157,9 +157,9 @@ impl Eq for SafeFloatKey {
 
     // 2. Negative: `impl Eq for BrokenEq` returning `false` -> MUST BE REJECTED!
     let bad_false = """
-pub record BrokenEq { pub id Int }
+pub record BrokenEq { pub id int }
 impl Eq for BrokenEq {
-    fn eq(self, other BrokenEq) Bool {
+    fn eq(self, other BrokenEq) bool {
         false
     }
 }
@@ -170,21 +170,21 @@ impl Eq for BrokenEq {
 
     // 3. Negative: NaN-like `impl Eq for NanEq` comparing unconstrained `Float` field -> MUST BE REJECTED!
     let bad_nan = """
-pub record NanEq { pub x Float }
+pub record NanEq { pub x float }
 impl Eq for NanEq {
-    pub pure fn eq(self, other NanEq) Bool {
+    pub pure fn eq(self, other NanEq) bool {
         self.x == other.x
     }
 }
 """
     let r_nan = PureVerifier.check_source(bad_nan, false)
-    testing.assert_true(!r_nan.ok && r_nan.has_code(DiagCode.E0414), "impl Eq over unconstrained Float field (NaN != NaN) MUST be rejected")
+    testing.assert_true(!r_nan.ok && r_nan.has_code(DiagCode.E0414), "impl Eq over unconstrained float field (NaN != NaN) MUST be rejected")
 
     // 4. Negative: asymmetric `impl Eq for AsymEq` (`self.a <= other.a`) violates `law_sym` -> MUST BE REJECTED!
     let bad_asym = """
-pub record AsymEq { pub a Int }
+pub record AsymEq { pub a int }
 impl Eq for AsymEq {
-    pub pure fn eq(self, other AsymEq) Bool {
+    pub pure fn eq(self, other AsymEq) bool {
         self.a <= other.a
     }
 }
@@ -194,18 +194,18 @@ impl Eq for AsymEq {
 
     // 4b. Negative: asymmetric `cmp` (`if self.a <= other.a { return 0 }`) delegated by `eq` -> MUST BE REJECTED!
     let bad_asym_cmp = """
-pub record AsymCmp { pub a Int }
+pub record AsymCmp { pub a int }
 impl AsymCmp {
-    pub pure fn cmp(self, other AsymCmp) Int {
+    pub pure fn cmp(self, other AsymCmp) int {
         if self.a <= other.a { return 0 }
         1
     }
-    pub pure fn eq(self, other AsymCmp) Bool {
+    pub pure fn eq(self, other AsymCmp) bool {
         self.cmp(other) == 0
     }
 }
 impl PartialEq for AsymCmp {
-    pub pure fn eq(self, other AsymCmp) Bool { self.eq(other) }
+    pub pure fn eq(self, other AsymCmp) bool { self.eq(other) }
 }
 impl Eq for AsymCmp {}
 """
@@ -215,16 +215,16 @@ impl Eq for AsymCmp {}
     // 5. Negative: `impl Key for MissingEq {}` inheriting `Eq.law_refl` with NO `eq` impl -> MUST BE REJECTED!
     let bad_miss = """
 pub trait Key: Eq {}
-pub record MissingEq { pub id Int }
+pub record MissingEq { pub id int }
 impl Key for MissingEq {}
 """
     let r_miss = PureVerifier.check_source(bad_miss, false)
     testing.assert_true(!r_miss.ok && r_miss.has_code(DiagCode.E0411), "impl Key without concrete eq MUST be rejected")
 
     // 6. Negative: `impl UnsignedInt for Int {}` violates `law_nonneg` -> MUST BE REJECTED!
-    let bad_uint = "impl UnsignedInt for Int {}\n"
+    let bad_uint = "impl UnsignedInt for int {}\n"
     let r_uint = PureVerifier.check_source(bad_uint, false)
-    testing.assert_true(!r_uint.ok && r_uint.has_code(DiagCode.E0414), "impl UnsignedInt for signed Int MUST violate law_nonneg")
+    testing.assert_true(!r_uint.ok && r_uint.has_code(DiagCode.E0414), "impl UnsignedInt for signed int MUST violate law_nonneg")
 }
 
 @test
@@ -232,20 +232,20 @@ pub fn test_wave_l1a_trait_method_contracts_generic_caller_and_impl() {
     // 1. Positive: generic `BoundedReader` (`inout self`) & `BoundedSource` + supertrait `FastSource` + valid impls
     let ok_src = """
 pub trait BoundedReader {
-    fn read(inout self, cap Int) Int
+    fn read(inout self, cap int) int
         requires cap >= 0
         ensures result >= 0 && result <= cap
 }
 
 pub trait BoundedSource {
-    fn next_chunk(self, max_len Int) Int
+    fn next_chunk(self, max_len int) int
         requires max_len >= 0
         ensures result >= 0 && result <= max_len
 }
 
 pub trait FastSource: BoundedSource {}
 
-pub fn read_all[R BoundedReader](inout r R, cap Int) Int
+pub fn read_all[R BoundedReader](inout r R, cap int) int
     requires cap >= 0
     ensures result >= 0 && result <= cap
 {
@@ -253,14 +253,14 @@ pub fn read_all[R BoundedReader](inout r R, cap Int) Int
     n
 }
 
-pub fn use_source[S BoundedSource](s S, n Int) Int
+pub fn use_source[S BoundedSource](s S, n int) int
     requires n >= 0
     ensures result >= 0 && result <= n
 {
     s.next_chunk(n)
 }
 
-pub fn use_fast[F FastSource](f F, n Int) Int
+pub fn use_fast[F FastSource](f F, n int) int
     requires n >= 0
     ensures result >= 0 && result <= n
 {
@@ -268,10 +268,10 @@ pub fn use_fast[F FastSource](f F, n Int) Int
     got
 }
 
-pub record FixedSource { pub chunk Int }
+pub record FixedSource { pub chunk int }
 
 impl BoundedSource for FixedSource {
-    fn next_chunk(self, limit Int) Int {
+    fn next_chunk(self, limit int) int {
         if limit > 16 { 16 } else { limit }
     }
 }
@@ -284,13 +284,13 @@ impl BoundedSource for FixedSource {
     // 2. Negative: `impl BoundedSource for BrokenSource` returning `max_len + 1` -> REJECTED!
     let bad_impl_hi = """
 pub trait BoundedSource {
-    fn next_chunk(self, max_len Int) Int
+    fn next_chunk(self, max_len int) int
         requires max_len >= 0
         ensures result >= 0 && result <= max_len
 }
 pub record BrokenSource {}
 impl BoundedSource for BrokenSource {
-    fn next_chunk(self, max_len Int) Int {
+    fn next_chunk(self, max_len int) int {
         max_len + 1
     }
 }
@@ -301,13 +301,13 @@ impl BoundedSource for BrokenSource {
     // 3. Negative: `impl BoundedSource for NegSource` returning `-1` -> REJECTED!
     let bad_impl_lo = """
 pub trait BoundedSource {
-    fn next_chunk(self, max_len Int) Int
+    fn next_chunk(self, max_len int) int
         requires max_len >= 0
         ensures result >= 0 && result <= max_len
 }
 pub record NegSource {}
 impl BoundedSource for NegSource {
-    fn next_chunk(self, max_len Int) Int {
+    fn next_chunk(self, max_len int) int {
         -1
     }
 }
@@ -318,13 +318,13 @@ impl BoundedSource for NegSource {
     // 4. Negative: `impl` strengthening trait `requires` (`max_len >= 10` vs trait `max_len >= 0`) -> REJECTED!
     let bad_req_str = """
 pub trait BoundedSource {
-    fn next_chunk(self, max_len Int) Int
+    fn next_chunk(self, max_len int) int
         requires max_len >= 0
         ensures result >= 0 && result <= max_len
 }
 pub record StrictSource {}
 impl BoundedSource for StrictSource {
-    fn next_chunk(self, max_len Int) Int
+    fn next_chunk(self, max_len int) int
         requires max_len >= 10
     {
         0
@@ -337,11 +337,11 @@ impl BoundedSource for StrictSource {
     // 5. Negative: generic caller failing trait `requires` (`n` unconstrained) -> REJECTED!
     let bad_caller_req = """
 pub trait BoundedSource {
-    fn next_chunk(self, max_len Int) Int
+    fn next_chunk(self, max_len int) int
         requires max_len >= 0
         ensures result >= 0 && result <= max_len
 }
-pub fn bad_call[S BoundedSource](s S, n Int) Int {
+pub fn bad_call[S BoundedSource](s S, n int) int {
     s.next_chunk(n)
 }
 """
@@ -354,20 +354,20 @@ pub fn test_wave_l1a_non_nan_vs_finite_pos_inf_separation() {
     // Positive: `+Inf = 1.0 / 0.0` IS `NonNaN` (satisfies `inf == inf` and `!result.is_nan()`),
     // and `!x.is_nan()` proves `ensures result == true { x == x }`
     let ok_src = """
-pub pure fn pos_inf_is_reflexive() Bool
+pub pure fn pos_inf_is_reflexive() bool
     ensures result == true
 {
     let inf = 1.0 / 0.0
     inf == inf
 }
 
-pub pure fn pos_inf_is_non_nan() Float
+pub pure fn pos_inf_is_non_nan() float
     ensures !result.is_nan()
 {
     1.0 / 0.0
 }
 
-pub pure fn non_nan_param_refl(x Float) Bool
+pub pure fn non_nan_param_refl(x float) bool
     requires !x.is_nan()
     ensures result == true
 {
@@ -380,7 +380,7 @@ pub pure fn non_nan_param_refl(x Float) Bool
 
     // Negative: `+Inf = 1.0 / 0.0` MUST BE REJECTED where `Finite[Float64]` or `is_finite` is required!
     let bad_inf_fin = """
-pub pure fn bad_inf_finite() Finite[Float64] {
+pub pure fn bad_inf_finite() Finite[f64] {
     let inf = 1.0 / 0.0
     inf
 }
@@ -389,7 +389,7 @@ pub pure fn bad_inf_finite() Finite[Float64] {
     testing.assert_true(!r_bi1.ok && r_bi1.has_code(DiagCode.E0411), "+Inf MUST be rejected for Finite[Float64]")
 
     let bad_inf_ens = """
-pub pure fn bad_inf_ensures() Float
+pub pure fn bad_inf_ensures() float
     ensures is_finite(result)
 {
     let inf = 1.0 / 0.0
@@ -401,7 +401,7 @@ pub pure fn bad_inf_ensures() Float
 
     // Negative: `0.0 / 0.0` (NaN) MUST BE REJECTED even for `x == x`!
     let bad_nan_div = """
-pub pure fn bad_zero_div_zero() Bool
+pub pure fn bad_zero_div_zero() bool
     ensures result == true
 {
     let nan_v = 0.0 / 0.0
@@ -420,21 +420,21 @@ pub trait Idem {
     pure fn op(self) Self
 
     @verify.law
-    pure fn law_idem(x Self) Bool {
+    pure fn law_idem(x Self) bool {
         x.op().op() == x.op()
     }
 }
 
 pub trait SubIdem: Idem {}
 
-pub fn apply_twice[T SubIdem](x T) Bool
+pub fn apply_twice[T SubIdem](x T) bool
     ensures result == true
 {
     x.op().op() == x.op()
 }
 
 pub record ClampBit {
-    pub v Int
+    pub v int
 }
 
 impl Idem for ClampBit {
@@ -456,89 +456,89 @@ impl SubIdem for ClampBit {}
 pub trait Key: Eq {}
 pub trait HashKey: Key + Hash {}
 
-pub fn key_sym[T Key](a T, b T) Bool
+pub fn key_sym[T Key](a T, b T) bool
     requires a == b
     ensures result == true
 {
     b == a
 }
 
-pub fn key_sym_if[T Key](a T, b T) Bool
+pub fn key_sym_if[T Key](a T, b T) bool
     ensures result == true
 {
     if a == b { b == a } else { true }
 }
 
-pub fn key_trans[T Key](a T, b T, c T) Bool
+pub fn key_trans[T Key](a T, b T, c T) bool
     requires a == b && b == c
     ensures result == true
 {
     a == c
 }
 
-pub fn ord_cmp_implies_eq[T Ord](a T, b T) Bool
+pub fn ord_cmp_implies_eq[T Ord](a T, b T) bool
     requires a.cmp(b) == 0
     ensures result == true
 {
     a == b
 }
 
-pub fn ord_eq_implies_cmp[T Ord](a T, b T) Bool
+pub fn ord_eq_implies_cmp[T Ord](a T, b T) bool
     requires a == b
     ensures result == true
 {
     a.cmp(b) == 0
 }
 
-pub fn ord_trans[T Ord](a T, b T, c T) Bool
+pub fn ord_trans[T Ord](a T, b T, c T) bool
     requires a.cmp(b) <= 0 && b.cmp(c) <= 0
     ensures result == true
 {
     a.cmp(c) <= 0
 }
 
-pub fn hash_congruence[K HashKey](a K, b K) Bool
+pub fn hash_congruence[K HashKey](a K, b K) bool
     requires a == b
     ensures result == true
 {
     a.hash() == b.hash()
 }
 
-pub fn hash_congruence_if[K Eq + Hash](a K, b K) Bool
+pub fn hash_congruence_if[K Eq + Hash](a K, b K) bool
     ensures result == true
 {
     if a == b { a.hash() == b.hash() } else { true }
 }
 
 pub record GoodOrd {
-    pub v Int
+    pub v int
 }
 
 impl Eq for GoodOrd {
-    pub pure fn eq(self, other GoodOrd) Bool {
+    pub pure fn eq(self, other GoodOrd) bool {
         self.v == other.v
     }
 }
 
 impl Ord for GoodOrd {
-    pub pure fn cmp(self, other GoodOrd) Int {
+    pub pure fn cmp(self, other GoodOrd) int {
         if self.v < other.v { -1 } else if self.v > other.v { 1 } else { 0 }
     }
 }
 
 pub record GoodHash {
-    pub id   Int
-    pub meta Int
+    pub id   int
+    pub meta int
 }
 
 impl Eq for GoodHash {
-    pub pure fn eq(self, other GoodHash) Bool {
+    pub pure fn eq(self, other GoodHash) bool {
         self.id == other.id
     }
 }
 
 impl Hash for GoodHash {
-    pub pure fn hash(self) NonNegative[Int] {
+    pub pure fn hash(self) NonNegative[int] {
         if self.id < 0 { 0 } else { self.id }
     }
 }
@@ -552,14 +552,14 @@ impl Hash for GoodHash {
     // 3. Trait method contract inheritance (`BoundedRead` -> `SubRead` AND `Result`-returning `Reader.read` -> `SubReader`)
     let read_ok = """
 pub trait BoundedRead {
-    fn read_some(self, max Int) Int
+    fn read_some(self, max int) int
         requires max >= 0
         ensures result >= 0 && result <= max
 }
 
 pub trait SubRead: BoundedRead {}
 
-pub fn use_subread[R SubRead](r R, max Int) Int
+pub fn use_subread[R SubRead](r R, max int) int
     requires max >= 0
     ensures result >= 0 && result <= max
 {
@@ -568,11 +568,11 @@ pub fn use_subread[R SubRead](r R, max Int) Int
     n
 }
 
-pub record IoErr { pub code Int }
-pub record MutSpan[T] { pub len NonNegative[Int] }
+pub record IoErr { pub code int }
+pub record MutSpan[T] { pub len NonNegative[int] }
 
 pub trait MyReader {
-    fn read(inout self, inout dst MutSpan[UInt8]) Result[Int, IoErr]
+    fn read(inout self, inout dst MutSpan[u8]) Result[int, IoErr]
         ensures match result {
             Ok(n) => n >= 0 && n <= dst.len
             Err(_) => true
@@ -581,7 +581,7 @@ pub trait MyReader {
 
 pub trait SubReader: MyReader {}
 
-pub fn read_step[R SubReader](inout r R, inout buf MutSpan[UInt8]) Result[Int, IoErr] {
+pub fn read_step[R SubReader](inout r R, inout buf MutSpan[u8]) Result[int, IoErr] {
     let n = r.read(buf)?
     assert n >= 0 && n <= buf.len
     Ok(n)
@@ -597,7 +597,7 @@ pub fn test_trait_law_chain_mandatory_negative_controls() {
     // NC1: `trait BadKey: PartialEq` -> `[T BadKey]` asserting `x == x` REJECTED!
     let nc_bad_key = """
 pub trait BadKey: PartialEq {}
-pub fn bad_key_refl[T BadKey](x T) Bool
+pub fn bad_key_refl[T BadKey](x T) bool
     ensures result == true
 {
     x == x
@@ -611,7 +611,7 @@ pub fn bad_key_refl[T BadKey](x T) Bool
 pub trait BadOp {
     pure fn op(self) Self
 }
-pub fn bad_op_refl[T PartialEq + BadOp](x T) Bool
+pub fn bad_op_refl[T PartialEq + BadOp](x T) bool
     ensures result == true
 {
     x.op() == x.op()
@@ -624,7 +624,7 @@ pub fn bad_op_refl[T PartialEq + BadOp](x T) Bool
 pub trait BadOp {
     pure fn op(self) Self
 }
-pub fn bad_let_op_refl[T PartialEq + BadOp](x T) Bool
+pub fn bad_let_op_refl[T PartialEq + BadOp](x T) bool
     ensures result == true
 {
     let y = x.op()
@@ -635,7 +635,7 @@ pub fn bad_let_op_refl[T PartialEq + BadOp](x T) Bool
     testing.assert_true(!r2b.ok && r2b.clauses_refuted >= 1, "NC2b: [T PartialEq + BadOp] MUST reject let y = x.op(); y == y")
 
     let nc_bad_let_copy = """
-pub fn bad_let_copy_refl[T PartialEq](x T) Bool
+pub fn bad_let_copy_refl[T PartialEq](x T) bool
     ensures result == true
 {
     let y = x
@@ -651,11 +651,11 @@ pub trait Idem {
     pure fn op(self) Self
 
     @verify.law
-    pure fn law_idem(x Self) Bool {
+    pure fn law_idem(x Self) bool {
         x.op().op() == x.op()
     }
 }
-pub record BrokenIdem { pub v Int }
+pub record BrokenIdem { pub v int }
 impl Idem for BrokenIdem {
     pub pure fn op(self) BrokenIdem {
         BrokenIdem { v = self.v + 1 }
@@ -668,9 +668,9 @@ impl Idem for BrokenIdem {
 
     // NC4: Non-transitive `impl Eq for TolEq` (`abs(self.v - other.v) <= 1`) -> REJECTED at impl site!
     let nc_tol_eq = """
-pub record TolEq { pub v Int }
+pub record TolEq { pub v int }
 impl Eq for TolEq {
-    pub pure fn eq(self, other TolEq) Bool {
+    pub pure fn eq(self, other TolEq) bool {
         self.v - other.v >= -1 && self.v - other.v <= 1
     }
 }
@@ -681,14 +681,14 @@ impl Eq for TolEq {
 
     // NC5: Inconsistent `impl Ord for BadCmp` (`cmp` returns `1` while `eq` checks `v == v`) -> REJECTED!
     let nc_bad_cmp = """
-pub record BadCmp { pub v Int }
+pub record BadCmp { pub v int }
 impl Eq for BadCmp {
-    pub pure fn eq(self, other BadCmp) Bool {
+    pub pure fn eq(self, other BadCmp) bool {
         self.v == other.v
     }
 }
 impl Ord for BadCmp {
-    pub pure fn cmp(self, other BadCmp) Int {
+    pub pure fn cmp(self, other BadCmp) int {
         1
     }
 }
@@ -700,15 +700,15 @@ impl Ord for BadCmp {
     // NC6: Non-transitive `impl Ord for CyclicOrd` (Rock-Paper-Scissors cycle 0 < 1 < 2 < 0) -> REJECTED!
     let nc_cyc_ord = """
 pub record CyclicOrd {
-    pub v Int where self >= 0 && self <= 2
+    pub v int where self >= 0 && self <= 2
 }
 impl Eq for CyclicOrd {
-    pub pure fn eq(self, other CyclicOrd) Bool {
+    pub pure fn eq(self, other CyclicOrd) bool {
         self.v == other.v
     }
 }
 impl Ord for CyclicOrd {
-    pub pure fn cmp(self, other CyclicOrd) Int {
+    pub pure fn cmp(self, other CyclicOrd) int {
         if self.v == other.v { 0 }
         else if (self.v == 0 && other.v == 1) || (self.v == 1 && other.v == 2) || (self.v == 2 && other.v == 0) { -1 }
         else { 1 }
@@ -722,16 +722,16 @@ impl Ord for CyclicOrd {
     // NC7: Inconsistent `impl Hash for BadHash` (hashes `meta` not equated by `eq`) -> REJECTED!
     let nc_bad_hash = """
 pub record BadHash {
-    pub id   Int
-    pub meta Int
+    pub id   int
+    pub meta int
 }
 impl Eq for BadHash {
-    pub pure fn eq(self, other BadHash) Bool {
+    pub pure fn eq(self, other BadHash) bool {
         self.id == other.id
     }
 }
 impl Hash for BadHash {
-    pub pure fn hash(self) NonNegative[Int] {
+    pub pure fn hash(self) NonNegative[int] {
         if self.meta < 0 { 0 } else { self.meta }
     }
 }
@@ -743,13 +743,13 @@ impl Hash for BadHash {
     // NC8: `impl BoundedRead for BrokenReader` (returns `max + 1`) -> REJECTED!
     let nc_broken_rd = """
 pub trait BoundedRead {
-    fn read_some(self, max Int) Int
+    fn read_some(self, max int) int
         requires max >= 0
         ensures result >= 0 && result <= max
 }
 pub record BrokenReader {}
 impl BoundedRead for BrokenReader {
-    fn read_some(self, max Int) Int {
+    fn read_some(self, max int) int {
         max + 1
     }
 }
@@ -760,7 +760,7 @@ impl BoundedRead for BrokenReader {
 
     // NC9: `T: Numeric` & `T: Floating` MUST NOT assume float associativity, reflexivity, or `Finite op Finite -> Finite`!
     let nc_num_assoc = """
-pub fn bad_num_assoc[T Numeric](a T, b T, c T) Bool
+pub fn bad_num_assoc[T Numeric](a T, b T, c T) bool
     ensures result == true
 {
     (a + b) + c == a + (b + c)
@@ -770,7 +770,7 @@ pub fn bad_num_assoc[T Numeric](a T, b T, c T) Bool
     testing.assert_true(!r9a.ok, "NC9a: [T Numeric] MUST NOT prove float associativity (a+b)+c == a+(b+c)")
 
     let nc_flt_assoc = """
-pub fn bad_flt_assoc[T Floating](a T, b T, c T) Bool
+pub fn bad_flt_assoc[T Floating](a T, b T, c T) bool
     ensures result == true
 {
     (a + b) + c == a + (b + c)
@@ -788,7 +788,7 @@ pub fn bad_flt_fin_add[T Floating](a Finite[T], b Finite[T]) Finite[T] {
     testing.assert_true(!r9c.ok, "NC9c: [T Floating] MUST NOT assume Finite[T] + Finite[T] -> Finite[T]")
 
     let nc_flt_fin_assoc = """
-pub fn bad_flt_fin_assoc[T Floating](a Finite[T], b Finite[T], c Finite[T]) Bool
+pub fn bad_flt_fin_assoc[T Floating](a Finite[T], b Finite[T], c Finite[T]) bool
     ensures result == true
 {
     (a + b) + c == a + (b + c)
@@ -798,7 +798,7 @@ pub fn bad_flt_fin_assoc[T Floating](a Finite[T], b Finite[T], c Finite[T]) Bool
     testing.assert_true(!r9d.ok, "NC9d: [T Floating] Finite[T] MUST NOT assume float associativity")
 
     let nc_num_refl = """
-pub fn bad_num_refl[T Numeric](x T) Bool
+pub fn bad_num_refl[T Numeric](x T) bool
     ensures result == true
 {
     x == x

@@ -22,7 +22,7 @@ pub const SPEC_MUTATE_FUNNEL_VERSION Text = "spec-mutate-funnel-v2"
 // 1. Tail-Expr Span + `StmtDelete` & `ElementOverwrite` Body Operators
 // =========================================================================
 
-pure fn is_structured_stmt_word(w Text) Bool {
+pure fn is_structured_stmt_word(w Text) bool {
     w.match(
         "let" | "var" | "if" | "else" | "while" | "for" | "match" | "return"
         | "assert" | "assume" | "break" | "continue" | "ghost" | "proof"
@@ -30,13 +30,13 @@ pure fn is_structured_stmt_word(w Text) Bool {
     )
 }
 
-pure fn is_len_like_field(name Text) Bool {
+pure fn is_len_like_field(name Text) bool {
     name.match("len" | "length" | "size" | "count" | "cap")
 }
 
 /// Finds the final tail expression span `(start, end, line)` inside a function body if the
 /// last non-empty, non-comment statement is a plain expression.
-pure fn find_tail_expr_span(src Text, span FnBodySpan) Option[(Int, Int, Int)] {
+pure fn find_tail_expr_span(src Text, span FnBodySpan) Option[(int, int, int)] {
     let body_lo = step_inc(span.body_start)
     let body_hi = span.body_end
     if body_lo >= body_hi {
@@ -127,7 +127,7 @@ pure fn find_tail_expr_span(src Text, span FnBodySpan) Option[(Int, Int, Int)] {
 }
 
 /// Finds a top-level single `=` assignment offset inside `[lo, hi)` (ignoring `==`, `!=`, `<=`, `>=`, `=>`).
-pure fn find_assign_eq_range(src Text, lo Int, hi Int) Option[Int] {
+pure fn find_assign_eq_range(src Text, lo int, hi int) Option[int] {
     let n = src.len()
     let lim = if hi < n { hi } else { n }
     var p = if lo >= 0 { lo } else { 0 }
@@ -166,7 +166,7 @@ pure fn find_assign_eq_range(src Text, lo Int, hi Int) Option[Int] {
     None
 }
 
-pure fn range_has_braces(src Text, lo Int, hi Int) Bool {
+pure fn range_has_braces(src Text, lo int, hi int) bool {
     let n = src.len()
     let lim = if hi < n { hi } else { n }
     var p = if lo >= 0 { lo } else { 0 }
@@ -188,7 +188,7 @@ pure fn range_has_braces(src Text, lo Int, hi Int) Bool {
 }
 
 /// Searches `[lo, hi)` for `.set(idx, rhs)` and returns `(rhs_start, rhs_end)` for `ElementOverwrite`.
-pure fn find_dot_set_rhs_span(src Text, lo Int, hi Int) Option[(Int, Int)] {
+pure fn find_dot_set_rhs_span(src Text, lo int, hi int) Option[(int, int)] {
     let n = src.len()
     let lim = if hi < n { hi } else { n }
     var p = if lo >= 0 { lo } else { 0 }
@@ -239,13 +239,13 @@ pure fn find_dot_set_rhs_span(src Text, lo Int, hi Int) Option[(Int, Int)] {
     None
 }
 
-pure fn line_has_mut_call(line_txt Text) Bool {
+pure fn line_has_mut_call(line_txt Text) bool {
     line_txt.contains(".set(") || line_txt.contains(".swap(")
         || line_txt.starts_with("swap(") || line_txt.starts_with("mem.swap(")
         || line_txt.contains(".push(")
 }
 
-pure fn is_elem_write_lhs(lhs Text) Bool {
+pure fn is_elem_write_lhs(lhs Text) bool {
     let n = lhs.len()
     if n == 0 {
         return false
@@ -269,11 +269,11 @@ pure fn emit_stmt_delete_and_elem_overwrite(
     file Text,
     src Text,
     span FnBodySpan,
-    start_id Int,
-    start_emitted Int,
-    cap Int,
+    start_id int,
+    start_emitted int,
+    cap int,
     inout out List[SpecMutant]
-) (Int, Int)
+) (int, int)
     requires start_id >= 1 && start_emitted >= 0 && cap >= 1
     ensures result.0 >= 1 && result.1 >= 0
 {
@@ -414,14 +414,14 @@ pub record ScopedFnTarget {
     pub contract_src Text
     pub body_src     Text
     pub scoped_src   Text
-    pub ret_is_int   Bool
-    pub ret_is_bool  Bool
+    pub ret_is_int   bool
+    pub ret_is_bool  bool
 }
 
 impl ScopedFnTarget {
     /// Generates mutants strictly for this single function in memory without re-parsing
     /// or re-scanning unrelated sibling functions in the file.
-    pub pure fn generate_mutants(self, file Text, cap Int) List[SpecMutant]
+    pub pure fn generate_mutants(self, file Text, cap int) List[SpecMutant]
         requires cap >= 1
     {
         SpecMutator.with_cap(cap).generate(file, self.scoped_src)
@@ -429,7 +429,7 @@ impl ScopedFnTarget {
 }
 
 pub record FunnelScoper {
-    pub version Int
+    pub version int
     where version >= 1
 }
 
@@ -479,7 +479,7 @@ impl FunnelScoper {
 // 3. Stage 2 — Microsecond Concrete / Boundary Falsification Pre-Filter
 // =========================================================================
 
-@ffi.repr(UInt8)
+@ffi.repr(u8)
 @derive(Eq)
 pub enum ConcreteProbeKind {
     ConcreteContractKilled    = 0
@@ -515,24 +515,24 @@ impl ConcreteWitness {
 pub record ConcreteProbeResult {
     pub kind    ConcreteProbeKind
     pub witness Option[ConcreteWitness]
-    pub probes  Int
+    pub probes  int
     where probes >= 0
 }
 
 impl ConcreteProbeResult {
-    pub pure fn killed(w ConcreteWitness, probes Int) ConcreteProbeResult
+    pub pure fn killed(w ConcreteWitness, probes int) ConcreteProbeResult
         requires probes >= 0
     {
         ConcreteProbeResult { kind = ConcreteProbeKind.ConcreteContractKilled, witness = Some(w), probes }
     }
 
-    pub pure fn distinguished(w ConcreteWitness, probes Int) ConcreteProbeResult
+    pub pure fn distinguished(w ConcreteWitness, probes int) ConcreteProbeResult
         requires probes >= 0
     {
         ConcreteProbeResult { kind = ConcreteProbeKind.ConcreteNonEquivWitness, witness = Some(w), probes }
     }
 
-    pub pure fn indistinguishable(probes Int) ConcreteProbeResult
+    pub pure fn indistinguishable(probes int) ConcreteProbeResult
         requires probes >= 0
     {
         ConcreteProbeResult { kind = ConcreteProbeKind.ConcreteIndistinguishable, witness = None, probes }
@@ -542,14 +542,14 @@ impl ConcreteProbeResult {
         ConcreteProbeResult { kind = ConcreteProbeKind.ConcreteUnsupported, witness = None, probes = 0 }
     }
 
-    pub pure fn bypasses_stage3(self) Bool {
+    pub pure fn bypasses_stage3(self) bool {
         self.kind.match(ConcreteProbeKind.ConcreteContractKilled | ConcreteProbeKind.ConcreteNonEquivWitness)
     }
 }
 
 /// Pure sorting / vector specification helpers for Stage-2 concrete bank checks.
 pub record ConcreteBoundaryBank {
-    pub schema_version Int
+    pub schema_version int
     where schema_version >= 1
 }
 
@@ -559,20 +559,20 @@ impl ConcreteBoundaryBank {
     }
 
     /// Overflow-safe deterministic scalar boundary bank (`0, 1, -1, 2, -2, ...`).
-    pub pure fn scalar_bank() List[Int]
+    pub pure fn scalar_bank() List[int]
         ensures result.len() == 9
     {
         [0, 1, -1, 2, -2, 7, -7, 1000000, -1000000]
     }
 
     /// Deterministic small-vector boundary bank covering unsorted, pair, duplicate, empty, singleton.
-    pub pure fn vector_bank() List[List[Int]]
+    pub pure fn vector_bank() List[List[int]]
         ensures result.len() == 5
     {
         [[3, 1, 2], [2, 1], [1, 1, 2], [], [5]]
     }
 
-    pub pure fn format_vec(xs List[Int]) Text {
+    pub pure fn format_vec(xs List[int]) Text {
         var tb = text.TextBuilder.new()
         tb.push("[")
         var i = 0
@@ -589,7 +589,7 @@ impl ConcreteBoundaryBank {
         tb.finish()
     }
 
-    pub pure fn vecs_equal(a List[Int], b List[Int]) Bool {
+    pub pure fn vecs_equal(a List[int], b List[int]) bool {
         if a.len() != b.len() {
             return false
         }
@@ -605,7 +605,7 @@ impl ConcreteBoundaryBank {
         true
     }
 
-    pub pure fn is_sorted(xs List[Int]) Bool
+    pub pure fn is_sorted(xs List[int]) bool
         ensures xs.len() <= 1 => result
     {
         let n = xs.len()
@@ -627,7 +627,7 @@ impl ConcreteBoundaryBank {
         }
     }
 
-    pub pure fn count_elem(xs List[Int], v Int) Int
+    pub pure fn count_elem(xs List[int], v int) int
         ensures result >= 0
     {
         var cnt = 0
@@ -643,7 +643,7 @@ impl ConcreteBoundaryBank {
         cnt
     }
 
-    pub pure fn multiset_eq(a List[Int], b List[Int]) Bool {
+    pub pure fn multiset_eq(a List[int], b List[int]) bool {
         if a.len() != b.len() {
             return false
         }
@@ -660,7 +660,7 @@ impl ConcreteBoundaryBank {
         true
     }
 
-    pub pure fn weak_sort_spec_holds(xs List[Int], ys List[Int]) Bool
+    pub pure fn weak_sort_spec_holds(xs List[int], ys List[int]) bool
         ensures ys.len() != xs.len() => !result
     {
         if ys.len() != xs.len() {
@@ -670,7 +670,7 @@ impl ConcreteBoundaryBank {
         }
     }
 
-    pub pure fn strong_sort_spec_holds(xs List[Int], ys List[Int]) Bool
+    pub pure fn strong_sort_spec_holds(xs List[int], ys List[int]) bool
         ensures ys.len() != xs.len() => !result
     {
         if ys.len() != xs.len() {
@@ -680,10 +680,10 @@ impl ConcreteBoundaryBank {
         }
     }
 
-    pub pure fn ref_sort_ints(xs List[Int]) List[Int]
+    pub pure fn ref_sort_ints(xs List[int]) List[int]
         ensures result.len() == xs.len()
     {
-        var out List[Int] = []
+        var out List[int] = []
         var i = 0
         while i < xs.len()
             invariant i >= 0 && i <= xs.len() && out.len() == i
@@ -712,7 +712,7 @@ impl ConcreteBoundaryBank {
         out
     }
 
-    pub pure fn zero_overwrite_ints(xs List[Int]) List[Int]
+    pub pure fn zero_overwrite_ints(xs List[int]) List[int]
         ensures result.len() == xs.len()
     {
         make_int_list(xs.len(), 0)
@@ -722,11 +722,11 @@ impl ConcreteBoundaryBank {
     /// Soundness: a single differing valid input `(pre_ok[i] && orig_outs[i] != mut_outs[i])`
     /// formally refutes `forall x, Pre(x) => orig(x) == mut(x)` in microseconds (`0` false non-equivs).
     pub pure fn probe_scalar_outputs(
-        bank List[Int],
-        pre_ok List[Bool],
-        post_ok List[Bool],
-        orig_outs List[Int],
-        mut_outs List[Int]
+        bank List[int],
+        pre_ok List[bool],
+        post_ok List[bool],
+        orig_outs List[int],
+        mut_outs List[int]
     ) ConcreteProbeResult
         ensures result.probes >= 0
     {
@@ -769,10 +769,10 @@ impl ConcreteBoundaryBank {
     /// weak sort spec (`sorted + len` only) and `ConcreteContractKilled` on a strong sort spec
     /// (`sorted + len + multiset_eq`) in microseconds!
     pub pure fn probe_sort_vector_outputs(
-        bank List[List[Int]],
-        require_multiset Bool,
-        orig_outs List[List[Int]],
-        mut_outs List[List[Int]]
+        bank List[List[int]],
+        require_multiset bool,
+        orig_outs List[List[int]],
+        mut_outs List[List[int]]
     ) ConcreteProbeResult
         ensures result.probes >= 0
     {
@@ -821,7 +821,7 @@ impl ConcreteBoundaryBank {
 // =========================================================================
 
 pub record Stage3BatchItem {
-    pub mutant_idx Int
+    pub mutant_idx int
     pub op         MutationOpKind
     pub desc       Text
     where mutant_idx >= 0
@@ -829,7 +829,7 @@ pub record Stage3BatchItem {
 
 pub record Stage3BatchPlan {
     pub items       List[Stage3BatchItem]
-    pub invocations Int
+    pub invocations int
     where invocations >= 0
 }
 
@@ -852,8 +852,8 @@ impl Stage3BatchPlan {
     ///   - Otherwise, `true => MutantVerdict.Equivalent`, `false => MutantVerdict.Survived`.
     pub pure fn resolve_batch(
         self,
-        batch_ok Bool,
-        equiv_flags List[Bool]
+        batch_ok bool,
+        equiv_flags List[bool]
     ) List[MutantVerdict]
         ensures result.len() == self.items.len()
     {
@@ -932,16 +932,16 @@ impl FunnelCacheKey {
 pub record FunnelFnVerdict {
     pub fn_name               Text
     pub cache_key_digest      Text
-    pub total_mutants         Int
-    pub killed                Int
-    pub equivalent            Int
-    pub survived_weak         Int
-    pub unknown_fail_closed   Int
-    pub stage2_concrete_kills Int
-    pub stage2_witnesses      Int
-    pub stage3_batch_calls    Int
-    pub stage3_batch_items    Int
-    pub cache_hit             Bool
+    pub total_mutants         int
+    pub killed                int
+    pub equivalent            int
+    pub survived_weak         int
+    pub unknown_fail_closed   int
+    pub stage2_concrete_kills int
+    pub stage2_witnesses      int
+    pub stage3_batch_calls    int
+    pub stage3_batch_items    int
+    pub cache_hit             bool
     pub strength              SpecMutateStrength
     pub seal_sha256           Text
     where total_mutants >= 0 && killed >= 0 && equivalent >= 0 && survived_weak >= 0
@@ -953,11 +953,11 @@ impl FunnelFnVerdict {
     pub pure fn compute_seal(
         key_digest Text,
         fn_name Text,
-        total Int,
-        killed Int,
-        equiv Int,
-        survived Int,
-        unknown Int,
+        total int,
+        killed int,
+        equiv int,
+        survived int,
+        unknown int,
         strength SpecMutateStrength
     ) Text {
         var tb = text.TextBuilder.new()
@@ -980,7 +980,7 @@ impl FunnelFnVerdict {
         crypto.crypto_sha256_hex(tb.finish())
     }
 
-    pub pure fn verify_seal(self, expected_key_digest Text) Bool {
+    pub pure fn verify_seal(self, expected_key_digest Text) bool {
         if self.cache_key_digest != expected_key_digest {
             return false
         }
@@ -1007,7 +1007,7 @@ impl FunnelFnVerdict {
         self.seal_sha256 == expected_seal
     }
 
-    pub pure fn require_strong_specs(self) Result[Bool, KernelErr]
+    pub pure fn require_strong_specs(self) Result[bool, KernelErr]
         ensures match result {
         Ok(_) => self.total_mutants > 0 && self.survived_weak == 0 && self.unknown_fail_closed == 0
         Err(_) => true
@@ -1050,9 +1050,9 @@ impl FunnelFnVerdict {
 pub record FunnelMemoCache {
     keys            List[Text]
     verdicts        List[FunnelFnVerdict]
-    hit_cnt         Int
-    miss_cnt        Int
-    corrupt_cnt     Int
+    hit_cnt         int
+    miss_cnt        int
+    corrupt_cnt     int
     where hit_cnt >= 0 && miss_cnt >= 0 && corrupt_cnt >= 0
 }
 
@@ -1061,15 +1061,15 @@ impl FunnelMemoCache {
         FunnelMemoCache { keys = [], verdicts = [], hit_cnt = 0, miss_cnt = 0, corrupt_cnt = 0 }
     }
 
-    pub pure fn hits(self) Int {
+    pub pure fn hits(self) int {
         self.hit_cnt
     }
 
-    pub pure fn misses(self) Int {
+    pub pure fn misses(self) int {
         self.miss_cnt
     }
 
-    pub pure fn corrupt_rejects(self) Int {
+    pub pure fn corrupt_rejects(self) int {
         self.corrupt_cnt
     }
 
@@ -1149,7 +1149,7 @@ impl FunnelMemoCache {
 // =========================================================================
 
 pub record SpecMutateFunnel {
-    pub max_mutants_per_fn Int
+    pub max_mutants_per_fn int
     pub mutator_version    Text
     where max_mutants_per_fn >= 1
 }
@@ -1177,8 +1177,8 @@ impl SpecMutateFunnel {
         key FunnelCacheKey,
         stage2_probes List[ConcreteProbeResult],
         stage3_plan Stage3BatchPlan,
-        stage3_batch_ok Bool,
-        stage3_equiv_flags List[Bool],
+        stage3_batch_ok bool,
+        stage3_equiv_flags List[bool],
         inout cache FunnelMemoCache
     ) FunnelFnVerdict
         ensures result.total_mutants >= 0 && result.killed >= 0 && result.survived_weak >= 0 && !result.cache_hit

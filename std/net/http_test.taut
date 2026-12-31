@@ -711,7 +711,7 @@ fn http_r1_p1_regressions_sse_cr_close_delimited_pipelined_and_drain_timeout() {
     assert srv_bw.join() >= 1
 }
 
-pure fn verify_http_message_ready_min_len_contract(b Bytes) Bool
+pure fn verify_http_message_ready_min_len_contract(b Bytes) bool
     ensures !result || b.len() >= 4
 {
     http_message_ready(b)
@@ -1680,7 +1680,7 @@ fn http_async_timer_wheel_smoke() {
 }
 
 record TestDirectWireHandler {
-    tag Int
+    tag int
 }
 
 impl HttpWireHandler for TestDirectWireHandler {
@@ -1690,8 +1690,8 @@ impl HttpWireHandler for TestDirectWireHandler {
         raw Bytes,
         chunked_body Option[Bytes],
         inout out Bytes,
-        inout delay_ms Int
-    ) Int {
+        inout delay_ms int
+    ) int {
         if req.path_eq(raw, "/direct") {
             let blen = match chunked_body {
                 Some(b) => b.len()

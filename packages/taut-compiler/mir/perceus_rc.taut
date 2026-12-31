@@ -10,7 +10,7 @@ import std.verify
 
 /// Pinned kernel (`DEF-134`): parent's effective liveness must cover every borrowed child's last use.
 @verify.lean("proofs/lean4/MirMetatheory.lean#thm_def134_parent_dominates_child")
-pub pure fn perceus_parent_covers_child(parent_last Int, child_last Int) Bool
+pub pure fn perceus_parent_covers_child(parent_last int, child_last int) bool
     ensures result == (parent_last >= child_last)
 {
     parent_last >= child_last
@@ -18,7 +18,7 @@ pub pure fn perceus_parent_covers_child(parent_last Int, child_last Int) Bool
 
 /// Pinned kernel (`DEF-134`): monotone liveness extension across a `child -> parent` borrow edge.
 @verify.lean("proofs/lean4/MirMetatheory.lean#thm_def134_extend_liveness_monotone")
-pub pure fn perceus_extend_liveness(parent_last Int, child_last Int) Int
+pub pure fn perceus_extend_liveness(parent_last int, child_last int) int
     ensures result >= parent_last && result >= child_last
 {
     if child_last > parent_last { child_last } else { parent_last }
@@ -26,7 +26,7 @@ pub pure fn perceus_extend_liveness(parent_last Int, child_last Int) Int
 
 /// Pinned kernel: shared return epilogue reduces multi-exit drop ops from `O(exits * locals)` to `O(exits + locals)`.
 @verify.lean("proofs/lean4/MirMetatheory.lean#thm_perceus_epilogue_cost_linear")
-pub pure fn perceus_epilogue_ops(exits Int, managed_locals Int) Int
+pub pure fn perceus_epilogue_ops(exits int, managed_locals int) int
     requires exits >= 0 && managed_locals >= 0 && exits <= 1000000 && managed_locals <= 1000000
     ensures result == exits + managed_locals && result >= 0
 {
@@ -35,7 +35,7 @@ pub pure fn perceus_epilogue_ops(exits Int, managed_locals Int) Int
 
 /// Pinned kernel: every scheduled `RcDec` position must occur at or after effective last use (`drop_pos >= eff_last`).
 @verify.lean("proofs/lean4/MirMetatheory.lean#thm_perceus_rc_drop_safe")
-pub pure fn perceus_drop_after_last_use(drop_pos Int, eff_last_use Int) Bool
+pub pure fn perceus_drop_after_last_use(drop_pos int, eff_last_use int) bool
     ensures result == (drop_pos >= eff_last_use)
 {
     drop_pos >= eff_last_use
@@ -45,7 +45,7 @@ pub pure fn perceus_drop_after_last_use(drop_pos Int, eff_last_use Int) Bool
 ///   - `CowGuarded`: runtime `rc == 1` check with CoW clone fallback (`cowUpdate_shared_clone_refines_mvs`)
 ///   - `CowUniqueInPlace`: statically unique (`alias_count == 1`) zero-alloc mutation (`cowUpdate_unique_in_place_refines_mvs`)
 ///   - `CowUnguardedShared`: forbidden unguarded in-place mutation on shared binding (`unsafe_inplace_on_shared_breaks_mvs`)
-@ffi.repr(UInt8)
+@ffi.repr(u8)
 @derive(Eq)
 pub enum CowMutMode {
     CowGuarded         = 0
@@ -55,7 +55,7 @@ pub enum CowMutMode {
 
 /// Pure soundness predicate matching Lean `MvsCowRefinement`:
 /// in-place mutation is sound ONLY when statically unique (`alias_count == 1`) or CoW-guarded.
-pub pure fn perceus_cow_mutation_safe(alias_count Int, has_cow_guard Bool, mode CowMutMode) Bool
+pub pure fn perceus_cow_mutation_safe(alias_count int, has_cow_guard bool, mode CowMutMode) bool
     ensures result => (alias_count == 1 || has_cow_guard)
 {
     match mode {
@@ -67,7 +67,7 @@ pub pure fn perceus_cow_mutation_safe(alias_count Int, has_cow_guard Bool, mode 
 
 /// Pure soundness predicate matching Lean `lastUseMove_preserves_refinement`:
 /// a zero-RC last-use ownership transfer is sound ONLY when the source has no later use.
-pure fn perceus_move_at_last_use(move_pos Int, eff_last_use Int) Bool
+pure fn perceus_move_at_last_use(move_pos int, eff_last_use int) bool
     ensures result == (move_pos >= eff_last_use)
 {
     move_pos >= eff_last_use
@@ -81,16 +81,16 @@ pub record BorrowEdge {
 pub record RcAction {
     pub val      MirValId
     pub block    MirBlockId
-    pub inst_pos Int
-    pub is_inc   Bool
+    pub inst_pos int
+    pub is_inc   bool
 }
 
 pub record CowMutationSite {
     pub target        MirValId
     pub block         MirBlockId
-    pub inst_pos      Int
-    pub alias_count   Int
-    pub has_cow_guard Bool
+    pub inst_pos      int
+    pub alias_count   int
+    pub has_cow_guard bool
     pub mode          CowMutMode
 }
 
@@ -98,23 +98,23 @@ pub record LastUseMove {
     pub src      MirValId
     pub dst      MirValId
     pub block    MirBlockId
-    pub inst_pos Int
+    pub inst_pos int
 }
 
 pub record RcPlan {
     pub func_name          Text
     pub borrow_edges       List[BorrowEdge]
-    pub direct_last_use    List[Int]
-    pub effective_last_use List[Int]
+    pub direct_last_use    List[int]
+    pub effective_last_use List[int]
     pub rc_incs            List[RcAction]
     pub rc_decs            List[RcAction]
     pub cow_sites          List[CowMutationSite]
     pub last_use_moves     List[LastUseMove]
     pub escaped_vals       List[MirValId]
     pub managed_locals     List[MirLocalId]
-    pub return_count       Int
-    pub has_shared_epilog  Bool
-    pub epilogue_ops       Int
+    pub return_count       int
+    pub has_shared_epilog  bool
+    pub epilogue_ops       int
 }
 
 impl RcPlan {
@@ -139,7 +139,7 @@ impl RcPlan {
 }
 
 pub record PerceusPlanner {
-    pub enable_shared_epilogue Bool
+    pub enable_shared_epilogue bool
 }
 
 impl PerceusPlanner {
@@ -147,11 +147,11 @@ impl PerceusPlanner {
         PerceusPlanner { enable_shared_epilogue = true }
     }
 
-    pure fn is_borrow_projection(op MirOpKind) Bool {
+    pure fn is_borrow_projection(op MirOpKind) bool {
         op.is_borrow_projection()
     }
 
-    pure fn record_use(inout last_use List[Int], v MirValId, pos Int) {
+    pure fn record_use(inout last_use List[int], v MirValId, pos int) {
         if !v.is_some() {
             return
         }
@@ -573,13 +573,13 @@ impl PerceusPlanner {
 
     pure fn mark_rc_use(
         v MirValId,
-        bi Int,
-        ii Int,
-        in_term Bool,
-        def_blk List[Int],
-        inout used_other_blk List[Bool],
-        inout max_same_inst List[Int],
-        inout used_in_term List[Bool]
+        bi int,
+        ii int,
+        in_term bool,
+        def_blk List[int],
+        inout used_other_blk List[bool],
+        inout max_same_inst List[int],
+        inout used_in_term List[bool]
     ) {
         if !v.is_some() {
             return
@@ -602,8 +602,8 @@ impl PerceusPlanner {
         f MirFunc,
         tgt MirBlockId,
         args List[MirValId],
-        is_imm_str List[Bool]
-    ) Bool {
+        is_imm_str List[bool]
+    ) bool {
         let tb = tgt.raw()
         if tb < 0 || tb >= f.blocks.len() {
             return false
@@ -834,7 +834,7 @@ impl PerceusPlanner {
         while bi < nb && bi < f.blocks.len() {
             let blk = f.blocks[bi]
             var new_insts List[MirInst] = []
-            var same_blk_owned List[Int] = []
+            var same_blk_owned List[int] = []
             var promo_dec_vals List[MirValId] = []
             var promo_dec_tys List[MirType] = []
             var bpi = 0
@@ -1094,7 +1094,7 @@ impl PerceusPlanner {
     /// Memory-bounded streaming counterpart of `run_module`: plans, verifies, and materializes Perceus RC
     /// across all non-extern functions while dropping each `RcPlan` immediately after verifying it
     /// (reduces peak live `RcPlan` count from `N_funcs` to `1` with bit-exact MIR output).
-    pub pure fn run_module_count(self, inout m MirModule) Result[Int, Text]
+    pub pure fn run_module_count(self, inout m MirModule) Result[int, Text]
         ensures m.funcs.len() == old(m.funcs.len())
         ensures match result { Ok(n) => n >= 0, Err(_) => true }
     {
@@ -1126,13 +1126,13 @@ impl PerceusPlanner {
 }
 
 pub record RcVerifier {
-    pub strict Bool
+    pub strict bool
 }
 
 impl RcVerifier {
     /// Fail-closed static Perceus RC, `DEF-134` borrowed-child UAF, and `D-82` Slice 5
     /// MVS-to-CoW / Last-Use-Move soundness verifier (mirrors `proofs/lean4/MvsCowRefinement.lean`).
-    pub pure fn verify_rc_plan_soundness(f MirFunc, plan RcPlan) Result[Bool, Text]
+    pub pure fn verify_rc_plan_soundness(f MirFunc, plan RcPlan) Result[bool, Text]
         ensures match result {
         Ok(_) => true
         Err(_) => (plan.borrow_edges.len() > 0 || plan.rc_decs.len() > 0 || plan.cow_sites.len() > 0 || plan.last_use_moves.len() > 0)
@@ -1224,7 +1224,7 @@ impl RcVerifier {
     }
 
     /// Backwards-compatible entry point delegating to full fail-closed `verify_rc_plan_soundness`.
-    pub pure fn verify_rc_plan(f MirFunc, plan RcPlan) Result[Bool, Text]
+    pub pure fn verify_rc_plan(f MirFunc, plan RcPlan) Result[bool, Text]
         ensures match result {
         Ok(_) => true
         Err(_) => (plan.borrow_edges.len() > 0 || plan.rc_decs.len() > 0 || plan.cow_sites.len() > 0 || plan.last_use_moves.len() > 0)

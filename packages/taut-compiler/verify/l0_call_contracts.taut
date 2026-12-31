@@ -43,10 +43,10 @@ pure fn subst_expr_is_closed_and_safe(
     arena syntax.AstArena,
     eid syntax.ExprId,
     snames List[Text],
-    is_callee_expr Bool,
+    is_callee_expr bool,
     env L0Env,
-    depth Int
-) Bool {
+    depth int
+) bool {
     if !is_callee_expr && snames.len() == 0 {
         return true
     }
@@ -106,7 +106,7 @@ pure fn resolve_subst_arr_key(
     snames List[Text],
     sexprs List[syntax.ExprId],
     env L0Env,
-    depth Int
+    depth int
 ) Option[Text] {
     if depth > 12 || !eid.is_some() {
         return None
@@ -215,8 +215,8 @@ pure fn eval_subst_const_int(
     snames List[Text],
     sexprs List[syntax.ExprId],
     env L0Env,
-    depth Int
-) Option[Int] {
+    depth int
+) Option[int] {
     if depth > 12 || !eid.is_some() {
         return None
     }
@@ -266,7 +266,7 @@ pure fn eval_subst_lin(
     snames List[Text],
     sexprs List[syntax.ExprId],
     env L0Env,
-    depth Int
+    depth int
 ) Option[LinExpr] {
     if depth > 12 || !eid.is_some() {
         return None
@@ -355,8 +355,8 @@ pure fn subst_expr_is_proven_int(
     snames List[Text],
     sexprs List[syntax.ExprId],
     env L0Env,
-    depth Int
-) Bool {
+    depth int
+) bool {
     if depth > 12 || !eid.is_some() {
         return false
     }
@@ -425,8 +425,8 @@ pure fn expr_is_pure_subst_arg(
     arena syntax.AstArena,
     eid syntax.ExprId,
     env L0Env,
-    depth Int
-) Bool {
+    depth int
+) bool {
     if depth > 12 || !eid.is_some() {
         return false
     }
@@ -519,9 +519,9 @@ pure fn eval_subst_interval_pure(
     eid syntax.ExprId,
     snames List[Text],
     sexprs List[syntax.ExprId],
-    is_callee_expr Bool,
+    is_callee_expr bool,
     env L0Env,
-    depth Int
+    depth int
 ) Interval {
     if depth > 12 || !eid.is_some() {
         return Interval.top()
@@ -582,7 +582,7 @@ pure fn helper_decl_requires_satisfied(
     p_names List[Text],
     a_exprs List[syntax.ExprId],
     env L0Env
-) Bool {
+) bool {
     var i = 0
     while i < pd.clauses.len() && i < pd.clause_kinds.len() {
         if pd.clause_kinds[i] == "requires" {
@@ -597,7 +597,7 @@ pure fn helper_decl_requires_satisfied(
 }
 
 /// Returns `true` iff `pd` has NO `requires` clauses.
-pure fn helper_decl_has_no_requires(pd syntax.DeclNode) Bool {
+pure fn helper_decl_has_no_requires(pd syntax.DeclNode) bool {
     var i = 0
     while i < pd.clause_kinds.len() {
         if pd.clause_kinds[i] == "requires" {
@@ -672,7 +672,7 @@ pure fn scope_sort_unique_texts(items List[Text]) List[Text] {
 }
 
 /// O(log N) binary search on a sorted `List[Text]`.
-pure fn sorted_text_contains(xs List[Text], target Text) Bool {
+pure fn sorted_text_contains(xs List[Text], target Text) bool {
     var lo = 0
     var hi = xs.len()
     var steps = 0
@@ -739,7 +739,7 @@ pure fn expr_only_depends_on_ident(
     eid syntax.ExprId,
     only_ident Text,
     env L0Env
-) Bool {
+) bool {
     var vars List[Text] = []
     if collect_expr_var_deps(arena, eid, vars, 0) {
         return false
@@ -895,10 +895,10 @@ impl L0Verifier {
         eid syntax.ExprId,
         snames List[Text],
         sexprs List[syntax.ExprId],
-        is_callee_expr Bool,
+        is_callee_expr bool,
         env L0Env,
         types TypeTable,
-        depth Int
+        depth int
     ) Interval {
         if depth > 12 || !eid.is_some() {
             return Interval.top()
@@ -976,8 +976,8 @@ impl L0Verifier {
         eid syntax.ExprId,
         env L0Env,
         types TypeTable,
-        depth Int
-    ) Bool {
+        depth int
+    ) bool {
         if depth > 12 || !eid.is_some() {
             return false
         }
@@ -1058,7 +1058,7 @@ impl L0Verifier {
         arg_ivs List[Interval],
         inout env L0Env,
         types TypeTable
-    ) Bool {
+    ) bool {
         match resolve_l0_method_overload(arena, types, owner_tn, en.text, en.args.len(), en.arg_names) {
             Some(mi) => {
                 let off = if mi.has_self { 1 } else { 0 }
@@ -1270,7 +1270,7 @@ impl L0Verifier {
         expr_id syntax.ExprId,
         env L0Env,
         types TypeTable
-    ) Bool {
+    ) bool {
         let res = self.verify_pred_expr(
             arena,
             expr_id,
@@ -1292,7 +1292,7 @@ impl L0Verifier {
         env L0Env,
         types TypeTable,
         sp syntax.Span
-    ) Bool {
+    ) bool {
         if self.suppress_diags {
             return true
         }

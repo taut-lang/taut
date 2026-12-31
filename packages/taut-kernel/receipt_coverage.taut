@@ -171,7 +171,7 @@ impl LayerCoverageRecord {
     }
 
     @deny(wildcard_match)
-    pub pure fn is_functional_spec_layer(self) Bool
+    pub pure fn is_functional_spec_layer(self) bool
         ensures self.layer.len() == 0 => !result
     {
         if self.layer.len() == 0 {
@@ -186,7 +186,7 @@ impl LayerCoverageRecord {
     /// True if `axiom_policy_status == DisallowedAxiom` or any transitive axiom is NOT
     /// explicitly listed in `approved_axiom_policy` (NEVER silently broadens an empty policy).
     @deny(wildcard_match)
-    pub pure fn has_disallowed_axiom(self) Bool
+    pub pure fn has_disallowed_axiom(self) bool
         ensures self.axiom_policy_status.tag() == AxiomPolicyStatus.DisallowedAxiom.tag() => result
     {
         if self.axiom_policy_status.tag() == AxiomPolicyStatus.DisallowedAxiom.tag() {
@@ -212,7 +212,7 @@ impl LayerCoverageRecord {
     /// show incomplete/invalid proof-term root replay. Export-only layers (`lean4_export`)
     /// only export obligations and do not replay proof roots.
     @deny(wildcard_match)
-    pub pure fn has_incomplete_lean_replay(self) Bool
+    pub pure fn has_incomplete_lean_replay(self) bool
         ensures (self.layer.len() == 0
         && self.lean_replayed_roots.raw() == self.lean_total_roots.raw()
         && self.verified_obligations.raw() == 0) => !result
@@ -347,7 +347,7 @@ impl LayerCoverageRecord {
     }
 
     @deny(wildcard_match)
-    pub pure fn proves_safety_or_lowering(self) Bool
+    pub pure fn proves_safety_or_lowering(self) bool
         ensures self.skipped_count.raw() > 0 => !result
         ensures self.failed_obligations.raw() > 0 => !result
         ensures self.budget_exhausted.raw() > 0 => !result
@@ -396,7 +396,7 @@ impl LayerCoverageRecord {
     }
 
     @deny(wildcard_match)
-    pub pure fn proves_functional_spec(self) Bool
+    pub pure fn proves_functional_spec(self) bool
         ensures self.expected_obligations.raw() == 0 => !result
         ensures self.skipped_count.raw() > 0 => !result
         ensures self.failed_obligations.raw() > 0 => !result
@@ -442,7 +442,7 @@ impl LayerCoverageRecord {
     /// Unified single-source safety/lowering endpoint (delegates to `summarize_endpoints`).
     pub pure fn compute_safety_lowering_endpoint(
         entries List[LayerCoverageRecord],
-        receipt_failed Bool
+        receipt_failed bool
     ) Option[ProofEndpoint]
         ensures match result {
         Some(_) => !receipt_failed
@@ -461,8 +461,8 @@ impl LayerCoverageRecord {
     /// Unified single-source functional-spec endpoint (delegates to `summarize_endpoints`).
     pub pure fn compute_functional_spec_endpoint(
         entries List[LayerCoverageRecord],
-        receipt_failed Bool,
-        top_unspec_count Int
+        receipt_failed bool,
+        top_unspec_count int
     ) Option[ProofEndpoint]
         requires top_unspec_count >= 0
         ensures match result {
@@ -484,8 +484,8 @@ impl LayerCoverageRecord {
     @deny(wildcard_match)
     pub pure fn compute_functional_spec_verdict(
         entries List[LayerCoverageRecord],
-        receipt_failed Bool,
-        top_unspec_count Int
+        receipt_failed bool,
+        top_unspec_count int
     ) CoverageVerdict
         requires top_unspec_count >= 0
         ensures receipt_failed => result.tag() == CoverageVerdict.Failed.tag()
@@ -517,7 +517,7 @@ impl LayerCoverageRecord {
 // =========================================================================
 
 pub record ReceiptCoverageAuditor {
-    pub strict Bool
+    pub strict bool
 }
 
 impl ReceiptCoverageAuditor {
@@ -534,7 +534,7 @@ impl ReceiptCoverageAuditor {
     @deny(wildcard_match)
     pub pure fn summarize_endpoints(
         entries List[LayerCoverageRecord],
-        receipt_failed Bool,
+        receipt_failed bool,
         top_unspec_fns List[Text]
     ) EndpointCoverageSummary
         ensures receipt_failed => !result.has_safety_lowering_flag
@@ -806,7 +806,7 @@ impl ReceiptCoverageAuditor {
     pure fn check_top_level_metadata(
         root json.JsonValue,
         receipt_verdict ReceiptVerdict
-    ) Result[Bool, CheckResult] {
+    ) Result[bool, CheckResult] {
         let is_clean = receipt_verdict == ReceiptVerdict.ProvedClean
         // 1. Optional `overall_verdict` must agree with `verdict`
         match root.get("overall_verdict") {
@@ -1018,7 +1018,7 @@ impl ReceiptCoverageAuditor {
         ReceiptCoverageAuditor.audit_receipt_with_mode(root, true)
     }
 
-    pub pure fn audit_receipt_with_mode(root json.JsonValue, strict Bool) AuditReport
+    pub pure fn audit_receipt_with_mode(root json.JsonValue, strict bool) AuditReport
         ensures result.total >= 0 && result.verified >= 0
     {
         if !json_is_object(root) {

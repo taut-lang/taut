@@ -11,9 +11,9 @@ import std.mem
 
 pub record FixedVec[T] {
     buf      List[T]
-    count    types.NonNegative[Int]
-    max_cap  types.NonNegative[Int]
-    reserved Bool
+    count    types.NonNegative[int]
+    max_cap  types.NonNegative[int]
+    reserved bool
     where count <= max_cap
     where len(buf) == count
 }
@@ -33,7 +33,7 @@ pure fn fixed_vec_clear_buf[T](b List[T]) List[T]
 
 impl[T] FixedVec[T] {
     /// Creates an empty capacity-bounded vector that will never exceed `cap` elements.
-    pub pure fn with_capacity(cap types.NonNegative[Int]) FixedVec[T]
+    pub pure fn with_capacity(cap types.NonNegative[int]) FixedVec[T]
         ensures result.count == 0
         ensures result.max_cap == cap
     {
@@ -47,7 +47,7 @@ impl[T] FixedVec[T] {
     }
 
     /// Fallibly creates a capacity-bounded vector, validating `0 <= cap <= 1073741824`.
-    pub pure fn try_with_capacity(cap Int) Result[FixedVec[T], mem.AllocErr]
+    pub pure fn try_with_capacity(cap int) Result[FixedVec[T], mem.AllocErr]
         ensures match result {
         Ok(v) => v.count == 0 && v.max_cap == cap
         Err(_) => cap < 0 || cap > 1073741824
@@ -67,7 +67,7 @@ impl[T] FixedVec[T] {
 
     @inline
     @mem.no_cow
-    pub pure fn len(self) types.NonNegative[Int]
+    pub pure fn len(self) types.NonNegative[int]
         ensures result == self.count
         ensures result <= self.max_cap
     {
@@ -76,7 +76,7 @@ impl[T] FixedVec[T] {
 
     @inline
     @mem.no_cow
-    pub pure fn cap(self) types.NonNegative[Int]
+    pub pure fn cap(self) types.NonNegative[int]
         ensures result == self.max_cap
     {
         self.max_cap
@@ -84,7 +84,7 @@ impl[T] FixedVec[T] {
 
     @inline
     @mem.no_cow
-    pub pure fn remaining(self) types.NonNegative[Int]
+    pub pure fn remaining(self) types.NonNegative[int]
         ensures result == self.max_cap - self.count
     {
         self.max_cap - self.count
@@ -92,7 +92,7 @@ impl[T] FixedVec[T] {
 
     @inline
     @mem.no_cow
-    pub pure fn is_empty(self) Bool
+    pub pure fn is_empty(self) bool
         ensures result == (self.count == 0)
     {
         self.count == 0
@@ -100,7 +100,7 @@ impl[T] FixedVec[T] {
 
     @inline
     @mem.no_cow
-    pub pure fn is_full(self) Bool
+    pub pure fn is_full(self) bool
         ensures result == (self.count == self.max_cap)
     {
         self.count == self.max_cap
@@ -108,14 +108,14 @@ impl[T] FixedVec[T] {
 
     @inline
     @mem.no_cow
-    pub pure fn get(self, i Int) T
+    pub pure fn get(self, i int) T
         requires 0 <= i && i < self.count
     {
         self.buf[i]
     }
 
     @mem.no_cow
-    pub pure fn get_opt(self, i Int) Option[T]
+    pub pure fn get_opt(self, i int) Option[T]
         ensures match result {
         Some(_) => i >= 0 && i < self.count
         None => true
@@ -168,7 +168,7 @@ impl[T] FixedVec[T] {
     }
 
     /// Overwrites element `i` in-place (bounds statically checked via `requires`).
-    pub fn set(inout self, i Int, v T)
+    pub fn set(inout self, i int, v T)
         requires 0 <= i && i < self.count
         ensures self.count == old(self.count)
         ensures self.max_cap == old(self.max_cap)

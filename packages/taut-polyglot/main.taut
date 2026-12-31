@@ -166,7 +166,7 @@ impl AbiModule {
 }
 
 pub record PolyglotCliConfig {
-    pub show_help  Bool
+    pub show_help  bool
     pub abi_path   Text
     pub target     TargetKind
     pub out_dir    Text
@@ -325,7 +325,7 @@ impl PolyglotCli {
     }
 }
 
-pub fn main() Int {
+pub fn main() int {
     let cli = PolyglotCli.new()
     let raw_argv = args.argv()
     var cli_args List[Text] = []

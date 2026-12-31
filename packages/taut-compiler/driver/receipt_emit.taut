@@ -15,9 +15,9 @@ import taut_compiler.syntax
 import taut_kernel
 import taut_verify_pure
 
-const RECEIPT_MAX_DEPTH Int = 256
+const RECEIPT_MAX_DEPTH int = 256
 
-pure fn receipt_clamp_nonneg(v Int) Int
+pure fn receipt_clamp_nonneg(v int) int
     ensures result >= 0
 {
     if v < 0 { 0 } else { v }
@@ -30,19 +30,19 @@ pub record DriverReceiptResult {
     pub safety_lowering_verdict  taut_kernel.CoverageVerdict
     pub functional_spec_endpoint Option[taut_kernel.ProofEndpoint]
     pub functional_spec_verdict  taut_kernel.CoverageVerdict
-    pub expected_obligations     Int
-    pub verified_obligations     Int
-    pub failed_obligations       Int
+    pub expected_obligations     int
+    pub verified_obligations     int
+    pub failed_obligations       int
     pub unspec_pub_fns           List[Text]
     pub property_endpoints       List[taut_kernel.PropertyEndpoint]
-    pub strict_gate_passed       Bool
+    pub strict_gate_passed       bool
     pub audit_report             taut_kernel.AuditReport
 }
 
 record ReceiptSymInfo {
     name       Text
-    is_fn      Bool
-    is_pub     Bool
+    is_fn      bool
+    is_pub     bool
     spec_sha   Text
     def_digest Text
     refs       List[Text]
@@ -52,7 +52,7 @@ record ReceiptAssumpRec {
     kind          Text
     symbol        Text
     target_symbol Text
-    transitive    Bool
+    transitive    bool
     detail        Text
 }
 
@@ -66,7 +66,7 @@ record ReceiptImplLink {
 record ReceiptTraitMethodMeta {
     trait_name    Text
     method_name   Text
-    has_param_def Bool
+    has_param_def bool
 }
 
 pub record ReceiptEmitter {}
@@ -81,9 +81,9 @@ impl ReceiptEmitter {
         target Text,
         src Text,
         rep taut_verify_pure.VerifyReport,
-        mir_verified Bool,
-        strict_coverage Bool,
-        skip_verify Bool
+        mir_verified bool,
+        strict_coverage bool,
+        skip_verify bool
     ) DriverReceiptResult
         ensures result.expected_obligations >= 0 && result.verified_obligations >= 0
     {
@@ -94,7 +94,7 @@ impl ReceiptEmitter {
     /// Zero-reparse receipt emitter reusing the pipeline's already-parsed `syntax.ParseOutput`.
     pure fn emit_parsed_receipt(
         target Text, src Text, parsed syntax.ParseOutput, rep taut_verify_pure.VerifyReport,
-        mir_verified Bool, strict_coverage Bool, skip_verify Bool
+        mir_verified bool, strict_coverage bool, skip_verify bool
     ) DriverReceiptResult
         ensures result.expected_obligations >= 0 && result.verified_obligations >= 0
     {
@@ -106,7 +106,7 @@ impl ReceiptEmitter {
     /// Zero-reparse receipt emitter stamping `ReceiptCoverageStamp` (`FullCertified` / `PartialCoverage` / `Unproved`).
     pure fn emit_parsed_receipt_stamped(
         target Text, src Text, parsed syntax.ParseOutput, rep taut_verify_pure.VerifyReport,
-        mir_verified Bool, strict_coverage Bool, skip_verify Bool, cov_stamp ReceiptCoverageStamp
+        mir_verified bool, strict_coverage bool, skip_verify bool, cov_stamp ReceiptCoverageStamp
     ) DriverReceiptResult
         ensures result.expected_obligations >= 0 && result.verified_obligations >= 0
     {
@@ -846,7 +846,7 @@ impl ReceiptEmitter {
         inout syms List[ReceiptSymInfo],
         inout assumps List[ReceiptAssumpRec],
         inout unspec_pub_fns List[Text],
-        inout total_ensures Int
+        inout total_ensures int
     ) {
         if d.is_ghost || d.is_proof || receipt_attrs_has(d.attrs, "test") {
             return
@@ -976,7 +976,7 @@ impl ReceiptEmitter {
         kind Text,
         symbol Text,
         target_sym Text,
-        transitive Bool,
+        transitive bool,
         detail Text
     ) json.JsonValue {
         json.JsonValue.object()
@@ -1001,7 +1001,7 @@ pure fn receipt_push_assump(inout dst List[ReceiptAssumpRec], rec ReceiptAssumpR
     dst.push(rec)
 }
 
-pure fn receipt_text_has(xs List[Text], v Text) Bool {
+pure fn receipt_text_has(xs List[Text], v Text) bool {
     var i = 0
     while i < xs.len() {
         if xs[i] == v { return true }
@@ -1016,7 +1016,7 @@ pure fn receipt_push_unique_ref(inout dst List[Text], name Text) {
     }
 }
 
-pure fn receipt_find_sym_idx(syms List[ReceiptSymInfo], name Text) Int {
+pure fn receipt_find_sym_idx(syms List[ReceiptSymInfo], name Text) int {
     var i = 0
     while i < syms.len() {
         if syms[i].name == name { return i }
@@ -1079,7 +1079,7 @@ pure fn receipt_transitive_deps(syms List[ReceiptSymInfo], root_name Text) List[
     receipt_sort_texts(deps)
 }
 
-pure fn receipt_attrs_has(attrs List[syntax.AttrNode], name Text) Bool {
+pure fn receipt_attrs_has(attrs List[syntax.AttrNode], name Text) bool {
     var i = 0
     while i < attrs.len() {
         if attrs[i].path == name { return true }
@@ -1107,7 +1107,7 @@ pure fn receipt_ser_fn_sig(arena syntax.AstArena, d syntax.DeclNode, inout b tex
     receipt_ser_type(arena, d.ret_ty, b, 0)
 }
 
-pure fn receipt_ser_type(arena syntax.AstArena, tid syntax.TypeId, inout b text.TextBuilder, depth Int) {
+pure fn receipt_ser_type(arena syntax.AstArena, tid syntax.TypeId, inout b text.TextBuilder, depth int) {
     if !tid.is_some() || depth > RECEIPT_MAX_DEPTH {
         b.push("_")
         return
@@ -1137,7 +1137,7 @@ pure fn receipt_ser_type(arena syntax.AstArena, tid syntax.TypeId, inout b text.
     }
 }
 
-pure fn receipt_ser_pat(arena syntax.AstArena, pid syntax.PatId, inout b text.TextBuilder, depth Int) {
+pure fn receipt_ser_pat(arena syntax.AstArena, pid syntax.PatId, inout b text.TextBuilder, depth int) {
     if !pid.is_some() || depth > RECEIPT_MAX_DEPTH {
         return
     }
@@ -1161,7 +1161,7 @@ pure fn receipt_ser_pat(arena syntax.AstArena, pid syntax.PatId, inout b text.Te
     }
 }
 
-pure fn receipt_ser_stmts(arena syntax.AstArena, stmts List[syntax.StmtId], inout b text.TextBuilder, depth Int) {
+pure fn receipt_ser_stmts(arena syntax.AstArena, stmts List[syntax.StmtId], inout b text.TextBuilder, depth int) {
     if depth > RECEIPT_MAX_DEPTH {
         return
     }
@@ -1210,7 +1210,7 @@ pure fn receipt_ser_stmts(arena syntax.AstArena, stmts List[syntax.StmtId], inou
     b.push("}")
 }
 
-pure fn receipt_ser_expr(arena syntax.AstArena, eid syntax.ExprId, inout b text.TextBuilder, depth Int) {
+pure fn receipt_ser_expr(arena syntax.AstArena, eid syntax.ExprId, inout b text.TextBuilder, depth int) {
     if !eid.is_some() || depth > RECEIPT_MAX_DEPTH {
         return
     }
@@ -1289,7 +1289,7 @@ pure fn receipt_ser_expr(arena syntax.AstArena, eid syntax.ExprId, inout b text.
     b.push(")")
 }
 
-pure fn receipt_collect_type_refs(arena syntax.AstArena, tid syntax.TypeId, inout dst List[Text], depth Int) {
+pure fn receipt_collect_type_refs(arena syntax.AstArena, tid syntax.TypeId, inout dst List[Text], depth int) {
     if !tid.is_some() || depth > RECEIPT_MAX_DEPTH {
         return
     }
@@ -1309,7 +1309,7 @@ pure fn receipt_collect_type_refs(arena syntax.AstArena, tid syntax.TypeId, inou
     }
 }
 
-pure fn receipt_collect_stmts_refs(arena syntax.AstArena, stmts List[syntax.StmtId], inout dst List[Text], depth Int) {
+pure fn receipt_collect_stmts_refs(arena syntax.AstArena, stmts List[syntax.StmtId], inout dst List[Text], depth int) {
     if depth > RECEIPT_MAX_DEPTH {
         return
     }
@@ -1332,7 +1332,7 @@ pure fn receipt_collect_stmts_refs(arena syntax.AstArena, stmts List[syntax.Stmt
     }
 }
 
-pure fn receipt_collect_expr_refs(arena syntax.AstArena, eid syntax.ExprId, inout dst List[Text], depth Int) {
+pure fn receipt_collect_expr_refs(arena syntax.AstArena, eid syntax.ExprId, inout dst List[Text], depth int) {
     if !eid.is_some() || depth > RECEIPT_MAX_DEPTH {
         return
     }

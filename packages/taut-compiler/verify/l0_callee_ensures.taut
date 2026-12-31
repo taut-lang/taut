@@ -12,7 +12,7 @@ import taut_compiler.syntax
 // ============================================================================
 
 /// Fail-closed check: returns `true` iff any statement in `stmts` may overwrite `self` or `self.<field>`.
-pure fn stmts_may_mutate_self_field(a syntax.AstArena, stmts List[syntax.StmtId], field Text, d Int) Bool {
+pure fn stmts_may_mutate_self_field(a syntax.AstArena, stmts List[syntax.StmtId], field Text, d int) bool {
     if d > 24 { return true }
     let nd = v_inc(d)
     var i = 0
@@ -37,7 +37,7 @@ pure fn stmts_may_mutate_self_field(a syntax.AstArena, stmts List[syntax.StmtId]
     false
 }
 
-pure fn expr_may_mutate_self_field(a syntax.AstArena, eid syntax.ExprId, field Text, d Int) Bool {
+pure fn expr_may_mutate_self_field(a syntax.AstArena, eid syntax.ExprId, field Text, d int) bool {
     if !eid.is_some() { return false }
     if d > 24 { return true }
     let en = match arena_get_expr(a, eid) { Some(v) => v, None => { return true } }
@@ -65,7 +65,7 @@ pure fn expr_may_mutate_self_field(a syntax.AstArena, eid syntax.ExprId, field T
 }
 
 /// Checks if directed subgraph `(0..k, edges)` is acyclic (Kahn's in-degree algorithm, O(V + E)).
-pure fn scc_subgraph_is_dag(k Int, edges List[List[Int]]) Bool {
+pure fn scc_subgraph_is_dag(k int, edges List[List[int]]) bool {
     if k <= 0 { return true }
     var indeg = List.filled(k, 0)
     var u = 0
@@ -80,7 +80,7 @@ pure fn scc_subgraph_is_dag(k Int, edges List[List[Int]]) Bool {
         }
         u = v_inc(u)
     }
-    var q List[Int] = []
+    var q List[int] = []
     var i = 0
     while i < indeg.len() {
         if indeg[i] == 0 { q.push(i) }
@@ -116,7 +116,7 @@ pure fn extract_rec_param_guard(
     cond syntax.ExprId,
     pnm Text,
     pnames List[Text],
-    d Int
+    d int
 ) Option[Text] {
     if d > 8 || !cond.is_some() { return None }
     let en = match arena_get_expr(a, cond) { Some(v) => v, None => { return None } }
@@ -148,10 +148,10 @@ pure fn scc_stmt_calls_any(
     a syntax.AstArena,
     st syntax.StmtNode,
     caller_owner Text,
-    name_map collections.Map[Text, Int],
-    scc_members List[Int]
-) Bool {
-    var outs List[Int] = []
+    name_map collections.Map[Text, int],
+    scc_members List[int]
+) bool {
+    var outs List[int] = []
     rec_collect_callees_expr(a, st.lhs, caller_owner, name_map, outs, 0)
     rec_collect_callees_expr(a, st.expr, caller_owner, name_map, outs, 0)
     rec_collect_callees_stmts(a, st.body, caller_owner, name_map, outs, 0)
@@ -165,7 +165,7 @@ pure fn scc_stmt_calls_any(
 }
 
 /// Checks whether `eid` is `TextBuilder.new()` / `text.TextBuilder.new()` / `.with_capacity(...)`.
-pure fn expr_is_text_builder_ctor(arena syntax.AstArena, eid syntax.ExprId) Bool {
+pure fn expr_is_text_builder_ctor(arena syntax.AstArena, eid syntax.ExprId) bool {
     match arena_get_expr(arena, eid) {
         Some(en) => if en.kind.tag() == syntax.ExprKind.ExMethodCall.tag()
             && en.text.match("new" | "with_capacity") {
@@ -190,7 +190,7 @@ pure fn add_alloc_len_iv(a Interval, b Interval) Interval {
 }
 
 /// Soundly computes the byte/element length interval of a `Text` / `Bytes` / `List` / `TextBuilder.finish()` expression.
-pure fn eval_expr_len_iv(arena syntax.AstArena, eid syntax.ExprId, env L0Env, depth Int) Interval {
+pure fn eval_expr_len_iv(arena syntax.AstArena, eid syntax.ExprId, env L0Env, depth int) Interval {
     if depth > 12 || !eid.is_some() { return Interval.alloc_len() }
     match expr_arr_key_in_env(arena, eid, env) {
         Some(k) => { return env.get_len(k) }
@@ -313,7 +313,7 @@ impl L0Verifier {
         arena syntax.AstArena,
         eid syntax.ExprId,
         types TypeTable
-    ) Option[(Text, syntax.DeclNode, Bool, syntax.ExprId, List[syntax.ExprId])] {
+    ) Option[(Text, syntax.DeclNode, bool, syntax.ExprId, List[syntax.ExprId])] {
         let rn = match arena_get_expr(arena, eid) { Some(n) => n, None => { return None } }
         if call_has_named_args(rn.arg_names) { return None }
         if rn.kind.tag() == syntax.ExprKind.ExMethodCall.tag() {
@@ -403,7 +403,7 @@ impl L0Verifier {
         target_var Text,
         qname Text,
         md syntax.DeclNode,
-        has_self Bool,
+        has_self bool,
         recv_eid syntax.ExprId,
         args List[syntax.ExprId],
         pre_env L0Env,
@@ -603,13 +603,13 @@ impl L0Verifier {
         arena syntax.AstArena,
         en syntax.ExprNode,
         scrut_name Text,
-        polarity Bool,
+        polarity bool,
         cur_env L0Env,
         ret_eid syntax.ExprId,
         ret_iv Interval,
-        allow_result Bool,
+        allow_result bool,
         types TypeTable,
-        depth Int
+        depth int
     ) Option[AtomicCheckRes] {
         if depth > 14 || !ret_eid.is_some() || en.arms.len() == 0 { return None }
         if scrut_name == "result" && !allow_result { return None }
@@ -1037,11 +1037,11 @@ impl L0Verifier {
         inout self,
         arena syntax.AstArena,
         en syntax.ExprNode,
-        op_tag UInt8,
+        op_tag u8,
         ens_eval_env L0Env,
         raw_env L0Env,
         ret_eid syntax.ExprId,
-        allow_result Bool,
+        allow_result bool,
         types TypeTable
     ) Option[AtomicCheckRes] {
         // 1. Direct `len(a) op len(b)` via 3-hop flow-sensitive `#len:` relational closure

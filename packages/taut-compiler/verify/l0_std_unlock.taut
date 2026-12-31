@@ -54,9 +54,9 @@ pure fn seed_cross_pkg_span_fields(
 /// (`x <= src_v => x <= name` and `src_v <= y => name <= y`), proving `st <= en <= n` in clamped slices!
 pure fn l0_seed_if_src_rel_copy(name Text, src_v Text, inout env L0Env) {
     var add_l List[Text] = []
-    var add_ld List[Int] = []
+    var add_ld List[int] = []
     var add_r List[Text] = []
-    var add_rd List[Int] = []
+    var add_rd List[int] = []
     var i = 0
     while i < env.rel_le.len() {
         let r = env.rel_le[i]
@@ -107,7 +107,7 @@ pure fn env_proves_slice_idx_lt_len_lin(
     idx_eid syntax.ExprId,
     arr_name Text,
     env L0Env
-) Bool {
+) bool {
     let raw_idx_lin = match expr_to_cur_state_lin(arena, idx_eid, env, false, 0) {
         Some(l) => l
         None => { return false }
@@ -185,7 +185,7 @@ pure fn bytes_set_is_provably_oob(
     idx_eid syntax.ExprId,
     idx_iv Interval,
     env L0Env
-) Bool {
+) bool {
     if env.is_unreachable() || idx_iv.empty {
         return false
     }
@@ -226,7 +226,7 @@ pure fn bytes_set_is_proved_inbounds(
     idx_eid syntax.ExprId,
     idx_iv Interval,
     env L0Env
-) Bool {
+) bool {
     if env.is_unreachable() || idx_iv.empty {
         return true
     }
@@ -333,7 +333,7 @@ pure fn record_push_all_eq_vars_delta(arr_key Text, inout env L0Env) {
 }
 
 /// Helper: records `len(dst) == len(src) + k` (`k >= 1`) reading `src` bounds from `src_env` and writing to `dst_env`.
-pure fn seed_bytes_len_plus_k_from(dst Text, src Text, k Int, src_env L0Env, inout dst_env L0Env) {
+pure fn seed_bytes_len_plus_k_from(dst Text, src Text, k int, src_env L0Env, inout dst_env L0Env) {
     let cur = src_env.get_len(src)
     let ok_lo = cur.lo <= MAX_ALLOC_LEN - k
     let ok_hi = cur.hi <= MAX_ALLOC_LEN - k
@@ -364,7 +364,7 @@ pure fn seed_bytes_len_plus_k_from(dst Text, src Text, k Int, src_env L0Env, ino
 }
 
 /// Helper: records `len(dst) == len(src) + k` (`k >= 1`) with fail-closed overflow checks.
-pure fn seed_bytes_len_plus_k(dst Text, src Text, k Int, inout env L0Env) {
+pure fn seed_bytes_len_plus_k(dst Text, src Text, k int, inout env L0Env) {
     let snap = env.clone_env()
     seed_bytes_len_plus_k_from(dst, src, k, snap, env)
 }
@@ -732,7 +732,7 @@ pure fn refine_idx_ne_len(aname Text, lname Text, inout env L0Env) {
 pure fn check_idx_ne_len_pred(
     arena syntax.AstArena,
     en syntax.ExprNode,
-    op_tag UInt8,
+    op_tag u8,
     env L0Env
 ) Option[AtomicCheckRes] {
     if op_tag == syntax.BinOpKind.BinNe.tag() {
@@ -898,7 +898,7 @@ pure fn snapshot_std_unlock_ret_lengths(
     ret_eid syntax.ExprId,
     src_env L0Env,
     inout dst_env L0Env,
-    depth Int
+    depth int
 ) {
     if depth > 6 || !ret_eid.is_some() { return }
     let rn = match arena_get_expr(arena, ret_eid) { Some(n) => n, None => { return } }
@@ -1026,7 +1026,7 @@ pure fn extract_array_elem_key_ext_d(
     arena syntax.AstArena,
     eid syntax.ExprId,
     env L0Env,
-    depth Int
+    depth int
 ) Option[(Text, Text)] {
     if depth > 16 || !eid.is_some() { return None }
     let en = match arena_get_expr(arena, eid) {
@@ -1063,7 +1063,7 @@ pure fn l0_try_self_mut_intrinsic_assign(
     rhs_eid syntax.ExprId,
     pre_env L0Env,
     inout env L0Env
-) Bool {
+) bool {
     let re = match arena_get_expr(arena, rhs_eid) {
         Some(n) => n
         None => { return false }

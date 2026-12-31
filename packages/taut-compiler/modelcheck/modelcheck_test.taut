@@ -25,7 +25,7 @@ fn test_mc_spec_validation_negative_controls() {
     let r_unknown = ModelChecker.check_source(
         """
         @verify.model_check(init = f, events = g, bogus_flag = true)
-        pub pure fn check_bad() Bool { true }
+        pub pure fn check_bad() bool { true }
         """
     )
     testing.assert_true(!r_unknown.ok && len(r_unknown.errors) == 1, "unknown key must fail with E0951")
@@ -35,7 +35,7 @@ fn test_mc_spec_validation_negative_controls() {
     let r_pos = ModelChecker.check_source(
         """
         @verify.model_check(init_fn)
-        pub pure fn check_pos() Bool { true }
+        pub pure fn check_pos() bool { true }
         """
     )
     testing.assert_true(!r_pos.ok && len(r_pos.errors) == 1, "positional arg must fail with E0951")
@@ -44,7 +44,7 @@ fn test_mc_spec_validation_negative_controls() {
     let r_zero_s = ModelChecker.check_source(
         """
         @verify.model_check(init = f, events = g, max_states = 0)
-        pub pure fn check_z() Bool { true }
+        pub pure fn check_z() bool { true }
         """
     )
     testing.assert_true(!r_zero_s.ok && r_zero_s.errors[0].contains("max_states"), "max_states = 0 must fail")
@@ -53,7 +53,7 @@ fn test_mc_spec_validation_negative_controls() {
     let r_zero_d = ModelChecker.check_source(
         """
         @verify.model_check(init = f, events = g, max_depth = 0)
-        pub pure fn check_zd() Bool { true }
+        pub pure fn check_zd() bool { true }
         """
     )
     testing.assert_true(!r_zero_d.ok && r_zero_d.errors[0].contains("max_depth"), "max_depth = 0 must fail")
@@ -62,7 +62,7 @@ fn test_mc_spec_validation_negative_controls() {
     let r_fa = ModelChecker.check_source(
         """
         @verify.model_check(init = f, events = g, fault_action = BadEv, expect_violation = "inv")
-        pub pure fn check_fa() Bool { true }
+        pub pure fn check_fa() bool { true }
         """
     )
     testing.assert_true(!r_fa.ok && r_fa.errors[0].contains("fault_action"), "fault_action without baseline must fail")
@@ -71,7 +71,7 @@ fn test_mc_spec_validation_negative_controls() {
     let r_base = ModelChecker.check_source(
         """
         @verify.model_check(init = f, events = g, baseline = safe_case)
-        pub pure fn check_b() Bool { true }
+        pub pure fn check_b() bool { true }
         """
     )
     testing.assert_true(!r_base.ok && r_base.errors[0].contains("baseline"), "baseline without expect_violation must fail")
@@ -95,16 +95,16 @@ fn test_mc_safety_pass_fail_and_transition_invariant() {
     }
 
     pub record Counter {
-        val Int
-        allow_jump Bool
+        val int
+        allow_jump bool
     }
 
     pub pure fn init_safe() Counter { Counter { val = 0, allow_jump = false } }
     pub pure fn init_jump() Counter { Counter { val = 0, allow_jump = true } }
     pub pure fn all_evs() List[CounterEv] { [Inc, Dec, Jump] }
 
-    pub pure fn inv_bounded(s Counter) Bool { s.val >= 0 && s.val <= 3 }
-    pub pure fn inv_step_one(prev Counter, _ev CounterEv, next Counter) Bool {
+    pub pure fn inv_bounded(s Counter) bool { s.val >= 0 && s.val <= 3 }
+    pub pure fn inv_step_one(prev Counter, _ev CounterEv, next Counter) bool {
         let diff = next.val - prev.val
         diff >= -1 && diff <= 1
     }
@@ -175,7 +175,7 @@ fn test_mc_safety_pass_fail_and_transition_invariant() {
 fn test_mc_standalone_step_deadlock_and_witnesses() {
     let src = """
     pub enum Ev { Next, Reset }
-    pub record Ring { pos Int, allow_reset Bool }
+    pub record Ring { pos int, allow_reset bool }
 
     pub pure fn init_cycle() Ring { Ring { pos = 0, allow_reset = true } }
     pub pure fn init_sink() Ring { Ring { pos = 0, allow_reset = false } }
@@ -188,9 +188,9 @@ fn test_mc_standalone_step_deadlock_and_witnesses() {
         }
     }
 
-    pub pure fn inv_ok(s Ring) Bool { s.pos >= 0 && s.pos <= 2 }
-    pub pure fn witness_two(s Ring) Bool { s.pos == 2 }
-    pub pure fn witness_unreachable(s Ring) Bool { s.pos == 9 }
+    pub pure fn inv_ok(s Ring) bool { s.pos >= 0 && s.pos <= 2 }
+    pub pure fn witness_two(s Ring) bool { s.pos == 2 }
+    pub pure fn witness_unreachable(s Ring) bool { s.pos == 9 }
 
     @verify.model_check(
         name = "ring_deadlock_free_pass",
@@ -221,7 +221,7 @@ fn test_mc_standalone_step_deadlock_and_witnesses() {
         witnesses = [witness_unreachable],
         max_states = 16
     )
-    pub pure fn check_ring() Bool { true }
+    pub pure fn check_ring() bool { true }
     """
     let rep = ModelChecker.check_source(src)
     let c_pass = unwrap_case(rep, "ring_deadlock_free_pass")
@@ -247,14 +247,14 @@ fn test_mc_standalone_step_deadlock_and_witnesses() {
 fn test_mc_paired_fault_action_traversed_and_vacuous_rejected() {
     let src = """
     pub enum Ev { SafeInc, RealFault, UnrelatedBug }
-    pub record Vault { bal Int, pre_broken Bool }
+    pub record Vault { bal int, pre_broken bool }
 
     pub pure fn init_ok() Vault { Vault { bal = 0, pre_broken = false } }
     pub pure fn init_pre_broken() Vault { Vault { bal = 0, pre_broken = true } }
     pub pure fn evs_safe(s Vault) List[Ev] { [SafeInc] }
     pub pure fn evs_fault(s Vault) List[Ev] { [SafeInc, RealFault] }
     pub pure fn evs_vacuous(s Vault) List[Ev] { [SafeInc, RealFault, UnrelatedBug] }
-    pub pure fn inv_bal(s Vault) Bool { s.bal <= 2 }
+    pub pure fn inv_bal(s Vault) bool { s.bal <= 2 }
 
     @verify.model_check(
         name = "vault_safe",
@@ -319,11 +319,11 @@ fn test_mc_paired_fault_action_traversed_and_vacuous_rejected() {
 fn test_mc_fail_closed_bounds_max_states_and_max_depth() {
     let src = """
     pub enum StepEv { Up }
-    pub record Chain { n Int }
+    pub record Chain { n int }
 
     pub pure fn init_chain() Chain { Chain { n = 0 } }
     pub pure fn chain_evs() List[StepEv] { [Up] }
-    pub pure fn inv_always_true(s Chain) Bool { s.n <= 10 }
+    pub pure fn inv_always_true(s Chain) bool { s.n <= 10 }
 
     @verify.model_check(
         name = "chain_max_states_truncated",
@@ -386,12 +386,12 @@ fn test_mc_liveness_wf_sf_and_each_fairness() {
     // Under SF(Commit): Commit IS enabled in S1 of {S0, S1} -> SF prunes S1 -> PASSES ExhaustiveInModel!
     let sf_src = """
     pub enum CutEv { Prepare, Crash, Commit }
-    pub record CutState { prepared Bool, done Bool }
+    pub record CutState { prepared bool, done bool }
 
     pub pure fn init_cut() CutState { CutState { prepared = false, done = false } }
     pub pure fn cut_evs() List[CutEv] { [Prepare, Crash, Commit] }
-    pub pure fn is_active(s CutState) Bool { !s.done }
-    pub pure fn is_done(s CutState) Bool { s.done }
+    pub pure fn is_active(s CutState) bool { !s.done }
+    pub pure fn is_done(s CutState) bool { s.done }
 
     @verify.model_check(
         name = "cutpoint_unfair_fails",
@@ -449,12 +449,12 @@ fn test_mc_liveness_wf_sf_and_each_fairness() {
     // Group `weak_fair = [Work]` is satisfied by taking `Work(1)` forever -> FAILS `eventually(done2)`!
     // Per-event `weak_fair = [each(Work)]` requires `Work(2)` to eventually run -> PASSES `eventually(done2)`!
     let each_src = """
-    pub enum WorkEv { Work(Int) }
-    pub record DualWorker { done2 Bool }
+    pub enum WorkEv { Work(int) }
+    pub record DualWorker { done2 bool }
 
     pub pure fn init_dw() DualWorker { DualWorker { done2 = false } }
     pub pure fn dw_evs() List[WorkEv] { [Work(1), Work(2)] }
-    pub pure fn pred_done2(s DualWorker) Bool { s.done2 }
+    pub pure fn pred_done2(s DualWorker) bool { s.done2 }
 
     @verify.model_check(
         name = "group_wf_allows_worker2_starvation",
@@ -711,11 +711,11 @@ fn test_mc_live_parity_waitfree_drop_registry() {
 fn test_mc_fault_step_machine_key_and_negative_control_edge_cases() {
     let src = """
     pub enum Ev { Step }
-    pub record M { x Int }
+    pub record M { x int }
 
     pub pure fn m_init() M { M { x = 0 } }
     pub pure fn m_evs() List[Ev] { [Step] }
-    pub pure fn m_inv(s M) Bool { s.x <= 2 }
+    pub pure fn m_inv(s M) bool { s.x <= 2 }
     pub pure fn m_fault_step(s M, ev Ev) Result[M, Text] {
         match ev {
             Step => Ok(M { x = s.x + 2 })
@@ -777,7 +777,7 @@ fn test_mc_fault_step_machine_key_and_negative_control_edge_cases() {
         expect_violation = "m_inv",
         max_states = 1
     )
-    pub pure fn check_m() Bool { true }
+    pub pure fn check_m() bool { true }
     """
     let rep = ModelChecker.check_source(src)
     testing.assert_true(!rep.ok, "report must reflect negative edge failures")

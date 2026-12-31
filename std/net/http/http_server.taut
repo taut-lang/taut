@@ -10,7 +10,7 @@ import std.os.process
 /// Bounded socket write loop so a stalled/backpressured peer can never hang a worker
 /// or single-threaded reactor event loop indefinitely on repeated `EAGAIN`/`EWOULDBLOCK`.
 /// Computes the monotonic deadline lazily ONLY on `EAGAIN` (0 clock syscalls on fast path).
-fn http_write_all_bytes_bounded(fd Int, wire Bytes, timeout_ms Int) Int
+fn http_write_all_bytes_bounded(fd int, wire Bytes, timeout_ms int) int
     ensures result >= -1
 {
     let total = wire.len()
@@ -27,7 +27,7 @@ fn http_write_all_bytes_bounded(fd Int, wire Bytes, timeout_ms Int) Int
         } else {
             bytes_append_range(bytes_new(total - sent), wire, sent, total - sent)
         }
-        let n Int = net_write(fd, slice)
+        let n int = net_write(fd, slice)
         if n > 0 {
             sent = if n > total - sent { total } else { sent + n }
         } else if n == 0 {
@@ -37,7 +37,7 @@ fn http_write_all_bytes_bounded(fd Int, wire Bytes, timeout_ms Int) Int
                 if timeout_ms <= 0 {
                     return -1
                 }
-                let now Int = time_now_ms()
+                let now int = time_now_ms()
                 if dl < 0 {
                     dl = now.wrapping_add(timeout_ms)
                 }
@@ -53,13 +53,13 @@ fn http_write_all_bytes_bounded(fd Int, wire Bytes, timeout_ms Int) Int
     sent
 }
 
-fn http_write_all_bytes(fd Int, wire Bytes) Int
+fn http_write_all_bytes(fd int, wire Bytes) int
     ensures result >= -1
 {
     http_write_all_bytes_bounded(fd, wire, 5000)
 }
 
-pure fn http_bytes_tail(rbuf Bytes, consumed Int) Bytes {
+pure fn http_bytes_tail(rbuf Bytes, consumed int) Bytes {
     let cur_len = rbuf.len()
     if consumed >= 0 && consumed < cur_len {
         bytes_append_range(bytes_new(cur_len - consumed), rbuf, consumed, cur_len - consumed)
@@ -68,7 +68,7 @@ pure fn http_bytes_tail(rbuf Bytes, consumed Int) Bytes {
     }
 }
 
-pub fn http_serve_conn(fd Int, handler fn(HttpRequest) HttpResponse, max_requests Int) Int
+pub fn http_serve_conn(fd int, handler fn(HttpRequest) HttpResponse, max_requests int) int
     ensures result >= 0
 {
     net_set_nodelay(fd, true)
@@ -134,14 +134,14 @@ pub fn http_serve_conn(fd Int, handler fn(HttpRequest) HttpResponse, max_request
 
 /// Bounded graceful-shutdown drain window in milliseconds (`0..=600000`, up to 10 minutes).
 @derive(Eq, Ord, Hash, Display)
-pub type DrainTimeoutMs = Int where self >= 0 && self <= 600000
+pub type DrainTimeoutMs = int where self >= 0 && self <= 600000
 
 /// Configuration for production HTTP/1.1 servers with OS signal handling (`SIGTERM`/`SIGINT`)
 /// and bounded in-flight connection drain.
 pub record GracefulShutdownConfig {
     pub drain_timeout_ms   DrainTimeoutMs
-    pub listen_for_signals Bool
-    pub ignore_sigpipe     Bool
+    pub listen_for_signals bool
+    pub ignore_sigpipe     bool
 }
 
 impl GracefulShutdownConfig {
@@ -155,7 +155,7 @@ impl GracefulShutdownConfig {
         }
     }
 
-    pub pure fn with_drain_timeout(drain_timeout_ms DrainTimeoutMs, listen_for_signals Bool) GracefulShutdownConfig
+    pub pure fn with_drain_timeout(drain_timeout_ms DrainTimeoutMs, listen_for_signals bool) GracefulShutdownConfig
         ensures result.drain_timeout_ms == drain_timeout_ms && result.listen_for_signals == listen_for_signals
         && result.ignore_sigpipe
     {
@@ -169,19 +169,19 @@ impl GracefulShutdownConfig {
 
 /// Summary returned by `http_serve_graceful` once listener shutdown and in-flight drain complete.
 pub record GracefulServeStats {
-    pub served            Int
-    pub drained_inflight  Int
-    pub stopped_by_signal Bool
-    pub bind_failed       Bool
+    pub served            int
+    pub drained_inflight  int
+    pub stopped_by_signal bool
+    pub bind_failed       bool
 }
 
 fn http_serve_conn_draining(
-    fd Int,
+    fd int,
     handler fn(HttpRequest) HttpResponse,
     draining AtomicInt,
     drain_deadline AtomicInt,
     in_flight AtomicInt
-) Int
+) int
     ensures result >= 0
 {
     net_set_nodelay(fd, true)
@@ -291,7 +291,7 @@ fn http_serve_conn_draining(
 /// `SIGPIPE` suppression, immediate listener close, and bounded in-flight request drain.
 pub fn http_serve_graceful(
     addr Text,
-    workers Int,
+    workers int,
     port_out AtomicInt,
     stop AtomicInt,
     cfg GracefulShutdownConfig,
@@ -320,7 +320,7 @@ pub fn http_serve_graceful(
     let rfd = reactor_new()
     reactor_add(rfd, lfd, reactor.EVENT_READ, 1)
 
-    let conn_ch Channel[Int] = chan_new()
+    let conn_ch Channel[int] = chan_new()
     let total_reqs = atomic_new(0)
     let draining = atomic_new(0)
     let drain_deadline = atomic_new(0)
@@ -404,10 +404,10 @@ pub fn http_serve_graceful(
     net_close(lfd)
 
     // 2. Publish drain deadline BEFORE entering drain phase so workers never hang past timeout.
-    let raw_inflight Int = in_flight.load(sync.ORDER_SEQ_CST)
-    let inflight_at_stop Int = if raw_inflight < 0 { 0 } else { raw_inflight }
-    let now_stop Int = time_now_ms()
-    let tmo_ms Int = cfg.drain_timeout_ms.raw()
+    let raw_inflight int = in_flight.load(sync.ORDER_SEQ_CST)
+    let inflight_at_stop int = if raw_inflight < 0 { 0 } else { raw_inflight }
+    let now_stop int = time_now_ms()
+    let tmo_ms int = cfg.drain_timeout_ms.raw()
     let dl = if now_stop >= 0 && now_stop <= 9223372036854775807 - tmo_ms {
         now_stop + tmo_ms
     } else if now_stop < 0 {
@@ -434,8 +434,8 @@ pub fn http_serve_graceful(
         discard threads[ti].join()
         ti += 1
     }
-    let raw_served Int = total_reqs.load(sync.ORDER_SEQ_CST)
-    let safe_served Int = if raw_served < 0 { 0 } else { raw_served }
+    let raw_served int = total_reqs.load(sync.ORDER_SEQ_CST)
+    let safe_served int = if raw_served < 0 { 0 } else { raw_served }
     if safe_served >= 0 && inflight_at_stop >= 0 {
         return GracefulServeStats {
             served = safe_served,
@@ -457,11 +457,11 @@ pub fn http_serve_graceful(
 /// connections across `workers` OS threads until `stop != 0`.
 pub fn http_serve_reactor(
     addr Text,
-    workers Int,
+    workers int,
     port_out AtomicInt,
     stop AtomicInt,
     handler fn(HttpRequest) HttpResponse
-) Int
+) int
     ensures result >= -1
 {
     let lfd = net_tcp_listen(addr)
@@ -474,7 +474,7 @@ pub fn http_serve_reactor(
     let rfd = reactor_new()
     reactor_add(rfd, lfd, reactor.EVENT_READ, 1)
 
-    let conn_ch Channel[Int] = chan_new()
+    let conn_ch Channel[int] = chan_new()
     let total_reqs = atomic_new(0)
     let nworkers = if workers < 1 { 1 } else { workers }
     var threads List[sync.Thread] = []
@@ -548,7 +548,7 @@ pub fn http_serve_reactor(
     reactor_del(rfd, lfd)
     reactor_close(rfd)
     net_close(lfd)
-    let raw_tot Int = total_reqs.load(sync.ORDER_SEQ_CST)
+    let raw_tot int = total_reqs.load(sync.ORDER_SEQ_CST)
     if raw_tot < 0 { return 0 }
     raw_tot
 }
@@ -562,7 +562,7 @@ pub fn http_serve_multiplexed(
     port_out AtomicInt,
     stop AtomicInt,
     handler fn(HttpRequest) HttpResponse
-) Int
+) int
     ensures result >= -1
 {
     let lfd = net_tcp_listen(addr)
@@ -576,9 +576,9 @@ pub fn http_serve_multiplexed(
     // Token 0 identifies the listener socket; client sockets use token = cfd (>= 3).
     reactor_add(rfd, lfd, reactor.EVENT_READ, 0)
 
-    var conn_fds List[Int] = []
+    var conn_fds List[int] = []
     var conn_bufs List[Bytes] = []
-    var fd_slot List[Int] = List.filled(256, -1)
+    var fd_slot List[int] = List.filled(256, -1)
     var served = 0
 
     port_out.store(port, sync.ORDER_SEQ_CST)
@@ -592,13 +592,13 @@ pub fn http_serve_multiplexed(
         while ei < nev
             invariant 0 <= ei && ei <= nev && nev == evs.len() && served >= 0
         {
-            let tok Int = reactor.event_token(evs[ei])
+            let tok int = reactor.event_token(evs[ei])
             if tok == 0 {
                 var accepting = true
                 while accepting
                     invariant served >= 0
                 {
-                    let cfd Int = net_tcp_accept(lfd)
+                    let cfd int = net_tcp_accept(lfd)
                     if cfd >= 0 {
                         net_set_nonblocking(cfd, true)
                         reactor_add(rfd, cfd, reactor.EVENT_READ, cfd)
@@ -750,19 +750,19 @@ pure fn http_addr_host_part(addr Text) Text {
 }
 
 fn http_reuseport_worker(
-    my_lfd Int,
+    my_lfd int,
     stop AtomicInt,
     total_served AtomicInt,
     handler fn(HttpRequest) HttpResponse
-) Int
+) int
     ensures result >= 0
 {
     let wrfd = reactor_new()
     // Token -1 identifies this worker's listener fd; client fds use token = cfd (>= 0).
     reactor_add(wrfd, my_lfd, reactor.EVENT_READ, -1)
-    var conn_fds List[Int] = []
+    var conn_fds List[int] = []
     var conn_bufs List[Bytes] = []
-    var fd_slot List[Int] = List.filled(256, -1)
+    var fd_slot List[int] = List.filled(256, -1)
     var local_served = 0
     while stop.load(sync.ORDER_RELAXED) == 0
         invariant local_served >= 0
@@ -773,13 +773,13 @@ fn http_reuseport_worker(
         while ei < nev
             invariant 0 <= ei && ei <= nev && nev == evs.len() && local_served >= 0
         {
-            let tok Int = reactor.event_token(evs[ei])
+            let tok int = reactor.event_token(evs[ei])
             if tok < 0 {
                 var accepting = true
                 while accepting
                     invariant local_served >= 0
                 {
-                    let cfd Int = net_tcp_accept(my_lfd)
+                    let cfd int = net_tcp_accept(my_lfd)
                     if cfd >= 0 {
                         net_set_nonblocking(cfd, true)
                         net_set_nodelay(cfd, true)
@@ -929,11 +929,11 @@ fn http_reuseport_worker(
 /// acceptor distributes accepted Keep-Alive sockets round-robin across worker reactors.
 pub fn http_serve_sharded(
     addr Text,
-    workers Int,
+    workers int,
     port_out AtomicInt,
     stop AtomicInt,
     handler fn(HttpRequest) HttpResponse
-) Int
+) int
     ensures result >= -1
 {
     let lfd = net_tcp_listen(addr)
@@ -949,7 +949,7 @@ pub fn http_serve_sharded(
     if nw > 1 && net_has_reuseport_lb() {
         let host = http_addr_host_part(addr)
         let bind_addr = f"{host}:{port}"
-        var reuse_lfds List[Int] = [lfd]
+        var reuse_lfds List[int] = [lfd]
         var ok = true
         var li = 1
         while li < nw
@@ -985,7 +985,7 @@ pub fn http_serve_sharded(
                 threads[ti].join()
                 ti += 1
             }
-            let raw_srv Int = total_served.load(sync.ORDER_SEQ_CST)
+            let raw_srv int = total_served.load(sync.ORDER_SEQ_CST)
             if raw_srv >= 0 {
                 return raw_srv
             }
@@ -1002,7 +1002,7 @@ pub fn http_serve_sharded(
         }
     }
 
-    var worker_rfds List[Int] = []
+    var worker_rfds List[int] = []
     var threads List[sync.Thread] = []
     let total_served = atomic_new(0)
 
@@ -1013,9 +1013,9 @@ pub fn http_serve_sharded(
         let wrfd = reactor_new()
         worker_rfds = push(worker_rfds, wrfd)
         let t = sync.thread_start(|| {
-                var conn_fds List[Int] = []
+                var conn_fds List[int] = []
                 var conn_bufs List[Bytes] = []
-                var fd_slot List[Int] = List.filled(256, -1)
+                var fd_slot List[int] = List.filled(256, -1)
                 var local_served = 0
                 while stop.load(sync.ORDER_RELAXED) == 0
                     invariant local_served >= 0
@@ -1026,7 +1026,7 @@ pub fn http_serve_sharded(
                     while ei < nev
                         invariant 0 <= ei && ei <= nev && nev == evs.len() && local_served >= 0
                     {
-                        let tok Int = reactor.event_token(evs[ei])
+                        let tok int = reactor.event_token(evs[ei])
                         if tok >= 0 {
                             while fd_slot.len() <= tok
                                 invariant local_served >= 0
@@ -1203,7 +1203,7 @@ pub fn http_serve_sharded(
     reactor_del(arfd, lfd)
     reactor_close(arfd)
     net_close(lfd)
-    let raw_srv Int = total_served.load(sync.ORDER_SEQ_CST)
+    let raw_srv int = total_served.load(sync.ORDER_SEQ_CST)
     if raw_srv >= 0 {
         return raw_srv
     }

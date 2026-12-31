@@ -9,22 +9,22 @@ import std.text
 import taut_compiler.syntax
 import taut_comptime_pure as ct
 
-pub const MIN_MC_INT Int = -9223372036854775807 - 1
-pub const MAX_VM_STEPS Int = 100000
-pub const MAX_VM_STACK Int = 128
-pub const MAX_VM_LOCALS Int = 64
+pub const MIN_MC_INT int = -9223372036854775807 - 1
+pub const MAX_VM_STEPS int = 100000
+pub const MAX_VM_STACK int = 128
+pub const MAX_VM_LOCALS int = 64
 
 // ============================================================================
 // Nominal IDs & Closed `@ffi.repr(UInt8)` Bytecode Opcodes (`0` `_ =>` wildcards)
 // ============================================================================
 
 @derive(Eq, Ord, Hash, Display)
-pub type BcPc = Int where self >= 0
+pub type BcPc = int where self >= 0
 
 @derive(Eq, Ord, Hash, Display)
-pub type BcLocalIdx = Int where self >= 0
+pub type BcLocalIdx = int where self >= 0
 
-@ffi.repr(UInt8)
+@ffi.repr(u8)
 @derive(EnumName)
 pub enum McBytecodeOp {
     OpNop = 0
@@ -69,7 +69,7 @@ pub enum McBytecodeOp {
 
 impl McBytecodeOp {
     @deny(wildcard_match)
-    pub pure fn is_terminator(self) Bool {
+    pub pure fn is_terminator(self) bool {
         match self {
             OpRetAccept | OpRetReject | OpRetBool | OpTrap => true
             OpNop | OpPushConst | OpLoadCurSlot | OpLoadNextSlot | OpLoadLocal | OpStoreLocal | OpLoadEvTag
@@ -80,7 +80,7 @@ impl McBytecodeOp {
     }
 
     @deny(wildcard_match)
-    pub pure fn is_branch(self) Bool {
+    pub pure fn is_branch(self) bool {
         match self {
             OpJmp | OpJmpIfFalse | OpJmpIfTrue | OpJmpIfEvTagNe => true
             OpNop | OpPushConst | OpLoadCurSlot | OpLoadNextSlot | OpLoadLocal | OpStoreLocal | OpLoadEvTag
@@ -91,7 +91,7 @@ impl McBytecodeOp {
     }
 }
 
-@ffi.repr(UInt8)
+@ffi.repr(u8)
 @derive(EnumName)
 pub enum McExecOutcome {
     ExecAccept = 0
@@ -103,7 +103,7 @@ pub enum McExecOutcome {
 
 impl McExecOutcome {
     @deny(wildcard_match)
-    pub pure fn is_trap(self) Bool {
+    pub pure fn is_trap(self) bool {
         match self {
             ExecTrap => true
             ExecAccept | ExecReject | ExecBoolTrue | ExecBoolFalse => false
@@ -111,7 +111,7 @@ impl McExecOutcome {
     }
 
     @deny(wildcard_match)
-    pub pure fn is_accept(self) Bool {
+    pub pure fn is_accept(self) bool {
         match self {
             ExecAccept => true
             ExecReject | ExecBoolTrue | ExecBoolFalse | ExecTrap => false
@@ -119,7 +119,7 @@ impl McExecOutcome {
     }
 }
 
-@ffi.repr(UInt8)
+@ffi.repr(u8)
 @derive(EnumName)
 pub enum McCompileValKind {
     VkInt = 0
@@ -133,7 +133,7 @@ pub enum McCompileValKind {
 
 impl McCompileValKind {
     @deny(wildcard_match)
-    pub pure fn is_scalar_value(self) Bool {
+    pub pure fn is_scalar_value(self) bool {
         match self {
             VkInt | VkBool | VkEnum => true
             VkStateCur | VkStateNext | VkEvent | VkUnit => false
@@ -146,10 +146,10 @@ impl McCompileValKind {
 // ============================================================================
 
 pub record FlatEvent {
-    pub variant_idx   Int
-    pub payload_count Int
-    pub payload0      Int
-    pub payload1      Int
+    pub variant_idx   int
+    pub payload_count int
+    pub payload0      int
+    pub payload1      int
     pub variant_name  Text
     pub event_key     Text
     pub event_display Text
@@ -157,7 +157,7 @@ pub record FlatEvent {
 }
 
 impl FlatEvent {
-    pub pure fn payload_at(self, idx Int) Int {
+    pub pure fn payload_at(self, idx int) int {
         if idx == 0 { self.payload0 } else if idx == 1 { self.payload1 } else { 0 }
     }
 }
@@ -166,9 +166,9 @@ impl FlatEvent {
 pub record McBytecodeChunk {
     pub name        Text
     pub ops         List[McBytecodeOp]
-    pub imms        List[Int]
-    pub auxs        List[Int]
-    pub local_count Int
+    pub imms        List[int]
+    pub auxs        List[int]
+    pub local_count int
 }
 
 impl McBytecodeChunk {
@@ -184,7 +184,7 @@ impl McBytecodeChunk {
         }
     }
 
-    pub pure fn emit(inout self, op McBytecodeOp, imm Int, aux Int) BcPc
+    pub pure fn emit(inout self, op McBytecodeOp, imm int, aux int) BcPc
         ensures result.raw() >= 0 && self.ops.len() >= 1
     {
         let pc = self.ops.len()
@@ -194,20 +194,20 @@ impl McBytecodeChunk {
         BcPc.from(pc)
     }
 
-    pub pure fn cur_pc(self) Int
+    pub pure fn cur_pc(self) int
         ensures result >= 0
     {
         self.ops.len()
     }
 
-    pub pure fn patch_imm(inout self, addr BcPc, target Int) {
+    pub pure fn patch_imm(inout self, addr BcPc, target int) {
         let idx = addr.raw()
         if idx >= 0 && idx < self.imms.len() {
             self.imms[idx] = target
         }
     }
 
-    pub pure fn patch_aux(inout self, addr BcPc, target Int) {
+    pub pure fn patch_aux(inout self, addr BcPc, target int) {
         let idx = addr.raw()
         if idx >= 0 && idx < self.auxs.len() {
             self.auxs[idx] = target
@@ -218,7 +218,7 @@ impl McBytecodeChunk {
 pub record CompiledMcProgram {
     pub protocol         Text
     pub layout           FlatStateLayout
-    pub init_row         List[UInt64]
+    pub init_row         List[u64]
     pub event_enum_name  Text
     pub event_variants   List[Text]
     pub static_events    List[FlatEvent]
@@ -246,7 +246,7 @@ impl CompileValType {
     pure fn ty_next() CompileValType { CompileValType { kind = McCompileValKind.VkStateNext, enum_name = "" } }
     pure fn ty_event(en Text) CompileValType { CompileValType { kind = McCompileValKind.VkEvent, enum_name = en } }
 
-    pure fn matches_eq(self, other CompileValType) Bool {
+    pure fn matches_eq(self, other CompileValType) bool {
         if self.kind.tag() != other.kind.tag() {
             return false
         }
@@ -259,9 +259,9 @@ impl CompileValType {
 
 record CompileLocal {
     name      Text
-    slot      Int
+    slot      int
     ty        CompileValType
-    scope_lvl Int
+    scope_lvl int
 }
 
 record EventVariantMeta {
@@ -321,7 +321,7 @@ impl McBytecodeCompiler {
         if idx >= 0 && idx < self.ctx.arena.types.len() { Some(self.ctx.arena.types[idx]) } else { None }
     }
 
-    pure fn find_event_variant(self, vname Text) Option[Int] {
+    pure fn find_event_variant(self, vname Text) Option[int] {
         let leaf = McSpecExtractor.leaf_name(vname)
         let n = self.event_meta.len()
         var i = 0
@@ -336,7 +336,7 @@ impl McBytecodeCompiler {
         None
     }
 
-    pure fn lookup_unit_enum_variant(self, enum_opt Text, vname Text) Option[(Text, Int)] {
+    pure fn lookup_unit_enum_variant(self, enum_opt Text, vname Text) Option[(Text, int)] {
         let leaf_v = McSpecExtractor.leaf_name(vname)
         let leaf_e = McSpecExtractor.leaf_name(enum_opt)
         let n = self.ctx.enum_decls.len()
@@ -384,7 +384,7 @@ impl McBytecodeCompiler {
     }
 
     /// Parses a plain signed 64-bit integer literal (`0`, `42`, `1_000`, `0xFF`). Rejects width suffixes fail-closed.
-    pure fn parse_plain_i64_lit(raw Text) Result[Int, Text] {
+    pure fn parse_plain_i64_lit(raw Text) Result[int, Text] {
         let s = raw.trim()
         let n = s.len()
         if n == 0 {
@@ -435,7 +435,7 @@ impl McBytecodeCompiler {
         if digits == 0 { Err("no digits in `" ++ s ++ "`") } else { Ok(acc) }
     }
 
-    pure fn is_min_i64_text(raw Text) Bool {
+    pure fn is_min_i64_text(raw Text) bool {
         let s = raw.trim()
         s == "9223372036854775808" || s == "9_223_372_036_854_775_808"
     }
@@ -453,7 +453,7 @@ impl McBytecodeCompiler {
         None
     }
 
-    pure fn pop_scope_locals(inout locals List[CompileLocal], lvl Int) {
+    pure fn pop_scope_locals(inout locals List[CompileLocal], lvl int) {
         var guard = locals.len()
         while guard > 0 && locals.len() > 0
             invariant 0 <= guard
@@ -473,8 +473,8 @@ impl McBytecodeCompiler {
         inout locals List[CompileLocal],
         name Text,
         ty CompileValType,
-        scope_lvl Int
-    ) Result[Int, Text] {
+        scope_lvl int
+    ) Result[int, Text] {
         let slot = chunk.local_count
         if slot >= MAX_VM_LOCALS {
             return Err("exceeded max compiled VM locals (64)")
@@ -484,7 +484,7 @@ impl McBytecodeCompiler {
         Ok(slot)
     }
 
-    pure fn lookup_const_scalar(self, name Text) Option[(Int, CompileValType)] {
+    pure fn lookup_const_scalar(self, name Text) Option[(int, CompileValType)] {
         let n = self.ctx.const_decls.len()
         var i = 0
         while i < n
@@ -558,7 +558,7 @@ impl McBytecodeCompiler {
     }
 
     /// Checks statically that `events_cb` returns a state-independent list of flat enum literals.
-    pure fn is_static_events_decl(self, d syntax.DeclNode) Bool {
+    pure fn is_static_events_decl(self, d syntax.DeclNode) bool {
         if d.params.len() > 1 || d.body.len() != 1 {
             return false
         }
@@ -590,7 +590,7 @@ impl McBytecodeCompiler {
         true
     }
 
-    pure fn is_const_event_elem(self, eid syntax.ExprId, forbid_param Text, depth Int) Bool {
+    pure fn is_const_event_elem(self, eid syntax.ExprId, forbid_param Text, depth int) bool {
         if depth > 8 { return false }
         let e = match self.get_expr(eid) {
             Some(x) => x
@@ -621,7 +621,7 @@ impl McBytecodeCompiler {
         false
     }
 
-    pure fn is_const_scalar_arg(self, eid syntax.ExprId, depth Int) Bool {
+    pure fn is_const_scalar_arg(self, eid syntax.ExprId, depth int) bool {
         if depth > 8 { return false }
         let e = match self.get_expr(eid) {
             Some(x) => x
@@ -643,8 +643,8 @@ impl McBytecodeCompiler {
         eid syntax.ExprId,
         inout chunk McBytecodeChunk,
         inout locals List[CompileLocal],
-        scope_lvl Int,
-        depth Int,
+        scope_lvl int,
+        depth int,
         inlining List[Text]
     ) Result[CompileValType, Text] {
         if depth > 48 {
@@ -839,8 +839,8 @@ impl McBytecodeCompiler {
         e syntax.ExprNode,
         inout chunk McBytecodeChunk,
         inout locals List[CompileLocal],
-        scope_lvl Int,
-        depth Int,
+        scope_lvl int,
+        depth int,
         inlining List[Text]
     ) Result[CompileValType, Text] {
         // Short-circuit `&&` and `||`
@@ -927,8 +927,8 @@ impl McBytecodeCompiler {
         e syntax.ExprNode,
         inout chunk McBytecodeChunk,
         inout locals List[CompileLocal],
-        scope_lvl Int,
-        depth Int,
+        scope_lvl int,
+        depth int,
         inlining List[Text]
     ) Result[CompileValType, Text] {
         if inlining.len() >= 4 {

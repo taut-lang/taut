@@ -12,7 +12,7 @@ import std.verify
 
 /// Pinned concrete universe-level ordering (`a <= b`).
 @verify.lean("proofs/lean4/TautKernelMetatheory.lean#thm_dep_level_nat_leq_trans")
-pub pure fn dep_level_nat_leq(a Int, b Int) Bool
+pub pure fn dep_level_nat_leq(a int, b int) bool
     requires a >= 0 && b >= 0
     ensures result == (a <= b)
 {
@@ -21,7 +21,7 @@ pub pure fn dep_level_nat_leq(a Int, b Int) Bool
 
 /// Pinned impredicative `IMax(a, b)` over concrete universe levels (`IMax(a, 0) = 0`, else `max(a, b)`).
 @verify.lean("proofs/lean4/TautKernelMetatheory.lean#thm_dep_level_imax_zero_right")
-pub pure fn dep_level_imax_nat(a Int, b Int) Int
+pub pure fn dep_level_imax_nat(a int, b int) int
     requires a >= 0 && b >= 0
     ensures result >= 0
     ensures if b == 0 { result == 0 } else if a >= b { result == a } else { result == b }
@@ -42,7 +42,7 @@ pub pure fn dep_level_imax_nat(a Int, b Int) Int
 ///     * 1 constructor whose non-param fields all live in `Prop` (`True`, `Eq`, `And`).
 ///   - `Prop` inductives with `>= 2` constructors (`Or`) or non-`Prop` fields (`Exists`) MUST return `false`.
 @verify.lean("proofs/lean4/TautKernelMetatheory.lean#thm_prop_non_subsingleton_rejects_large_elim")
-pub pure fn dep_prop_large_elim_allowed(is_prop Bool, ctor_count Int, non_prop_fields Int) Bool
+pub pure fn dep_prop_large_elim_allowed(is_prop bool, ctor_count int, non_prop_fields int) bool
     requires ctor_count >= 0 && non_prop_fields >= 0
     ensures result == (!is_prop || ctor_count == 0 || (ctor_count == 1 && non_prop_fields == 0))
 {
@@ -176,7 +176,7 @@ impl LevelArena {
     }
 
     /// Splits a level into `(base_id, k)` where `level == Succ^k(base)`.
-    pub pure fn peel_succ(self, id LevelId) (LevelId, Int)
+    pub pure fn peel_succ(self, id LevelId) (LevelId, int)
         ensures result.1 >= 0 && result.1 <= 128
     {
         var cur = id
@@ -198,7 +198,7 @@ impl LevelArena {
     }
 
     /// Returns `Some(k)` if `id` is a concrete closed universe level `Succ^k(Zero)`.
-    pub pure fn as_nat(self, id LevelId) Option[Int]
+    pub pure fn as_nat(self, id LevelId) Option[int]
         ensures match result {
         Some(k) => k >= 0
         None => true
@@ -213,7 +213,7 @@ impl LevelArena {
     }
 
     /// Structural zero check on an already-normalized level (does NOT recurse into `normalize`).
-    pure fn is_norm_zero(self, id LevelId, depth Int) Bool
+    pure fn is_norm_zero(self, id LevelId, depth int) bool
         ensures depth > 64 => !result
     {
         if depth > 64 {
@@ -230,7 +230,7 @@ impl LevelArena {
     }
 
     /// Structural non-zero check on an already-normalized level (does NOT recurse into `normalize`).
-    pure fn is_norm_nonzero(self, id LevelId, depth Int) Bool
+    pure fn is_norm_nonzero(self, id LevelId, depth int) bool
         ensures depth > 64 => !result
     {
         if depth > 64 {
@@ -248,7 +248,7 @@ impl LevelArena {
 
     /// Finds a `Param` name occurring in the right argument of any `IMax` subterm (used for exact
     /// Lean 4 universe `p = 0` vs `p = Succ p` case-splitting in `leq_core`). Returns `""` if none.
-    pure fn find_imax_rhs_param(self, id LevelId, depth Int) Text
+    pure fn find_imax_rhs_param(self, id LevelId, depth int) Text
         ensures result.len() >= 0
     {
         if depth > 64 {
@@ -270,7 +270,7 @@ impl LevelArena {
         }
     }
 
-    pure fn find_first_param(self, id LevelId, depth Int) Text
+    pure fn find_first_param(self, id LevelId, depth int) Text
         ensures result.len() >= 0
     {
         if depth > 64 {
@@ -292,7 +292,7 @@ impl LevelArena {
     /// Normalizes a universe level expression (`Succ(Max(x, y)) = Max(Succ x, Succ y)`,
     /// `IMax(a, 0) = 0`, `IMax(0, b) = b`, `IMax(a, b) = Max(a, b)` for nonzero `b`,
     /// `IMax` distribution over `Max`/`IMax`, `Max(x, x) = x`, etc.).
-    pub pure fn normalize(inout self, id LevelId, depth Int) LevelId
+    pub pure fn normalize(inout self, id LevelId, depth int) LevelId
         ensures depth > 64 => result.raw() == id.raw()
     {
         if depth > 64 {
@@ -404,7 +404,7 @@ impl LevelArena {
         }
     }
 
-    pub pure fn struct_eq(self, a LevelId, b LevelId, depth Int) Bool
+    pub pure fn struct_eq(self, a LevelId, b LevelId, depth int) bool
         ensures depth > 64 => !result
     {
         if depth > 64 {
@@ -431,7 +431,7 @@ impl LevelArena {
     /// Exact sound universe ordering (`a <= b` under all $\mathbb{N}$-valuations of universe params)
     /// using normalized `Succ`/`Max`/`IMax` algebra plus bounded Lean 4 `p = 0` / `p = Succ p`
     /// case-splitting on irreducible `IMax` right-hand parameters (fails closed on budget exhaustion).
-    pure fn leq_core(inout self, a LevelId, b LevelId, depth Int, splits Int) Bool
+    pure fn leq_core(inout self, a LevelId, b LevelId, depth int, splits int) bool
         ensures depth > 64 => !result
     {
         if depth > 64 {
@@ -514,7 +514,7 @@ impl LevelArena {
 
     /// Decides `a <= b` soundly across the full Lean 4 `Zero`/`Succ`/`Max`/`IMax`/`Param` universe
     /// algebra (fails closed at depth > 64 or > 8 nested `IMax` parameter splits).
-    pub pure fn leq(inout self, a LevelId, b LevelId, depth Int) Bool
+    pub pure fn leq(inout self, a LevelId, b LevelId, depth int) bool
         ensures depth > 64 => !result
     {
         if depth > 64 {
@@ -524,7 +524,7 @@ impl LevelArena {
         }
     }
 
-    pub pure fn eq_norm(inout self, a LevelId, b LevelId) Bool
+    pub pure fn eq_norm(inout self, a LevelId, b LevelId) bool
         ensures a == b => result
     {
         if a == b {
@@ -538,7 +538,7 @@ impl LevelArena {
         self.leq(na, nb, 0) && self.leq(nb, na, 0)
     }
 
-    pub pure fn eq_list(inout self, xs List[LevelId], ys List[LevelId]) Bool
+    pub pure fn eq_list(inout self, xs List[LevelId], ys List[LevelId]) bool
         ensures xs.len() != ys.len() => !result
     {
         if xs.len() != ys.len() {
@@ -564,7 +564,7 @@ impl LevelArena {
         id LevelId,
         params List[Text],
         args List[LevelId],
-        depth Int
+        depth int
     ) LevelId
         ensures (depth > 64 || params.len() == 0) => result.raw() == id.raw()
     {
@@ -607,7 +607,7 @@ impl LevelArena {
 
     /// Returns `true` iff `id` is provably strictly greater than `Zero` (`Prop`) for ALL
     /// instantiations of universe parameters (DEF-160 soundness guard).
-    pub pure fn is_definitely_nonzero(inout self, id LevelId, depth Int) Bool
+    pub pure fn is_definitely_nonzero(inout self, id LevelId, depth int) bool
         ensures depth > 64 => !result
     {
         if depth > 64 {
@@ -627,7 +627,7 @@ impl LevelArena {
 
     /// Returns `true` iff `id` is provably equal to `Zero` (`Prop`) for ALL instantiations
     /// of universe parameters (`K1` / `K6` soundness guard: `Param("u")` and `IMax(u, v)` return `false`).
-    pub pure fn is_definitely_zero(inout self, id LevelId, depth Int) Bool
+    pub pure fn is_definitely_zero(inout self, id LevelId, depth int) bool
         ensures depth > 64 => !result
     {
         if depth > 64 {
@@ -646,7 +646,7 @@ impl LevelArena {
     }
 
     /// Returns `true` iff every `Level.Param(name)` occurring inside `id` is declared in `lps` (`K2`).
-    pub pure fn all_params_defined(self, id LevelId, lps List[Text], depth Int) Bool
+    pub pure fn all_params_defined(self, id LevelId, lps List[Text], depth int) bool
         ensures depth > 64 => !result
     {
         if depth > 64 {
@@ -665,7 +665,7 @@ impl LevelArena {
     }
 
     /// Rejects empty or duplicate universe level parameter declarations (`K2`).
-    pub pure fn check_params_unique(lps List[Text]) Result[Bool, KernelErr] {
+    pub pure fn check_params_unique(lps List[Text]) Result[bool, KernelErr] {
         let n = lps.len()
         var i = 0
         while i < n {
@@ -692,7 +692,7 @@ impl LevelArena {
         inout self,
         args List[LevelId],
         expected_params List[Text]
-    ) Bool
+    ) bool
         ensures args.len() != expected_params.len() => !result
     {
         if args.len() != expected_params.len() {
@@ -716,7 +716,7 @@ impl LevelArena {
     }
 }
 
-pure fn level_param_list_contains(xs List[Text], target Text) Bool
+pure fn level_param_list_contains(xs List[Text], target Text) bool
     ensures xs.len() == 0 => !result
 {
     if xs.len() == 0 {

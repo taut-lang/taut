@@ -7,7 +7,7 @@
 
 import std.verify
 
-pure fn gpu_builtin_is_thread_dependent(name Text) Bool {
+pure fn gpu_builtin_is_thread_dependent(name Text) bool {
     name == "gid_x"
         || name == "gid_y"
         || name == "gid_z"
@@ -18,7 +18,7 @@ pure fn gpu_builtin_is_thread_dependent(name Text) Bool {
         || name == "simd_lane_id"
 }
 
-pure fn gpu_var_is_tainted(name Text, tainted List[Text]) Bool {
+pure fn gpu_var_is_tainted(name Text, tainted List[Text]) bool {
     for t in tainted {
         if t == name {
             return true
@@ -31,8 +31,8 @@ pure fn gpu_expr_is_thread_dependent(
     k GpuKernel,
     eidx ExprIdx,
     tainted List[Text],
-    depth Int
-) Bool {
+    depth int
+) bool {
     if depth < 0 || depth > 64 {
         return true
     }
@@ -89,8 +89,8 @@ pure fn gpu_find_shared(k GpuKernel, name Text) Option[GpuSharedMem] {
 pure fn gpu_check_expr_safety(
     k GpuKernel,
     eidx ExprIdx,
-    in_divergent Bool,
-    depth Int,
+    in_divergent bool,
+    depth int,
     inout viols List[GpuSafetyViolation]
 ) {
     if depth < 0 || depth > 64 {
@@ -199,10 +199,10 @@ pure fn gpu_check_expr_safety(
 pure fn gpu_check_stmt_list(
     k GpuKernel,
     sids List[StmtIdx],
-    in_divergent Bool,
-    depth Int,
+    in_divergent bool,
+    depth int,
     inout tainted List[Text],
-    inout saw_div_return Bool,
+    inout saw_div_return bool,
     inout viols List[GpuSafetyViolation]
 ) {
     if depth < 0 || depth > 64 {
@@ -340,7 +340,7 @@ pure fn gpu_check_stmt_list(
 impl GpuKernel {
     /// Computes total shared-memory footprint in bytes (overflow-proved).
     @verify.lean("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_gpu_codegen_emit_contract")
-    pub pure fn shared_memory_bytes(self) Int {
+    pub pure fn shared_memory_bytes(self) int {
         var total = 0
         for sm in self.shared {
             let elem_b = sm.elem_ty.byte_size()
@@ -355,7 +355,7 @@ impl GpuKernel {
     }
 
     /// Returns `true` iff any buffer or shared array uses `Float16`.
-    pub pure fn uses_f16(self) Bool {
+    pub pure fn uses_f16(self) bool {
         for p in self.params {
             match p.ty.scalar {
                 ScalarF16 => { return true }
@@ -372,7 +372,7 @@ impl GpuKernel {
     }
 
     /// Returns `true` iff any expression uses `ExprSimdSum`.
-    pub pure fn uses_simd_sum(self) Bool {
+    pub pure fn uses_simd_sum(self) bool {
         for e in self.exprs {
             match e.kind {
                 ExprSimdSum => { return true }
@@ -383,7 +383,7 @@ impl GpuKernel {
     }
 
     /// Runs all static GPU safety proofs on this kernel (fail-closed).
-    pub pure fn verify_safety(self, max_shared_bytes Int, max_wg_threads Int) List[GpuSafetyViolation] {
+    pub pure fn verify_safety(self, max_shared_bytes int, max_wg_threads int) List[GpuSafetyViolation] {
         var viols List[GpuSafetyViolation] = []
         // 1. Workgroup dimensions must be >= 1 and total threads <= max_wg_threads
         if self.wg_x < 1 || self.wg_y < 1 || self.wg_z < 1 {

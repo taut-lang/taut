@@ -20,7 +20,7 @@ import std.verify
 // =========================================================================
 
 @verify.lean("proofs/lean4/P0CutoverD85StrictSoundness.lean#thm_sqrt2_even_step")
-pub pure fn sqrt2_even_step(p Int, q Int)
+pub pure fn sqrt2_even_step(p int, q int)
     requires p > 0 && q > 0
     requires p * p == 2 * q * q
     ensures p % 2 == 0 && q % 2 == 0
@@ -30,7 +30,7 @@ pub pure fn sqrt2_even_step(p Int, q Int)
     assert q % 2 == 0
 }
 
-pub pure fn sqrt2_irrational(p Int, q Int)
+pub pure fn sqrt2_irrational(p int, q int)
     requires p > 0 && q > 0
     requires !(p % 2 == 0 && q % 2 == 0)
     ensures p * p != 2 * q * q
@@ -42,7 +42,7 @@ pub pure fn sqrt2_irrational(p Int, q Int)
 
 pub enum IList {
     INil
-    ICons(Int, IList)
+    ICons(int, IList)
 }
 
 pub pure fn iappend(xs IList, ys IList) IList {
@@ -106,12 +106,12 @@ pub pure fn theorem_irev_involutive(xs IList)
 // =========================================================================
 
 pub enum AExpr {
-    ALit(Int)
+    ALit(int)
     AAdd(AExpr, AExpr)
 }
 
 pub enum Op {
-    OpPush(Int)
+    OpPush(int)
     OpAdd
 }
 
@@ -127,7 +127,7 @@ pub pure fn cappend(c1 Code, c2 Code) Code {
     }
 }
 
-pub pure fn aeval(e AExpr) Int {
+pub pure fn aeval(e AExpr) int {
     match e {
         AExpr.ALit(n) => n
         AExpr.AAdd(l, r) => aeval(l) + aeval(r)
@@ -195,7 +195,7 @@ pub pure fn theorem_compiler_correct(e AExpr, s IList)
 // 4. Insertion Sort Full Correctness (Sortedness + Multiset Permutation)
 // =========================================================================
 
-pub pure fn is_sorted(xs IList) Bool {
+pub pure fn is_sorted(xs IList) bool {
     match xs {
         IList.INil => true
         IList.ICons(x, rest) => match rest {
@@ -205,7 +205,7 @@ pub pure fn is_sorted(xs IList) Bool {
     }
 }
 
-pub pure fn insert_sorted(x Int, xs IList) IList {
+pub pure fn insert_sorted(x int, xs IList) IList {
     match xs {
         IList.INil => IList.ICons(x, IList.INil)
         IList.ICons(y, ys) => if x <= y { IList.ICons(x, IList.ICons(y, ys)) } else { IList.ICons(y, insert_sorted(x, ys)) }
@@ -219,7 +219,7 @@ pub pure fn isort(xs IList) IList {
     }
 }
 
-pub pure fn icount(xs IList, k Int) Int {
+pub pure fn icount(xs IList, k int) int {
     match xs {
         IList.INil => 0
         IList.ICons(x, rest) => if x == k { 1 + icount(rest, k) } else { icount(rest, k) }
@@ -227,7 +227,7 @@ pub pure fn icount(xs IList, k Int) Int {
 }
 
 @verify.lean("proofs/lean4/P0CutoverD85StrictSoundness.lean#thm_lemma_insert_sorted")
-pub pure fn lemma_insert_sorted(x Int, xs IList)
+pub pure fn lemma_insert_sorted(x int, xs IList)
     requires is_sorted(xs)
     ensures is_sorted(insert_sorted(x, xs))
 {
@@ -251,7 +251,7 @@ pub pure fn theorem_isort_sorted(xs IList)
 }
 
 @verify.lean("proofs/lean4/P0CutoverD85StrictSoundness.lean#thm_lemma_insert_count")
-pub pure fn lemma_insert_count(x Int, xs IList, k Int)
+pub pure fn lemma_insert_count(x int, xs IList, k int)
     ensures icount(insert_sorted(x, xs), k) == icount(xs, k) + (if x == k { 1 } else { 0 })
 {
     match xs {
@@ -261,7 +261,7 @@ pub pure fn lemma_insert_count(x Int, xs IList, k Int)
 }
 
 @verify.lean("proofs/lean4/P0CutoverD85StrictSoundness.lean#thm_theorem_isort_permutation")
-pub pure fn theorem_isort_permutation(xs IList, k Int)
+pub pure fn theorem_isort_permutation(xs IList, k int)
     ensures icount(isort(xs), k) == icount(xs, k)
 {
     match xs {

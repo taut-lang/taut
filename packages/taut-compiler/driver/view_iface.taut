@@ -279,21 +279,21 @@ impl ViewInterfaceLoader {
                         let fty = if fi_r < r.field_tys.len() && !r.field_tys[fi_r].is_empty() {
                             r.field_tys[fi_r]
                         } else {
-                            "Span[UInt8]"
+                            "Span[u8]"
                         }
                         b.push_line(fty)
                         fi_r = d_inc(fi_r)
                     }
                     b.push_line("}")
                 } else if r.view_fields.len() == 0 {
-                    b.push_line(" { pub _opaque Int }")
+                    b.push_line(" { pub _opaque int }")
                 } else {
                     b.push_line(" {")
                     var vi = 0
                     while vi < r.view_fields.len() {
                         b.push("    pub ")
                         b.push(r.view_fields[vi])
-                        b.push_line(" Span[UInt8]")
+                        b.push_line(" Span[u8]")
                         vi = d_inc(vi)
                     }
                     b.push_line("}")
@@ -360,7 +360,7 @@ impl ViewInterfaceLoader {
         caller_src Text,
         raw_iface_jsons List[Text],
         expected_artifact_shas List[Text],
-        strict_overflow Bool
+        strict_overflow bool
     ) tv.VerifyReport
         ensures !result.ok || result.diagnostics.len() == 0
     {
@@ -497,7 +497,7 @@ impl ViewInterfaceLoader {
     pub fn check_caller_file_with_iface_path(
         caller_path Text,
         iface_path Text,
-        strict_overflow Bool
+        strict_overflow bool
     ) Result[tv.VerifyReport, Text]
         ensures match result { Ok(_) => caller_path.len() > 0, Err(_) => true }
     {

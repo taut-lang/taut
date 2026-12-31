@@ -15,9 +15,9 @@ pub enum RaceRej {
 }
 
 pub record RacyCounter {
-    val Int
-    snap_a Int
-    ops Int
+    val int
+    snap_a int
+    ops int
 }
 
 pub pure fn init_racy() RacyCounter {
@@ -28,7 +28,7 @@ pub pure fn racy_evs(s RacyCounter) List[RaceEv] {
     [ReadA, WriteA, IncB]
 }
 
-pub pure fn inv_exact_ops(s RacyCounter) Bool {
+pub pure fn inv_exact_ops(s RacyCounter) bool {
     s.val == s.ops
 }
 

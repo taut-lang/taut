@@ -11,12 +11,12 @@ import std.os.io
 
 attr lean_model(pin Text)
 
-pub const LOG_DEBUG Int = 10
-pub const LOG_INFO  Int = 20
-pub const LOG_WARN  Int = 30
-pub const LOG_ERROR Int = 40
+pub const LOG_DEBUG int = 10
+pub const LOG_INFO  int = 20
+pub const LOG_WARN  int = 30
+pub const LOG_ERROR int = 40
 
-pub pure fn log_level_name(level Int) Text {
+pub pure fn log_level_name(level int) Text {
     if level <= LOG_DEBUG {
         return "DEBUG"
     }
@@ -31,8 +31,8 @@ pub pure fn log_level_name(level Int) Text {
 
 pub record Logger {
     service   Text
-    min_level Int
-    use_json  Bool
+    min_level int
+    use_json  bool
 }
 
 impl Logger {
@@ -56,19 +56,19 @@ impl Logger {
         }
     }
 
-    pub pure fn with_level(self, level Int) Logger
+    pub pure fn with_level(self, level int) Logger
         ensures result.min_level == level && result.use_json == self.use_json
     {
         Logger { service = self.service, min_level = level, use_json = self.use_json }
     }
 
-    pub pure fn should_log(self, level Int) Bool
+    pub pure fn should_log(self, level int) bool
         ensures result == (level >= self.min_level)
     {
         level >= self.min_level
     }
 
-    pure fn format_record_impl(self, unix_secs Int, level Int, msg Text, fields List[(Text, Text)]) Text {
+    pure fn format_record_impl(self, unix_secs int, level int, msg Text, fields List[(Text, Text)]) Text {
         let ts = time.format_rfc3339(time.unix_secs_to_datetime(unix_secs))
         let lvl = log_level_name(level)
         let nf = len(fields)
@@ -121,12 +121,12 @@ impl Logger {
 
     /// Formats a structured log line deterministically for a given Unix epoch second `unix_secs`
     /// and key-value `fields` (`List[(Text, Text)]`).
-    pub pure fn format_record(self, unix_secs Int, level Int, msg Text, fields List[(Text, Text)]) Text {
+    pub pure fn format_record(self, unix_secs int, level int, msg Text, fields List[(Text, Text)]) Text {
         self.format_record_impl(unix_secs, level, msg, fields)
     }
 
     @lean_model("proofs/lean4/StdWave3Soundness.lean#logger_log_fields_contract")
-    pub fn log_fields(self, level Int, msg Text, fields List[(Text, Text)]) {
+    pub fn log_fields(self, level int, msg Text, fields List[(Text, Text)]) {
         if !self.should_log(level) {
             return
         }

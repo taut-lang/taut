@@ -13,17 +13,17 @@ import std.ffi
 
 pub record Portfolio {
     ticker Text
-    shares Int
-    avg_price Float
+    shares int
+    avg_price float
 }
 
 impl Portfolio {
-    pub fn market_value(self, spot Float) Float {
-        (self.shares.as(Float)) * spot
+    pub fn market_value(self, spot float) float {
+        (self.shares.as(float)) * spot
     }
 
-    pub fn pnl(self, spot Float) Float {
-        (self.shares.as(Float)) * (spot - self.avg_price)
+    pub fn pnl(self, spot float) float {
+        (self.shares.as(float)) * (spot - self.avg_price)
     }
 
     pub fn summary(self) Text {
@@ -32,7 +32,7 @@ impl Portfolio {
 }
 
 @ffi.export
-pub fn fib_fast(n Int) Int {
+pub fn fib_fast(n int) int {
     if n <= 1 {
         return n
     }
@@ -47,17 +47,17 @@ pub fn fib_fast(n Int) Int {
 }
 
 @ffi.export
-pub fn vwap_delta(spot Float, avg_price Float, shares Int) Float {
-    (spot - avg_price) * (shares.as(Float))
+pub fn vwap_delta(spot float, avg_price float, shares int) float {
+    (spot - avg_price) * (shares.as(float))
 }
 
 @ffi.export
-pub fn format_order(symbol Text, qty Int) Text {
+pub fn format_order(symbol Text, qty int) Text {
     "ORDER[" ++ symbol ++ "]x" ++ text.from_int(qty)
 }
 
 @ffi.export
-pub fn sum_int_list(xs List[Int]) Int {
+pub fn sum_int_list(xs List[int]) int {
     var acc = 0
     for x in xs {
         acc += x
@@ -66,8 +66,8 @@ pub fn sum_int_list(xs List[Int]) Int {
 }
 
 @ffi.export
-pub fn scale_float_list(xs List[Float], factor Float) List[Float] {
-    var out List[Float] = List.filled(len(xs), 0.0)
+pub fn scale_float_list(xs List[float], factor float) List[float] {
+    var out List[float] = List.filled(len(xs), 0.0)
     for i in 0..len(xs) {
         out[i] = xs[i] * factor
     }
@@ -75,6 +75,6 @@ pub fn scale_float_list(xs List[Float], factor Float) List[Float] {
 }
 
 @ffi.export
-pub fn make_portfolio(ticker Text, shares Int, avg_price Float) Portfolio {
+pub fn make_portfolio(ticker Text, shares int, avg_price float) Portfolio {
     Portfolio { ticker, shares, avg_price }
 }

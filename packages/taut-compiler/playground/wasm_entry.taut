@@ -6,7 +6,7 @@
 
 /// Wasm32 export: checks Taut source and returns Playground JSON response.
 /// `strict_overflow != 0` enables `--strict-overflow` (`E0412`) checks.
-pub pure fn playground_check_json(src Text, strict_overflow Int) Text
+pub pure fn playground_check_json(src Text, strict_overflow int) Text
     ensures src.len() >= 1 => result.len() >= 1
 {
     let out = PlaygroundEngine.check_json(src, strict_overflow != 0)
@@ -51,13 +51,13 @@ pub pure fn playground_info_json() Text {
 }
 
 /// Wasm32 export: returns the canonical Web Playground preset count (`13`).
-pub pure fn playground_preset_count() Int {
+pub pure fn playground_preset_count() int {
     PlaygroundEngine.preset_count()
 }
 
 /// Freestanding self-check entrypoint executable under BOTH Node.js V8 and `wasmvm-kova`
 /// (`wasmvm-kova run --export main ...` returns `0` iff all positive & fail-closed checks pass).
-pub pure fn main() Int {
+pub pure fn main() int {
     if playground_preset_count() != 13 {
         return 1
     }
@@ -66,13 +66,13 @@ pub pure fn main() Int {
         return 2
     }
     // 1. Positive Farkas + BV verified snippet
-    let ok_src = "pub pure fn safe_add(a Int, b Int) Int\n    requires a >= 0 && a <= 1000 && b >= 0 && b <= 1000\n    ensures result >= 0\n{\n    a + b\n}\n"
+    let ok_src = "pub pure fn safe_add(a int, b int) int\n    requires a >= 0 && a <= 1000 && b >= 0 && b <= 1000\n    ensures result >= 0\n{\n    a + b\n}\n"
     let r_ok = playground_check_json(ok_src, 1)
     if !r_ok.contains("\"ok\":true") || !r_ok.contains("\"banner_verdict\":\"ok\"") {
         return 3
     }
     // 2. Fail-closed `Percent` `remaining(110)` concrete counterexample (`E0414`)
-    let bad_pct = "pub pure fn remaining(used Int) Int\n    requires used >= 0 && used <= 110\n    ensures result >= 0 && result <= 100\n{\n    100 - used\n}\n"
+    let bad_pct = "pub pure fn remaining(used int) int\n    requires used >= 0 && used <= 110\n    ensures result >= 0 && result <= 100\n{\n    100 - used\n}\n"
     let r_bad = playground_check_json(bad_pct, 0)
     if !r_bad.contains("\"ok\":false") || !r_bad.contains("E0414") || r_bad.contains("L0 Proofs Passed") {
         return 4

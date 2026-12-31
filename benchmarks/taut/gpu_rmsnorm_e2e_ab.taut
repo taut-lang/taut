@@ -8,7 +8,7 @@ import std.text
 import taut_ai.llm as ai
 import std.os.env
 
-pub fn main() Int {
+pub fn main() int {
     let model_path_raw = env.Env.get("TAUT_MODEL").unwrap_or("")
     let model_path = if len(model_path_raw) > 0 {
         model_path_raw
@@ -21,7 +21,7 @@ pub fn main() Int {
     let seed_toks = model.tokenize("Explain how formal verification prevents bugs in limit order books and financial engines.")
     let n_seed = len(seed_toks)
     let bos = if model.bos_id() > 0 { model.bos_id() } else { 1 }
-    var prompt512 List[Int] = List.filled(512, bos)
+    var prompt512 List[int] = List.filled(512, bos)
     var i = 0
     while i < 512 {
         if n_seed > 0 {

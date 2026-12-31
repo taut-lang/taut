@@ -2,15 +2,15 @@
 // Provenance: Clean-room MIT Taut port of VerifyThis 2016 Challenge 2 (iterative parent-pointer traversal).
 // License: MIT
 
-pub alias NodeLink = Int where -1 <= self && self <= 255
+pub alias NodeLink = int where -1 <= self && self <= 255
 
-pub pure fn tree_dfs_visit_count(left List[NodeLink], right List[NodeLink], root Int) Int
+pub pure fn tree_dfs_visit_count(left List[NodeLink], right List[NodeLink], root int) int
     requires len(left) >= 1 && len(left) <= 256 && len(right) == len(left)
     requires 0 <= root && root < len(left)
     ensures 0 <= result && result <= len(left)
 {
     let n = len(left)
-    var seen List[Int] = []
+    var seen List[int] = []
     var z = 0
     while z < n
         invariant 0 <= z && z <= n && len(seen) == z
@@ -20,7 +20,7 @@ pub pure fn tree_dfs_visit_count(left List[NodeLink], right List[NodeLink], root
         z += 1
     }
     let cap = 3 * n + 2
-    var stack List[Int] = []
+    var stack List[int] = []
     var s = 0
     while s < cap
         invariant 0 <= s && s <= cap && len(stack) == s
@@ -65,7 +65,7 @@ pub pure fn tree_dfs_visit_count(left List[NodeLink], right List[NodeLink], root
     visited
 }
 
-pub fn main() Int {
+pub fn main() int {
     let l List[NodeLink] = [1, -1, -1]
     let r List[NodeLink] = [2, -1, -1]
     assert tree_dfs_visit_count(l, r, 0) == 3

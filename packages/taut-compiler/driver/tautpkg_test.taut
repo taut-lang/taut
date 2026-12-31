@@ -12,7 +12,7 @@ import taut_compiler_driver.spec
 import taut_verify_pure as tv
 
 pure fn make_sample_valid_kbc() Bytes {
-    match mir.AstLowerer.lower_source("sample_std", "pub pure fn helper(x Int) Int { x + 1 }\n") {
+    match mir.AstLowerer.lower_source("sample_std", "pub pure fn helper(x int) int { x + 1 }\n") {
         Ok(mm) => {
             let em = mir.KbcEmitter { target_c_main = false }
             match em.emit_module(mm) {
@@ -29,8 +29,8 @@ pure fn make_sample_bundle(
     src_sha Text,
     deps List[TautPkgDepEntry],
     pstatus TautPkgProofStatus,
-    needs_cnt Int,
-    has_sorry Bool,
+    needs_cnt int,
+    has_sorry bool,
     ve_fns List[Text],
     proved_fns List[Text]
 ) TautPkgBundle {
@@ -65,7 +65,7 @@ pure fn make_sample_bundle(
         receipt_sha256 = crypto.crypto_sha256_hex("receipt-sample")
     }
     let ps = TautPkgPubSigs {
-        stub_src = "pub pure fn helper(x Int) Int ensures result == x + 1 {}\n"
+        stub_src = "pub pure fn helper(x int) int ensures result == x + 1 {}\n"
         symbol_table = syms
         symbol_gid_digest = TautPkgCodec.compute_symbol_gid_digest(syms)
         verified_ensures_fns = ve_fns
@@ -103,12 +103,12 @@ pure fn make_sample_bundle(
     TautPkgBundle { header = hdr, pub_sigs = ps, kbc_obj = ko, dep_manifest = dm }
 }
 
-pure fn flip_byte_at(src Bytes, idx Int) Bytes {
+pure fn flip_byte_at(src Bytes, idx int) Bytes {
     var out = Bytes.with_capacity(src.len())
     var i = 0
     while i < src.len() {
         if i == idx {
-            out.push((src[i].as(Int) ^ 255).wrapping_as(UInt8))
+            out.push((src[i].as(int) ^ 255).wrapping_as(u8))
         } else {
             out.push(src[i])
         }
@@ -117,7 +117,7 @@ pure fn flip_byte_at(src Bytes, idx Int) Bytes {
     out
 }
 
-pure fn truncate_bytes(src Bytes, new_len Int) Bytes {
+pure fn truncate_bytes(src Bytes, new_len int) Bytes {
     let lim = if new_len < 0 { 0 } else if new_len > src.len() { src.len() } else { new_len }
     var out = Bytes.with_capacity(lim)
     var i = 0
@@ -351,14 +351,14 @@ pub fn test_tautpkg_std_index_live_staleness_doctor_and_cli_flags() {
     let mod_dir = loader.PathUtil.join(td, "mini")
     discard fs.mkdir_all(mod_dir)
     let f1 = loader.PathUtil.join(mod_dir, "a.taut")
-    discard fs.write(f1, "pub pure fn f() Int { 1 }\n")
+    discard fs.write(f1, "pub pure fn f() int { 1 }\n")
     let h1 = TautPkgStdManager.compute_std_pkg_source_sha256("std.mini", mod_dir) ?? ""
     testing.assert_true(h1.len() == 64, "source_tree_sha256 is 64 hex chars")
-    discard fs.write(f1, "pub pure fn f() Int { 2 }\n")
+    discard fs.write(f1, "pub pure fn f() int { 2 }\n")
     let h2 = TautPkgStdManager.compute_std_pkg_source_sha256("std.mini", mod_dir) ?? ""
     testing.assert_true(h1 != h2, "1-byte source edit MUST invalidate source_tree_sha256")
     let f2 = loader.PathUtil.join(mod_dir, "b.taut")
-    discard fs.write(f2, "pub pure fn g() Int { 3 }\n")
+    discard fs.write(f2, "pub pure fn g() int { 3 }\n")
     let h3 = TautPkgStdManager.compute_std_pkg_source_sha256("std.mini", mod_dir) ?? ""
     testing.assert_true(h2 != h3, "adding a file MUST invalidate source_tree_sha256")
 

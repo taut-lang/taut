@@ -17,31 +17,31 @@ import std.time
 import std.os.env
 import std.os.io
 
-pub alias Range[LO Int, HI Int] = Int where self >= LO && self <= HI
+pub alias Range[LO int, HI int] = int where self >= LO && self <= HI
 pub alias Price  = Range[1, 1000000]
 pub alias Qty    = Range[1, 100000]
 pub alias FeeBps = Range[0, 500]
 
 pub record Order {
-    id    Int
+    id    int
     price Price
-    qty   Int where self >= 0 && self <= 100000
-    side  Int // 0 = bid, 1 = ask
+    qty   int where self >= 0 && self <= 100000
+    side  int // 0 = bid, 1 = ask
 }
 
 pub record FillResult {
-    filled_qty    Int where self >= 1 && self <= 100000
-    remaining_qty Int where self >= 0 && self <= 100000
+    filled_qty    int where self >= 1 && self <= 100000
+    remaining_qty int where self >= 0 && self <= 100000
 }
 
 @mem.no_heap
-pub pure fn calc_fee_notional(px Price, qty Qty, bps FeeBps) Int {
+pub pure fn calc_fee_notional(px Price, qty Qty, bps FeeBps) int {
     let notional = px * qty
     (notional * bps) / 10000
 }
 
 @mem.no_heap
-pub pure fn calc_partial_fill_rem(order_qty Int where self >= 1 && self <= 100000, fill_qty Qty) Int
+pub pure fn calc_partial_fill_rem(order_qty int where self >= 1 && self <= 100000, fill_qty Qty) int
     requires fill_qty <= order_qty
     ensures result == order_qty - fill_qty && result >= 0
 {
@@ -60,20 +60,20 @@ pub pure fn apply_partial_fill(o Order, fill_qty Qty) FillResult
 }
 
 @mem.fip
-pub pure fn adjust_order_qty(o Order, new_qty Int where self >= 0 && self <= 100000) Order
+pub pure fn adjust_order_qty(o Order, new_qty int where self >= 0 && self <= 100000) Order
     ensures result.id == o.id && result.price == o.price && result.qty == new_qty && result.side == o.side
 {
     Order { id = o.id, price = o.price, qty = new_qty, side = o.side }
 }
 
 @mem.no_heap
-pub pure fn next_rng(s Int) Int {
+pub pure fn next_rng(s int) int {
     // 61-bit positive LCG step (overflow-safe modulo)
     let x = (s * 1103515245 + 12345) & 2147483647
     x
 }
 
-pub pure fn hist_percentile(hist List[Int], total Int, pct_num Int, pct_den Int where self > 0) Int {
+pub pure fn hist_percentile(hist List[int], total int, pct_num int, pct_den int where self > 0) int {
     let target = (total * pct_num) / pct_den
     var acc = 0
     var b = 0
@@ -90,7 +90,7 @@ pub pure fn hist_percentile(hist List[Int], total Int, pct_num Int, pct_den Int 
 
 // Mode A: Idiomatic boxed `Order` / `FillResult` replay
 // `lat_mode`: 0 = raw throughput, 1 = 64-order batch amortized, 2 = true single-order sampling
-pub fn run_record_replay(n_events Int, lat_mode Int, inout hist_out List[Int]) Int {
+pub fn run_record_replay(n_events int, lat_mode int, inout hist_out List[int]) int {
     let slots = 4096
     let ticks = 256
     var book List[Order] = []
@@ -99,8 +99,8 @@ pub fn run_record_replay(n_events Int, lat_mode Int, inout hist_out List[Int]) I
         book = push(book, Order { id = 0, price = 10000, qty = 0, side = 0 })
         i += 1
     }
-    var bid_depth List[Int] = List.filled(ticks, 0)
-    var ask_depth List[Int] = List.filled(ticks, 0)
+    var bid_depth List[int] = List.filled(ticks, 0)
+    var ask_depth List[int] = List.filled(ticks, 0)
 
     var rng = 424242
     var next_id = 1
@@ -226,15 +226,15 @@ pub fn run_record_replay(n_events Int, lat_mode Int, inout hist_out List[Int]) I
 }
 
 // Mode B: Flat SoA `List[Int]` book (zero per-order record boxing, identical semantics & checksum)
-pub fn run_flat_replay(n_events Int, lat_mode Int, inout hist_out List[Int]) Int {
+pub fn run_flat_replay(n_events int, lat_mode int, inout hist_out List[int]) int {
     let slots = 4096
     let ticks = 256
-    var ord_id List[Int] = List.filled(slots, 0)
-    var ord_px List[Int] = List.filled(slots, 10000)
-    var ord_qty List[Int] = List.filled(slots, 0)
-    var ord_side List[Int] = List.filled(slots, 0)
-    var bid_depth List[Int] = List.filled(ticks, 0)
-    var ask_depth List[Int] = List.filled(ticks, 0)
+    var ord_id List[int] = List.filled(slots, 0)
+    var ord_px List[int] = List.filled(slots, 10000)
+    var ord_qty List[int] = List.filled(slots, 0)
+    var ord_side List[int] = List.filled(slots, 0)
+    var bid_depth List[int] = List.filled(ticks, 0)
+    var ask_depth List[int] = List.filled(ticks, 0)
 
     var rng = 424242
     var next_id = 1
@@ -364,7 +364,7 @@ pub fn run_flat_replay(n_events Int, lat_mode Int, inout hist_out List[Int]) Int
 }
 
 // Mode C: Record book + `Map[Int, Int]` order-ID -> slot hash index
-pub fn run_map_replay(n_events Int, lat_mode Int, inout hist_out List[Int]) Int {
+pub fn run_map_replay(n_events int, lat_mode int, inout hist_out List[int]) int {
     let slots = 4096
     let ticks = 256
     var book List[Order] = []
@@ -373,9 +373,9 @@ pub fn run_map_replay(n_events Int, lat_mode Int, inout hist_out List[Int]) Int 
         book = push(book, Order { id = 0, price = 10000, qty = 0, side = 0 })
         i += 1
     }
-    var id_to_slot = map.Map[Int, Int].with_capacity(slots)
-    var bid_depth List[Int] = List.filled(ticks, 0)
-    var ask_depth List[Int] = List.filled(ticks, 0)
+    var id_to_slot = map.Map[int, int].with_capacity(slots)
+    var bid_depth List[int] = List.filled(ticks, 0)
+    var ask_depth List[int] = List.filled(ticks, 0)
 
     var rng = 424242
     var next_id = 1
@@ -515,19 +515,19 @@ pub fn run_map_replay(n_events Int, lat_mode Int, inout hist_out List[Int]) Int 
     checksum
 }
 
-pub fn main() Int {
+pub fn main() int {
     let mode_raw = env.Env.get("TAUT_LOB_MODE").unwrap_or("")
     let mode = if mode_raw == "flat" { "flat" } else if mode_raw == "map" { "map" } else { "record" }
     let n_throughput = 200000
     let n_batches = 2000
     let n_batch_orders = n_batches * 64
     let n_single_orders = 50000
-    var dummy_hist List[Int] = List.filled(4096, 0)
-    var batch_hist List[Int] = List.filled(4096, 0)
-    var single_hist List[Int] = List.filled(4096, 0)
+    var dummy_hist List[int] = List.filled(4096, 0)
+    var batch_hist List[int] = List.filled(4096, 0)
+    var single_hist List[int] = List.filled(4096, 0)
 
     // Measure empty `time_now_ns()` pair baseline so single-order quantiles show timer floor transparently
-    var clk_hist List[Int] = List.filled(4096, 0)
+    var clk_hist List[int] = List.filled(4096, 0)
     var ci = 0
     while ci < 4096 {
         let ct0 = time.monotonic_ns()

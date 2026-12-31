@@ -13,43 +13,43 @@ pub const FFI_AUDIT_AI_FORMAT Text = "taut-ai-diag-v1"
 
 // 1. Formal Decision Kernels (1:1 Mirror of `FfiBoundaryAuditSoundness.lean`)
 
-pub pure fn ffi_b1_abi_ok(is_bare_int_handle Bool, is_raw_sentinel_ret Bool) Bool
+pub pure fn ffi_b1_abi_ok(is_bare_int_handle bool, is_raw_sentinel_ret bool) bool
     ensures result == (!is_bare_int_handle && !is_raw_sentinel_ret)
 {
     !is_bare_int_handle && !is_raw_sentinel_ret
 }
 
-pub pure fn ffi_b2_wrapper_contract_ok(calls_extern Bool, is_pub Bool, has_nonvac_contract Bool) Bool
+pub pure fn ffi_b2_wrapper_contract_ok(calls_extern bool, is_pub bool, has_nonvac_contract bool) bool
     ensures result == (!(calls_extern && is_pub) || has_nonvac_contract)
 {
     !(calls_extern && is_pub) || has_nonvac_contract
 }
 
-pub pure fn ffi_b3_return_checked_ok(returns_value Bool, is_dropped_or_unchecked Bool) Bool
+pub pure fn ffi_b3_return_checked_ok(returns_value bool, is_dropped_or_unchecked bool) bool
     ensures result == (!returns_value || !is_dropped_or_unchecked)
 {
     !returns_value || !is_dropped_or_unchecked
 }
 
-pub pure fn ffi_b4_async_call_ok(in_async_fn Bool, is_nonblocking Bool, is_known_blocking Bool) Bool
+pub pure fn ffi_b4_async_call_ok(in_async_fn bool, is_nonblocking bool, is_known_blocking bool) bool
     ensures result == (!in_async_fn || (is_nonblocking && !is_known_blocking))
 {
     !in_async_fn || (is_nonblocking && !is_known_blocking)
 }
 
-pub pure fn ffi_b4_nonblocking_attr_ok(has_nonblocking Bool, has_callback_param Bool, is_known_blocking Bool) Bool
+pub pure fn ffi_b4_nonblocking_attr_ok(has_nonblocking bool, has_callback_param bool, is_known_blocking bool) bool
     ensures result == (!has_nonblocking || (!has_callback_param && !is_known_blocking))
 {
     !has_nonblocking || (!has_callback_param && !is_known_blocking)
 }
 
-pub pure fn ffi_b5_resource_cleanup_ok(holds_raw_handle Bool, is_pub Bool, has_drop_impl Bool, is_linear Bool) Bool
+pub pure fn ffi_b5_resource_cleanup_ok(holds_raw_handle bool, is_pub bool, has_drop_impl bool, is_linear bool) bool
     ensures result == (!(holds_raw_handle && is_pub) || (has_drop_impl || is_linear))
 {
     !(holds_raw_handle && is_pub) || (has_drop_impl || is_linear)
 }
 
-pub pure fn ffi_audit_all_rules_pass(b1 Int, b2 Int, b3 Int, b4 Int, b5 Int) Bool
+pub pure fn ffi_audit_all_rules_pass(b1 int, b2 int, b3 int, b4 int, b5 int) bool
     ensures result == (b1 == 0 && b2 == 0 && b3 == 0 && b4 == 0 && b5 == 0)
 {
     b1 == 0 && b2 == 0 && b3 == 0 && b4 == 0 && b5 == 0
@@ -57,7 +57,7 @@ pub pure fn ffi_audit_all_rules_pass(b1 Int, b2 Int, b3 Int, b4 Int, b5 Int) Boo
 
 // 2. Closed `@ffi.repr(UInt8)` Rule Tag & Structured Audit Report Types
 
-@ffi.repr(UInt8)
+@ffi.repr(u8)
 @derive(Eq, EnumName)
 pub enum FfiBoundaryRule {
     RuleB1TypedAbi = 1
@@ -105,8 +105,8 @@ impl FfiBoundaryRule {
 pub record FfiBoundaryFinding {
     pub rule   FfiBoundaryRule
     pub file   Text
-    pub line   Int
-    pub col    Int
+    pub line   int
+    pub col    int
     pub symbol Text
     pub detail Text
     pub hint   Text
@@ -116,8 +116,8 @@ impl FfiBoundaryFinding {
     pub pure fn new(
         rule FfiBoundaryRule,
         file Text,
-        line Int,
-        col Int,
+        line int,
+        col int,
         symbol Text,
         detail Text,
         hint Text
@@ -157,13 +157,13 @@ impl FfiBoundaryFinding {
 
 pub record FfiRuleSummary {
     pub rule    FfiBoundaryRule
-    pub checked Int
-    pub failed  Int
-    pub passed  Bool
+    pub checked int
+    pub failed  int
+    pub passed  bool
 }
 
 impl FfiRuleSummary {
-    pub pure fn new(rule FfiBoundaryRule, checked Int, failed Int) FfiRuleSummary
+    pub pure fn new(rule FfiBoundaryRule, checked int, failed int) FfiRuleSummary
         ensures result.checked >= 0 && result.failed >= 0
     {
         let c = if checked < 0 { 0 } else { checked }
@@ -184,16 +184,16 @@ impl FfiRuleSummary {
 pub record FfiBoundaryAuditReport {
     pub format                 Text
     pub target                 Text
-    pub ok                     Bool
-    pub extern_fns_checked     Int
-    pub wrappers_checked       Int
-    pub handle_records_checked Int
+    pub ok                     bool
+    pub extern_fns_checked     int
+    pub wrappers_checked       int
+    pub handle_records_checked int
     pub rule_summaries         List[FfiRuleSummary]
     pub findings               List[FfiBoundaryFinding]
 }
 
 impl FfiBoundaryAuditReport {
-    pub pure fn count_rule_failures(self, rule FfiBoundaryRule) Int
+    pub pure fn count_rule_failures(self, rule FfiBoundaryRule) int
         ensures result >= 0
     {
         var cnt = 0
@@ -207,7 +207,7 @@ impl FfiBoundaryAuditReport {
         cnt
     }
 
-    pub pure fn has_rule_failure(self, rule FfiBoundaryRule) Bool
+    pub pure fn has_rule_failure(self, rule FfiBoundaryRule) bool
         ensures self.findings.len() == 0 => !result
     {
         if self.findings.len() == 0 {
@@ -281,19 +281,19 @@ impl FfiBoundaryAuditReport {
 
 record FfiExternMeta {
     name               Text
-    returns_value      Bool
-    returns_int_status Bool
-    is_nonblocking     Bool
-    is_known_blocking  Bool
-    has_callback_param Bool
+    returns_value      bool
+    returns_int_status bool
+    is_nonblocking     bool
+    is_known_blocking  bool
+    has_callback_param bool
 }
 
 record FfiScanCtx {
     fn_name         Text
-    is_async        Bool
-    fn_returns_unit Bool
-    saw_extern      Bool
-    saw_neg1        Bool
+    is_async        bool
+    fn_returns_unit bool
+    saw_extern      bool
+    saw_neg1        bool
 }
 
 record FfiAuditState {
@@ -303,12 +303,12 @@ record FfiAuditState {
     drop_records   List[Text]
     linear_records List[Text]
     handle_records List[Text]
-    b1_checked     Int
-    b2_checked     Int
-    b3_checked     Int
-    b4_checked     Int
-    b5_checked     Int
-    wrappers_seen  Int
+    b1_checked     int
+    b2_checked     int
+    b3_checked     int
+    b4_checked     int
+    b5_checked     int
+    wrappers_seen  int
     findings       List[FfiBoundaryFinding]
 }
 
@@ -333,18 +333,18 @@ impl FfiAuditState {
         }
     }
 
-    pure fn is_bare_int(nm Text) Bool {
+    pure fn is_bare_int(nm Text) bool {
         canonical_prim_type_name(FfiAuditState.base_ty(nm)).match(
             "Int" | "Int64" | "UInt64" | "ISize" | "USize" | "CInt" | "Int32" | "UInt32"
         )
     }
 
-    pure fn is_c_fd_param(nm Text, ty Text) Bool {
+    pure fn is_c_fd_param(nm Text, ty Text) bool {
         canonical_prim_type_name(FfiAuditState.base_ty(ty)).match("CInt" | "Int32")
             && (nm.match("fd" | "sock") || nm.ends_with("_fd"))
     }
 
-    pure fn is_raw_ptr(a syntax.AstArena, tid syntax.TypeId, d Int) Bool {
+    pure fn is_raw_ptr(a syntax.AstArena, tid syntax.TypeId, d int) bool {
         if d > 12 || !tid.is_some() { return false }
         let Some(tn) = FfiAuditState.get_ty(a, tid) else { return false }
         let b = FfiAuditState.base_ty(tn.name)
@@ -359,14 +359,14 @@ impl FfiAuditState {
         false
     }
 
-    pure fn is_refined(self, a syntax.AstArena, tid syntax.TypeId) Bool {
+    pure fn is_refined(self, a syntax.AstArena, tid syntax.TypeId) bool {
         let Some(tn) = FfiAuditState.get_ty(a, tid) else { return false }
         let b = FfiAuditState.base_ty(tn.name)
         b.match("NonNegative" | "Positive" | "NonZero" | "Finite" | "UnitInterval")
             || list_has_text(self.refined_types, tn.name) || list_has_text(self.refined_types, b)
     }
 
-    pure fn is_handle_ident(nm Text) Bool {
+    pure fn is_handle_ident(nm Text) bool {
         nm.match(
             "ptr" | "p" | "raw" | "handle" | "hdl" | "db" | "stmt" | "conn" | "ctx" | "fd" | "sock"
             | "buf" | "buffer" | "str" | "cstr" | "path" | "sql" | "filename" | "cb" | "callback"
@@ -378,13 +378,13 @@ impl FfiAuditState {
             || nm.ends_with("_db") || nm.ends_with("_stmt") || nm.ends_with("_ctx") || nm.ends_with("_conn")
     }
 
-    pure fn is_handle_ctor(nm Text) Bool {
+    pure fn is_handle_ctor(nm Text) bool {
         nm.ends_with("_open") || nm.ends_with("_open_v2") || nm.ends_with("_new") || nm.ends_with("_init")
             || nm.ends_with("_alloc") || nm.ends_with("_create") || nm.ends_with("_connect")
             || nm.ends_with("_prepare") || nm.ends_with("_ptr") || nm.ends_with("_handle") || nm.starts_with("open_")
     }
 
-    pure fn is_cb_param(a syntax.AstArena, p syntax.ParamNode) Bool {
+    pure fn is_cb_param(a syntax.AstArena, p syntax.ParamNode) bool {
         if p.name.match("cb" | "callback" | "cmp" | "compar" | "compare" | "handler" | "fn_ptr" | "hook" | "visitor" |
             "xCallback" | "xcallback")
             || p.name.ends_with("_cb") || p.name.ends_with("_callback") || p.name.ends_with("_fn") {
@@ -394,7 +394,7 @@ impl FfiAuditState {
         tn.kind.tag() == syntax.TypeKind.TyFn.tag() || tn.name.contains("Callback") || tn.name.contains("Handler")
     }
 
-    pure fn is_blocking_sym(nm Text) Bool {
+    pure fn is_blocking_sym(nm Text) bool {
         nm.match(
             "sqlite3_open" | "sqlite3_open_v2" | "sqlite3_open16" | "sqlite3_close" | "sqlite3_close_v2"
             | "sqlite3_exec" | "sqlite3_prepare" | "sqlite3_prepare_v2" | "sqlite3_prepare_v3"
@@ -410,7 +410,7 @@ impl FfiAuditState {
         )
     }
 
-    pure fn is_taut_expr(a syntax.AstArena, eid syntax.ExprId, d Int) Bool {
+    pure fn is_taut_expr(a syntax.AstArena, eid syntax.ExprId, d int) bool {
         if d > 10 || !eid.is_some() { return false }
         let Some(en) = arena_get_expr(a, eid) else { return false }
         if en.kind.tag() == syntax.ExprKind.ExBool.tag() { return en.text == "true" }
@@ -430,7 +430,7 @@ impl FfiAuditState {
         false
     }
 
-    pure fn has_contract(self, a syntax.AstArena, d syntax.DeclNode) Bool {
+    pure fn has_contract(self, a syntax.AstArena, d syntax.DeclNode) bool {
         var ci = 0
         while ci < d.clauses.len() && ci < d.clause_kinds.len() {
             if d.clause_kinds[ci].match("requires" | "ensures") && !FfiAuditState.is_taut_expr(a, d.clauses[ci], 0) {
@@ -446,7 +446,7 @@ impl FfiAuditState {
         self.is_refined(a, d.ret_ty)
     }
 
-    pure fn is_neg1(a syntax.AstArena, eid syntax.ExprId, d Int) Bool {
+    pure fn is_neg1(a syntax.AstArena, eid syntax.ExprId, d int) bool {
         if d > 6 || !eid.is_some() { return false }
         let Some(en) = arena_get_expr(a, eid) else { return false }
         if en.kind.tag() == syntax.ExprKind.ExInt.tag() && en.text == "-1" { return true }
@@ -461,10 +461,10 @@ impl FfiAuditState {
         a syntax.AstArena,
         eid syntax.ExprId,
         stmts List[syntax.StmtId],
-        start Int,
+        start int,
         tgt Text,
-        d Int
-    ) Bool {
+        d int
+    ) bool {
         if d > 32 || tgt.is_empty() { return false }
         let nd = v_inc(d)
         let no_e = syntax.ExprId.none()
@@ -513,7 +513,7 @@ impl FfiAuditState {
         None
     }
 
-    pure fn direct_extern(self, a syntax.AstArena, eid syntax.ExprId, d Int) Option[FfiExternMeta] {
+    pure fn direct_extern(self, a syntax.AstArena, eid syntax.ExprId, d int) Option[FfiExternMeta] {
         if d > 8 || !eid.is_some() { return None }
         let Some(en) = arena_get_expr(a, eid) else { return None }
         if en.kind.tag() == syntax.ExprKind.ExCast.tag() { return self.direct_extern(a, en.lhs, v_inc(d)) }
@@ -538,7 +538,7 @@ impl FfiAuditState {
         eid syntax.ExprId,
         stmts List[syntax.StmtId],
         inout ctx FfiScanCtx,
-        d Int
+        d int
     ) {
         if d > 40 { return }
         let nd = v_inc(d)
@@ -688,7 +688,7 @@ impl FfiAuditState {
         }
     }
 
-    pure fn audit_wrapper(inout self, a syntax.AstArena, d syntax.DeclNode, qn Text, in_drop Bool) {
+    pure fn audit_wrapper(inout self, a syntax.AstArena, d syntax.DeclNode, qn Text, in_drop bool) {
         if d.is_ghost || d.is_proof || attrs_has(d.attrs, "test") { return }
         var ret_unit = !d.ret_ty.is_some()
         var ret_name = ""
@@ -765,7 +765,7 @@ impl FfiAuditState {
     }
 
     @deny(wildcard_match)
-    pure fn count_rule(rule FfiBoundaryRule, inout f1 Int, inout f2 Int, inout f3 Int, inout f4 Int, inout f5 Int) {
+    pure fn count_rule(rule FfiBoundaryRule, inout f1 int, inout f2 int, inout f3 int, inout f4 int, inout f5 int) {
         match rule {
             RuleB1TypedAbi => { f1 = v_inc(f1) }
             RuleB2WrapperContract => { f2 = v_inc(f2) }

@@ -4,8 +4,8 @@ import std.os.args
 import std.os.io
 
 pub record SyncSkillsCli {
-    pub check_only Bool
-    pub show_help  Bool
+    pub check_only bool
+    pub show_help  bool
     pub root_dir   Text
 }
 
@@ -50,7 +50,7 @@ impl SyncSkillsCli {
         io.println("  --root ROOT  Repository root directory (default: .)")
     }
 
-    pub fn run(self) Int {
+    pub fn run(self) int {
         if self.show_help {
             SyncSkillsCli.print_help()
             return 0
@@ -97,7 +97,7 @@ impl SyncSkillsCli {
     }
 }
 
-pub fn main() Int {
+pub fn main() int {
     let cli = match SyncSkillsCli.parse(args.program_args()) {
         Ok(c) => c
         Err(msg) => {

@@ -52,8 +52,8 @@ fn d85_test_assert_script_parity(canon_src Text, legacy_src Text, fn_name Text) 
                 var k = 0
                 while k < sc.len() && k < sl.len() {
                     testing.assert_eq(
-                        sc[k].op.tag().as(Int),
-                        sl[k].op.tag().as(Int),
+                        sc[k].op.tag().as(int),
+                        sl[k].op.tag().as(int),
                         "tactic op mismatch in " ++ dc.name
                     )
                     testing.assert_eq(sc[k].args.len(), sl[k].args.len(), "tactic arg count mismatch in " ++ dc.name)
@@ -835,7 +835,7 @@ pub fn test_d85_extended_tactics_assert_by_and_canonical_goal_suggestions() {
 import std.proof
 
 @verify.opaque
-pub pure fn hidden_id(x Int) Int { x + 0 }
+pub pure fn hidden_id(x int) int { x + 0 }
 
 pub proof fn thm_rewrite_back(a Int, b Int)
     requires a == b
@@ -887,7 +887,7 @@ pub proof fn thm_calc_call(x Int)
     }
 }
 
-pub pure fn runtime_assert_by_d85(a Int, b Int, x Int) Int
+pub pure fn runtime_assert_by_d85(a int, b int, x int) int
     requires a == b as hab
     requires x >= 0 && x <= 100
     ensures result >= 0
@@ -919,8 +919,8 @@ pub pure fn runtime_assert_by_d85(a Int, b Int, x Int) Int
     testing.assert_true(r_ext.proof_step_replayed >= 5, "all 5 runtime `assert ... by { ... }` steps (incl. reveal) must replay offline in taut-kernel")
 
     // Also test scoped `reveal(hidden_id)` inside standalone `proof { ... }` script engine directly!
-    let rev_canon = "import std.proof\n@verify.opaque\npub pure fn hidden_id(x Int) Int { x + 0 }\npub proof fn thm_reveal_opaque(x Int)\n    ensures hidden_id(x) == x + 0\n{\n    proof {\n        intro(x)\n        reveal(hidden_id)\n        refl()\n    }\n}\n"
-    let rev_legacy = "import std.proof\n@verify.opaque\npub pure fn hidden_id(x Int) Int { x + 0 }\npub proof fn thm_reveal_opaque(x Int)\n    ensures hidden_id(x) == x + 0\n{\n    proof {\n        intro x\n        reveal hidden_id\n        refl\n    }\n}\n"
+    let rev_canon = "import std.proof\n@verify.opaque\npub pure fn hidden_id(x int) int { x + 0 }\npub proof fn thm_reveal_opaque(x Int)\n    ensures hidden_id(x) == x + 0\n{\n    proof {\n        intro(x)\n        reveal(hidden_id)\n        refl()\n    }\n}\n"
+    let rev_legacy = "import std.proof\n@verify.opaque\npub pure fn hidden_id(x int) int { x + 0 }\npub proof fn thm_reveal_opaque(x Int)\n    ensures hidden_id(x) == x + 0\n{\n    proof {\n        intro x\n        reveal hidden_id\n        refl\n    }\n}\n"
     d85_test_assert_script_parity(rev_canon, rev_legacy, "reveal_opaque")
 
     // 2. Canonical call-syntax tactic suggestions in `proof_goals.taut` (`VerifierGoalEngine`)
@@ -1006,7 +1006,7 @@ pub fn test_flat_proof_fn_auto_scoped_positive_and_backwards_compat_parity() {
 import std.proof
 
 @verify.opaque
-pub pure fn secret_id_flat(x Int) Int { x + 0 }
+pub pure fn secret_id_flat(x int) int { x + 0 }
 
 pub proof fn zero_add_flat(n Int)
     ensures 0 + n == n
@@ -1196,7 +1196,7 @@ pub proof fn add_zero_unwrapped_style(n Int)
     }
 }
 
-pub pure fn runtime_with_local_proof(x Int) Int
+pub pure fn runtime_with_local_proof(x int) int
     requires x >= 0 && x <= 100
     ensures x >= 0
 {
@@ -1209,7 +1209,7 @@ pub pure fn runtime_with_local_proof(x Int) Int
     x
 }
 
-pub pure fn runtime_with_assert_by_result(x Int) Int
+pub pure fn runtime_with_assert_by_result(x int) int
     requires x >= 0 && x <= 100
     ensures result >= 0
 {
@@ -1230,13 +1230,13 @@ pub pure fn runtime_with_assert_by_result(x Int) Int
     let df = pf.arena.decls[pf.program.decls[1].raw() - 1]
     let dw = pw.arena.decls[pw.program.decls[1].raw() - 1]
     testing.assert_eq(
-        D85TacticStep.classify_proof_fn_body(pf.arena, pf.program, df).tag().as(Int),
-        ProofFnBodyKind.PfbFlatTacticBody.tag().as(Int),
+        D85TacticStep.classify_proof_fn_body(pf.arena, pf.program, df).tag().as(int),
+        ProofFnBodyKind.PfbFlatTacticBody.tag().as(int),
         "flat proof fn must classify as PfbFlatTacticBody"
     )
     testing.assert_eq(
-        D85TacticStep.classify_proof_fn_body(pw.arena, pw.program, dw).tag().as(Int),
-        ProofFnBodyKind.PfbWrappedProofBlock.tag().as(Int),
+        D85TacticStep.classify_proof_fn_body(pw.arena, pw.program, dw).tag().as(int),
+        ProofFnBodyKind.PfbWrappedProofBlock.tag().as(int),
         "wrapped proof fn must classify as PfbWrappedProofBlock"
     )
     let sf = D85TacticStep.extract_from_stmts(pf.arena, df.body)
@@ -1287,7 +1287,7 @@ pub proof fn zero_add_erased(n Int)
     refl()
 }
 
-pub fn bad_rt_caller(n Int) Int {
+pub fn bad_rt_caller(n int) int {
     zero_add_erased(n)
     n
 }
@@ -1305,7 +1305,7 @@ pub proof fn zero_add_erased2(n Int)
     refl()
 }
 
-pub fn bad_rt_let(n Int) Int {
+pub fn bad_rt_let(n int) int {
     let x = zero_add_erased2(n)
     n
 }
@@ -1374,7 +1374,7 @@ pub proof fn redundant_intro(n Int)
     let ord_bare = """
 import std.proof
 
-pub fn ordinary_unwrapped(n Int)
+pub fn ordinary_unwrapped(n int)
     ensures 0 + n == n
 {
     refl()
@@ -1499,7 +1499,7 @@ pub proof fn leg_peano_succ(a Int, b Int)
     let non_proof_ok = """
 import std.proof
 
-pub fn unit_proof_wrapper(a Int, b Int)
+pub fn unit_proof_wrapper(a int, b int)
     ensures a + succ(b) == succ(a + b)
 {
     proof {
@@ -1517,7 +1517,7 @@ pub fn unit_proof_wrapper(a Int, b Int)
     let rt_bypass_attack = """
 import std.proof
 
-pub fn bad_rt_bypass(x Int) Int
+pub fn bad_rt_bypass(x int) int
     ensures result > 0
 {
     proof {

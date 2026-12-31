@@ -44,7 +44,7 @@ fn find_driver_dir_for_gate_tests() Text {
     "."
 }
 
-pure fn gate_messages_contain(msgs List[Text], needle Text) Bool {
+pure fn gate_messages_contain(msgs List[Text], needle Text) bool {
     var i = 0
     while i < len(msgs) {
         if msgs[i].contains(needle) {
@@ -86,7 +86,7 @@ fn test_wave_t5_gate_c2a_verified_math_and_taut_kernel_gate_passed_native_kova()
     //    1b. `packages/taut-rt/core/verified_math.taut`: FULL fail-closed `GatePassed` + Kova `-O2` exec!
     let rt_vm_src = match fs.read(rt_vm_path) { Ok(s) => s, Err(_) => { assert false; "" } }
     let vm_harness = rt_vm_src
-        ++ "\npub fn main() Int {\n"
+        ++ "\npub fn main() int {\n"
         ++ "    assert rt_pack_u16_le(0x34, 0x12) == 0x1234\n"
         ++ "    assert rt_pack_u32_be(0x12, 0x34, 0x56, 0x78) == 0x12345678\n"
         ++ "    assert rt_ipv4_pack_be(127, 0, 0, 1) == 0x7F000001\n"
@@ -183,7 +183,7 @@ fn test_wave_t5_gate_c2a_verified_math_and_taut_kernel_gate_passed_native_kova()
         }
         ki = d_inc(ki)
     }
-    kb.push("\npub fn main() Int {\n")
+    kb.push("\npub fn main() int {\n")
     kb.push("    let r0 = FarkasRow.new([FarkasTerm.named(\"x\", 1)], 5)\n")
     kb.push("    let r1 = FarkasRow.new([FarkasTerm.named(\"x\", -1)], -6)\n")
     kb.push("    assert FarkasChecker.new().verify(FarkasCert.new([r0, r1], [1, 1])).is_verified()\n")
@@ -268,8 +268,8 @@ fn test_wave_t5_gate_c2b_workspace_check_build_test_and_soundness_controls() {
     ).is_ok()
     assert fs.write(
         lib_dir ++ "/math_lib.taut",
-        "fn private_secret(x Int) Int { x }\n"
-        ++ "pub pure fn add_safe(a Int, b Int) Int\n"
+        "fn private_secret(x int) int { x }\n"
+        ++ "pub pure fn add_safe(a int, b int) int\n"
         ++ "    requires a >= 0 && a <= 1000\n"
         ++ "    requires b >= 0 && b <= 1000\n"
         ++ "    ensures result == a + b && result >= 0 && result <= 2000\n"
@@ -292,7 +292,7 @@ fn test_wave_t5_gate_c2b_workspace_check_build_test_and_soundness_controls() {
         ++ "    let doc = banner_doc()\n"
         ++ "    assert doc.contains(\"import fake\") && doc.contains(\"pkg_lib.add_safe\")\n"
         ++ "}\n\n"
-        ++ "pub fn main() Int {\n"
+        ++ "pub fn main() int {\n"
         ++ "    let s = pkg_lib.add_safe(20, 22)\n"
         ++ "    let doc = banner_doc()\n"
         ++ "    assert doc.contains(\"pkg_lib.add_safe\")\n"
@@ -333,7 +333,7 @@ fn test_wave_t5_gate_c2b_workspace_check_build_test_and_soundness_controls() {
     let bad_test_file = base ++ "/rt_fail_test.taut"
     assert fs.write(
         bad_test_file,
-        "pub fn opaque_val(n Int) Int {\n    var acc = 0\n    var i = 0\n    while i < n {\n        acc = wrapping { acc + 1 }\n        i = wrapping { i + 1 }\n    }\n    acc\n}\n"
+        "pub fn opaque_val(n int) int {\n    var acc = 0\n    var i = 0\n    while i < n {\n        acc = wrapping { acc + 1 }\n        i = wrapping { i + 1 }\n    }\n    acc\n}\n"
         ++ "@test\nfn test_runtime_assert_fail() {\n    assert opaque_val(2) == opaque_val(3)\n}\n"
     ).is_ok()
     var rt_fail_opts = CompileOptions.default()
@@ -360,7 +360,7 @@ fn test_wave_t5_gate_c2b_workspace_check_build_test_and_soundness_controls() {
     let bad_ws_sub = bad_ws ++ "/sub"
     discard fs.mkdir_all(bad_ws_sub)
     assert fs.write(bad_ws ++ "/taut.toml", "[workspace]\nmembers = [invalid]\n").is_ok()
-    assert fs.write(bad_ws_sub ++ "/x.taut", "pub pure fn fx() Int { 1 }\n").is_ok()
+    assert fs.write(bad_ws_sub ++ "/x.taut", "pub pure fn fx() int { 1 }\n").is_ok()
     let bad_ws_proj = loader.ProjectLoader.load_project(bad_ws, "", false)
     assert !bad_ws_proj.is_ok() && len(bad_ws_proj.modules) == 0
 
@@ -373,8 +373,8 @@ fn test_wave_t5_gate_c2b_workspace_check_build_test_and_soundness_controls() {
     assert fs.write(cyc_dir ++ "/taut.toml", "[workspace]\nmembers = [\"cyc_a\", \"cyc_b\"]\n").is_ok()
     assert fs.write(ca ++ "/taut.toml", "[package]\nname = \"cyc_a\"\nversion = \"0.1.0\"\n").is_ok()
     assert fs.write(cb ++ "/taut.toml", "[package]\nname = \"cyc_b\"\nversion = \"0.1.0\"\n").is_ok()
-    assert fs.write(ca ++ "/a.taut", "import cyc_b\npub pure fn fa() Int { 1 }\n").is_ok()
-    assert fs.write(cb ++ "/b.taut", "import cyc_a\npub pure fn fb() Int { 2 }\n").is_ok()
+    assert fs.write(ca ++ "/a.taut", "import cyc_b\npub pure fn fa() int { 1 }\n").is_ok()
+    assert fs.write(cb ++ "/b.taut", "import cyc_a\npub pure fn fb() int { 2 }\n").is_ok()
     let cyc_sum = CompilerPipeline.check_workspace_or_package(cyc_dir, false, "")
     assert !cyc_sum.ok && gate_messages_contain(cyc_sum.messages, "E0102")
 
@@ -382,7 +382,7 @@ fn test_wave_t5_gate_c2b_workspace_check_build_test_and_soundness_controls() {
     let unres_dir = base ++ "/unres_pkg"
     discard fs.mkdir_all(unres_dir)
     assert fs.write(unres_dir ++ "/taut.toml", "[package]\nname = \"unres_pkg\"\nversion = \"0.1.0\"\n").is_ok()
-    assert fs.write(unres_dir ++ "/main.taut", "import nonexistent_dep_xyz\npub fn main() Int { 0 }\n").is_ok()
+    assert fs.write(unres_dir ++ "/main.taut", "import nonexistent_dep_xyz\npub fn main() int { 0 }\n").is_ok()
     let unres_sum = CompilerPipeline.check_workspace_or_package(unres_dir, false, "")
     assert !unres_sum.ok && gate_messages_contain(unres_sum.messages, "E0103")
     let nostd_proj = loader.ProjectLoader.load_project(app_dir, base ++ "/no_such_std_root", false)
@@ -393,7 +393,7 @@ fn test_wave_t5_gate_c2b_workspace_check_build_test_and_soundness_controls() {
     let priv_app = base ++ "/priv_app"
     discard fs.mkdir_all(priv_app)
     assert fs.write(priv_app ++ "/taut.toml", "[package]\nname = \"priv_app\"\nversion = \"0.1.0\"\n\n[dependencies]\npkg_lib = { path = \"../ws/pkg_lib\" }\n").is_ok()
-    assert fs.write(priv_app ++ "/main.taut", "import pkg_lib\npub fn main() Int { pkg_lib.private_secret(1) }\n").is_ok()
+    assert fs.write(priv_app ++ "/main.taut", "import pkg_lib\npub fn main() int { pkg_lib.private_secret(1) }\n").is_ok()
     match CompilerPipeline.bundle_package_dir(priv_app, "", false) {
         Ok(_) => { assert false }
         Err(e) => { assert e.contains("E0104") && e.contains("private") }
@@ -403,7 +403,7 @@ fn test_wave_t5_gate_c2b_workspace_check_build_test_and_soundness_controls() {
     let bare_priv_app = base ++ "/bare_priv_app"
     discard fs.mkdir_all(bare_priv_app)
     assert fs.write(bare_priv_app ++ "/taut.toml", "[package]\nname = \"bare_priv_app\"\nversion = \"0.1.0\"\n\n[dependencies]\npkg_lib = { path = \"../ws/pkg_lib\" }\n").is_ok()
-    assert fs.write(bare_priv_app ++ "/main.taut", "import pkg_lib\npub fn main() Int { private_secret(1) }\n").is_ok()
+    assert fs.write(bare_priv_app ++ "/main.taut", "import pkg_lib\npub fn main() int { private_secret(1) }\n").is_ok()
     match CompilerPipeline.bundle_package_dir(bare_priv_app, "", false) {
         Ok(_) => { assert false }
         Err(e) => { assert e.contains("E0104") && e.contains("private") }
@@ -413,7 +413,7 @@ fn test_wave_t5_gate_c2b_workspace_check_build_test_and_soundness_controls() {
     let cap_app = base ++ "/cap_app"
     discard fs.mkdir_all(cap_app)
     assert fs.write(cap_app ++ "/taut.toml", "[package]\nname = \"cap_app\"\nversion = \"0.1.0\"\n\n[dependencies]\npkg_lib = { path = \"../ws/pkg_lib\" }\n").is_ok()
-    assert fs.write(cap_app ++ "/main.taut", "import pkg_lib\npub pure fn run(add_safe Int) Int { pkg_lib.add_safe(1, 2) + add_safe }\n").is_ok()
+    assert fs.write(cap_app ++ "/main.taut", "import pkg_lib\npub pure fn run(add_safe int) int { pkg_lib.add_safe(1, 2) + add_safe }\n").is_ok()
     match CompilerPipeline.bundle_package_dir(cap_app, "", false) {
         Ok(_) => { assert false }
         Err(e) => { assert e.contains("E0104") && e.contains("captured") }
@@ -423,7 +423,7 @@ fn test_wave_t5_gate_c2b_workspace_check_build_test_and_soundness_controls() {
     let coll_app = base ++ "/coll_app"
     discard fs.mkdir_all(coll_app)
     assert fs.write(coll_app ++ "/taut.toml", "[package]\nname = \"coll_app\"\nversion = \"0.1.0\"\n\n[dependencies]\npkg_lib = { path = \"../ws/pkg_lib\" }\n").is_ok()
-    assert fs.write(coll_app ++ "/main.taut", "import pkg_lib\npub pure fn add_safe(a Int, b Int) Int { 0 }\npub fn main() Int { pkg_lib.add_safe(1, 2) }\n").is_ok()
+    assert fs.write(coll_app ++ "/main.taut", "import pkg_lib\npub pure fn add_safe(a int, b int) int { 0 }\npub fn main() int { pkg_lib.add_safe(1, 2) }\n").is_ok()
     match CompilerPipeline.bundle_package_dir(coll_app, "", false) {
         Ok(_) => { assert false }
         Err(e) => { assert e.contains("E0104") && e.contains("ambiguous") }
@@ -433,7 +433,7 @@ fn test_wave_t5_gate_c2b_workspace_check_build_test_and_soundness_controls() {
     let shad_app = base ++ "/shad_app"
     discard fs.mkdir_all(shad_app)
     assert fs.write(shad_app ++ "/taut.toml", "[package]\nname = \"shad_app\"\nversion = \"0.1.0\"\n\n[dependencies]\npkg_lib = { path = \"../ws/pkg_lib\" }\n").is_ok()
-    assert fs.write(shad_app ++ "/main.taut", "import pkg_lib\npub fn main() Int { let pkg_lib = 1; pkg_lib }\n").is_ok()
+    assert fs.write(shad_app ++ "/main.taut", "import pkg_lib\npub fn main() int { let pkg_lib = 1; pkg_lib }\n").is_ok()
     match CompilerPipeline.bundle_package_dir(shad_app, "", false) {
         Ok(_) => { assert false }
         Err(e) => { assert e.contains("E0104") && e.contains("shadowed") }
@@ -443,7 +443,7 @@ fn test_wave_t5_gate_c2b_workspace_check_build_test_and_soundness_controls() {
     let fstr_ok_app = base ++ "/fstr_ok_app"
     discard fs.mkdir_all(fstr_ok_app)
     assert fs.write(fstr_ok_app ++ "/taut.toml", "[package]\nname = \"fstr_ok_app\"\nversion = \"0.1.0\"\n\n[dependencies]\npkg_lib = { path = \"../ws/pkg_lib\" }\n").is_ok()
-    assert fs.write(fstr_ok_app ++ "/main.taut", "import pkg_lib\npub pure fn msg(x Int) Text { f\"doc pkg_lib.add_safe = {x}\" }\n").is_ok()
+    assert fs.write(fstr_ok_app ++ "/main.taut", "import pkg_lib\npub pure fn msg(x int) Text { f\"doc pkg_lib.add_safe = {x}\" }\n").is_ok()
     assert CompilerPipeline.bundle_package_dir(fstr_ok_app, "", false).is_ok()
     let fstr_bad_app = base ++ "/fstr_bad_app"
     discard fs.mkdir_all(fstr_bad_app)
@@ -485,24 +485,24 @@ fn test_wave_t5_gate_c3_export_lean4_and_verify_proofs_3_solvers_fail_closed() {
         ++ "fn reset_count(inout c Counter) {\n"
         ++ "    c.count = 0\n"
         ++ "}\n"
-        ++ "pub pure fn bounded_add(a Int, b Int) Int\n"
+        ++ "pub pure fn bounded_add(a int, b int) int\n"
         ++ "    requires a >= 0 && a <= 100\n"
         ++ "    requires b >= 0 && b <= 100\n"
         ++ "    ensures result >= 0 && result <= 200\n"
         ++ "{\n    a + b\n}\n"
-        ++ "pub pure fn neg_step(x Int) Int\n"
+        ++ "pub pure fn neg_step(x int) int\n"
         ++ "    requires x == 0\n"
         ++ "    ensures (0 - 1) < x && result == x - 1\n"
         ++ "{\n    x - 1\n}\n"
-        ++ "pub pure fn guard_bool(b Bool) Bool\n"
+        ++ "pub pure fn guard_bool(b bool) bool\n"
         ++ "    requires b\n"
         ++ "    ensures result\n"
         ++ "{\n    b\n}\n"
-        ++ "pub pure fn guard_not_bool(b Bool) Bool\n"
+        ++ "pub pure fn guard_not_bool(b bool) bool\n"
         ++ "    requires !b\n"
         ++ "    ensures result\n"
         ++ "{\n    !b\n}\n"
-        ++ "pub pure fn imply_bool(b Bool) Bool\n"
+        ++ "pub pure fn imply_bool(b bool) bool\n"
         ++ "    ensures result => b\n"
         ++ "{\n    b\n}\n"
     assert fs.write(src_path, good_src).is_ok()
@@ -591,12 +591,12 @@ fn test_wave_t5_gate_c3_export_lean4_and_verify_proofs_3_solvers_fail_closed() {
     // 4. Items 23 & 25 Fail-Closed Export: NEVER silently skip unsupported contracts (div, narrow UInt8,
     //    wrapping, impl ensures, OR `@verify.opaque` fn/method with `ensures`)!
     let unsup_sources = [
-        "pub pure fn bad_div(a Int, b Int) Int\n    requires b == 2 && a >= 0 && a <= 10\n    ensures result >= 0\n{\n    a / b\n}\n",
-        "pub pure fn bad_u8(x UInt8) UInt8\n    requires x <= 10u8\n    ensures result <= 10u8\n{\n    x\n}\n",
-        "pub pure fn bad_wrap(x Int) Int\n    ensures result == result\n{\n    wrapping { x + 1 }\n}\n",
-        "pub record Box { pub v Int }\nimpl Box {\n    pub pure fn get(self) Int\n        ensures result == self.v\n    {\n        self.v\n    }\n}\n",
-        "@verify.opaque\npub pure fn bad_opaque(x Int) Int\n    requires x >= 0 && x <= 10\n    ensures result >= 0\n{\n    x\n}\n",
-        "pub record OBox { pub v Int }\nimpl OBox {\n    @verify.opaque\n    pub pure fn get(self) Int\n        ensures result == self.v\n    {\n        self.v\n    }\n}\n",
+        "pub pure fn bad_div(a int, b int) int\n    requires b == 2 && a >= 0 && a <= 10\n    ensures result >= 0\n{\n    a / b\n}\n",
+        "pub pure fn bad_u8(x u8) u8\n    requires x <= 10u8\n    ensures result <= 10u8\n{\n    x\n}\n",
+        "pub pure fn bad_wrap(x int) int\n    ensures result == result\n{\n    wrapping { x + 1 }\n}\n",
+        "pub record Box { pub v int }\nimpl Box {\n    pub pure fn get(self) int\n        ensures result == self.v\n    {\n        self.v\n    }\n}\n",
+        "@verify.opaque\npub pure fn bad_opaque(x int) int\n    requires x >= 0 && x <= 10\n    ensures result >= 0\n{\n    x\n}\n",
+        "pub record OBox { pub v int }\nimpl OBox {\n    @verify.opaque\n    pub pure fn get(self) int\n        ensures result == self.v\n    {\n        self.v\n    }\n}\n",
     ]
     var ui = 0
     while ui < len(unsup_sources) {
@@ -693,7 +693,7 @@ fn test_wave_t5_gate_c3_export_lean4_and_verify_proofs_3_solvers_fail_closed() {
     //    6b. Vacuous manifest (0 obligations, validly resealed) -> REJECTED fail-closed!
     let vac_dir = base_dir ++ "/vacuous_bundle"
     discard fs.mkdir_all(vac_dir)
-    let vac_src = "pub pure fn id_ok(x Int) Int requires x >= 0 && x <= 10 ensures result == x { x }\n"
+    let vac_src = "pub pure fn id_ok(x int) int requires x >= 0 && x <= 10 ensures result == x { x }\n"
     let vac_src_sha = CompilerPipeline.sha256_hex_bytes(vac_src.to_bytes())
     let vac_spec = "-- empty spec\n"
     let vac_spec_sha = CompilerPipeline.sha256_hex_bytes(vac_spec.to_bytes())
@@ -743,7 +743,7 @@ fn test_wave_t5_gate_c3_export_lean4_and_verify_proofs_3_solvers_fail_closed() {
     let sr_dir = base_dir ++ "/resealed_sorry"
     discard fs.mkdir_all(sr_dir)
     let sr_src_path = sr_dir ++ "/sr.taut"
-    let sr_src = "pub pure fn id_sr(x Int) Int requires x >= 0 && x <= 10 ensures result >= 0 { x }\n"
+    let sr_src = "pub pure fn id_sr(x int) int requires x >= 0 && x <= 10 ensures result >= 0 { x }\n"
     assert fs.write(sr_src_path, sr_src).is_ok()
     let sr_rec = ReceiptEmitter.emit_source_receipt(
         sr_src_path,
@@ -819,7 +819,7 @@ fn test_wave_t5_gate_c3_export_lean4_and_verify_proofs_3_solvers_fail_closed() {
     let inv_dir = base_dir ++ "/logically_invalid"
     discard fs.mkdir_all(inv_dir)
     let inv_src_path = inv_dir ++ "/inv_src.taut"
-    let inv_taut_src = "pub pure fn f_inv(x Int) Int\n    requires x >= 0 && x <= 10\n    ensures result == x + 1\n{\n    x + 1\n}\n"
+    let inv_taut_src = "pub pure fn f_inv(x int) int\n    requires x >= 0 && x <= 10\n    ensures result == x + 1\n{\n    x + 1\n}\n"
     assert fs.write(inv_src_path, inv_taut_src).is_ok()
     let inv_rec = ReceiptEmitter.emit_source_receipt(
         inv_src_path,
@@ -930,8 +930,8 @@ fn test_wave_t5_gate_c3_export_lean4_and_verify_proofs_3_solvers_fail_closed() {
     let unspec_out = base_dir ++ "/unspec_out"
     assert fs.write(
         unspec_path,
-        "pub pure fn ok_fn(x Int) Int requires x >= 0 && x <= 10 ensures result >= 0 { x }\n"
-        ++ "pub pure fn missing_ens(x Int) Int { x }\n"
+        "pub pure fn ok_fn(x int) int requires x >= 0 && x <= 10 ensures result >= 0 { x }\n"
+        ++ "pub pure fn missing_ens(x int) int { x }\n"
     ).is_ok()
     assert TautcDriver.run_argv(["check", "--strict-coverage", "--export-lean4", unspec_out, unspec_path]) == 1
     assert !fs.is_file(loader.PathUtil.join(unspec_out, "manifest.json"))
@@ -948,7 +948,7 @@ fn test_ir1d_hir_to_mir_proved_flags_and_s2_stock_compositional_lean4_3_solvers(
     // 1. IR-1D End-to-End: Verified `VerifiedHir` propagates `.nsw`/`.nuw`/`.proved` into MIR & KBC,
     //    whereas `--skip-verify` stays strictly fail-closed (`AmChecked`, 0 `.nsw`/`.nuw`/`.proved`)!
     let ir1d_src = """
-pub pure fn safe_compute(a Int, b Int, u UInt8, v UInt8, d Int, sh Int) Int
+pub pure fn safe_compute(a int, b int, u u8, v u8, d int, sh int) int
     requires a >= 0 && a <= 100
     requires b >= 0 && b <= 100
     requires u <= 100u8 && v <= 100u8
@@ -960,11 +960,11 @@ pub pure fn safe_compute(a Int, b Int, u UInt8, v UInt8, d Int, sh Int) Int
     let w = u + v
     let q = s / d
     let shv = a << sh
-    let c = a.as!(UInt8)
-    let t = q + w.as(Int) + c.as(Int)
+    let c = a.as!(u8)
+    let t = q + w.as(int) + c.as(int)
     wrapping { t + (shv & 255) }
 }
-pub fn main() Int {
+pub fn main() int {
     let r = safe_compute(10, 20, 5u8, 7u8, 3, 2)
     if r == 72 { 0 } else { 1 }
 }
@@ -1027,15 +1027,15 @@ pub fn main() Int {
     //    ALL 3 solvers (`kernel`, `taut-lean`, `lean4`) PASS + `--strict-coverage` PASS!
     let stock_src = """
 pub record Stock {
-    pub sku Int
-    pub available Int
+    pub sku int
+    pub available int
 }
 
-fn take(inout s Stock, qty Positive[Int]) {
+fn take(inout s Stock, qty Positive[int]) {
     s.available = s.available - qty
 }
 
-pub fn reserve(inout s Stock, qty Positive[Int])
+pub fn reserve(inout s Stock, qty Positive[int])
     requires qty <= s.available
     ensures s.available == old(s.available) - qty
     ensures s.sku == old(s.sku)
@@ -1089,13 +1089,13 @@ pub fn reserve(inout s Stock, qty Positive[Int])
     // 3. Negative Control (a): Reversed subtraction `s.available = qty - s.available` -> E0414 + export refused!
     let rev_src = """
 pub record Stock {
-    pub sku Int
-    pub available Int
+    pub sku int
+    pub available int
 }
-fn take(inout s Stock, qty Positive[Int]) {
+fn take(inout s Stock, qty Positive[int]) {
     s.available = qty - s.available
 }
-pub fn reserve(inout s Stock, qty Positive[Int])
+pub fn reserve(inout s Stock, qty Positive[int])
     requires qty <= s.available
     ensures s.available == old(s.available) - qty
     ensures s.sku == old(s.sku)
@@ -1114,14 +1114,14 @@ pub fn reserve(inout s Stock, qty Positive[Int])
     // 4. Negative Control (b): Accidental `s.sku = 0` mutation -> E0414 + export refused!
     let sku_src = """
 pub record Stock {
-    pub sku Int
-    pub available Int
+    pub sku int
+    pub available int
 }
-fn take(inout s Stock, qty Positive[Int]) {
+fn take(inout s Stock, qty Positive[int]) {
     s.sku = 0
     s.available = s.available - qty
 }
-pub fn reserve(inout s Stock, qty Positive[Int])
+pub fn reserve(inout s Stock, qty Positive[int])
     requires qty <= s.available
     ensures s.available == old(s.available) - qty
     ensures s.sku == old(s.sku)
@@ -1167,11 +1167,11 @@ pure fn s3a_pair_rows(c bi.BigInt) List[taut_kernel.FarkasWireRow] {
 fn test_d82_slice2_lean4_container_view_replay_and_s3a_differential_oracle() {
     let base_dir = match make_unique_temp_dir("tautc_s3_d82_lean4") { Ok(d) => d, Err(_) => { assert false; return } }
     // 1. D-82 Slice 2: Genuine `ensures`-translated Lean 4.36.0 replay (incl. 2x push `+ 2`, if/else, set, Bytes, Map)
-    let src = "pub fn push_two(inout xs List[Int], a Int, b Int, i Int) ensures len(xs) == old(len(xs)) + 2 ensures xs[old(len(xs))] == a ensures xs[old(len(xs)) + 1] == b ensures (i >= 0 && i < old(len(xs))) => xs[i] == old(xs[i]) { xs.push(a); xs.push(b) }\n"
-        ++ "pub fn push_either(inout xs List[Int], cond Bool, a Int, b Int, i Int) ensures len(xs) == old(len(xs)) + 1 ensures (i >= 0 && i < old(len(xs))) => xs[i] == old(xs[i]) { if cond { xs.push(a) } else { xs.push(b) } }\n"
-        ++ "pub fn update_slot(inout xs List[Int], idx Int, v Int, j Int) requires idx >= 0 && idx < len(xs) ensures len(xs) == old(len(xs)) ensures xs[idx] == v ensures (j >= 0 && j < old(len(xs)) && j != idx) => xs[j] == old(xs[j]) { xs[idx] = v }\n"
-        ++ "pub fn push_byte(inout buf Bytes, b UInt8, i Int) ensures len(buf) == old(len(buf)) + 1 ensures (i >= 0 && i < old(len(buf))) => buf[i] == old(buf[i]) { buf.push(b) }\n"
-        ++ "pub fn put_entry(inout m Map[Int, Int], k Int, v Int, k2 Int) ensures m.get(k) == Some(v) ensures k2 != k => m.get(k2) == old(m.get(k2)) { m.set(k, v) }\n"
+    let src = "pub fn push_two(inout xs List[int], a int, b int, i int) ensures len(xs) == old(len(xs)) + 2 ensures xs[old(len(xs))] == a ensures xs[old(len(xs)) + 1] == b ensures (i >= 0 && i < old(len(xs))) => xs[i] == old(xs[i]) { xs.push(a); xs.push(b) }\n"
+        ++ "pub fn push_either(inout xs List[int], cond bool, a int, b int, i int) ensures len(xs) == old(len(xs)) + 1 ensures (i >= 0 && i < old(len(xs))) => xs[i] == old(xs[i]) { if cond { xs.push(a) } else { xs.push(b) } }\n"
+        ++ "pub fn update_slot(inout xs List[int], idx int, v int, j int) requires idx >= 0 && idx < len(xs) ensures len(xs) == old(len(xs)) ensures xs[idx] == v ensures (j >= 0 && j < old(len(xs)) && j != idx) => xs[j] == old(xs[j]) { xs[idx] = v }\n"
+        ++ "pub fn push_byte(inout buf Bytes, b u8, i int) ensures len(buf) == old(len(buf)) + 1 ensures (i >= 0 && i < old(len(buf))) => buf[i] == old(buf[i]) { buf.push(b) }\n"
+        ++ "pub fn put_entry(inout m Map[int, int], k int, v int, k2 int) ensures m.get(k) == Some(v) ensures k2 != k => m.get(k2) == old(m.get(k2)) { m.set(k, v) }\n"
     let rep = taut_verify_pure.PureVerifier.check_source(src, false)
     assert rep.ok && rep.all_clauses_proved()
     let lean_code = match taut_verify_pure.LeanExporter.emit_container_view_lean_checked(src, rep) { Ok(c) => c, Err(_) => { assert false; "" } }

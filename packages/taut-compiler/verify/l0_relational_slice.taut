@@ -22,7 +22,7 @@ pub pure fn make_mul_sym_key(a Text, b Text) Text {
 }
 
 /// Splits a `#mul:<a>*<b>` symbolic term into `(true, a, b)`; returns `(false, "", "")` otherwise.
-pure fn split_mul_sym_key(k Text) (Bool, Text, Text) {
+pure fn split_mul_sym_key(k Text) (bool, Text, Text) {
     if !k.starts_with("#mul:") || k.len() <= 7 {
         return (false, "", "")
     }
@@ -45,7 +45,7 @@ pure fn eval_mul_sym_interval(k Text, env L0Env) Interval {
     eval_mul_sym_interval_d(k, env, 0)
 }
 
-pure fn eval_mul_sym_interval_d(k Text, env L0Env, depth Int) Interval {
+pure fn eval_mul_sym_interval_d(k Text, env L0Env, depth int) Interval {
     if depth > 16 { return Interval.top() }
     let (ok, a, b) = split_mul_sym_key(k)
     if !ok {
@@ -64,8 +64,8 @@ pure fn expr_to_rel_slice_lin(
     arena syntax.AstArena,
     eid syntax.ExprId,
     env L0Env,
-    expand_sym Bool,
-    depth Int
+    expand_sym bool,
+    depth int
 ) Option[LinExpr] {
     if depth > 18 || !eid.is_some() {
         return None
@@ -271,7 +271,7 @@ pure fn refine_len_scaled_lin_cond(
     arena syntax.AstArena,
     lhs syntax.ExprId,
     rhs syntax.ExprId,
-    op_tag UInt8,
+    op_tag u8,
     inout env L0Env
 ) {
     let is_eq = op_tag == syntax.BinOpKind.BinEq.tag()
@@ -354,7 +354,7 @@ pure fn refine_len_scaled_lin_cond(
 /// Soundly tightens each positive-coefficient variable `v` in `sum_lin <= hi_limit` when EVERY
 /// term in `sum_lin` is proven non-negative (`coeff > 0 && term_iv.lo >= 0`) and `const_val >= 0`.
 /// Fails closed if ANY term could be negative (preventing overflow bypass via negative cancelers!).
-pure fn tighten_nonneg_lin_terms_ub(sum_lin LinExpr, hi_limit Int, inout env L0Env) {
+pure fn tighten_nonneg_lin_terms_ub(sum_lin LinExpr, hi_limit int, inout env L0Env) {
     if sum_lin.terms.len() == 0 || sum_lin.const_val < 0 || hi_limit >= VERIFY_I64_MAX || hi_limit < 0 {
         return
     }
@@ -403,7 +403,7 @@ pure fn tighten_nonneg_lin_terms_ub(sum_lin LinExpr, hi_limit Int, inout env L0E
 }
 
 impl LinExpr {
-    pure fn record_lin_cmp_facts(self, rl LinExpr, op_tag UInt8, inout env L0Env) {
+    pure fn record_lin_cmp_facts(self, rl LinExpr, op_tag u8, inout env L0Env) {
         let ll = self
         if op_tag == syntax.BinOpKind.BinEq.tag() {
             match ll.sub(rl) {
@@ -468,7 +468,7 @@ impl LinExpr {
 }
 
 /// Fail-closed check: returns `true` iff `eid` contains any `ExWrapping` sub-expression.
-pure fn expr_contains_wrapping_node(arena syntax.AstArena, eid syntax.ExprId, depth Int) Bool {
+pure fn expr_contains_wrapping_node(arena syntax.AstArena, eid syntax.ExprId, depth int) bool {
     if depth > 18 || !eid.is_some() {
         return false
     }
@@ -503,22 +503,22 @@ pure fn expr_contains_wrapping_node(arena syntax.AstArena, eid syntax.ExprId, de
 /// Carries the exact `CachedFnProofSeed` plus exact `ProofEntry` & `ClauseOutcome` rows so Phase-2
 /// coordinator replay produces a 100% byte-for-byte identical `VerifyReport` & `ProofCoverageReport`.
 pub record ShardFnOutcome {
-    pub order_idx       Int
+    pub order_idx       int
     pub fn_name         Text
-    pub ok              Bool
-    pub ensures_verified Bool
+    pub ok              bool
+    pub ensures_verified bool
     pub seed            CachedFnProofSeed
-    pub proof_tiers     List[Int]
+    pub proof_tiers     List[int]
     pub proof_details   List[Text]
-    pub proof_lines     List[Int]
-    pub clause_kinds    List[Int]
-    pub clause_statuses List[Int]
+    pub proof_lines     List[int]
+    pub clause_kinds    List[int]
+    pub clause_statuses List[int]
     pub clause_details  List[Text]
-    pub clause_lines    List[Int]
+    pub clause_lines    List[int]
 }
 
 impl ShardFnOutcome {
-    pub pure fn failed(order_idx Int, fn_name Text) ShardFnOutcome
+    pub pure fn failed(order_idx int, fn_name Text) ShardFnOutcome
         ensures !result.ok && !result.ensures_verified
     {
         ShardFnOutcome {
@@ -553,24 +553,24 @@ impl ShardFnOutcome {
         }
     }
 
-    pub pure fn clause_kind_from_tag(tag Int) ClauseKind
-        ensures result.tag().as(Int) >= 0
+    pub pure fn clause_kind_from_tag(tag int) ClauseKind
+        ensures result.tag().as(int) >= 0
     {
-        if tag == ClauseKind.ClauseAssert.tag().as(Int) {
+        if tag == ClauseKind.ClauseAssert.tag().as(int) {
             ClauseKind.ClauseAssert
-        } else if tag == ClauseKind.ClauseReturnRef.tag().as(Int) {
+        } else if tag == ClauseKind.ClauseReturnRef.tag().as(int) {
             ClauseKind.ClauseReturnRef
         } else {
             ClauseKind.ClauseEnsures
         }
     }
 
-    pub pure fn clause_status_from_tag(tag Int) ClauseStatus
-        ensures result.tag().as(Int) >= 0
+    pub pure fn clause_status_from_tag(tag int) ClauseStatus
+        ensures result.tag().as(int) >= 0
     {
-        if tag == ClauseStatus.Refuted.tag().as(Int) {
+        if tag == ClauseStatus.Refuted.tag().as(int) {
             ClauseStatus.Refuted
-        } else if tag == ClauseStatus.Unsupported.tag().as(Int) {
+        } else if tag == ClauseStatus.Unsupported.tag().as(int) {
             ClauseStatus.Unsupported
         } else {
             ClauseStatus.Proved
@@ -579,7 +579,7 @@ impl ShardFnOutcome {
 }
 
 /// Returns true iff `d` declares at least one `ensures` postcondition clause.
-pub pure fn decl_has_ensures_spec(d syntax.DeclNode) Bool
+pub pure fn decl_has_ensures_spec(d syntax.DeclNode) bool
     ensures d.clause_kinds.len() == 0 => !result
 {
     var found = false
@@ -598,12 +598,12 @@ impl FnFrameSummary {
     /// Constructs a `FnFrameSummary` from verified deserialized fields and computes its canonical digest.
     pub pure fn from_verified_parts(
         fn_name Text,
-        is_public Bool,
+        is_public bool,
         params List[ParamFrame],
-        reads_global Bool,
-        writes_global Bool,
-        is_readonly Bool,
-        is_readnone Bool
+        reads_global bool,
+        writes_global bool,
+        is_readonly bool,
+        is_readnone bool
     ) FnFrameSummary
         ensures result.is_readonly == is_readonly && result.is_readnone == is_readnone
     {
@@ -638,7 +638,7 @@ impl L0Verifier {
     }
 
     /// Public cross-package query for whether `fn_name` currently has verified `ensures` in `L0Verifier`.
-    pub pure fn has_verified_ensures_pub(self, fn_name Text) Bool {
+    pub pure fn has_verified_ensures_pub(self, fn_name Text) bool {
         self.has_verified_ensures(fn_name)
     }
 
@@ -650,7 +650,7 @@ impl L0Verifier {
         d syntax.DeclNode,
         enclosing_impl Option[syntax.DeclNode],
         types_idx TypeTable,
-        has_ensures Bool
+        has_ensures bool
     ) Option[CachedFnProofSeed]
         ensures self.enclosing_tparam_names.len() == 0 && self.enclosing_tparam_bounds.len() == 0
     {
@@ -725,8 +725,8 @@ impl L0Verifier {
         d syntax.DeclNode,
         enclosing_impl Option[syntax.DeclNode],
         types_idx TypeTable,
-        has_ensures Bool,
-        order_idx Int
+        has_ensures bool,
+        order_idx int
     ) ShardFnOutcome
         ensures result.order_idx == order_idx
     {
@@ -780,26 +780,26 @@ impl L0Verifier {
                 }
             }
         }
-        var p_tiers List[Int] = []
+        var p_tiers List[int] = []
         var p_details List[Text] = []
-        var p_lines List[Int] = []
+        var p_lines List[int] = []
         var pi = p_start
         while pi < self.proofs.len() {
             let pe = self.proofs[pi]
-            p_tiers.push(pe.tier.tag().as(Int))
+            p_tiers.push(pe.tier.tag().as(int))
             p_details.push(pe.detail)
             p_lines.push(pe.line)
             pi = v_inc(pi)
         }
-        var c_kinds List[Int] = []
-        var c_statuses List[Int] = []
+        var c_kinds List[int] = []
+        var c_statuses List[int] = []
         var c_details List[Text] = []
-        var c_lines List[Int] = []
+        var c_lines List[int] = []
         var ci = c_start
         while ci < self.clause_outcomes.len() {
             let ce = self.clause_outcomes[ci]
-            c_kinds.push(ce.kind.tag().as(Int))
-            c_statuses.push(ce.status.tag().as(Int))
+            c_kinds.push(ce.kind.tag().as(int))
+            c_statuses.push(ce.status.tag().as(int))
             c_details.push(ce.detail)
             c_lines.push(ce.line)
             ci = v_inc(ci)

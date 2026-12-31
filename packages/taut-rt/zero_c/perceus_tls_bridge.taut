@@ -22,31 +22,31 @@ import std.verify
 /// Exact 40-byte Perceus `TautObj` object header (`+0 rc, +8 tag, +16 len, +24 cap, +32 rc_mask`).
 @ffi.repr(C)
 pub record TautObjHdr {
-    pub rc Int
-    pub tag Int
-    pub len Int
-    pub cap Int
-    pub rc_mask UInt64
+    pub rc int
+    pub tag int
+    pub len int
+    pub cap int
+    pub rc_mask u64
 }
 
 /// Exact 64-byte bump-arena slab header (`struct TautSlab` in `taut_perceus_core.c`).
 @ffi.repr(C)
 pub record TautArenaSlabHdr {
-    pub prev UInt64
-    pub used UInt64
-    pub cap UInt64
-    pub pad0 UInt64
-    pub pad1 UInt64
-    pub pad2 UInt64
-    pub pad3 UInt64
-    pub pad4 UInt64
+    pub prev u64
+    pub used u64
+    pub cap u64
+    pub pad0 u64
+    pub pad1 u64
+    pub pad2 u64
+    pub pad3 u64
+    pub pad4 u64
 }
 
 /// Exact 16-byte arena mark (`TautArenaMark`).
 @ffi.repr(C)
 pub record TautArenaMarkHdr {
-    pub slab UInt64
-    pub used UInt64
+    pub slab u64
+    pub used u64
 }
 
 /// Thread-local Perceus MT cache header (`64` bytes, followed by `arena[1048]`, `slab_active[160]`,
@@ -54,18 +54,18 @@ pub record TautArenaMarkHdr {
 /// Offset `+32` holds 8-byte-aligned `(owner_tid: UInt32, tls_state: UInt32)` for lock-free atomic CAS teardown.
 @ffi.repr(C)
 pub record TautMtCacheHdr {
-    pub live_delta Int
-    pub allocs_delta Int
-    pub reuse_delta Int
-    pub cow_delta Int
-    pub owner_tid UInt32
-    pub tls_state UInt32
-    pub next UInt64
-    pub prev UInt64
-    pub pad_end Int
+    pub live_delta int
+    pub allocs_delta int
+    pub reuse_delta int
+    pub cow_delta int
+    pub owner_tid u32
+    pub tls_state u32
+    pub next u64
+    pub prev u64
+    pub pad_end int
 }
 
-@ffi.repr(UInt8)
+@ffi.repr(u8)
 @derive(FromRepr, Name)
 pub enum PerceusTag {
     Record = 0
@@ -87,30 +87,30 @@ pub enum PerceusTag {
     CStructAligned = 26
 }
 
-pub const OBJ_HDR_BYTES Int = TautObjHdr.type.size
-pub const ARENA_SLAB_HDR_BYTES Int = TautArenaSlabHdr.type.size
+pub const OBJ_HDR_BYTES int = TautObjHdr.type.size
+pub const ARENA_SLAB_HDR_BYTES int = TautArenaSlabHdr.type.size
 
-const MT_CACHE_ARENA_OFF Int = 64
-const MT_CACHE_SLAB_OFF Int = 1120
-const MT_CACHE_WL_OFF Int = 1280
-const MT_CACHE_LARGE_OFF Int = 1856
-const MT_CACHE_TOTAL_BYTES Int = 1984
+const MT_CACHE_ARENA_OFF int = 64
+const MT_CACHE_SLAB_OFF int = 1120
+const MT_CACHE_WL_OFF int = 1280
+const MT_CACHE_LARGE_OFF int = 1856
+const MT_CACHE_TOTAL_BYTES int = 1984
 
 // Global synchronization & aggregate counters
-@static_global var g_zc_live Int = 0
-@static_global var g_zc_allocs Int = 0
-@static_global var g_zc_polls Int = 0
-@static_global var g_zc_mt_next_tid Int = 1
-@static_global var g_zc_mt_head Int = 0
-@static_global var g_zc_mt_lock Int = 0
-@static_global var g_zc_mt_tls_state Int = 0
-@static_global var g_zc_mt_tls_key Int = 0
-@static_global var g_zc_tls_inits Int = 0
-@static_global var g_zc_tls_destroys Int = 0
-@static_global var g_zc_tls_active_threads Int = 0
-@static_global var g_zc_mt_atomic_mode Int = 0
-@static_global var g_zc_drops_mu_ptr USize = 0usize
-@static_global var g_zc_weak_mu_ptr USize = 0usize
+@static_global var g_zc_live int = 0
+@static_global var g_zc_allocs int = 0
+@static_global var g_zc_polls int = 0
+@static_global var g_zc_mt_next_tid int = 1
+@static_global var g_zc_mt_head int = 0
+@static_global var g_zc_mt_lock int = 0
+@static_global var g_zc_mt_tls_state int = 0
+@static_global var g_zc_mt_tls_key int = 0
+@static_global var g_zc_tls_inits int = 0
+@static_global var g_zc_tls_destroys int = 0
+@static_global var g_zc_tls_active_threads int = 0
+@static_global var g_zc_mt_atomic_mode int = 0
+@static_global var g_zc_drops_mu_ptr usize = 0usize
+@static_global var g_zc_weak_mu_ptr usize = 0usize
 
 // =========================================================================
 // 2. Formally Verified Layout, Alignment & Size-Class Math (`@verify.checkfree`)
@@ -118,7 +118,7 @@ const MT_CACHE_TOTAL_BYTES Int = 1984
 
 @mem.no_heap
 @verify.checkfree
-pub pure fn rc_flat_pad_words(tag Int) Int
+pub pure fn rc_flat_pad_words(tag int) int
     ensures result >= 0 && result <= 3
     ensures result == 0 || result == 3
 {
@@ -127,7 +127,7 @@ pub pure fn rc_flat_pad_words(tag Int) Int
 
 @mem.no_heap
 @verify.checkfree
-pub pure fn rc_flat_needs_aligned64(tag Int) Bool
+pub pure fn rc_flat_needs_aligned64(tag int) bool
     ensures result == (tag == 17 || tag == 18)
 {
     tag == 17 || tag == 18
@@ -137,7 +137,7 @@ pub pure fn rc_flat_needs_aligned64(tag Int) Bool
 @mem.no_heap
 @verify.checkfree
 @verify.lean("packages/taut-rt/proofs/ZeroCSubwordAtomic.lean#thm_taut_obj_hdr_40_mod8")
-pub pure fn rc_header_size_bytes(tag Int, cap Int) Int
+pub pure fn rc_header_size_bytes(tag int, cap int) int
     requires 0 <= cap && cap <= 134217728
     ensures result == 40 + (cap + rc_flat_pad_words(tag)) * 8
     ensures result >= 40 && result % 8 == 0
@@ -149,7 +149,7 @@ pub pure fn rc_header_size_bytes(tag Int, cap Int) Int
 @mem.no_heap
 @verify.checkfree
 @verify.lean("packages/taut-rt/proofs/ZeroCSubwordAtomic.lean#thm_taut_obj_flat_simd_64b_aligned")
-pub pure fn rc_align_up64(n Int) Int
+pub pure fn rc_align_up64(n int) int
     requires 0 <= n && n <= 1073741824
     ensures result >= n && result <= n + 63 && result % 64 == 0
 {
@@ -162,13 +162,13 @@ pub pure fn rc_align_up64(n Int) Int
 // 3. Lazy OS Mutexes & Per-Thread `TautMtCache` via OS TLS Key (Zero `_Thread_local`)
 // =========================================================================
 
-fn ensure_os_mutex(slot_ptr MutPtr[Int]) MutPtr[CVoid] {
+fn ensure_os_mutex(slot_ptr MutPtr[int]) MutPtr[CVoid] {
     let cur = unsafe { atomic_load_raw(slot_ptr, 1) }
     if cur != 0 {
-        return cur.wrapping_as(USize).as(MutPtr[CVoid])
+        return cur.wrapping_as(usize).as(MutPtr[CVoid])
     }
     let fresh = pal_mutex_alloc_init()
-    let fresh_i = fresh.as(USize).wrapping_as(Int)
+    let fresh_i = fresh.as(usize).wrapping_as(int)
     if fresh_i == 0 {
         return null_cvoid()
     }
@@ -176,7 +176,7 @@ fn ensure_os_mutex(slot_ptr MutPtr[Int]) MutPtr[CVoid] {
         fresh
     } else {
         pal_heap_free(fresh)
-        unsafe { atomic_load_raw(slot_ptr, 1) }.wrapping_as(USize).as(MutPtr[CVoid])
+        unsafe { atomic_load_raw(slot_ptr, 1) }.wrapping_as(usize).as(MutPtr[CVoid])
     }
 }
 
@@ -205,12 +205,12 @@ fn mt_cache_flush_and_destroy(raw MutPtr[CVoid]) {
 
     // 2. Free arena bump slabs attached to this thread's `TautArenaState` (+0 = arena_slab) via matching allocator.
     let arena = base.add_offset(MT_CACHE_ARENA_OFF)
-    var aslab = VirtAddr.from(arena.read_i64().wrapping_as(USize))
+    var aslab = VirtAddr.from(arena.read_i64().wrapping_as(usize))
     var steps = 0
     while !aslab.is_null() && steps < 4096
         invariant 0 <= steps && steps <= 4096
     {
-        let prev = VirtAddr.from(aslab.read_i64().wrapping_as(USize))
+        let prev = VirtAddr.from(aslab.read_i64().wrapping_as(usize))
         pal_free_aligned64(aslab.as_mut_cvoid())
         aslab = prev
         steps += 1
@@ -220,7 +220,7 @@ fn mt_cache_flush_and_destroy(raw MutPtr[CVoid]) {
 
     // 3. Release drop worklist overflow buffer if allocated (+512 inside drop_wl).
     let wl = base.add_offset(MT_CACHE_WL_OFF)
-    let wl_heap = VirtAddr.from(wl.add_offset(512).read_i64().wrapping_as(USize))
+    let wl_heap = VirtAddr.from(wl.add_offset(512).read_i64().wrapping_as(usize))
     if !wl_heap.is_null() {
         pal_heap_free(wl_heap.as_mut_cvoid())
         wl.add_offset(512).write_i64(0)
@@ -246,13 +246,13 @@ fn mt_cache_flush_and_destroy(raw MutPtr[CVoid]) {
     let next_i = base.add_offset(TautMtCacheHdr.type.offset_of(next)).read_i64()
     let prev_i = base.add_offset(TautMtCacheHdr.type.offset_of(prev)).read_i64()
     if prev_i != 0 {
-        let prev_v = VirtAddr.from(prev_i.wrapping_as(USize))
+        let prev_v = VirtAddr.from(prev_i.wrapping_as(usize))
         prev_v.add_offset(TautMtCacheHdr.type.offset_of(next)).write_i64(next_i)
     } else {
         unsafe { discard atomic_store_raw(static_addr(g_zc_mt_head), next_i, 2) }
     }
     if next_i != 0 {
-        let next_v = VirtAddr.from(next_i.wrapping_as(USize))
+        let next_v = VirtAddr.from(next_i.wrapping_as(usize))
         next_v.add_offset(TautMtCacheHdr.type.offset_of(prev)).write_i64(prev_i)
     }
     base.add_offset(TautMtCacheHdr.type.offset_of(next)).write_i64(0)
@@ -270,7 +270,7 @@ fn ensure_mt_tls_key_raw() OsTlsKey {
     let key_p = unsafe { static_addr(g_zc_mt_tls_key) }
     if unsafe { atomic_load_raw(st_p, 1) } == 2 {
         // `g_zc_mt_tls_key` is immutable once `st == 2` (Acquire above synchronizes with Release init).
-        return OsTlsKey.from(unsafe { atomic_load_raw(key_p, 0) }.wrapping_as(UInt64))
+        return OsTlsKey.from(unsafe { atomic_load_raw(key_p, 0) }.wrapping_as(u64))
     }
     if unsafe { atomic_cas_raw(st_p, 0, 1, 3, 1) } {
         let dtor = unsafe { c_fn_ptr(mt_cache_flush_and_destroy) }
@@ -279,14 +279,14 @@ fn ensure_mt_tls_key_raw() OsTlsKey {
         let created = pal_tls_key_create_or_abort(dtor)
         let k = created.raw()
         unsafe {
-            discard atomic_store_raw(key_p, k.wrapping_as(Int), 2)
+            discard atomic_store_raw(key_p, k.wrapping_as(int), 2)
             discard atomic_store_raw(st_p, 2, 2)
         }
         return created
     }
     while unsafe { atomic_load_raw(st_p, 1) } == 1 {}
     if unsafe { atomic_load_raw(st_p, 1) } == 2 {
-        OsTlsKey.from(unsafe { atomic_load_raw(key_p, 1) }.wrapping_as(UInt64))
+        OsTlsKey.from(unsafe { atomic_load_raw(key_p, 1) }.wrapping_as(u64))
     } else {
         pal_tls_key_create_fatal()
         OsTlsKey.from(0u64)
@@ -294,12 +294,12 @@ fn ensure_mt_tls_key_raw() OsTlsKey {
 }
 
 fn current_mt_cache_slow(key OsTlsKey) VirtAddr {
-    let fresh = pal_alloc_aligned64(MT_CACHE_TOTAL_BYTES.wrapping_as(USize))
+    let fresh = pal_alloc_aligned64(MT_CACHE_TOTAL_BYTES.wrapping_as(usize))
     let base = VirtAddr.from_mut_cvoid(fresh)
     if base.is_null() {
         return null_virt_addr()
     }
-    pal_mem_zero(fresh, MT_CACHE_TOTAL_BYTES.wrapping_as(USize))
+    pal_mem_zero(fresh, MT_CACHE_TOTAL_BYTES.wrapping_as(usize))
 
     let lock_p = unsafe { static_addr(g_zc_mt_lock) }
     zc_spin_acquire(lock_p)
@@ -311,16 +311,16 @@ fn current_mt_cache_slow(key OsTlsKey) VirtAddr {
     let next_tid = rc_next_owner_tid(tid)
     unsafe { discard atomic_store_raw(tid_p, next_tid, 0) }
 
-    let tid_u32 = tid.wrapping_as(UInt32)
+    let tid_u32 = tid.wrapping_as(u32)
     let active_word = tls_pack_tid_state(tid_u32, PerceusTlsState.Active)
     base.add_offset(TautMtCacheHdr.type.offset_of(owner_tid)).atomic_store_i64(active_word)
     let head_p = unsafe { static_addr(g_zc_mt_head) }
     let old_head = unsafe { atomic_load_raw(head_p, 0) }
-    let self_i = base.raw().wrapping_as(Int)
+    let self_i = base.raw().wrapping_as(int)
     base.add_offset(TautMtCacheHdr.type.offset_of(next)).write_i64(old_head)
     base.add_offset(TautMtCacheHdr.type.offset_of(prev)).write_i64(0)
     if old_head != 0 {
-        let oh = VirtAddr.from(old_head.wrapping_as(USize))
+        let oh = VirtAddr.from(old_head.wrapping_as(usize))
         oh.add_offset(TautMtCacheHdr.type.offset_of(prev)).write_i64(self_i)
     }
     // Monotonic single-thread -> multi-thread atomic-mode latch: before a 2nd concurrent thread
@@ -346,14 +346,14 @@ fn current_mt_cache_slow(key OsTlsKey) VirtAddr {
 @inline
 @mem.no_heap
 fn zc_mt_atomic_mode_addr() VirtAddr {
-    VirtAddr.from(unsafe { static_addr(g_zc_mt_atomic_mode).as(USize) })
+    VirtAddr.from(unsafe { static_addr(g_zc_mt_atomic_mode).as(usize) })
 }
 
 @inline
 fn current_mt_cache() VirtAddr {
     let st_p = unsafe { static_addr(g_zc_mt_tls_state) }
     let key = if unsafe { atomic_load_raw(st_p, 1) } == 2 {
-        OsTlsKey.from(unsafe { atomic_load_raw(static_addr(g_zc_mt_tls_key), 0) }.wrapping_as(UInt64))
+        OsTlsKey.from(unsafe { atomic_load_raw(static_addr(g_zc_mt_tls_key), 0) }.wrapping_as(u64))
     } else {
         ensure_mt_tls_key_raw()
     }
@@ -369,12 +369,12 @@ fn current_mt_cache() VirtAddr {
 // =========================================================================
 
 @lean_model("proofs/lean4/TautRtRuntimeSoundness.lean#thm_arena_obj_from_aligned_bump")
-fn arena_alloc_obj_from(arena VirtAddr, tag Int, len Int, cap Int) VirtAddr
+fn arena_alloc_obj_from(arena VirtAddr, tag int, len int, cap int) VirtAddr
     requires 0 <= cap && cap <= 134217728
 {
     let pad = rc_flat_pad_words(tag)
     let bytes = rc_header_size_bytes(tag, cap)
-    var slab = VirtAddr.from(arena.read_i64().wrapping_as(USize))
+    var slab = VirtAddr.from(arena.read_i64().wrapping_as(usize))
     var start = 0
     if !slab.is_null() {
         let used = slab.add_offset(TautArenaSlabHdr.type.offset_of(used)).read_i64()
@@ -387,15 +387,15 @@ fn arena_alloc_obj_from(arena VirtAddr, tag Int, len Int, cap Int) VirtAddr
     if need_new {
         let scap = if bytes > SLAB_PAGE_BYTES { bytes } else { SLAB_PAGE_BYTES }
         let total = ARENA_SLAB_HDR_BYTES + scap
-        let ns_raw = pal_alloc_aligned64(total.wrapping_as(USize))
+        let ns_raw = pal_alloc_aligned64(total.wrapping_as(usize))
         let ns = VirtAddr.from_mut_cvoid(ns_raw)
         if ns.is_null() {
             return null_virt_addr()
         }
-        ns.add_offset(TautArenaSlabHdr.type.offset_of(prev)).write_i64(slab.raw().wrapping_as(Int))
+        ns.add_offset(TautArenaSlabHdr.type.offset_of(prev)).write_i64(slab.raw().wrapping_as(int))
         ns.add_offset(TautArenaSlabHdr.type.offset_of(used)).write_i64(0)
         ns.add_offset(TautArenaSlabHdr.type.offset_of(cap)).write_i64(scap)
-        arena.write_i64(ns.raw().wrapping_as(Int))
+        arena.write_i64(ns.raw().wrapping_as(int))
         slab = ns
         start = 0
     }
@@ -421,40 +421,40 @@ fn drop_wl_push(wl VirtAddr, obj VirtAddr) {
     let heap_off = 512
     let len_off = 520
     let cap_off = 528
-    var heap_p = VirtAddr.from(wl.add_offset(heap_off).read_i64().wrapping_as(USize))
+    var heap_p = VirtAddr.from(wl.add_offset(heap_off).read_i64().wrapping_as(usize))
     let cur_len = wl.add_offset(len_off).read_i64()
     if cur_len < 0 || cur_len >= 1048576 {
         return
     }
     if heap_p.is_null() && cur_len < 64 {
-        wl.add_offset(cur_len * 8).write_i64(obj.raw().wrapping_as(Int))
+        wl.add_offset(cur_len * 8).write_i64(obj.raw().wrapping_as(int))
         wl.add_offset(len_off).write_i64(cur_len + 1)
         return
     }
     var cur_cap = wl.add_offset(cap_off).read_i64()
     if heap_p.is_null() {
         let nc = 256
-        let nb = pal_heap_calloc(nc.wrapping_as(USize), 8usize)
+        let nb = pal_heap_calloc(nc.wrapping_as(usize), 8usize)
         heap_p = VirtAddr.from_mut_cvoid(nb)
         if heap_p.is_null() {
             return
         }
-        pal_mem_copy(nb, wl.as_const_cvoid(), (cur_len * 8).wrapping_as(USize))
+        pal_mem_copy(nb, wl.as_const_cvoid(), (cur_len * 8).wrapping_as(usize))
         cur_cap = nc
-        wl.add_offset(heap_off).write_i64(heap_p.raw().wrapping_as(Int))
+        wl.add_offset(heap_off).write_i64(heap_p.raw().wrapping_as(int))
         wl.add_offset(cap_off).write_i64(cur_cap)
     } else if cur_len >= cur_cap {
         let nc = if cur_cap <= 0 { 256 } else if cur_cap < 524288 { cur_cap * 2 } else { 1048576 }
-        let nb = pal_heap_realloc(heap_p.as_mut_cvoid(), (nc * 8).wrapping_as(USize))
+        let nb = pal_heap_realloc(heap_p.as_mut_cvoid(), (nc * 8).wrapping_as(usize))
         heap_p = VirtAddr.from_mut_cvoid(nb)
         if heap_p.is_null() {
             return
         }
         cur_cap = nc
-        wl.add_offset(heap_off).write_i64(heap_p.raw().wrapping_as(Int))
+        wl.add_offset(heap_off).write_i64(heap_p.raw().wrapping_as(int))
         wl.add_offset(cap_off).write_i64(cur_cap)
     }
-    heap_p.add_offset(cur_len * 8).write_i64(obj.raw().wrapping_as(Int))
+    heap_p.add_offset(cur_len * 8).write_i64(obj.raw().wrapping_as(int))
     wl.add_offset(len_off).write_i64(cur_len + 1)
 }
 
@@ -465,28 +465,28 @@ fn drop_wl_pop(wl VirtAddr) VirtAddr {
     }
     let idx = cur_len - 1
     wl.add_offset(520).write_i64(idx)
-    let heap_p = VirtAddr.from(wl.add_offset(512).read_i64().wrapping_as(USize))
+    let heap_p = VirtAddr.from(wl.add_offset(512).read_i64().wrapping_as(usize))
     let raw = if !heap_p.is_null() {
         heap_p.add_offset(idx * 8).read_i64()
     } else {
         wl.add_offset(idx * 8).read_i64()
     }
-    VirtAddr.from(raw.wrapping_as(USize))
+    VirtAddr.from(raw.wrapping_as(usize))
 }
 
 // Iterative drop drain (`rc_dec_in_drain`, `rc_free_object_iterative_core`,
 // `rc_free_object_iterative`) lives in sibling `perceus_biased_rc.taut` (`D-26`).
 
 /// Zero-stdio IEEE-754 binary64 fixed-precision decimal formatter (`taut_float_fmt_large_abi`).
-pub fn fmt_float_fixed_into(bits UInt64, prec Int, out MutPtr[UInt8], cap USize) Int {
-    if (out.as(USize)) == 0usize || cap < 8usize {
+pub fn fmt_float_fixed_into(bits u64, prec int, out MutPtr[u8], cap usize) int {
+    if (out.as(usize)) == 0usize || cap < 8usize {
         return 0
     }
     let sign = (bits >> 63u64) != 0u64
-    let exp = ((bits >> 52u64) & 0x7FFu64).wrapping_as(Int)
+    let exp = ((bits >> 52u64) & 0x7FFu64).wrapping_as(int)
     let mant = bits & 0xFFFFFFFFFFFFFu64
     var pos = 0
-    let raw_cap = cap.wrapping_as(Int)
+    let raw_cap = cap.wrapping_as(int)
     let max_out = if cap > 64usize || raw_cap > 64 {
         64
     } else if raw_cap < 8 {
@@ -524,11 +524,11 @@ pub fn fmt_float_fixed_into(bits UInt64, prec Int, out MutPtr[UInt8], cap USize)
     let p = if prec < 0 { 0 } else if prec > 12 { 12 } else { prec }
     let mag_bits = bits & 0x7FFFFFFFFFFFFFFFu64
     // Convert finite IEEE-754 magnitude via exact integer extraction when |x| < 2^52.
-    let f_val = mag_bits.wrapping_as(Int)
+    let f_val = mag_bits.wrapping_as(int)
     let int_part = if exp < 1023 {
         0u64
     } else if exp <= 1075 {
-        let shift = (1075 - exp).wrapping_as(UInt64)
+        let shift = (1075 - exp).wrapping_as(u64)
         (0x10000000000000u64 | mant) >> shift
     } else {
         discard f_val
@@ -536,7 +536,7 @@ pub fn fmt_float_fixed_into(bits UInt64, prec Int, out MutPtr[UInt8], cap USize)
     }
 
     var rev_buf = CovRevScratch24 { w0 = 0u64, w1 = 0u64, w2 = 0u64 }
-    let rev = unsafe { MutPtr.of(rev_buf).as(MutPtr[UInt8]) }
+    let rev = unsafe { MutPtr.of(rev_buf).as(MutPtr[u8]) }
     var v = int_part
     var digits = 0
     if v == 0u64 {
@@ -546,7 +546,7 @@ pub fn fmt_float_fixed_into(bits UInt64, prec Int, out MutPtr[UInt8], cap USize)
         while v > 0u64 && digits < 20
             invariant 0 <= digits && digits <= 20
         {
-            let d = (v % 10u64).wrapping_as(UInt8)
+            let d = (v % 10u64).wrapping_as(u8)
             unsafe { rev.add(digits).write(48u8.wrapping_add(d)) }
             v = v / 10u64
             digits += 1
@@ -557,7 +557,7 @@ pub fn fmt_float_fixed_into(bits UInt64, prec Int, out MutPtr[UInt8], cap USize)
         invariant -1 <= di && di < digits && digits <= 20
         invariant 0 <= pos && pos <= max_out
     {
-        unsafe { out.add(pos).write(rev.add(di).as(Ptr[UInt8]).read()) }
+        unsafe { out.add(pos).write(rev.add(di).as(Ptr[u8]).read()) }
         pos += 1
         di -= 1
     }
@@ -565,11 +565,11 @@ pub fn fmt_float_fixed_into(bits UInt64, prec Int, out MutPtr[UInt8], cap USize)
         unsafe { out.add(pos).write(46u8) }
         pos += 1
         var frac = if exp >= 1023 && exp <= 1074 {
-            let keep = (1075 - exp).wrapping_as(UInt64)
+            let keep = (1075 - exp).wrapping_as(u64)
             let fmask = (1u64 << keep).wrapping_sub(1u64)
             ((0x10000000000000u64 | mant) & fmask) << (60u64.wrapping_sub(keep))
         } else if exp < 1023 && exp >= 971 {
-            let rsh = (1022 - exp).wrapping_as(UInt64)
+            let rsh = (1022 - exp).wrapping_as(u64)
             ((0x10000000000000u64 | mant) << 7u64) >> rsh
         } else {
             0u64
@@ -580,7 +580,7 @@ pub fn fmt_float_fixed_into(bits UInt64, prec Int, out MutPtr[UInt8], cap USize)
             invariant 0 <= pos && pos <= max_out
         {
             let scaled = frac.wrapping_mul(10u64)
-            let digit = (scaled >> 60u64).wrapping_as(UInt8)
+            let digit = (scaled >> 60u64).wrapping_as(u8)
             unsafe { out.add(pos).write(48u8.wrapping_add(digit % 10u8)) }
             frac = scaled & 0x0FFFFFFFFFFFFFFFu64
             pos += 1
@@ -604,7 +604,7 @@ fn cache_arena_state_ptr(cache VirtAddr) ArenaStatePtr {
 }
 
 @lean_model("proofs/lean4/PerceusLargeCacheUninitSoundness.lean#thm_alloc_free_three_tier_mutual_exclusion")
-fn cache_rc_alloc_raw(cache VirtAddr, tag Int, len Int, cap Int) ObjPtr {
+fn cache_rc_alloc_raw(cache VirtAddr, tag int, len int, cap int) ObjPtr {
     if cache.is_null() {
         return null_obj_ptr()
     }
@@ -626,14 +626,14 @@ fn cache_rc_alloc_raw(cache VirtAddr, tag Int, len Int, cap Int) ObjPtr {
     let chunk = if large_cache_bin_for_bytes_raw(nb) >= 0 {
         large_cache_alloc_chunk(cache, nb)
     } else {
-        VirtAddr.from_mut_cvoid(pal_alloc_aligned64(nb.wrapping_as(USize)))
+        VirtAddr.from_mut_cvoid(pal_alloc_aligned64(nb.wrapping_as(usize)))
     }
     if chunk.is_null() {
         return null_obj_ptr()
     }
     // Default safe `rc_alloc_raw` guarantees 100% zero-initialized payload `[40..nb)` (even on cached reuse!).
     if nb > OBJ_HDR_BYTES {
-        pal_mem_zero(chunk.add_offset(OBJ_HDR_BYTES).as_mut_cvoid(), (nb - OBJ_HDR_BYTES).wrapping_as(USize))
+        pal_mem_zero(chunk.add_offset(OBJ_HDR_BYTES).as_mut_cvoid(), (nb - OBJ_HDR_BYTES).wrapping_as(usize))
     }
     obj_init_header_uninit(cache, chunk, false, tag, len, safe_cap)
 }
@@ -649,25 +649,25 @@ fn cache_rc_free_obj(cache VirtAddr, ptr ObjPtr) {
     }
 }
 
-fn global_live_objects() Int {
+fn global_live_objects() int {
     let lock_p = unsafe { static_addr(g_zc_mt_lock) }
     zc_spin_acquire(lock_p)
     var total = unsafe { atomic_load_raw(static_addr(g_zc_live), 1) }
-    var cur = VirtAddr.from(unsafe { atomic_load_raw(static_addr(g_zc_mt_head), 1) }.wrapping_as(USize))
+    var cur = VirtAddr.from(unsafe { atomic_load_raw(static_addr(g_zc_mt_head), 1) }.wrapping_as(usize))
     var steps = 0
     while !cur.is_null() && steps < 65536
         invariant 0 <= steps && steps <= 65536
     {
         let d = cur.add_offset(TautMtCacheHdr.type.offset_of(live_delta)).atomic_load_i64()
         total = total.wrapping_add(d)
-        cur = VirtAddr.from(cur.add_offset(TautMtCacheHdr.type.offset_of(next)).read_i64().wrapping_as(USize))
+        cur = VirtAddr.from(cur.add_offset(TautMtCacheHdr.type.offset_of(next)).read_i64().wrapping_as(usize))
         steps += 1
     }
     zc_spin_release(lock_p)
     total
 }
 
-fn cache_live_sub(cache VirtAddr, delta Int) {
+fn cache_live_sub(cache VirtAddr, delta int) {
     if !cache.is_null() {
         cache_delta_add_relaxed(cache, TautMtCacheHdr.type.offset_of(live_delta), 0.wrapping_sub(delta))
     }
@@ -683,11 +683,11 @@ impl PerceusTlsBridge {
         PerceusTlsBridge { cache = current_mt_cache() }
     }
 
-    pub fn is_valid(self) Bool {
+    pub fn is_valid(self) bool {
         !self.cache.is_null()
     }
 
-    pub fn owner_tid(self) UInt32
+    pub fn owner_tid(self) u32
         ensures self.cache.raw() == 0usize => result == 0u32
     {
         if self.cache.raw() == 0usize { return 0u32 }
@@ -700,21 +700,21 @@ impl PerceusTlsBridge {
     }
 
     @lean_model("proofs/lean4/TautRtRuntimeSoundness.lean#thm_zc_tls_arena_scope_balance")
-    pub fn arena_enter(self) Option[Int] {
+    pub fn arena_enter(self) Option[int] {
         if self.cache.is_null() {
             return None
         }
         let arena = self.cache.add_offset(MT_CACHE_ARENA_OFF)
         let depth = arena.add_offset(8).read_i64()
         if depth >= 0 && depth < 64 {
-            let slab = VirtAddr.from(arena.read_i64().wrapping_as(USize))
+            let slab = VirtAddr.from(arena.read_i64().wrapping_as(usize))
             let used = if !slab.is_null() {
                 slab.add_offset(TautArenaSlabHdr.type.offset_of(used)).read_i64()
             } else {
                 0
             }
             let mark = arena.add_offset(16 + depth * 16)
-            mark.write_i64(slab.raw().wrapping_as(Int))
+            mark.write_i64(slab.raw().wrapping_as(int))
             mark.add_offset(8).write_i64(used)
         }
         arena.add_offset(8).write_i64(depth.wrapping_add(1))
@@ -722,7 +722,7 @@ impl PerceusTlsBridge {
     }
 
     @lean_model("proofs/lean4/TautRtRuntimeSoundness.lean#thm_zc_tls_arena_scope_balance")
-    pub fn arena_exit(self, mark_idx Int) {
+    pub fn arena_exit(self, mark_idx int) {
         if self.cache.is_null() {
             return
         }
@@ -735,65 +735,65 @@ impl PerceusTlsBridge {
         arena.add_offset(8).write_i64(new_depth)
         if mark_idx >= 0 && mark_idx < 64 {
             let mark = arena.add_offset(16 + mark_idx * 16)
-            let target = VirtAddr.from(mark.read_i64().wrapping_as(USize))
+            let target = VirtAddr.from(mark.read_i64().wrapping_as(usize))
             let saved_used = mark.add_offset(8).read_i64()
-            var slab = VirtAddr.from(arena.read_i64().wrapping_as(USize))
+            var slab = VirtAddr.from(arena.read_i64().wrapping_as(usize))
             var steps = 0
             while !slab.is_null() && slab != target && steps < 4096
                 invariant 0 <= steps && steps <= 4096
             {
-                let prev = VirtAddr.from(slab.read_i64().wrapping_as(USize))
+                let prev = VirtAddr.from(slab.read_i64().wrapping_as(usize))
                 pal_free_aligned64(slab.as_mut_cvoid())
                 slab = prev
                 steps += 1
             }
-            arena.write_i64(slab.raw().wrapping_as(Int))
+            arena.write_i64(slab.raw().wrapping_as(int))
             if !slab.is_null() {
                 slab.add_offset(TautArenaSlabHdr.type.offset_of(used)).write_i64(saved_used)
             }
         }
         if new_depth == 0 {
-            var slab = VirtAddr.from(arena.read_i64().wrapping_as(USize))
+            var slab = VirtAddr.from(arena.read_i64().wrapping_as(usize))
             if !slab.is_null() {
-                var prev = VirtAddr.from(slab.read_i64().wrapping_as(USize))
+                var prev = VirtAddr.from(slab.read_i64().wrapping_as(usize))
                 var steps = 0
                 while !prev.is_null() && steps < 4096
                     invariant 0 <= steps && steps <= 4096
                 {
                     pal_free_aligned64(slab.as_mut_cvoid())
                     slab = prev
-                    prev = VirtAddr.from(slab.read_i64().wrapping_as(USize))
+                    prev = VirtAddr.from(slab.read_i64().wrapping_as(usize))
                     steps += 1
                 }
-                arena.write_i64(slab.raw().wrapping_as(Int))
+                arena.write_i64(slab.raw().wrapping_as(int))
                 slab.add_offset(TautArenaSlabHdr.type.offset_of(used)).write_i64(0)
             }
         }
     }
 
     @lean_model("proofs/lean4/TautRtRuntimeSoundness.lean#thm_arena_obj_from_aligned_bump")
-    pub fn alloc_aligned64(self, bytes USize) MutPtr[CVoid] {
+    pub fn alloc_aligned64(self, bytes usize) MutPtr[CVoid] {
         discard self.cache
         pal_alloc_aligned64(bytes)
     }
 
     @lean_model("proofs/lean4/TautRtRuntimeSoundness.lean#thm_zc_rc_biased_lifecycle")
-    pub fn rc_alloc_raw(self, tag Int, len Int, cap Int) ObjPtr {
+    pub fn rc_alloc_raw(self, tag int, len int, cap int) ObjPtr {
         cache_rc_alloc_raw(self.cache, tag, len, cap)
     }
 
     @lean_model("proofs/lean4/PerceusLargeCacheUninitSoundness.lean#thm_alloc_uninit_header_fully_initialized")
-    pub fn rc_alloc_uninit(self, tag Int, len Int, cap Int) ObjPtr {
+    pub fn rc_alloc_uninit(self, tag int, len int, cap int) ObjPtr {
         cache_alloc_obj_uninit(self.cache, tag, len, cap)
     }
 
     @lean_model("proofs/lean4/PerceusLargeCacheUninitSoundness.lean#thm_alloc_uninit_requires_zero_rc_mask")
-    pub fn rc_alloc_uninit_checked(self, tag Int, len Int, cap Int, rc_mask UInt64) ObjPtr {
+    pub fn rc_alloc_uninit_checked(self, tag int, len int, cap int, rc_mask u64) ObjPtr {
         cache_alloc_obj_uninit_checked(self.cache, tag, len, cap, rc_mask)
     }
 
     @lean_model("proofs/lean4/PerceusLargeCacheUninitSoundness.lean#thm_large_align64_divides_simd_alignments")
-    pub fn rc_alloc_aligned_uninit(self, tag Int, len Int, cap Int, align Int) ObjPtr {
+    pub fn rc_alloc_aligned_uninit(self, tag int, len int, cap int, align int) ObjPtr {
         cache_alloc_aligned_uninit(self.cache, tag, len, cap, align)
     }
 
@@ -808,7 +808,7 @@ impl PerceusTlsBridge {
     }
 
     @lean_model("proofs/lean4/PerceusCompactHdr16Soundness.lean#thm_mixed_header_kind_disjoint_no_desc_tag_confusion")
-    pub fn is_compact_obj(self, ptr ObjPtr) Bool {
+    pub fn is_compact_obj(self, ptr ObjPtr) bool {
         discard self.cache
         obj_is_compact_header_only(ptr)
     }
@@ -820,57 +820,57 @@ impl PerceusTlsBridge {
     }
 
     @lean_model("proofs/lean4/PerceusCompactHdr16Soundness.lean#thm_compact_rc_word_inc_n_preserves_flags_and_owner")
-    pub fn rc_inc_n(self, ptr ObjPtr, n Int) ObjPtr {
+    pub fn rc_inc_n(self, ptr ObjPtr, n int) ObjPtr {
         cache_rc_inc_n(self.cache, ptr, n)
     }
 
     @lean_model("proofs/lean4/PerceusCompactHdr16Soundness.lean#thm_compact_rc_word_inc_n_preserves_flags_and_owner")
-    pub fn rc_inc_n_owner_local(self, ptr ObjPtr, n Int) ObjPtr {
+    pub fn rc_inc_n_owner_local(self, ptr ObjPtr, n int) ObjPtr {
         cache_rc_inc_n_owner_local(self.cache, ptr, n)
     }
 
     @lean_model("proofs/lean4/PerceusLargeCacheUninitSoundness.lean#thm_large_cache_thread_exit_zero_leak")
-    pub fn large_cache_trim(self) Int {
+    pub fn large_cache_trim(self) int {
         large_cache_drain_all(self.cache)
     }
 
     @lean_model("proofs/lean4/PerceusLargeCacheUninitSoundness.lean#thm_large_cache_reach_conservation")
-    pub fn large_cached_bytes(self) Int {
+    pub fn large_cached_bytes(self) int {
         large_cache_cached_bytes(self.cache)
     }
 
     @lean_model("proofs/lean4/PerceusLargeCacheUninitSoundness.lean#thm_large_cache_reach_conservation")
-    pub fn large_cached_chunks(self) Int {
+    pub fn large_cached_chunks(self) int {
         large_cache_cached_chunks(self.cache)
     }
 
     @lean_model("proofs/lean4/PerceusLargeCacheUninitSoundness.lean#thm_large_cache_reach_conservation")
-    pub fn large_bin_count(self, bin LargeBinIdx) Int {
+    pub fn large_bin_count(self, bin LargeBinIdx) int {
         large_cache_bin_count(self.cache, bin)
     }
 
     @lean_model("proofs/lean4/PerceusLargeCacheUninitSoundness.lean#thm_large_cache_lifo_push_pop_roundtrip")
-    pub fn large_cache_hits(self) Int {
+    pub fn large_cache_hits(self) int {
         large_cache_hits(self.cache)
     }
 
     @lean_model("proofs/lean4/PerceusLargeCacheUninitSoundness.lean#thm_large_cache_alloc_preserves_inv")
-    pub fn large_cache_misses(self) Int {
+    pub fn large_cache_misses(self) int {
         large_cache_misses(self.cache)
     }
 
     @lean_model("proofs/lean4/PerceusLargeCacheUninitSoundness.lean#thm_large_cache_per_bin_cap_evicts_excess")
-    pub fn large_cache_evicts(self) Int {
+    pub fn large_cache_evicts(self) int {
         large_cache_evicts(self.cache)
     }
 
     @lean_model("proofs/lean4/PerceusLargeCacheUninitSoundness.lean#thm_large_cache_thread_exit_zero_leak")
-    pub fn large_os_chunks_live() Int {
+    pub fn large_os_chunks_live() int {
         zc_global_slot_addr(9).atomic_load_i64()
     }
 
     @lean_model("proofs/lean4/TautRtRuntimeSoundness.lean#thm_zc_rc_biased_lifecycle")
-    pub fn rc_is_unique(self, ptr ObjPtr) Bool {
+    pub fn rc_is_unique(self, ptr ObjPtr) bool {
         if ptr.raw().is_null() { return false }
         cache_rc_is_unique(self.cache, ptr)
     }
@@ -897,13 +897,13 @@ impl PerceusTlsBridge {
     }
 
     @lean_model("proofs/lean4/TautRtRuntimeSoundness.lean#thm_zc_tls_live_counter_delta")
-    pub fn live_objects(self) Int {
+    pub fn live_objects(self) int {
         discard self.cache
         global_live_objects()
     }
 
     @lean_model("proofs/lean4/PerceusSlabBiasedRcSoundness.lean#thm_biased_rc_is_unique_fast_vs_atomic")
-    pub fn rc_is_unique_owner_local(self, ptr ObjPtr) Bool {
+    pub fn rc_is_unique_owner_local(self, ptr ObjPtr) bool {
         if ptr.raw().is_null() { return false }
         cache_rc_is_unique_owner_local(self.cache, ptr)
     }
@@ -919,7 +919,7 @@ impl PerceusTlsBridge {
     }
 
     @lean_model("proofs/lean4/PerceusSlabBiasedRcSoundness.lean#thm_slab_is_slab_obj_o1_exact")
-    pub fn is_slab_obj(self, ptr ObjPtr) Bool {
+    pub fn is_slab_obj(self, ptr ObjPtr) bool {
         discard self.cache
         obj_is_slab_header_only(ptr)
     }
@@ -930,28 +930,28 @@ impl PerceusTlsBridge {
     }
 
     @lean_model("proofs/lean4/PerceusSlabBiasedRcSoundness.lean#thm_mt_mode_invariant_multi_thread_implies_atomic")
-    pub fn is_mt_mode() Bool {
+    pub fn is_mt_mode() bool {
         !rc_is_single_threaded_mode()
     }
 
     @lean_model("proofs/lean4/PerceusSlabBiasedRcSoundness.lean#thm_slab_is_slab_obj_o1_exact")
-    pub fn is_slab_ptr(self, ptr MutPtr[CVoid]) Bool {
+    pub fn is_slab_ptr(self, ptr MutPtr[CVoid]) bool {
         discard self.cache
-        if (ptr.as(USize)) == 0usize { return false }
+        if (ptr.as(usize)) == 0usize { return false }
         obj_is_slab_fast(VirtAddr.from_mut_cvoid(ptr))
     }
 
     @lean_model("proofs/lean4/TautRtRuntimeSoundness.lean#thm_zc_tls_live_counter_delta")
-    pub fn live_sub(self, delta Int) {
+    pub fn live_sub(self, delta int) {
         cache_live_sub(self.cache, delta)
     }
 
     @lean_model("proofs/lean4/TautRtRuntimeSoundness.lean#thm_slab_page_empty_reserve_reclaim")
-    pub fn slab_trim(self) Int {
+    pub fn slab_trim(self) int {
         slab_trim_cache(self.cache)
     }
 
-    pub fn slab_empty_pages(self) Int
+    pub fn slab_empty_pages(self) int
         ensures self.cache.raw() == 0usize => result == 0
     {
         if self.cache.raw() == 0usize { 0 } else { slab_cache_empty_count(self.cache) }
@@ -967,22 +967,22 @@ impl PerceusTlsBridge {
     }
 
     @lean_model("proofs/lean4/PalFstatatPthreadTlsSoundness.lean#thm_tls_explicit_flush_then_os_exit_no_double_teardown")
-    pub fn flush_current_thread() Bool {
+    pub fn flush_current_thread() bool {
         tls_flush_current_thread_raw()
     }
 
     @lean_model("proofs/lean4/PalFstatatPthreadTlsSoundness.lean#thm_tls_reinit_after_teardown_zero_leak")
-    pub fn active_threads() Int {
+    pub fn active_threads() int {
         zc_global_slot_addr(5).atomic_load_i64()
     }
 
     @lean_model("proofs/lean4/PalFstatatPthreadTlsSoundness.lean#thm_tls_reinit_after_teardown_zero_leak")
-    pub fn init_count() Int {
+    pub fn init_count() int {
         zc_global_slot_addr(3).atomic_load_i64()
     }
 
     @lean_model("proofs/lean4/PalFstatatPthreadTlsSoundness.lean#thm_tls_reinit_after_teardown_zero_leak")
-    pub fn teardown_count() Int {
+    pub fn teardown_count() int {
         zc_global_slot_addr(4).atomic_load_i64()
     }
 }
@@ -999,25 +999,25 @@ pub fn zc_arena_state_ptr_abi() ArenaStatePtr {
 
 @ffi.export("taut_zc_alloc_aligned64_abi")
 @lean_model("proofs/lean4/TautRtRuntimeSoundness.lean#thm_arena_obj_from_aligned_bump")
-pub fn zc_alloc_aligned64_abi(n USize) MutPtr[CVoid] {
+pub fn zc_alloc_aligned64_abi(n usize) MutPtr[CVoid] {
     pal_alloc_aligned64(n)
 }
 
 @ffi.export("taut_zc_rc_alloc_raw_abi")
 @lean_model("proofs/lean4/TautRtRuntimeSoundness.lean#thm_zc_rc_biased_lifecycle")
-pub fn zc_rc_alloc_raw_abi(tag Int, len Int, cap Int) ObjPtr {
+pub fn zc_rc_alloc_raw_abi(tag int, len int, cap int) ObjPtr {
     cache_rc_alloc_raw(current_mt_cache(), tag, len, cap)
 }
 
 @ffi.export("taut_zc_rc_is_unique_abi")
-pub fn zc_rc_is_unique_abi(ptr ObjPtr) Int
+pub fn zc_rc_is_unique_abi(ptr ObjPtr) int
     ensures result == 0 || result == 1
 {
     if cache_rc_is_unique(current_mt_cache(), ptr) { 1 } else { 0 }
 }
 
 @ffi.export("taut_zc_slab_is_slab_ptr_abi")
-pub fn zc_slab_is_slab_ptr_abi(ptr MutPtr[CVoid]) Int
+pub fn zc_slab_is_slab_ptr_abi(ptr MutPtr[CVoid]) int
     ensures result == 0 || result == 1
 {
     if obj_is_slab_fast(VirtAddr.from_mut_cvoid(ptr)) { 1 } else { 0 }
@@ -1025,19 +1025,19 @@ pub fn zc_slab_is_slab_ptr_abi(ptr MutPtr[CVoid]) Int
 
 @ffi.export("taut_zc_slab_os_pages_live_abi")
 @lean_model("proofs/lean4/PalFstatatPthreadTlsSoundness.lean#thm_slab_abandon_empty_page_reclaims_immediately")
-pub fn zc_slab_os_pages_live_abi() Int {
+pub fn zc_slab_os_pages_live_abi() int {
     zc_global_slot_addr(0).atomic_load_i64()
 }
 
 @ffi.export("taut_zc_slab_trim")
 @lean_model("proofs/lean4/TautRtRuntimeSoundness.lean#thm_slab_page_empty_reserve_reclaim")
-pub fn zc_slab_trim() Int {
+pub fn zc_slab_trim() int {
     slab_trim_cache(current_mt_cache())
 }
 
 @ffi.export("taut_zc_slab_empty_pages_abi")
 @lean_model("proofs/lean4/TautRtRuntimeSoundness.lean#thm_slab_cache_empty_counter_nonneg")
-pub fn zc_slab_empty_pages_abi() Int {
+pub fn zc_slab_empty_pages_abi() int {
     let cache = current_mt_cache()
     if cache.is_null() { 0 } else { slab_cache_empty_count(cache) }
 }
@@ -1096,13 +1096,13 @@ pub fn zc_weak_unlock_abi() {
 
 @ffi.export("taut_zc_rt_live_objects")
 @lean_model("proofs/lean4/TautRtRuntimeSoundness.lean#thm_zc_tls_live_counter_delta")
-pub fn zc_rt_live_objects() Int {
+pub fn zc_rt_live_objects() int {
     global_live_objects()
 }
 
 @ffi.export("taut_zc_rt_live_sub_abi")
 @lean_model("proofs/lean4/TautRtRuntimeSoundness.lean#thm_zc_tls_live_counter_delta")
-pub fn zc_rt_live_sub_abi(delta Int) {
+pub fn zc_rt_live_sub_abi(delta int) {
     cache_live_sub(current_mt_cache(), delta)
 }
 
@@ -1112,20 +1112,20 @@ pub fn zc_async_on_poll_abi() {
 }
 
 @ffi.export("taut_zc_ct_barrier_int")
-pub fn zc_ct_barrier_int(x Int) Int {
+pub fn zc_ct_barrier_int(x int) int {
     var slot = x
     unsafe { MutPtr.of(slot).read_volatile() }
 }
 
 @ffi.export("taut_zc_float_fmt_large_abi")
 @lean_model("proofs/lean4/TautRtRuntimeSoundness.lean#thm_zc_float_fmt_large_cap_bounded")
-pub fn zc_float_fmt_large_abi(bits UInt64, prec Int, out MutPtr[UInt8], cap USize) Int {
-    if (out.as(USize)) == 0usize || cap < 8usize { return 0 }
+pub fn zc_float_fmt_large_abi(bits u64, prec int, out MutPtr[u8], cap usize) int {
+    if (out.as(usize)) == 0usize || cap < 8usize { return 0 }
     fmt_float_fixed_into(bits, prec, out, cap)
 }
 
 @ffi.export("taut_zc_tls_owner_tid_abi")
 @lean_model("proofs/lean4/TautRtRuntimeSoundness.lean#thm_zc_rc_biased_lifecycle")
-pub fn zc_tls_owner_tid_abi() UInt32 {
+pub fn zc_tls_owner_tid_abi() u32 {
     cache_owner_tid(current_mt_cache())
 }

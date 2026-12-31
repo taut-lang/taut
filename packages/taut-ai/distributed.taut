@@ -22,10 +22,10 @@ pub pure fn comm_backend_name(b CommBackend) Text {
 /// Verified Ring-AllReduce (Sum) over flattened `[world_size * count]` rank buffers.
 /// Every rank receives the exact bit-identical sum across all ranks (zero heap leaks).
 pub pure fn ring_allreduce_sum_flat(
-    rank_bufs List[Float],
-    world_size types.Positive[Int],
-    count types.Positive[Int],
-) List[Float]
+    rank_bufs List[float],
+    world_size types.Positive[int],
+    count types.Positive[int],
+) List[float]
     requires rank_bufs.len() == world_size * count
     ensures result.len() == world_size * count
 {
@@ -59,16 +59,16 @@ pub pure fn ring_allreduce_sum_flat(
 /// Division by zero is statically eliminated because `world_size: Positive` (`>= 1`).
 @verify.lean("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_ai_ring_allreduce_contract")
 pub pure fn ring_allreduce_mean_flat(
-    rank_bufs List[Float],
-    world_size types.Positive[Int],
-    count types.Positive[Int],
-) List[Float]
+    rank_bufs List[float],
+    world_size types.Positive[int],
+    count types.Positive[int],
+) List[float]
     requires rank_bufs.len() == world_size * count
     ensures result.len() == world_size * count
 {
     let summed = ring_allreduce_sum_flat(rank_bufs, world_size, count)
     let total = world_size * count
-    let inv_ws = 1.0 / (world_size.as(Float))
+    let inv_ws = 1.0 / (world_size.as(float))
     var out = List.filled(total, 0.0)
     var i = 0
     while i < total invariant out.len() == total {
@@ -80,11 +80,11 @@ pub pure fn ring_allreduce_mean_flat(
 
 /// Verified Ring-Broadcast: replicates `root_rank`'s slice `[0..count)` to all ranks.
 pub pure fn ring_broadcast_flat(
-    rank_bufs List[Float],
-    world_size types.Positive[Int],
-    count types.Positive[Int],
-    root_rank types.NonNegative[Int],
-) List[Float]
+    rank_bufs List[float],
+    world_size types.Positive[int],
+    count types.Positive[int],
+    root_rank types.NonNegative[int],
+) List[float]
     requires rank_bufs.len() == world_size * count && root_rank < world_size
     ensures result.len() == world_size * count
 {
@@ -108,10 +108,10 @@ pub pure fn ring_broadcast_flat(
 
 /// Verified AllGather: collects `count` elements from each of `world_size` ranks into a contiguous vector.
 pub pure fn ring_allgather_slice(
-    rank_bufs List[Float],
-    world_size types.Positive[Int],
-    count types.Positive[Int],
-) List[Float]
+    rank_bufs List[float],
+    world_size types.Positive[int],
+    count types.Positive[int],
+) List[float]
     requires rank_bufs.len() == world_size * count
     ensures result.len() == world_size * count
 {
@@ -126,17 +126,17 @@ pub pure fn ring_allgather_slice(
 }
 
 @verify.lean("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_ai_ring_allreduce_contract")
-pub pure fn clamp_class_target(tgt types.NonNegative[Int], num_classes types.Positive[Int]) types.NonNegative[Int]
+pub pure fn clamp_class_target(tgt types.NonNegative[int], num_classes types.Positive[int]) types.NonNegative[int]
     ensures result < num_classes
 {
     if tgt < num_classes { tgt } else { 0 }
 }
 
 pub record DpTrainResult {
-    mean_loss  Float
+    mean_loss  float
     w_state    AdamWState
     b_state    AdamWState
-    max_skew   Float
+    max_skew   float
 }
 
 /// Verified Synchronous Data-Parallel AdamW training step across `world_size` ranks:
@@ -147,12 +147,12 @@ pub record DpTrainResult {
 pub pure fn dp_allreduce_train_step(
     w_state AdamWState,
     b_state AdamWState,
-    d_in types.Positive[Int],
-    d_out types.Positive[Int],
-    rank_xs List[Float],
-    rank_targets List[types.NonNegative[Int]],
-    world_size types.Positive[Int],
-    lr Float,
+    d_in types.Positive[int],
+    d_out types.Positive[int],
+    rank_xs List[float],
+    rank_targets List[types.NonNegative[int]],
+    world_size types.Positive[int],
+    lr float,
 ) DpTrainResult
     requires w_state.param.len() == d_in * d_out &&
 w_state.m.len() == d_in * d_out &&
@@ -242,7 +242,7 @@ lr > 0.0
     let next_w = verified_adamw_step(w_state, mean_dw, lr, 0.9, 0.999, 0.001, 0.00000001)
     let next_b = verified_adamw_step(b_state, mean_db, lr, 0.9, 0.999, 0.0, 0.00000001)
     DpTrainResult {
-        mean_loss = loss_sum / (world_size.as(Float)),
+        mean_loss = loss_sum / (world_size.as(float)),
         w_state = next_w,
         b_state = next_b,
         max_skew = max_skew,

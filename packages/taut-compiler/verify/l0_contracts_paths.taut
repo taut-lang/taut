@@ -6,7 +6,7 @@ import std.text
 import taut_compiler.syntax
 
 impl L0Verifier {
-    pure fn expr_is_branching_tail(arena syntax.AstArena, eid syntax.ExprId) Bool {
+    pure fn expr_is_branching_tail(arena syntax.AstArena, eid syntax.ExprId) bool {
         if !eid.is_some() {
             return false
         }
@@ -185,7 +185,7 @@ impl L0Verifier {
         ret_eid syntax.ExprId,
         ret_iv Interval,
         types TypeTable,
-        depth Int
+        depth int
     ) AtomicCheckRes {
         if env.is_unreachable() {
             return AtomicCheckRes.proved(ProofTier.TierL0Interval, "unreachable path", false)
@@ -295,7 +295,7 @@ impl L0Verifier {
         env L0Env,
         re syntax.ExprNode,
         types TypeTable,
-        depth Int
+        depth int
     ) AtomicCheckRes {
         var scrut_env = env.clone_env()
         let scrut_iv = self.eval_expr_silent_mut(arena, re.lhs, scrut_env, types)
@@ -481,7 +481,7 @@ impl L0Verifier {
         stmts List[syntax.StmtId],
         env L0Env,
         types TypeTable,
-        split_depth Int
+        split_depth int
     ) AtomicCheckRes {
         if env.is_unreachable() {
             return AtomicCheckRes.proved(ProofTier.TierL0Interval, "unreachable path", false)
@@ -632,7 +632,7 @@ impl L0Verifier {
         rest List[syntax.StmtId],
         cur_env L0Env,
         types TypeTable,
-        split_depth Int
+        split_depth int
     ) Option[AtomicCheckRes] {
         if split_depth >= 8 {
             return None
@@ -754,7 +754,7 @@ impl L0Verifier {
         stmts List[syntax.StmtId],
         base_env L0Env,
         types TypeTable
-    ) (Bool, L0Env) {
+    ) (bool, L0Env) {
         let locals = collect_block_local_decls(arena, stmts)
         let writes = collect_outer_write_paths_stmts(arena, stmts, [], 0)
         var child = base_env.clone_env()
@@ -778,7 +778,7 @@ impl L0Verifier {
         rest List[syntax.StmtId],
         cur_env L0Env,
         types TypeTable,
-        split_depth Int
+        split_depth int
     ) AtomicCheckRes {
         if split_depth >= 6 {
             return AtomicCheckRes.unsupported("if-statement path split depth exceeded")
@@ -845,7 +845,7 @@ impl L0Verifier {
         stmts List[syntax.StmtId],
         inout b_env L0Env,
         types TypeTable,
-        depth Int
+        depth int
     ) AtomicCheckRes {
         if b_env.is_unreachable() {
             return AtomicCheckRes.proved(ProofTier.TierL0Interval, "unreachable branch", false)
@@ -901,7 +901,7 @@ impl L0Verifier {
         env L0Env,
         ret_eid syntax.ExprId,
         ret_iv Interval,
-        allow_stmt_split Bool,
+        allow_stmt_split bool,
         types TypeTable,
         sp syntax.Span
     ) {
@@ -1065,7 +1065,7 @@ impl L0Verifier {
         inout self,
         arena syntax.AstArena,
         exit_env L0Env,
-        allow_stmt_split Bool,
+        allow_stmt_split bool,
         types TypeTable,
         sp syntax.Span
     ) {
@@ -1149,7 +1149,7 @@ impl L0Verifier {
         w_env L0Env,
         entry_w_env L0Env,
         types TypeTable,
-        depth Int
+        depth int
     ) AtomicCheckRes {
         if depth > 64 {
             return AtomicCheckRes.unsupported("record where invariant exceeded depth limit")
@@ -1271,7 +1271,7 @@ impl L0Verifier {
         stmts List[syntax.StmtId],
         env L0Env,
         types TypeTable,
-        split_depth Int
+        split_depth int
     ) AtomicCheckRes {
         if env.is_unreachable() {
             return AtomicCheckRes.proved(ProofTier.TierL0Interval, "unreachable path", false)
@@ -1339,7 +1339,7 @@ impl L0Verifier {
         ss List[syntax.StmtId],
         e L0Env,
         ts TypeTable,
-        d Int
+        d int
     ) AtomicCheckRes {
         self.verify_record_where_on_stmt_list(a, rn, pfx, w, ss, e, ts, d)
     }
@@ -1354,7 +1354,7 @@ impl L0Verifier {
         rest List[syntax.StmtId],
         cur_env L0Env,
         types TypeTable,
-        split_depth Int
+        split_depth int
     ) AtomicCheckRes {
         if split_depth >= 6 {
             return AtomicCheckRes.unsupported("record where if-split depth exceeded")

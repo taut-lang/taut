@@ -976,3 +976,43 @@ Measured live against freshly built Stage-3 `tautc` (`packages/taut-compiler/dri
    - Routing all D-89/D-90 program guards through one canonical `run_d90_guards` invoked by BOTH `check_parsed_all_with_sig_fns` and `begin_incremental` prevents batch-vs-incremental verifier drift; `D90PrimitivesCoherenceSoundness.lean` locks the 18-scalar bijection, 4-rule math↔machine bridge, Coherence Guard `0 ≠ 1` preservation, and Bellman-Ford vacuity soundness with 74 `0-sorry` theorems; and `VERIFY_CACHE_COMPILER_VER` bump (`"0.8.3"` → `"0.8.4"`) invalidates pre-D-90 verification caches.
 3. **Roadmap gap promoted next**:
    - Advance `D-90` Phase 2 (rolling `v0.9.1-seed` bootstrap cutover + optional `lint_style` migration rule promoting lowercase machine scalars across `std/` and `packages/` once the frozen Stage-0 seed is upgraded) and add `ExTupleIdx` integer type-tag propagation in `verify_incr.taut` so tuple projections narrow directly in L0.
+
+---
+
+## 2026-12-31 · `D-90` Zero-Legacy `tautc-next` (`v0.9.0-next`) Cutover & Pure-Taut Monorepo Migration (Strict FTDD 4R)
+
+### Design Summary
+- **Hard Zero-Legacy Rejection (`E0460`, `verify/zero_legacy_guard.taut` + Pre-Comptime Driver Gate)**:
+  - Retired ALL 18 legacy PascalCase machine primitive spellings (`Int8..Int64`, `ISize`, `UInt8..UInt64`, `Byte`, `USize`, `Float`, `Float16`, `BFloat16`, `Float32`, `Float64`, `Bool`, `Char`) everywhere AND runtime `Int` outside mathematical/proof contexts (`proof fn`, `proof { ... }`, `ghost`, `SpecView[...]`, `assert ... by { ... }`, `@proof.inductive`, `std.proof.*`).
+  - Wired `ZeroLegacyPrimGuard.check_program` both inside `PureVerifier` AND inside `CompilerPipeline.expand_source_to_parsed_for_target` BEFORE `comptime` folds `.type.size` or `comptime { ... }` blocks, preventing comptime constant folding from erasing legacy type names before verification.
+  - Fixed **DEF-395** (static scalar method dispatch for canonical lowercase `f32.from_bits`, `f64.from_bits`, `float.parse_lossy`, `float.sqrt`, `u64.MAX`, `u8.type.size`, etc.), updated `Ty.display_name()` and `comptime/expand.taut` eager macro parameter matching, and updated `tautc --version` to `tautc 0.9.0-next (Pure-Taut Stage-3, D-90 zero-legacy)`.
+- **100% Pure-Taut Monorepo Migration & Self-Hosted Tooling**:
+  - Migrated all `.taut` files across `std/`, `packages/`, `tools/`, `apps/`, `examples/`, and `tests/` via `lint_style --migrate-d89 --fix` (Pass-2 `0` diffs, `0` `S068` violations across `1,057` files) plus embedded Taut test snippets across compiler tests (preserving explicit `E0460` negative controls).
+  - Upgraded Stage-3 MIR stdlib shims (`std.os.path`, `collections.Set`/`sort_text`/`Map.contains_key`, `std.testing`, `text.join_text`, `Text.{find_from, find_byte, count_byte, trim_start, repeat, replace_first}`, `TextBuilder.push_slice`, `fs.symlink`, `Bytes.{filled, zeroed, write_u32_le}`, and RFC-8259 UTF-16 JSON surrogate pair decoding) so `tools/audit_hygiene`, `tools/sync_site`, and `tools/sync_skills` compile and pass natively on Zero-Legacy Stage-3 with zero Stage-0 dependency.
+- **Pure-Taut Formal Proofs (`0` Handwritten `.lean` Files)**:
+  - Authored `packages/taut-compiler/verify/proofs/d90_zero_legacy_cutover_proofs.taut` (`8/8 AutoProvedByKernel = 100.0%`) encoding Red-Formal dual-accept counterexamples and Green-Formal exhaustive `E0460` partition invariants, replayed via both `taut-kernel` (`--solver kernel`, `16/16`) and `taut-lean --strict` (`--solver taut-lean`, `17` audited files, strict-zero-axiom, `0` open goals).
+
+### Verification Evidence
+- **True Zero-Legacy `S1 -> S2 -> S3` Bit-Exact DDC Fixed Point (`FullCertified`, `GatePassed`, `fns=9321`)**:
+  - `S2 == S3` `kbc_sha256 = 190ae92c550cde0a90a120a29a159ce0519c93e140dbd95742cab0c4ab8a4300` (`121,809,174 B`)
+  - `S2 == S3` `obj_sha256 = 395a6311f230609516f31de8d223000599b139577e8527461250fbcd6a4e5071` (`29,635,596 B`)
+  - `S2 == S3` Mach-O `__TEXT,__text` SHA-256 `= 8654f85309912224f27e95fc32c3626e7001429d1d18fb04e1b93f40d20a384d`
+  - `S2 --self-test` & `S3 --self-test`: `PASS` (`6/6 driver pins`, `kbc_sha256 = 6cad835609b68a72fa30766642a164216af9d6709c1c5ffdc43b2324b5781c2d`).
+- **Adversarial & Regression Gates on Final `S3`**:
+  - **25/25 `E0460` Negative Controls PASS** (all 18 retired PascalCase machine primitives, runtime `Int`, `.as(Int64)`, `Int64.MAX`, `Float.parse_lossy`, `UInt8.type.size`, `comptime { let x Int64 = 1 }`, `@ffi.repr(UInt8)`).
+  - **DEF-395 + Mathematical `Int`/`Nat`/`Real` + User `Rat` + `TokKind.Int` Positive Control PASS (`100%`)**.
+  - **59/59 `LOCKED_100` Ratchet (`audit_proof_coverage_ratchet.py --verify-live`)**: PASS (`0` regressions, `0` `NeedsProofOrSpec`, `0` `ALLOWLIST`).
+  - **Pure-Taut Unit Suites (`live_objects=0`)**: `verify_test.taut` (**168/168**), `loader` (**13/13**), targeted `mir_test.taut` D-90 + core MIR (**9/9**), `syntax_test.taut` (`PURE_PARSER_CORPUS` **877/877**, D-85/L1B **3/3**), `taut-kernel` proof/audit/mutate suites (**PASS, `live_objects=0`**).
+  - **Repository Gates**: `audit_hygiene.py` (`H1–H26`) PASS, `sync_site.py --check` PASS (`182` error codes incl. `E0460`), `sync_skills --check` PASS (`7` skills, `0` drift), `tautc-next api check --std std` PASS (`2,288/2,480`), `tautc-next skill --verify-examples` PASS (`23/23`), `lint_style --migrate-d89` PASS (`0` violations across `1,057` files).
+
+### FTDD 3-Question Formal Reflection
+1. **Why prior formal layers missed these defects**:
+   - Four subtle cross-layer interactions surfaced directly under live zero-legacy Stage-3 FTDD verification:
+     1. **Comptime folding before `ZeroLegacyPrimGuard`**: `UInt8.type.size` and `comptime { let x Int64 = 1 }` were constant-folded by `comptime` into literal integers BEFORE `PureVerifier` saw the AST, letting legacy primitive names slip past `E0460` under `tautc check`.
+     2. **Monolithic bundle AST-depth interaction with `l0_scc_field.taut`**: Extending `std_shim_collections_fast_src()` in `mir/lower_std_extra_shims.taut` created a 167-deep `++` string-concatenation AST chain (`> 128`), tripping `expr_may_mutate_any_field`'s fail-closed `depth > 128` guard inside `prog_has_external_field_mutation` during full-compiler `cli.taut` verification and invalidating all 175 `L0Verifier` methods' cut-set termination proof even though `verify/` and `mir/` each verified 100% independently.
+     3. **`effects.taut` 64-depth `++` cap**: Long `++` chains (`> 64`) in MIR shim builders fail closed as `has_io = true`, silently disqualifying private helpers from `TransparentPureDef`.
+     4. **Comptime eager macro parameter check (`expand.taut:418,541`)**: Matched only `"Int" | "Bool" | "Float"` rather than `ct_canonical_prim_name(pty)`, risking lazy quoting of lowercase scalar macro arguments.
+2. **What invariants kill the entire bug classes permanently**:
+   - Running `ZeroLegacyPrimGuard.check_program` in `CompilerPipeline.expand_source_to_parsed_for_target` right before comptime expansion guarantees no legacy primitive can be folded away prior to `E0460` rejection (locked by live `25/25` CLI controls including `.type.size` and `comptime { ... }`); keeping all string-builder `b.push(...)` blocks `<= 46` `++` ops keeps AST depth strictly below both `effects.taut` (`64`) and `l0_scc_field.taut` (`128`); and routing `expand.taut`'s eager macro check through `ct_canonical_prim_name` unifies scalar recognition across comptime.
+3. **Roadmap gap promoted next**:
+   - Cut over `.github/workflows/{ci,release,nightly-bin,pages,nightly-fuzz,perf-tracker}.yml` from frozen Stage-0 `v0.6.1-stage0-frozen` to a published 5-platform `v0.9.0-next` Pure-Taut Stage-3 seed release, and upgrade `expr_may_mutate_any_field` in `l0_scc_field.taut` to iteratively traverse right/left-leaning `BinConcat` (`++`) chains (matching its existing `ExIf` iterative loop) so pure string concatenation never hits recursion depth caps.

@@ -3,7 +3,7 @@
 // License: MIT
 
 // BUG: no finite precondition on `x`, so `x = NaN` yields `NaN >= 0.0` (FALSE)!
-pub pure fn square_nonneg_missing_nan_guard(x Float64) Float64
+pub pure fn square_nonneg_missing_nan_guard(x f64) f64
     ensures result >= 0.0
 {
     x * x

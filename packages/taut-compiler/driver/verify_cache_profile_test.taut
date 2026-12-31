@@ -14,7 +14,7 @@ import std.text
 import taut_compiler.loader
 import taut_verify_pure as tv
 
-fn vcp_write_file(path Text, content Text) Bool {
+fn vcp_write_file(path Text, content Text) bool {
     let dir = loader.PathUtil.parent_dir(path)
     if !dir.is_empty() && !fs.is_dir(dir) {
         if !fs.mkdir_all(dir) {
@@ -84,11 +84,11 @@ fn test_step2a_profile_cli_parse_table_and_json() {
     let src_file = loader.PathUtil.join(work, "sample.taut")
     let prof_json_cold = loader.PathUtil.join(work, "profile_cold.json")
     let prof_json_warm = loader.PathUtil.join(work, "profile_warm.json")
-    let src = "pub pure fn safe_add(a Int, b Int) Int\n"
+    let src = "pub pure fn safe_add(a int, b int) int\n"
         ++ "    requires a >= 0 && a <= 1000 && b >= 0 && b <= 1000\n"
         ++ "    ensures result >= 0\n"
         ++ "{\n    a + b\n}\n\n"
-        ++ "pub pure fn safe_idx(xs List[Int], i Int) Int\n"
+        ++ "pub pure fn safe_idx(xs List[int], i int) int\n"
         ++ "    requires i >= 0 && i < len(xs)\n"
         ++ "{\n    xs[i]\n}\n"
     assert vcp_write_file(src_file, src)
@@ -151,7 +151,7 @@ fn test_step2a_profile_cli_parse_table_and_json() {
 @test
 fn test_step2b_target_agnostic_cross_target_reuse_and_negative_controls() {
     // 2a. Static TargetDepAnalyzer unit positive & negative controls
-    let ag_src = "import std.ffi\n@ffi.repr(UInt8)\npub enum Mode { A = 0\n B = 1 }\npub pure fn add(x Int) Int requires x >= 0 && x <= 100 ensures result >= 0 { x + 1 }\n"
+    let ag_src = "import std.ffi\n@ffi.repr(u8)\npub enum Mode { A = 0\n B = 1 }\npub pure fn add(x int) int requires x >= 0 && x <= 100 ensures result >= 0 { x + 1 }\n"
     let r_ag = tv.TargetDepAnalyzer.analyze_source(ag_src)
     testing.assert_true(!r_ag.is_target_dependent, "2a: ag_src must be target-agnostic, got reasons=" ++ text.from_int(r_ag.reasons.len()))
     testing.assert_true(tv.TargetDepAnalyzer.canonical_target_key(r_ag.is_target_dependent, "linux-x86_64") == "target=any", "2a: canonical key")
@@ -192,8 +192,8 @@ fn test_step2b_target_agnostic_cross_target_reuse_and_negative_controls() {
     )
     assert vcp_write_file(
         loader.PathUtil.join(core_dir, "core.taut"),
-        "pub pure fn clamp_nonneg(x Int) Int\n    ensures result >= 0 && result <= 1000\n{\n    if x < 0 { 0 } else if x > 1000 { 1000 } else { x }\n}\n\n"
-        ++ "pub pure fn add_bounded(a Int, b Int) Int\n    requires a >= 0 && a <= 1000 && b >= 0 && b <= 1000\n    ensures result >= 0\n{\n    a + b\n}\n"
+        "pub pure fn clamp_nonneg(x int) int\n    ensures result >= 0 && result <= 1000\n{\n    if x < 0 { 0 } else if x > 1000 { 1000 } else { x }\n}\n\n"
+        ++ "pub pure fn add_bounded(a int, b int) int\n    requires a >= 0 && a <= 1000 && b >= 0 && b <= 1000\n    ensures result >= 0\n{\n    a + b\n}\n"
     )
     assert vcp_write_file(
         loader.PathUtil.join(algo_dir, "taut.toml"),
@@ -201,7 +201,7 @@ fn test_step2b_target_agnostic_cross_target_reuse_and_negative_controls() {
     )
     assert vcp_write_file(
         loader.PathUtil.join(algo_dir, "algo.taut"),
-        "import pkg_core\n\npub pure fn run_algo(x Int, y Int) Int\n    requires x >= 0 && x <= 500 && y >= 0 && y <= 500\n    ensures result >= 0\n{\n    pkg_core.add_bounded(pkg_core.clamp_nonneg(x), y)\n}\n"
+        "import pkg_core\n\npub pure fn run_algo(x int, y int) int\n    requires x >= 0 && x <= 500 && y >= 0 && y <= 500\n    ensures result >= 0\n{\n    pkg_core.add_bounded(pkg_core.clamp_nonneg(x), y)\n}\n"
     )
 
     var opts = CompileOptions.default()
@@ -236,7 +236,7 @@ fn test_step2b_target_agnostic_cross_target_reuse_and_negative_controls() {
     )
     assert vcp_write_file(
         loader.PathUtil.join(isize_dir, "isize_mod.taut"),
-        "pub pure fn wide_val() ISize {\n    3000000000.as(ISize)\n}\n"
+        "pub pure fn wide_val() isize {\n    3000000000.as(isize)\n}\n"
     )
     opts.target_override = "linux-x86_64"
     let r_i64 = VerifyFineCache.check_workspace_or_package_with_policy_and_profile(isize_dir, opts)
@@ -261,8 +261,8 @@ fn test_step2b_target_agnostic_cross_target_reuse_and_negative_controls() {
     )
     assert vcp_write_file(
         loader.PathUtil.join(os_dep_dir, "plat.taut"),
-        "@target(os = \"linux\")\npub pure fn plat_code() Int\n    ensures result >= 0\n{\n    42\n}\n\n"
-        ++ "@target(os = \"windows\")\npub pure fn plat_code() Int\n    ensures result >= 0\n{\n    -7\n}\n"
+        "@target(os = \"linux\")\npub pure fn plat_code() int\n    ensures result >= 0\n{\n    42\n}\n\n"
+        ++ "@target(os = \"windows\")\npub pure fn plat_code() int\n    ensures result >= 0\n{\n    -7\n}\n"
     )
     assert vcp_write_file(
         loader.PathUtil.join(os_use_dir, "taut.toml"),
@@ -270,7 +270,7 @@ fn test_step2b_target_agnostic_cross_target_reuse_and_negative_controls() {
     )
     assert vcp_write_file(
         loader.PathUtil.join(os_use_dir, "use_plat.taut"),
-        "import pkg_os_dep\n\npub pure fn call_plat() Int\n    ensures result >= 0\n{\n    pkg_os_dep.plat_code()\n}\n"
+        "import pkg_os_dep\n\npub pure fn call_plat() int\n    ensures result >= 0\n{\n    pkg_os_dep.plat_code()\n}\n"
     )
 
     opts.target_override = "linux-x86_64"
@@ -312,9 +312,9 @@ fn test_step2c_fine_grained_fn_invalidation_and_negative_controls() {
         "[package]\nname = \"base\"\nversion = \"0.1.0\"\n"
     )
     let base_file = loader.PathUtil.join(base_dir, "base.taut")
-    let base_v1 = "pub record SharedRec {\n    pub x Int\n    pub y Int\n    where x >= 0 && y >= 0\n}\n\n"
-        ++ "pub pure fn fn_A(n Int) Int\n    requires n >= 0 && n <= 100\n    ensures result >= 10\n{\n    n + 10\n}\n\n"
-        ++ "pub pure fn fn_helper(z Int) Int\n    requires z >= 0 && z <= 100\n    ensures result >= 0\n{\n    z\n}\n"
+    let base_v1 = "pub record SharedRec {\n    pub x int\n    pub y int\n    where x >= 0 && y >= 0\n}\n\n"
+        ++ "pub pure fn fn_A(n int) int\n    requires n >= 0 && n <= 100\n    ensures result >= 10\n{\n    n + 10\n}\n\n"
+        ++ "pub pure fn fn_helper(z int) int\n    requires z >= 0 && z <= 100\n    ensures result >= 0\n{\n    z\n}\n"
     assert vcp_write_file(base_file, base_v1)
 
     assert vcp_write_file(
@@ -323,10 +323,10 @@ fn test_step2c_fine_grained_fn_invalidation_and_negative_controls() {
     )
     let down_file = loader.PathUtil.join(down_dir, "down.taut")
     let down_src = "import base\n\n"
-        ++ "pub pure fn fn_B(n Int) Int\n    requires n >= 0 && n <= 100\n    ensures result >= 10\n{\n    base.fn_A(n)\n}\n\n"
-        ++ "pub pure fn fn_B2(n Int) Int\n    requires n >= 0 && n <= 100\n    ensures result >= 10\n{\n    fn_B(n)\n}\n\n"
-        ++ "pub pure fn fn_C(r base.SharedRec) Int\n    requires r.x <= 1000 && r.y <= 1000\n    ensures result >= 0\n{\n    r.x + r.y\n}\n\n"
-        ++ "pub pure fn fn_D(z Int) Int\n    requires z >= 0 && z <= 100\n    ensures result >= 0\n{\n    base.fn_helper(z)\n}\n"
+        ++ "pub pure fn fn_B(n int) int\n    requires n >= 0 && n <= 100\n    ensures result >= 10\n{\n    base.fn_A(n)\n}\n\n"
+        ++ "pub pure fn fn_B2(n int) int\n    requires n >= 0 && n <= 100\n    ensures result >= 10\n{\n    fn_B(n)\n}\n\n"
+        ++ "pub pure fn fn_C(r base.SharedRec) int\n    requires r.x <= 1000 && r.y <= 1000\n    ensures result >= 0\n{\n    r.x + r.y\n}\n\n"
+        ++ "pub pure fn fn_D(z int) int\n    requires z >= 0 && z <= 100\n    ensures result >= 0\n{\n    base.fn_helper(z)\n}\n"
     assert vcp_write_file(down_file, down_src)
 
     var opts = CompileOptions.default()
@@ -348,9 +348,9 @@ fn test_step2c_fine_grained_fn_invalidation_and_negative_controls() {
     // Run 3 (Positive speedup): change `fn_A`'s `ensures` (`>= 10` -> `>= 11`, body `n + 11`)
     //   -> `fn_A`, `fn_B`, `fn_B2` MUST miss & re-verify
     //   -> `fn_C`, `fn_D`, `fn_helper` MUST HIT CACHE!
-    let base_v2 = "pub record SharedRec {\n    pub x Int\n    pub y Int\n    where x >= 0 && y >= 0\n}\n\n"
-        ++ "pub pure fn fn_A(n Int) Int\n    requires n >= 0 && n <= 100\n    ensures result >= 11\n{\n    n + 11\n}\n\n"
-        ++ "pub pure fn fn_helper(z Int) Int\n    requires z >= 0 && z <= 100\n    ensures result >= 0\n{\n    z\n}\n"
+    let base_v2 = "pub record SharedRec {\n    pub x int\n    pub y int\n    where x >= 0 && y >= 0\n}\n\n"
+        ++ "pub pure fn fn_A(n int) int\n    requires n >= 0 && n <= 100\n    ensures result >= 11\n{\n    n + 11\n}\n\n"
+        ++ "pub pure fn fn_helper(z int) int\n    requires z >= 0 && z <= 100\n    ensures result >= 0\n{\n    z\n}\n"
     assert vcp_write_file(base_file, base_v2)
     let r3 = VerifyFineCache.check_workspace_or_package_with_policy_and_profile(down_dir, opts)
     let s3 = r3.summary; let st3 = r3.stats; let pr3 = r3.profile
@@ -366,9 +366,9 @@ fn test_step2c_fine_grained_fn_invalidation_and_negative_controls() {
     // Run 4 (MANDATORY NEGATIVE CONTROL 1): WEAKEN `fn_A` `ensures` (`>= 10` -> `>= 0`, body `n`)
     //   -> `fn_B` MUST immediately invalidate and FAIL CLOSED (0 false cache hits!),
     //      while `fn_C` and `fn_D` STILL hit cache!
-    let base_weak = "pub record SharedRec {\n    pub x Int\n    pub y Int\n    where x >= 0 && y >= 0\n}\n\n"
-        ++ "pub pure fn fn_A(n Int) Int\n    requires n >= 0 && n <= 100\n    ensures result >= 0\n{\n    n\n}\n\n"
-        ++ "pub pure fn fn_helper(z Int) Int\n    requires z >= 0 && z <= 100\n    ensures result >= 0\n{\n    z\n}\n"
+    let base_weak = "pub record SharedRec {\n    pub x int\n    pub y int\n    where x >= 0 && y >= 0\n}\n\n"
+        ++ "pub pure fn fn_A(n int) int\n    requires n >= 0 && n <= 100\n    ensures result >= 0\n{\n    n\n}\n\n"
+        ++ "pub pure fn fn_helper(z int) int\n    requires z >= 0 && z <= 100\n    ensures result >= 0\n{\n    z\n}\n"
     assert vcp_write_file(base_file, base_weak)
     let r4 = VerifyFineCache.check_workspace_or_package_with_policy_and_profile(down_dir, opts)
     let s4 = r4.summary; let st4 = r4.stats; let pr4 = r4.profile
@@ -380,9 +380,9 @@ fn test_step2c_fine_grained_fn_invalidation_and_negative_controls() {
 
     // Run 5 (MANDATORY NEGATIVE CONTROL 3): Restore `fn_A`, then weaken `SharedRec`'s `where` invariant
     //   (`x >= 0` -> `x >= -5`): `fn_C` MUST immediately invalidate and FAIL CLOSED!
-    let base_bad_rec = "pub record SharedRec {\n    pub x Int\n    pub y Int\n    where x >= -5 && y >= 0\n}\n\n"
-        ++ "pub pure fn fn_A(n Int) Int\n    requires n >= 0 && n <= 100\n    ensures result >= 11\n{\n    n + 11\n}\n\n"
-        ++ "pub pure fn fn_helper(z Int) Int\n    requires z >= 0 && z <= 100\n    ensures result >= 0\n{\n    z\n}\n"
+    let base_bad_rec = "pub record SharedRec {\n    pub x int\n    pub y int\n    where x >= -5 && y >= 0\n}\n\n"
+        ++ "pub pure fn fn_A(n int) int\n    requires n >= 0 && n <= 100\n    ensures result >= 11\n{\n    n + 11\n}\n\n"
+        ++ "pub pure fn fn_helper(z int) int\n    requires z >= 0 && z <= 100\n    ensures result >= 0\n{\n    z\n}\n"
     assert vcp_write_file(base_file, base_bad_rec)
     let r5 = VerifyFineCache.check_workspace_or_package_with_policy_and_profile(down_dir, opts)
     let s5 = r5.summary; let st5 = r5.stats; let pr5 = r5.profile
@@ -449,9 +449,9 @@ fn test_step2d_per_package_kbc_incremental_cache_build_and_test() {
     let base_src_path = loader.PathUtil.join(base_dir, "base.taut")
     assert vcp_write_file(
         base_src_path,
-        "pub record Vec2 {\n    pub x Int\n    pub y Int\n}\n\n"
-        ++ "pub pure fn vec_sum(v Vec2) Int {\n    v.x + v.y\n}\n\n"
-        ++ "pub pure fn base_scale(n Int) Int {\n    n * 2\n}\n"
+        "pub record Vec2 {\n    pub x int\n    pub y int\n}\n\n"
+        ++ "pub pure fn vec_sum(v Vec2) int {\n    v.x + v.y\n}\n\n"
+        ++ "pub pure fn base_scale(n int) int {\n    n * 2\n}\n"
     )
 
     assert vcp_write_file(
@@ -460,7 +460,7 @@ fn test_step2d_per_package_kbc_incremental_cache_build_and_test() {
     )
     assert vcp_write_file(
         loader.PathUtil.join(mid_dir, "mid.taut"),
-        "import pkg_base\n\npub pure fn mid_compute(a Int, b Int) Int {\n"
+        "import pkg_base\n\npub pure fn mid_compute(a int, b int) int {\n"
         ++ "    let v = pkg_base.Vec2 { x = pkg_base.base_scale(a), y = b }\n"
         ++ "    pkg_base.vec_sum(v)\n}\n"
     )
@@ -473,7 +473,7 @@ fn test_step2d_per_package_kbc_incremental_cache_build_and_test() {
     let leaf_test_path = loader.PathUtil.join(leaf_dir, "leaf_test.taut")
     assert vcp_write_file(
         leaf_main_path,
-        "import std.text\nimport pkg_mid\n\npub fn main() Int {\n"
+        "import std.text\nimport pkg_mid\n\npub fn main() int {\n"
         ++ "    let r = pkg_mid.mid_compute(10, 22)\n"
         ++ "    println(\"LEAF_V1=\" ++ text.from_int(r))\n"
         ++ "    if r == 42 { 0 } else { 1 }\n}\n"
@@ -506,7 +506,7 @@ fn test_step2d_per_package_kbc_incremental_cache_build_and_test() {
     // 4b. Edit ONLY `pkg_leaf/main.taut` -> `pkg_base` & `pkg_mid` MUST hit `.kbc` cache (2 hits, 1 miss)!
     assert vcp_write_file(
         leaf_main_path,
-        "import std.text\nimport pkg_mid\n\npub fn main() Int {\n"
+        "import std.text\nimport pkg_mid\n\npub fn main() int {\n"
         ++ "    let r = pkg_mid.mid_compute(15, 12)\n"
         ++ "    println(\"LEAF_V2=\" ++ text.from_int(r))\n"
         ++ "    if r == 42 { 0 } else { 1 }\n}\n"
@@ -563,9 +563,9 @@ fn test_step2d_per_package_kbc_incremental_cache_build_and_test() {
     // 4d. NEGATIVE CONTROL: Edit `pkg_base` function body -> `pkg_base` re-lowers and merged binary gets NEW result!
     assert vcp_write_file(
         base_src_path,
-        "pub record Vec2 {\n    pub x Int\n    pub y Int\n}\n\n"
-        ++ "pub pure fn vec_sum(v Vec2) Int {\n    v.x + v.y\n}\n\n"
-        ++ "pub pure fn base_scale(n Int) Int {\n    n * 3\n}\n"
+        "pub record Vec2 {\n    pub x int\n    pub y int\n}\n\n"
+        ++ "pub pure fn vec_sum(v Vec2) int {\n    v.x + v.y\n}\n\n"
+        ++ "pub pure fn base_scale(n int) int {\n    n * 3\n}\n"
     )
     let bin3 = loader.PathUtil.join(work, "leaf_bin3")
     bopts.out_path = bin3
@@ -586,13 +586,13 @@ fn test_step2d_per_package_kbc_incremental_cache_build_and_test() {
     // 4e. NEGATIVE CONTROL: Edit `pkg_base` `record Vec2` layout -> invalidates downstream `.kbc` fail-closed!
     assert vcp_write_file(
         base_src_path,
-        "pub record Vec2 {\n    pub x Int\n    pub y Int\n    pub z Int\n}\n\n"
-        ++ "pub pure fn vec_sum(v Vec2) Int {\n    v.x + v.y + v.z\n}\n\n"
-        ++ "pub pure fn base_scale(n Int) Int {\n    n * 2\n}\n"
+        "pub record Vec2 {\n    pub x int\n    pub y int\n    pub z int\n}\n\n"
+        ++ "pub pure fn vec_sum(v Vec2) int {\n    v.x + v.y + v.z\n}\n\n"
+        ++ "pub pure fn base_scale(n int) int {\n    n * 2\n}\n"
     )
     assert vcp_write_file(
         loader.PathUtil.join(mid_dir, "mid.taut"),
-        "import pkg_base\n\npub pure fn mid_compute(a Int, b Int) Int {\n"
+        "import pkg_base\n\npub pure fn mid_compute(a int, b int) int {\n"
         ++ "    let v = pkg_base.Vec2 { x = pkg_base.base_scale(a), y = b, z = 0 }\n"
         ++ "    pkg_base.vec_sum(v)\n}\n"
     )
@@ -660,7 +660,7 @@ fn test_tautmeta_warm_hit_preserves_bounded_rec_and_effects() {
         ++ "    rec_depth Int\n"
         ++ "}\n"
         ++ "impl EvalState {\n"
-        ++ "    pure fn eval_a(inout self, x Int) Int {\n"
+        ++ "    pure fn eval_a(inout self, x int) int {\n"
         ++ "        if self.rec_depth >= 64 { return 0 }\n"
         ++ "        let saved = self.rec_depth\n"
         ++ "        self.rec_depth = saved + 1\n"
@@ -668,11 +668,11 @@ fn test_tautmeta_warm_hit_preserves_bounded_rec_and_effects() {
         ++ "        self.rec_depth = saved\n"
         ++ "        res\n"
         ++ "    }\n"
-        ++ "    pure fn eval_a_inner(inout self, x Int) Int {\n"
+        ++ "    pure fn eval_a_inner(inout self, x int) int {\n"
         ++ "        if x <= 0 { return 1 }\n"
         ++ "        self.helper_b(x - 1)\n"
         ++ "    }\n"
-        ++ "    pure fn helper_b(inout self, x Int) Int {\n"
+        ++ "    pure fn helper_b(inout self, x int) int {\n"
         ++ "        self.eval_a(x)\n"
         ++ "    }\n"
         ++ "}\n\n"

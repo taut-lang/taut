@@ -2,7 +2,7 @@
 // Provenance: Clean-room MIT negative control: skips neighbor vertex validation before indexing `visited`.
 // License: MIT
 
-pub pure fn graph_visit_unchecked(visited List[Int], neighbor Int) Int
+pub pure fn graph_visit_unchecked(visited List[int], neighbor int) int
     requires len(visited) >= 1 && len(visited) <= 1000
     requires 0 <= neighbor && neighbor <= len(visited)
 {

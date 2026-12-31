@@ -15,7 +15,7 @@ import taut_compiler.syntax
 
 pure fn verify_build_op64_wide20_source() Text {
     let tb = text.TextBuilder.new()
-    tb.push("@ffi.repr(UInt8)\n@derive(Eq, Ord, Hash, FromRepr, Name, Display)\npub enum Op64 {\n")
+    tb.push("@ffi.repr(u8)\n@derive(Eq, Ord, Hash, FromRepr, Name, Display)\npub enum Op64 {\n")
     var i = 0
     while i < 64 {
         tb.push("    Op")
@@ -31,12 +31,12 @@ pure fn verify_build_op64_wide20_source() Text {
     while f <= 19 {
         tb.push("    pub f")
         tb.push_int(f)
-        tb.push(" Int\n")
+        tb.push(" int\n")
         f = v_inc(f)
     }
     tb.push("}\n\n")
     tb.push(
-        "pub pure fn trans_op(x Op64, y Op64, z Op64) Bool\n"
+        "pub pure fn trans_op(x Op64, y Op64, z Op64) bool\n"
         ++ "    requires x == y\n"
         ++ "    requires y == z\n"
         ++ "    ensures result == true\n"
@@ -114,17 +114,17 @@ pub fn test_stage3_o1_lean4_derive_negative_controls_float_and_payload_enum() {
     let src = """
 @derive(Eq)
 pub record FloatBox {
-    pub x Float
-    pub id Int
+    pub x float
+    pub id int
 }
 
 @derive(Eq)
 pub enum PayEnum {
     Empty
-    Val(Int)
+    Val(int)
 }
 
-pub pure fn anchor_ok(x Int) Int
+pub pure fn anchor_ok(x int) int
     requires x >= 0
     ensures result >= 0
 {
@@ -155,7 +155,7 @@ pub pure fn anchor_ok(x Int) Int
 @test
 pub fn test_stage3_resolve_derived_methods_on_enum_and_record() {
     let src = """
-@ffi.repr(UInt8)
+@ffi.repr(u8)
 @derive(Eq, Ord, Hash, FromRepr, Name, Display)
 pub enum Mode {
     Fast = 0
@@ -166,10 +166,10 @@ pub enum Mode {
 @derive(Eq, Ord, Hash)
 pub record Cfg {
     pub mode Mode
-    pub limit Int
+    pub limit int
 }
 
-pub pure fn use_derived(a Cfg, b Cfg, raw Int) Int {
+pub pure fn use_derived(a Cfg, b Cfg, raw int) int {
     let eq_ok = a.eq(b) && !a.ne(b)
     let cmp_v = a.cmp(b)
     let h_v = a.hash()

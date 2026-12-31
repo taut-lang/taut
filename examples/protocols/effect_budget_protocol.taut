@@ -22,24 +22,24 @@ import std.collections as map
 import std.collections as set
 import std.verify
 
-const INITIAL_BALANCE Int = 100
-const RESERVE_AMOUNT Int = 20
-const CHARGE_AMOUNT Int = 7
-const MAX_ATTEMPTS Int = 2
+const INITIAL_BALANCE int = 100
+const RESERVE_AMOUNT int = 20
+const CHARGE_AMOUNT int = 7
+const MAX_ATTEMPTS int = 2
 
 // Outbox / Ledger event kinds
-const KIND_PRIMARY Int = 0
-const KIND_MISSING Int = 1
-const KIND_CANCEL Int = 2
-const KIND_LOCAL_DENY Int = 3
+const KIND_PRIMARY int = 0
+const KIND_MISSING int = 1
+const KIND_CANCEL int = 2
+const KIND_LOCAL_DENY int = 3
 
 // Worker PC states
-const PC_IDLE Int = 0
-const PC_CLAIMED Int = 1
-const PC_NEED_RESERVE Int = 2
-const PC_RESERVED_AGAIN Int = 3
-const PC_CONFIRMED Int = 4
-const PC_UPSTREAM Int = 5
+const PC_IDLE int = 0
+const PC_CLAIMED int = 1
+const PC_NEED_RESERVE int = 2
+const PC_RESERVED_AGAIN int = 3
+const PC_CONFIRMED int = 4
+const PC_UPSTREAM int = 5
 
 pub enum EffectState {
     EffNone
@@ -65,16 +65,16 @@ pub enum EffectEvent {
     LeaseExpireRequeue
     LeaseExpireUnknown
     CancelEffect
-    ClaimPending(Int)
-    WorkerConfirm(Int)
-    WorkerReReserve(Int)
-    WorkerConfirmAfterReReserve(Int)
-    WorkerLookupAndDispatch(Int)
-    WorkerUpstreamComplete(Int)
-    WorkerCrashBeforeUpstream(Int)
-    FlushSettle(Int)
-    CrashAfterSettleBeforeMark(Int)
-    FlushMarkSettled(Int)
+    ClaimPending(int)
+    WorkerConfirm(int)
+    WorkerReReserve(int)
+    WorkerConfirmAfterReReserve(int)
+    WorkerLookupAndDispatch(int)
+    WorkerUpstreamComplete(int)
+    WorkerCrashBeforeUpstream(int)
+    FlushSettle(int)
+    CrashAfterSettleBeforeMark(int)
+    FlushMarkSettled(int)
 }
 
 pub enum EffectReject {
@@ -82,48 +82,48 @@ pub enum EffectReject {
 }
 
 // Bijective packing of OutboxItem <<kind, attempt, is_late, rel_rsv>> and LedgerID <<kind, attempt>>
-pub pure fn pack_outbox(kind Int, att Int, is_late Bool, rel_rsv Bool) Int {
+pub pure fn pack_outbox(kind int, att int, is_late bool, rel_rsv bool) int {
     let l = if is_late { 1 } else { 0 }
     let r = if rel_rsv { 1 } else { 0 }
     ((kind * 10 + att) * 2 + l) * 2 + r
 }
 
-pub pure fn ob_rel_rsv(item Int) Bool { (item % 2) == 1 }
-pub pure fn ob_is_late(item Int) Bool { ((item / 2) % 2) == 1 }
-pub pure fn ob_att(item Int) Int { (item / 4) % 10 }
-pub pure fn ob_kind(item Int) Int { item / 40 }
-pub pure fn ob_cost(item Int) Int { if ob_kind(item) == KIND_PRIMARY { CHARGE_AMOUNT } else { 0 } }
+pub pure fn ob_rel_rsv(item int) bool { (item % 2) == 1 }
+pub pure fn ob_is_late(item int) bool { ((item / 2) % 2) == 1 }
+pub pure fn ob_att(item int) int { (item / 4) % 10 }
+pub pure fn ob_kind(item int) int { item / 40 }
+pub pure fn ob_cost(item int) int { if ob_kind(item) == KIND_PRIMARY { CHARGE_AMOUNT } else { 0 } }
 
-pub pure fn pack_ledger(kind Int, att Int) Int { kind * 10 + att }
-pub pure fn led_kind(id Int) Int { id / 10 }
+pub pure fn pack_ledger(kind int, att int) int { kind * 10 + att }
+pub pure fn led_kind(id int) int { id / 10 }
 
-pub pure fn is_eff_none(st EffectState) Bool { match st { EffNone => true, _ => false } }
-pub pure fn is_eff_pending(st EffectState) Bool { match st { EffPending => true, _ => false } }
-pub pure fn is_eff_dispatched(st EffectState) Bool { match st { EffDispatched => true, _ => false } }
-pub pure fn is_eff_succeeded(st EffectState) Bool { match st { EffSucceeded => true, _ => false } }
-pub pure fn is_eff_cancelled(st EffectState) Bool { match st { EffCancelled => true, _ => false } }
-pub pure fn is_eff_failed_cancelled_unknown(st EffectState) Bool {
+pub pure fn is_eff_none(st EffectState) bool { match st { EffNone => true, _ => false } }
+pub pure fn is_eff_pending(st EffectState) bool { match st { EffPending => true, _ => false } }
+pub pure fn is_eff_dispatched(st EffectState) bool { match st { EffDispatched => true, _ => false } }
+pub pure fn is_eff_succeeded(st EffectState) bool { match st { EffSucceeded => true, _ => false } }
+pub pure fn is_eff_cancelled(st EffectState) bool { match st { EffCancelled => true, _ => false } }
+pub pure fn is_eff_failed_cancelled_unknown(st EffectState) bool {
     match st {
         EffFailed | EffCancelled | EffUnknown => true
         _ => false
     }
 }
-pub pure fn is_terminal_effect(st EffectState) Bool {
+pub pure fn is_terminal_effect(st EffectState) bool {
     match st {
         EffSucceeded | EffFailed | EffCancelled | EffUnknown => true
         _ => false
     }
 }
 
-pub pure fn is_rsv_none(st RsvStatus) Bool { match st { RsvNone => true, _ => false } }
-pub pure fn is_rsv_reserved(st RsvStatus) Bool { match st { RsvReserved => true, _ => false } }
-pub pure fn is_rsv_active(st RsvStatus) Bool {
+pub pure fn is_rsv_none(st RsvStatus) bool { match st { RsvNone => true, _ => false } }
+pub pure fn is_rsv_reserved(st RsvStatus) bool { match st { RsvReserved => true, _ => false } }
+pub pure fn is_rsv_active(st RsvStatus) bool {
     match st {
         RsvReserved | RsvCommitted => true
         _ => false
     }
 }
-pub pure fn is_rsv_unheld_status(st RsvStatus) Bool {
+pub pure fn is_rsv_unheld_status(st RsvStatus) bool {
     match st {
         RsvNone | RsvReleased | RsvExpired => true
         _ => false
@@ -131,33 +131,33 @@ pub pure fn is_rsv_unheld_status(st RsvStatus) Bool {
 }
 
 pub record EffectBudget {
-    allow_reopen_settled Bool
-    allow_duplicate_settle Bool
+    allow_reopen_settled bool
+    allow_duplicate_settle bool
     effect_state EffectState
-    active_attempt Int
-    attempt_seq Int
+    active_attempt int
+    attempt_seq int
     rsv_status RsvStatus
-    rsv_settled Bool
-    ghost ever_settled Bool
-    rsv_hold Int
-    available Int
-    outbox set.Set[Int]
-    settled_unmarked set.Set[Int]
-    ledger set.Set[Int]
-    ledger_sum Int
-    worker_pc map.Map[Int, Int]
-    worker_attempt map.Map[Int, Int]
-    business_winners set.Set[Int]
+    rsv_settled bool
+    ghost ever_settled bool
+    rsv_hold int
+    available int
+    outbox set.Set[int]
+    settled_unmarked set.Set[int]
+    ledger set.Set[int]
+    ledger_sum int
+    worker_pc map.Map[int, int]
+    worker_attempt map.Map[int, int]
+    business_winners set.Set[int]
     where self.active_attempt >= 0 && self.active_attempt <= 2
     where self.attempt_seq >= 0 && self.attempt_seq <= 2
     where self.rsv_hold == 0 || self.rsv_hold == 20
 }
 
-pub pure fn make_effect_budget(allow_reopen Bool, allow_dup Bool) EffectBudget {
-    var wpc = map.Map[Int, Int].new()
+pub pure fn make_effect_budget(allow_reopen bool, allow_dup bool) EffectBudget {
+    var wpc = map.Map[int, int].new()
     wpc.set(1, PC_IDLE)
     wpc.set(2, PC_IDLE)
-    var watt = map.Map[Int, Int].new()
+    var watt = map.Map[int, int].new()
     watt.set(1, 0)
     watt.set(2, 0)
     EffectBudget {
@@ -171,13 +171,13 @@ pub pure fn make_effect_budget(allow_reopen Bool, allow_dup Bool) EffectBudget {
         ever_settled = false,
         rsv_hold = 0,
         available = INITIAL_BALANCE,
-        outbox = set.Set[Int].new(),
-        settled_unmarked = set.Set[Int].new(),
-        ledger = set.Set[Int].new(),
+        outbox = set.Set[int].new(),
+        settled_unmarked = set.Set[int].new(),
+        ledger = set.Set[int].new(),
         ledger_sum = 0,
         worker_pc = wpc,
         worker_attempt = watt,
-        business_winners = set.Set[Int].new()
+        business_winners = set.Set[int].new()
     }
 }
 
@@ -583,32 +583,32 @@ impl ops.StateMachine for EffectBudget {
 
 // --- All 7 Safety Invariants (1-to-1 with EffectBudgetProtocol.tla) ---
 
-pub pure fn balance_conservation(s EffectBudget) Bool {
+pub pure fn balance_conservation(s EffectBudget) bool {
     s.available + s.rsv_hold + s.ledger_sum == INITIAL_BALANCE
 }
 
-pub pure fn spendable_mass_non_increasing(s EffectBudget) Bool {
+pub pure fn spendable_mass_non_increasing(s EffectBudget) bool {
     s.available + s.rsv_hold <= INITIAL_BALANCE
 }
 
-pub pure fn settled_reservation_never_reopens(s EffectBudget) Bool {
+pub pure fn settled_reservation_never_reopens(s EffectBudget) bool {
     if s.ever_settled { s.rsv_settled && s.rsv_hold == 0 } else { true }
 }
 
-pub pure fn hold_matches_status(s EffectBudget) Bool {
+pub pure fn hold_matches_status(s EffectBudget) bool {
     let ok1 = !is_rsv_unheld_status(s.rsv_status) || s.rsv_hold == 0
     let ok2 = !s.rsv_settled || s.rsv_hold == 0
     ok1 && ok2
 }
 
-pub pure fn single_business_winner(s EffectBudget) Bool {
+pub pure fn single_business_winner(s EffectBudget) bool {
     let ok1 = s.business_winners.len() <= 1
     let ok2 = !is_eff_failed_cancelled_unknown(s.effect_state) || s.business_winners.is_empty()
     let ok3 = !is_eff_succeeded(s.effect_state) || s.business_winners.len() == 1
     ok1 && ok2 && ok3
 }
 
-pub pure fn no_local_deny_after_cancel(s EffectBudget) Bool {
+pub pure fn no_local_deny_after_cancel(s EffectBudget) bool {
     if is_eff_cancelled(s.effect_state) {
         !s.ledger.contains(pack_ledger(KIND_LOCAL_DENY, 0)) && !s.ledger.contains(pack_ledger(KIND_LOCAL_DENY, 1)) && !s.ledger.contains(pack_ledger(KIND_LOCAL_DENY, 2))
     } else {
@@ -616,7 +616,7 @@ pub pure fn no_local_deny_after_cancel(s EffectBudget) Bool {
     }
 }
 
-pub pure fn ledger_sum_exact(s EffectBudget) Bool {
+pub pure fn ledger_sum_exact(s EffectBudget) bool {
     var primary_cnt = 0
     for e in s.ledger.items() {
         if led_kind(e) == KIND_PRIMARY {
@@ -628,25 +628,25 @@ pub pure fn ledger_sum_exact(s EffectBudget) Bool {
 
 // --- Liveness Predicates (`effect_started ~> terminal_and_settled`) ---
 
-pub pure fn effect_started(s EffectBudget) Bool {
+pub pure fn effect_started(s EffectBudget) bool {
     !is_eff_none(s.effect_state)
 }
 
-pub pure fn terminal_and_settled(s EffectBudget) Bool {
+pub pure fn terminal_and_settled(s EffectBudget) bool {
     is_terminal_effect(s.effect_state) && s.outbox.is_empty() && s.settled_unmarked.is_empty() && s.rsv_hold == 0 && s.rsv_settled
 }
 
 // --- Non-Vacuous Reachability Witnesses ---
 
-pub pure fn witness_succeeded_settled(s EffectBudget) Bool {
+pub pure fn witness_succeeded_settled(s EffectBudget) bool {
     is_eff_succeeded(s.effect_state) && terminal_and_settled(s) && s.available == 93 && s.ledger_sum == 7
 }
 
-pub pure fn witness_cancelled_settled(s EffectBudget) Bool {
+pub pure fn witness_cancelled_settled(s EffectBudget) bool {
     is_eff_cancelled(s.effect_state) && terminal_and_settled(s) && s.available == 100 && s.ledger_sum == 0
 }
 
-pub pure fn witness_unknown_settled(s EffectBudget) Bool {
+pub pure fn witness_unknown_settled(s EffectBudget) bool {
     match s.effect_state {
         EffUnknown => terminal_and_settled(s)
         _ => false
@@ -683,7 +683,7 @@ pub pure fn witness_unknown_settled(s EffectBudget) Bool {
     strong_fair = [FlushMarkSettled],
     max_states = 20000
 )
-pub pure fn verify_effect_budget_safe() Bool { true }
+pub pure fn verify_effect_budget_safe() bool { true }
 
 // Negative control #1: AllowReopenSettled = true -> catches `settled_reservation_never_reopens`!
 @verify.model_check(
@@ -699,7 +699,7 @@ pub pure fn verify_effect_budget_safe() Bool { true }
     expect_violation = "settled_reservation_never_reopens",
     max_states = 20000
 )
-pub pure fn verify_effect_budget_reopen_settled_bug_caught() Bool { true }
+pub pure fn verify_effect_budget_reopen_settled_bug_caught() bool { true }
 
 // Negative control #2: AllowDuplicateSettle = true -> catches `ledger_sum_exact` via crash redelivery!
 @verify.model_check(
@@ -714,7 +714,7 @@ pub pure fn verify_effect_budget_reopen_settled_bug_caught() Bool { true }
     expect_violation = "ledger_sum_exact",
     max_states = 20000
 )
-pub pure fn verify_effect_budget_duplicate_settle_bug_caught() Bool { true }
+pub pure fn verify_effect_budget_duplicate_settle_bug_caught() bool { true }
 
 // Negative control #3: Downgrading `SF(FlushMarkSettled)` to `WF(FlushMarkSettled)` MUST fail liveness
 // via the SIGKILL crash cutpoint cycle `FlushSettle -> CrashAfterSettleBeforeMark`!
@@ -738,9 +738,9 @@ pub pure fn verify_effect_budget_duplicate_settle_bug_caught() Bool { true }
     expect_violation = "leads_to::effect_started~>terminal_and_settled",
     max_states = 20000
 )
-pub pure fn verify_effect_budget_wf_insufficient_without_sf() Bool { true }
+pub pure fn verify_effect_budget_wf_insufficient_without_sf() bool { true }
 
-pub fn main() Int {
+pub fn main() int {
     // Production execution across SIGKILL crash cutpoint between FlushSettle and FlushMarkSettled!
     let primary_item = pack_outbox(KIND_PRIMARY, 1, false, false)
     let r = ops.replay(

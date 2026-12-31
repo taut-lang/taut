@@ -13,7 +13,7 @@ import taut_verify_pure
 impl CompilerPipeline {
     /// Expands comptime/macros (`D-03`) and checks a single source string through
     /// `taut_verify_pure` (single parse on zero-comptime fast path).
-    pub pure fn check_source(src Text, strict_overflow Bool) CheckSummary
+    pub pure fn check_source(src Text, strict_overflow bool) CheckSummary
         ensures !result.ok || result.messages.len() == 0
     {
         let (expanded, parsed) = match CompilerPipeline.expand_source_to_parsed("input.taut", src) {
@@ -24,7 +24,7 @@ impl CompilerPipeline {
     }
 
     /// Checks a file, single directory package (`D-26`), OR multi-member `[workspace]` directory (`taut.toml`).
-    pub fn check_path(path Text, strict_overflow Bool, std_override Text) CheckSummary
+    pub fn check_path(path Text, strict_overflow bool, std_override Text) CheckSummary
         ensures result.files_checked >= 0 && result.modules_loaded >= 0
     {
         let cs = if fs.is_dir(path) {
@@ -127,7 +127,7 @@ impl CompilerPipeline {
 
     pure fn check_bundled_source_summary(
         bp BundledPackage,
-        strict_overflow Bool
+        strict_overflow bool
     ) CheckSummary
         ensures result.files_checked == bp.files_bundled && result.modules_loaded == bp.modules_loaded
     {
@@ -136,8 +136,8 @@ impl CompilerPipeline {
 
     pure fn check_bundled_source_summary_in_pkg(
         bp BundledPackage,
-        strict_overflow Bool,
-        is_defining_std_proof_pkg Bool
+        strict_overflow bool,
+        is_defining_std_proof_pkg bool
     ) CheckSummary
         ensures result.files_checked == bp.files_bundled && result.modules_loaded == bp.modules_loaded
     {
@@ -170,7 +170,7 @@ impl CompilerPipeline {
         }
     }
 
-    fn check_single_package_dir(dir Text, strict_overflow Bool, std_override Text) CheckSummary
+    fn check_single_package_dir(dir Text, strict_overflow bool, std_override Text) CheckSummary
         ensures result.files_checked >= 0 && result.modules_loaded >= 0
     {
         let cs = match CompilerPipeline.bundle_package_dir(dir, std_override, false) {
@@ -236,7 +236,7 @@ impl CompilerPipeline {
     /// Runs `tautc test <file|pkg_dir> [--filter <pat>] [--exact]` through content-addressed
     /// selective `TestResultCache` (skipping unchanged targets in `<50ms` and reusing cached
     /// dependency `.kbc` units on leaf edits).
-    pub fn test_path(path Text, opts CompileOptions) Result[(Int, Int, Text, Text), Text]
+    pub fn test_path(path Text, opts CompileOptions) Result[(int, int, Text, Text), Text]
         ensures match result { Ok(_) => path.len() > 0, Err(_) => true }
     {
         if path.len() == 0 {
@@ -249,7 +249,7 @@ impl CompilerPipeline {
     /// Checks a single directory package OR a multi-member `[workspace]` directory (`taut.toml`).
     pub fn check_workspace_or_package(
         dir Text,
-        strict_overflow Bool,
+        strict_overflow bool,
         std_override Text
     ) CheckSummary
         ensures result.files_checked >= 0 && result.modules_loaded >= 0
@@ -380,15 +380,15 @@ impl CompilerPipeline {
 record LeanPinSpan {
     name          Text
     qual_name     Text
-    start_ln      Int
-    end_ln        Int
+    start_ln      int
+    end_ln        int
     pin_file      Text
     pin_thm       Text
-    is_lean_model Bool
-    is_gpu_shader Bool
+    is_lean_model bool
+    is_gpu_shader bool
 }
 
-pure fn lean_pin_decl_end_line(arena syntax.AstArena, d syntax.DeclNode, nxt_ln Int) Int
+pure fn lean_pin_decl_end_line(arena syntax.AstArena, d syntax.DeclNode, nxt_ln int) int
     ensures result >= d.span.line
 {
     let last_ln = if d.body.len() > 0 {
@@ -499,7 +499,7 @@ pure fn collect_lean_pin_spans(parsed syntax.ParseOutput) List[LeanPinSpan]
     out
 }
 
-pure fn find_lean_pin_for_line(spans List[LeanPinSpan], ln Int) Int
+pure fn find_lean_pin_for_line(spans List[LeanPinSpan], ln int) int
     ensures result >= -1 && result < spans.len()
 {
     var i = 0
@@ -514,7 +514,7 @@ pure fn find_lean_pin_for_line(spans List[LeanPinSpan], ln Int) Int
     -1
 }
 
-pure fn find_lean_pin_for_clause(spans List[LeanPinSpan], fn_name Text, ln Int) Int
+pure fn find_lean_pin_for_clause(spans List[LeanPinSpan], fn_name Text, ln int) int
     ensures result >= -1 && result < spans.len()
 {
     var i = 0
@@ -536,7 +536,7 @@ fn audit_lean_pin_span_cached(
     fdir Text,
     sp LeanPinSpan,
     inout verified_keys List[Text]
-) Bool
+) bool
     ensures result => sp.pin_file.len() > 0 && sp.pin_thm.len() > 0
 {
     if sp.pin_file.len() == 0 || sp.pin_thm.len() == 0 {
@@ -638,8 +638,8 @@ fn try_build_lean_certified_fn_seed(
     d syntax.DeclNode,
     qn Text,
     sess taut_verify_pure.IncrVerifySession,
-    refuted_before Int,
-    diags_before Int
+    refuted_before int,
+    diags_before int
 ) Option[taut_verify_pure.CachedFnProofSeed]
     ensures match result { Some(_) => target_path.len() > 0 && qn.len() > 0, None => true }
 {
@@ -701,7 +701,7 @@ fn verify_report_certified_by_lean_pins(
     target_path Text,
     parsed syntax.ParseOutput,
     rep taut_verify_pure.VerifyReport
-) Bool
+) bool
     ensures result => rep.clauses_refuted == 0 && target_path.len() > 0
 {
     if rep.clauses_refuted != 0 || rep.hir.has_sorry_taint || target_path.len() == 0 {
@@ -779,7 +779,7 @@ fn compute_bundled_dep_end_line(
     bp BundledPackage,
     exp_src Text,
     target_override Text
-) Int
+) int
     ensures result >= 0
 {
     if bp.file_spans.len() == 0 {
@@ -809,8 +809,8 @@ fn evaluate_bundled_policy_on_parsed(
     parsed syntax.ParseOutput,
     rep taut_verify_pure.VerifyReport,
     policy CoveragePolicy,
-    skip_verify Bool,
-    dep_end_line Int
+    skip_verify bool,
+    dep_end_line int
 ) Result[(Option[ProofCoverageReport], ReceiptCoverageStamp, Text), Text]
     ensures match result { Ok(_) => true, Err(_) => !skip_verify && policy.tag() == CoveragePolicy.FullRequired.tag() }
 {
@@ -867,7 +867,7 @@ fn finalize_bundled_file_policy_outcome(
     opts CompileOptions,
     stats VerifyFineCacheStats,
     prof VerifyProfileReport,
-    fv Int
+    fv int
 ) PolicyFileCheckOutcome
     ensures result.fns_verified >= 0
 {

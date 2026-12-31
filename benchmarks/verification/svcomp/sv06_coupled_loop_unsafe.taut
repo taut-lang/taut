@@ -2,7 +2,7 @@
 // Provenance: Clean-room Taut port inspired by Apache-2.0 sosy-lab/sv-benchmarks loops-crafted.
 // License: MIT
 
-pub pure fn broken_coupled_counters(n Int) Int
+pub pure fn broken_coupled_counters(n int) int
     requires 1 <= n && n <= 1000
     ensures result == n
 {

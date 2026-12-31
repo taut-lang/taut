@@ -2,14 +2,14 @@
 import std.mem
 
 @mem.no_heap
-pub pure fn fib(n Int) Int {
+pub pure fn fib(n int) int {
     if n <= 1 {
         return n
     }
     fib(n - 1) + fib(n - 2)
 }
 
-pub fn main() Int {
+pub fn main() int {
     let ans = fib(40)
     print(ans)
     0

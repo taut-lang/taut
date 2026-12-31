@@ -44,7 +44,7 @@ pub pure fn dtype_name(d DTypeKind) Text {
     }
 }
 
-pub pure fn dtype_byte_width(d DTypeKind) types.Positive[Int]
+pub pure fn dtype_byte_width(d DTypeKind) types.Positive[int]
     ensures result >= 1 && result <= 8
 {
     match d {
@@ -55,7 +55,7 @@ pub pure fn dtype_byte_width(d DTypeKind) types.Positive[Int]
     }
 }
 
-pure fn dtype_code(d DTypeKind) Int
+pure fn dtype_code(d DTypeKind) int
     ensures result >= 0 && result <= 12
 {
     match d {
@@ -75,7 +75,7 @@ pure fn dtype_code(d DTypeKind) Int
     }
 }
 
-pub pure fn dtype_eq(a DTypeKind, b DTypeKind) Bool {
+pub pure fn dtype_eq(a DTypeKind, b DTypeKind) bool {
     dtype_code(a) == dtype_code(b)
 }
 
@@ -196,7 +196,7 @@ pub pure fn promote_dtype(a DTypeKind, b DTypeKind) Result[DTypeKind, Text] {
 
 /// Computes checked element count for a logical tensor shape (supports rank-0 scalar `[]` -> 1
 /// and zero-length axes -> 0; rejects negative axes or 64-bit multiplication overflow).
-pub pure fn checked_numel(shape List[Int]) Result[types.NonNegative[Int], Text]
+pub pure fn checked_numel(shape List[int]) Result[types.NonNegative[int], Text]
     ensures match result { Ok(n) => n >= 0, Err(_) => len(shape) > 0 }
 {
     let slen = len(shape)
@@ -226,7 +226,7 @@ pub pure fn checked_numel(shape List[Int]) Result[types.NonNegative[Int], Text]
 
 /// Element-wise tolerance contract: `abs(actual - reference) <= atol + rtol * abs(reference)`.
 /// Fails closed if either operand is NaN or Inf.
-pub pure fn approx_eq_tol(actual Float, reference Float, atol types.NonNegFloat, rtol types.NonNegFloat) Bool
+pub pure fn approx_eq_tol(actual float, reference float, atol types.NonNegFloat, rtol types.NonNegFloat) bool
     ensures is_finite(actual) || !result
     ensures is_finite(reference) || !result
 {
@@ -257,13 +257,13 @@ pub enum ReproMode {
 /// - `StrictFloat32`: sequential IEEE-754 binary32 multiply & accumulate (`[2^24, 1, -2^24] · [1,1,1] == 0.0`)
 /// - `WideFloat64`: binary64 multiply & accumulate, rounded once to binary32 (`[2^24, 1, -2^24] · [1,1,1] == 1.0`)
 pub pure fn matmul_f32_contract(
-    a List[Float32],
-    b List[Float32],
-    m types.NonNegative[Int],
-    k types.NonNegative[Int],
-    n types.NonNegative[Int],
+    a List[f32],
+    b List[f32],
+    m types.NonNegative[int],
+    k types.NonNegative[int],
+    n types.NonNegative[int],
     accum AccumMode,
-) Result[List[Float32], Text]
+) Result[List[f32], Text]
     ensures match result {
     Ok(_) => ((m != 0 && k != 0) || len(a) == 0)
         && ((k != 0 && n != 0) || len(b) == 0)
@@ -300,7 +300,7 @@ pub pure fn matmul_f32_contract(
     let out_len = m * n
     let alen = len(a)
     let blen = len(b)
-    var out List[Float32] = list_filled(out_len, 0.0)
+    var out List[f32] = list_filled(out_len, 0.0)
     var r = 0
     while r < m
         invariant 0 <= r && r <= m && len(out) == out_len
@@ -311,7 +311,7 @@ pub pure fn matmul_f32_contract(
         {
             match accum {
                 StrictFloat32 => {
-                    var acc Float32 = 0.0
+                    var acc f32 = 0.0
                     var t = 0
                     while t < k
                         invariant 0 <= t && t <= k
@@ -319,7 +319,7 @@ pub pure fn matmul_f32_contract(
                         let ia = r * k + t
                         let ib = t * n + c
                         if ia >= 0 && ia < alen && ib >= 0 && ib < blen {
-                            let prod Float32 = a[ia] * b[ib]
+                            let prod f32 = a[ia] * b[ib]
                             acc = acc + prod
                         }
                         t += 1
@@ -330,7 +330,7 @@ pub pure fn matmul_f32_contract(
                     }
                 }
                 WideFloat64 => {
-                    var acc Float = 0.0
+                    var acc float = 0.0
                     var t = 0
                     while t < k
                         invariant 0 <= t && t <= k
@@ -338,15 +338,15 @@ pub pure fn matmul_f32_contract(
                         let ia = r * k + t
                         let ib = t * n + c
                         if ia >= 0 && ia < alen && ib >= 0 && ib < blen {
-                            let av = a[ia].as(Float)
-                            let bv = b[ib].as(Float)
+                            let av = a[ia].as(float)
+                            let bv = b[ib].as(float)
                             acc = acc + av * bv
                         }
                         t += 1
                     }
                     let io = r * n + c
                     if io >= 0 && io < len(out) {
-                        out[io] = acc.as!(Float32)
+                        out[io] = acc.as!(f32)
                     }
                 }
             }
@@ -358,7 +358,7 @@ pub pure fn matmul_f32_contract(
 }
 
 /// Kahan-compensated binary64 sum (empty input returns additive identity `0.0`).
-pub pure fn reduce_sum_f64_kahan(xs List[Float]) Float
+pub pure fn reduce_sum_f64_kahan(xs List[float]) float
     ensures len(xs) != 0 || (result >= 0.0 && result <= 0.0 && is_finite(result))
 {
     if len(xs) == 0 {
@@ -380,14 +380,14 @@ pub pure fn reduce_sum_f64_kahan(xs List[Float]) Float
 }
 
 /// Mean over binary64 slice; explicitly returns domain error on empty input (never silent NaN).
-pub pure fn reduce_mean_f64(xs List[Float]) Result[Float, Text]
+pub pure fn reduce_mean_f64(xs List[float]) Result[float, Text]
     ensures match result { Ok(_) => len(xs) > 0, Err(_) => len(xs) == 0 }
 {
     let n = len(xs)
     if n == 0 {
         return Err("domain error: reduce_mean_f64 called on empty input")
     }
-    Ok(reduce_sum_f64_kahan(xs) / (n.as(Float)))
+    Ok(reduce_sum_f64_kahan(xs) / (n.as(float)))
 }
 
 // =========================================================================
@@ -396,44 +396,44 @@ pub pure fn reduce_mean_f64(xs List[Float]) Result[Float, Text]
 
 pub record DeviceCap {
     pub name          Text
-    pub supports_f64  Bool
-    pub supports_f16  Bool
-    pub supports_bf16 Bool
-    pub max_mem_bytes types.NonNegative[Int]
-    pub is_gpu        Bool
+    pub supports_f64  bool
+    pub supports_f16  bool
+    pub supports_bf16 bool
+    pub max_mem_bytes types.NonNegative[int]
+    pub is_gpu        bool
 }
 
 pub record PlacementPolicy {
-    pub keep_on_device   Bool
-    pub forbid_host_copy Bool
+    pub keep_on_device   bool
+    pub forbid_host_copy bool
     pub pinned_device    Text
 }
 
 pub record OpRequirement {
-    pub node_id         types.NonNegative[Int]
+    pub node_id         types.NonNegative[int]
     pub op_name         Text
     pub required_dtype  DTypeKind
     pub required_accum  AccumMode
-    pub workspace_bytes types.NonNegative[Int]
-    pub tensor_bytes    types.NonNegative[Int]
+    pub workspace_bytes types.NonNegative[int]
+    pub tensor_bytes    types.NonNegative[int]
 }
 
 pub record StageReceipt {
-    pub node_id         types.NonNegative[Int]
+    pub node_id         types.NonNegative[int]
     pub op_name         Text
     pub backend_name    Text
     pub effective_accum AccumMode
-    pub copied_bytes    types.NonNegative[Int]
+    pub copied_bytes    types.NonNegative[int]
     pub fallback_reason Text
 }
 
 pub record ExecutionPlan {
     pub stages                List[StageReceipt]
-    pub total_copied_bytes    types.NonNegative[Int]
-    pub total_workspace_bytes types.NonNegative[Int]
+    pub total_copied_bytes    types.NonNegative[int]
+    pub total_workspace_bytes types.NonNegative[int]
 }
 
-pure fn cap_supports_op(cap DeviceCap, op OpRequirement) Bool {
+pure fn cap_supports_op(cap DeviceCap, op OpRequirement) bool {
     if op.workspace_bytes > cap.max_mem_bytes {
         return false
     }

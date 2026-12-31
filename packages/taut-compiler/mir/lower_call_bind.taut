@@ -15,11 +15,11 @@ import taut_compiler.syntax
 ///   - `pack_indices`: call-site argument indices absorbed by `pack_slot`
 pub record MirCallBindingHint {
     pub expr_id            syntax.ExprId
-    pub eval_order         List[Int]
-    pub slot_map           List[Int]
-    pub default_eval_order List[Int]
-    pub pack_slot          Int
-    pub pack_indices       List[Int]
+    pub eval_order         List[int]
+    pub slot_map           List[int]
+    pub default_eval_order List[int]
+    pub pack_slot          int
+    pub pack_indices       List[int]
     pub decl_id            syntax.DeclId
 }
 
@@ -43,7 +43,7 @@ impl MirLowerConfig {
         }
     }
 
-    pub pure fn for_target(ptr_bits Int) MirLowerConfig
+    pub pure fn for_target(ptr_bits int) MirLowerConfig
         ensures (result.ptr_bits == 32 || result.ptr_bits == 64) && !result.has_hir
     {
         if ptr_bits == 32 {
@@ -84,7 +84,7 @@ impl MirLowerConfig {
 }
 
 /// Returns true iff any entry in `arg_names` carries a non-empty named argument label.
-pure fn mir_call_has_named_args(arg_names List[Text]) Bool {
+pure fn mir_call_has_named_args(arg_names List[Text]) bool {
     var i = 0
     while i < arg_names.len() {
         if !arg_names[i].is_empty() {
@@ -105,7 +105,7 @@ pure fn mir_strip_generic_args(name Text) Text {
 
 impl AstLowerer {
     /// Records the AST `DeclId` associated with `MirFuncId(fidx)` for call-site default/binding lookup.
-    pure fn record_fn_decl_id(inout self, fidx Int, did syntax.DeclId) {
+    pure fn record_fn_decl_id(inout self, fidx int, did syntax.DeclId) {
         if fidx < 0 {
             return
         }
@@ -117,7 +117,7 @@ impl AstLowerer {
 
     /// Looks up the AST `DeclNode` for a lowered MIR function (checking `VerifiedHir` hint first,
     /// then `fn_decl_ids[fidx]`), verifying name/kind parity fail-closed against `self.arena`.
-    pure fn lookup_callee_decl(self, fidx Int, fname Text, hint_decl_id syntax.DeclId) Option[syntax.DeclNode] {
+    pure fn lookup_callee_decl(self, fidx int, fname Text, hint_decl_id syntax.DeclId) Option[syntax.DeclNode] {
         var did = hint_decl_id
         if !did.is_some() && fidx >= 0 && fidx < self.fn_decl_ids.len() {
             did = self.fn_decl_ids[fidx]
@@ -150,7 +150,7 @@ impl AstLowerer {
         }
     }
 
-    pure fn merge_type_keys_rec(ka Text, kb Text, depth Int, max_depth Int) Text {
+    pure fn merge_type_keys_rec(ka Text, kb Text, depth int, max_depth int) Text {
         if ka.is_empty() {
             return kb
         }
@@ -222,10 +222,10 @@ impl AstLowerer {
     /// defaults, keyword-only params, or variadic packs are present).
     pure fn lower_positional_call_args_fast(
         inout self,
-        fidx Int,
+        fidx int,
         arg_exprs List[syntax.ExprId],
-        param_offset Int,
-        depth Int
+        param_offset int,
+        depth int
     ) Result[List[MirValId], Text] {
         var is_io = List.filled(arg_exprs.len(), false)
         if fidx >= 0 && fidx < self.module.funcs.len() {
@@ -272,9 +272,9 @@ impl AstLowerer {
         fname Text,
         arg_exprs List[syntax.ExprId],
         arg_names List[Text],
-        param_offset Int,
+        param_offset int,
         self_val_opt Option[MirValId],
-        depth Int
+        depth int
     ) Result[List[MirValId], Text] {
         let fidx = self.module.find_func(fname)
         let off = if param_offset < 0 { 0 } else { param_offset }
@@ -313,11 +313,11 @@ impl AstLowerer {
         }
 
         // Step 1: Obtain canonical binding plan (`eval_order`, `slot_map`, `default_eval_order`, `pack_*`)
-        var eval_order List[Int] = []
-        var slot_map List[Int] = []
-        var def_order List[Int] = []
+        var eval_order List[int] = []
+        var slot_map List[int] = []
+        var def_order List[int] = []
         var pack_slot = -1
-        var pack_indices List[Int] = []
+        var pack_indices List[int] = []
         match hint_opt {
             Some(h) => {
                 eval_order = h.eval_order
@@ -582,18 +582,18 @@ impl AstLowerer {
     }
 }
 
-const MIR_CONST_I64_MIN Int = -9223372036854775807 - 1
+const MIR_CONST_I64_MIN int = -9223372036854775807 - 1
 
 record MirConstEvalVal {
-    val           Int
-    bits          Int
-    is_unsigned   Bool
-    is_unsuffixed Bool
-    is_bool       Bool
+    val           int
+    bits          int
+    is_unsigned   bool
+    is_unsuffixed bool
+    is_bool       bool
 }
 
 impl MirConstEvalVal {
-    pure fn make(val Int, bits Int, is_unsigned Bool, is_unsuffixed Bool) MirConstEvalVal {
+    pure fn make(val int, bits int, is_unsigned bool, is_unsuffixed bool) MirConstEvalVal {
         let norm = if bits > 0 && bits < 64 {
             mir_int_trunc_bits(val, bits, !is_unsigned)
         } else {
@@ -608,7 +608,7 @@ impl MirConstEvalVal {
         }
     }
 
-    pure fn make_bool(b Bool) MirConstEvalVal {
+    pure fn make_bool(b bool) MirConstEvalVal {
         MirConstEvalVal {
             val = if b { 1 } else { 0 }
             bits = 64
@@ -618,11 +618,11 @@ impl MirConstEvalVal {
         }
     }
 
-    pure fn with_val(self, v Int) MirConstEvalVal {
+    pure fn with_val(self, v int) MirConstEvalVal {
         MirConstEvalVal.make(v, self.bits, self.is_unsigned, self.is_unsuffixed)
     }
 
-    pure fn min_signed(self) Int {
+    pure fn min_signed(self) int {
         if self.bits == 8 {
             -128
         } else if self.bits == 16 {
@@ -634,16 +634,16 @@ impl MirConstEvalVal {
         }
     }
 
-    pure fn as_u64(self) UInt64 {
+    pure fn as_u64(self) u64 {
         let masked = if self.bits > 0 && self.bits < 64 {
             mir_int_trunc_bits(self.val, self.bits, false)
         } else {
             self.val
         }
-        masked.wrapping_as(UInt64)
+        masked.wrapping_as(u64)
     }
 
-    pure fn as_signed(self) Int {
+    pure fn as_signed(self) int {
         if self.bits > 0 && self.bits < 64 {
             mir_int_trunc_bits(self.val, self.bits, true)
         } else {
@@ -681,7 +681,7 @@ impl MirConstEvalVal {
 }
 
 impl AstLowerer {
-    pure fn const_int_suffix_info(self, suf Text) Option[(Int, Bool, Bool)] {
+    pure fn const_int_suffix_info(self, suf Text) Option[(int, bool, bool)] {
         if suf.is_empty() { return Some((64, false, true)) }
         if suf.match("i8" | "wi8" | "si8") { return Some((8, false, false)) }
         if suf.match("u8" | "wu8" | "su8") { return Some((8, true, false)) }
@@ -696,7 +696,7 @@ impl AstLowerer {
         None
     }
 
-    pure fn const_val_from_binding(self, cidx Int) Option[MirConstEvalVal] {
+    pure fn const_val_from_binding(self, cidx int) Option[MirConstEvalVal] {
         if cidx < 0 || cidx >= self.consts.len() {
             return None
         }
@@ -720,8 +720,8 @@ impl AstLowerer {
     pure fn eval_const_single_stmt_expr(
         self,
         stmts List[syntax.StmtId],
-        depth Int,
-        in_wrap Bool
+        depth int,
+        in_wrap bool
     ) Option[MirConstEvalVal] {
         if stmts.len() != 1 || !stmts[0].is_some() {
             return None
@@ -741,7 +741,7 @@ impl AstLowerer {
         self.eval_const_int_val_d(self.arena.exprs[eidx], mir_inc(depth), in_wrap)
     }
 
-    pure fn eval_const_int_cast(self, sv MirConstEvalVal, en syntax.ExprNode, depth Int) Option[MirConstEvalVal] {
+    pure fn eval_const_int_cast(self, sv MirConstEvalVal, en syntax.ExprNode, depth int) Option[MirConstEvalVal] {
         if en.text == ".as?" || en.flag {
             return None
         }
@@ -761,11 +761,11 @@ impl AstLowerer {
                     return None
                 }
             } else if sv.is_unsigned && duns {
-                if dbits < sv.bits && sv.as_u64() > dst_ty.kind.int_max_i64().wrapping_as(UInt64) {
+                if dbits < sv.bits && sv.as_u64() > dst_ty.kind.int_max_i64().wrapping_as(u64) {
                     return None
                 }
             } else if sv.is_unsigned && !duns {
-                if dbits <= sv.bits && sv.as_u64() > dst_ty.kind.int_max_i64().wrapping_as(UInt64) {
+                if dbits <= sv.bits && sv.as_u64() > dst_ty.kind.int_max_i64().wrapping_as(u64) {
                     return None
                 }
             } else if dbits < sv.bits {
@@ -778,7 +778,7 @@ impl AstLowerer {
         Some(MirConstEvalVal.make(sv.val, dbits, duns, false))
     }
 
-    pure fn eval_const_int_bin(self, en syntax.ExprNode, depth Int, in_wrap Bool) Option[MirConstEvalVal] {
+    pure fn eval_const_int_bin(self, en syntax.ExprNode, depth int, in_wrap bool) Option[MirConstEvalVal] {
         if !en.lhs.is_some() || !en.rhs.is_some() {
             return None
         }
@@ -803,7 +803,7 @@ impl AstLowerer {
                     let ua = comb.with_val(lv.val).as_u64()
                     let ub = comb.with_val(rv.val).as_u64()
                     if ub == 0u64 { return None }
-                    return Some(comb.with_val((ua / ub).wrapping_as(Int)))
+                    return Some(comb.with_val((ua / ub).wrapping_as(int)))
                 }
                 let sa = comb.with_val(lv.val).as_signed()
                 let sb = comb.with_val(rv.val).as_signed()
@@ -815,7 +815,7 @@ impl AstLowerer {
                     let ua = comb.with_val(lv.val).as_u64()
                     let ub = comb.with_val(rv.val).as_u64()
                     if ub == 0u64 { return None }
-                    return Some(comb.with_val((ua % ub).wrapping_as(Int)))
+                    return Some(comb.with_val((ua % ub).wrapping_as(int)))
                 }
                 let sa = comb.with_val(lv.val).as_signed()
                 let sb = comb.with_val(rv.val).as_signed()
@@ -835,8 +835,8 @@ impl AstLowerer {
                 if w <= 0 || w > 64 || rv.val < 0 || rv.val >= w { return None }
                 if lv.is_unsigned {
                     let ua = lv.as_u64()
-                    let ush = rv.val.wrapping_as(UInt64)
-                    return Some(lv.with_val((wrapping { ua >> ush }).wrapping_as(Int)))
+                    let ush = rv.val.wrapping_as(u64)
+                    return Some(lv.with_val((wrapping { ua >> ush }).wrapping_as(int)))
                 }
                 let sa = lv.as_signed()
                 Some(lv.with_val(wrapping { sa >> rv.val }))
@@ -877,7 +877,7 @@ impl AstLowerer {
         }
     }
 
-    pure fn eval_const_int_val_d(self, en syntax.ExprNode, depth Int, in_wrap Bool) Option[MirConstEvalVal] {
+    pure fn eval_const_int_val_d(self, en syntax.ExprNode, depth int, in_wrap bool) Option[MirConstEvalVal] {
         if depth > 64 {
             return None
         }
@@ -1051,7 +1051,7 @@ impl AstLowerer {
     }
 
     /// Evaluates a compile-time constant integer (or boolean) expression fail-closed (`None` on unsupported/invalid).
-    pure fn eval_const_int_expr(self, en syntax.ExprNode) Option[Int] {
+    pure fn eval_const_int_expr(self, en syntax.ExprNode) Option[int] {
         match self.eval_const_int_val_d(en, 0, self.in_wrapping) {
             Some(v) => Some(v.val)
             None => None
@@ -1059,11 +1059,11 @@ impl AstLowerer {
     }
 
     /// Compatibility wrapper returning `0` on `None`; fail-closed callers MUST use `eval_const_int_expr`.
-    pure fn try_const_int_expr(self, en syntax.ExprNode) Int {
+    pure fn try_const_int_expr(self, en syntax.ExprNode) int {
         self.eval_const_int_expr(en) ?? 0
     }
 
-    pure fn eval_const_text_expr_d(self, en syntax.ExprNode, depth Int) Option[Text] {
+    pure fn eval_const_text_expr_d(self, en syntax.ExprNode, depth int) Option[Text] {
         if depth > 64 {
             return None
         }
@@ -1109,7 +1109,7 @@ impl AstLowerer {
     }
 
     /// Registers a top-level scalar, boolean, float, string, or `@embed(...)` static `.rodata` `const` fail-closed.
-    pure fn register_const_decl(inout self, d syntax.DeclNode) Result[Bool, Text] {
+    pure fn register_const_decl(inout self, d syntax.DeclNode) Result[bool, Text] {
         if self.register_embed_const_decl(d)? {
             return Ok(true)
         }

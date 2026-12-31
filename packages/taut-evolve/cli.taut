@@ -18,8 +18,8 @@ pub enum EvolveCmd {
 
 /// Structured output returned by `EvolveCli.run_args`.
 pub record EvolveCliResult {
-    ok          Bool
-    exit_code   Int
+    ok          bool
+    exit_code   int
     json_output Text
     text_output Text
     where exit_code >= 0 && exit_code <= 2 && (!ok || exit_code == 0) && (ok || exit_code > 0)
@@ -79,7 +79,7 @@ pure fn parse_compat_mode(raw Text) Result[CompatMode, Text]
 /// Runs a deterministic end-to-end verification trace of both rolling-upgrade and
 /// dual-write backfill protocols, returning a machine-readable JSON audit payload.
 @verify.lean("proofs/lean4/Tier2PackagesSoundness.lean#thm_verify_upgrade_protocols_json_contract")
-pub pure fn verify_upgrade_protocols_json() (Bool, Text) {
+pub pure fn verify_upgrade_protocols_json() (bool, Text) {
     // 1. Mixed-version rolling upgrade trace: Canary -> Rollback -> Full Rollout -> Cutover -> Drain
     let u0 = ClusterUpgradeState.initial()
     let u_ok = match u0.step(UpgradeCanaryN0) {

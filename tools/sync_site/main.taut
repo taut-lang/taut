@@ -20,13 +20,13 @@ impl GeneratedFile {
 pub record SyncSummary {
     pub files      List[GeneratedFile]
     pub std_ns     List[StdNamespaceEntry]
-    pub total_mods Int
-    pub n_keywords Int
-    pub n_attrs    Int
-    pub n_cli_cmds Int
-    pub n_errors   Int
-    pub n_adrs     Int
-    pub n_benches  Int
+    pub total_mods int
+    pub n_keywords int
+    pub n_attrs    int
+    pub n_cli_cmds int
+    pub n_errors   int
+    pub n_adrs     int
+    pub n_benches  int
 }
 
 pub record SiteSyncer {
@@ -183,7 +183,7 @@ impl SiteSyncer {
         errs
     }
 
-    pub fn sync_all(self, check_only Bool) Int {
+    pub fn sync_all(self, check_only bool) int {
         let summary = match self.build_outputs() {
             Ok(s) => s
             Err(msg) => {
@@ -274,8 +274,8 @@ impl SiteSyncer {
 }
 
 pub record SyncSiteCli {
-    pub check_only Bool
-    pub show_help  Bool
+    pub check_only bool
+    pub show_help  bool
     pub root_dir   Text
 }
 
@@ -320,7 +320,7 @@ impl SyncSiteCli {
         io.println("  --root ROOT  Repository root directory (default: .)")
     }
 
-    pub fn run(self) Int {
+    pub fn run(self) int {
         if self.show_help {
             SyncSiteCli.print_help()
             return 0
@@ -329,7 +329,7 @@ impl SyncSiteCli {
     }
 }
 
-pub fn main() Int {
+pub fn main() int {
     let cli = match SyncSiteCli.parse(args.program_args()) {
         Ok(c) => c
         Err(msg) => {

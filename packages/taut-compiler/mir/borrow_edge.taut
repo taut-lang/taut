@@ -21,7 +21,7 @@ impl MirModule {
         self.view_records.push(rec_name)
     }
 
-    pure fn register_external_borrow(inout self, fn_name Text, param_idx Int) {
+    pure fn register_external_borrow(inout self, fn_name Text, param_idx int) {
         if fn_name.is_empty() || param_idx < 0 {
             return
         }
@@ -37,7 +37,7 @@ impl MirModule {
     }
 
     /// True iff `rec_name` is a `@mem.view` record (explicit `@mem.view` or builtin `Span`/`MutSpan`/`SpanCursor`).
-    pure fn is_view_record_name(self, rec_name Text) Bool {
+    pure fn is_view_record_name(self, rec_name Text) bool {
         if rec_name.is_empty() {
             return false
         }
@@ -65,7 +65,7 @@ impl MirModule {
     }
 
     /// True iff `ty` is a zero-RC `@mem.view` record type.
-    pub pure fn is_view_type(self, ty MirType) Bool
+    pub pure fn is_view_type(self, ty MirType) bool
         ensures !result || ty.kind.tag() == MirTypeKind.MtRecord.tag()
     {
         if ty.kind.tag() == MirTypeKind.MtRecord.tag() {
@@ -76,7 +76,7 @@ impl MirModule {
     }
 
     /// True iff `ty` is a closed zero-payload unit enum whose every variant tag lies in `0..255`.
-    pub pure fn is_immortal_unit_enum_ty(self, ty MirType) Bool
+    pub pure fn is_immortal_unit_enum_ty(self, ty MirType) bool
         ensures !result || ty.kind.tag() == MirTypeKind.MtEnum.tag()
     {
         if ty.kind.tag() != MirTypeKind.MtEnum.tag() || ty.name.is_empty() { false } else {
@@ -96,14 +96,14 @@ impl MirModule {
     }
 
     /// True iff `ty` requires zero Perceus RC traffic (`@mem.view` or immortal static unit enum).
-    pub pure fn is_zero_rc_managed_ty(self, ty MirType) Bool
+    pub pure fn is_zero_rc_managed_ty(self, ty MirType) bool
         ensures !result || ty.kind.tag() == MirTypeKind.MtRecord.tag() || ty.kind.tag() == MirTypeKind.MtEnum.tag()
     {
         if ty.kind.tag() == MirTypeKind.MtRecord.tag() { self.is_view_type(ty) } else if ty.kind.tag() == MirTypeKind.MtEnum.tag() { self.is_immortal_unit_enum_ty(ty) } else { false }
     }
 
     /// Resolves `@mem.borrows(param)` argument index (`>= 0`, or `-1` if non-borrowing) for `fn_name`.
-    pure fn find_borrow_arg_idx(self, fn_name Text) Int {
+    pure fn find_borrow_arg_idx(self, fn_name Text) int {
         let fidx = self.find_func(fn_name)
         if fidx >= 0 && fidx < self.funcs.len() {
             if self.funcs[fidx].borrows_param_idx >= 0 {
@@ -130,7 +130,7 @@ impl MirModule {
 
 impl AstLowerer {
     /// Checks if `DkRecord` declaration `d` is a `@mem.view` record.
-    pure fn record_is_view_decl(d syntax.DeclNode) Bool {
+    pure fn record_is_view_decl(d syntax.DeclNode) bool {
         if AstLowerer.attrs_contain(d.attrs, "mem.view") || AstLowerer.attrs_contain(d.attrs, "view") {
             return true
         }
@@ -141,7 +141,7 @@ impl AstLowerer {
     }
 
     /// Extracts single-origin `@mem.borrows(param)` / `@borrows(param)` parameter index (`-1` if none).
-    pure fn extract_borrows_param_idx(self, d syntax.DeclNode) Int {
+    pure fn extract_borrows_param_idx(self, d syntax.DeclNode) int {
         var ai = 0
         while ai < d.attrs.len() {
             let at = d.attrs[ai]
@@ -241,13 +241,13 @@ impl PerceusPlanner {
     ///   (3) aggregate `@mem.view` `OpAllocRecord` & `OpFieldGet`,
     pure fn propagate_view_borrow_inst(
         ins MirInst,
-        cap Int,
+        cap int,
         local_stores List[List[MirValId]],
-        is_view_val List[Bool],
+        is_view_val List[bool],
         inout edges List[BorrowEdge],
-        inout carries_borrow List[Bool],
-        inout is_borrow_parent List[Bool]
-    ) Bool {
+        inout carries_borrow List[bool],
+        inout is_borrow_parent List[bool]
+    ) bool {
         if !ins.dst.is_some() {
             return false
         }
@@ -318,11 +318,11 @@ impl PerceusPlanner {
     pure fn propagate_view_borrow_edge_args(
         edge_args List[MirValId],
         tgt_params List[MirBlockParam],
-        cap Int,
-        is_view_val List[Bool],
+        cap int,
+        is_view_val List[bool],
         inout edges List[BorrowEdge],
-        inout carries_borrow List[Bool]
-    ) Bool {
+        inout carries_borrow List[bool]
+    ) bool {
         var changed = false
         var ai = 0
         while ai < edge_args.len() && ai < tgt_params.len() {
@@ -352,8 +352,8 @@ impl PerceusPlanner {
     pure fn collect_view_borrow_edges(
         m MirModule,
         f MirFunc,
-        cap Int
-    ) (List[BorrowEdge], List[Bool]) {
+        cap int
+    ) (List[BorrowEdge], List[bool]) {
         var edges List[BorrowEdge] = []
         var is_view_val = List.filled(cap, false)
         var carries_borrow = List.filled(cap, false)
@@ -485,7 +485,7 @@ impl PerceusPlanner {
 // Borrowed-Param Local Elimination & Callee-Unique (`__uniq`) Specialization
 
 impl MirFunc {
-    pub pure fn has_any_unique_inout(self) Bool
+    pub pure fn has_any_unique_inout(self) bool
         ensures self.unique_inout_params.len() == 0 => !result
     {
         if self.unique_inout_params.len() == 0 { false } else {
@@ -498,7 +498,7 @@ impl MirFunc {
         }
     }
 
-    pub pure fn param_is_unique_inout(self, pi Int) Bool
+    pub pure fn param_is_unique_inout(self, pi int) bool
         ensures pi < 0 => !result
     {
         if pi < 0 { false } else {
@@ -507,7 +507,7 @@ impl MirFunc {
         }
     }
 
-    pub pure fn local_is_unique_inout(self, lid Int) Bool
+    pub pure fn local_is_unique_inout(self, lid int) bool
         ensures lid < 0 => !result
     {
         if lid < 0 || lid >= self.locals.len() || !self.locals[lid].is_inout
@@ -525,7 +525,7 @@ impl MirFunc {
 
 /// Fail-closed transitive type-aliasing predicate: returns `false` ONLY when values/fields of `ta`
 /// and `tb` are statically guaranteed disjoint (e.g. `Decoder` vs `Rng`, `List[Float32]` vs `Rng`).
-pure fn mir_types_may_alias(m MirModule, ta MirType, tb MirType, depth Int) Bool {
+pure fn mir_types_may_alias(m MirModule, ta MirType, tb MirType, depth int) bool {
     if depth > 5 { return true }
     let ka = ta.kind.tag()
     let kb = tb.kind.tag()
@@ -598,11 +598,11 @@ pure fn mir_collect_val_tys(f MirFunc) List[MirType] {
 
 /// Returns `true` iff `addr_v` (`OpLocalAddr(rec_lid)`) on an `inout` record is used strictly
 /// for in-place `OpCowEnsureUnique` + field get / scalar field set / in-place field CoW (no escapes).
-pure fn mir_inout_rec_addr_is_inplace_cow_only(f MirFunc, addr_v MirValId) Bool {
+pure fn mir_inout_rec_addr_is_inplace_cow_only(f MirFunc, addr_v MirValId) bool {
     if !addr_v.is_some() { return false }
     let ar = addr_v.raw()
     let val_tys = mir_collect_val_tys(f)
-    var cow_vals List[Int] = []
+    var cow_vals List[int] = []
     var bi = 0
     while bi < f.blocks.len() {
         let blk = f.blocks[bi]
@@ -675,7 +675,7 @@ pure fn mir_inout_rec_addr_is_inplace_cow_only(f MirFunc, addr_v MirValId) Bool 
 /// Checks whether a callee's `inout` parameter `pi` (container or record) preserves uniqueness:
 /// zero `OpLocalStore`/`OpRcDropLocal`, zero aliasing snapshots/escapes, and strictly in-place
 /// non-growing CoW mutations (or forwarding to `StaysUnique` sub-callees).
-pure fn mir_fn_inout_param_stays_unique(m MirModule, f MirFunc, pi Int, depth Int) Bool {
+pure fn mir_fn_inout_param_stays_unique(m MirModule, f MirFunc, pi int, depth int) bool {
     if depth > 4 || f.is_extern || f.blocks.len() == 0 || pi < 0 || pi >= f.params.len() {
         return false
     }
@@ -779,7 +779,7 @@ pure fn mir_fn_inout_param_stays_unique(m MirModule, f MirFunc, pi Int, depth In
 
 /// Checks whether a callee's non-`inout` parameter `pi` is strictly read-only and never escapes
 /// (zero stores to other locals/fields/lists, zero return, zero calls taking it except read-only).
-pure fn mir_fn_byval_param_readonly_noescape(f MirFunc, pi Int) Bool {
+pure fn mir_fn_byval_param_readonly_noescape(f MirFunc, pi int) bool {
     if f.is_extern || f.blocks.len() == 0 || pi < 0 || pi >= f.params.len() || f.params[pi].is_inout {
         return false
     }
@@ -857,10 +857,10 @@ pure fn mir_call_safe_for_inout_region(
     m MirModule,
     f MirFunc,
     ins MirInst,
-    lid Int,
+    lid int,
     val_tys List[MirType],
-    own_field_addrs List[Bool]
-) Bool {
+    own_field_addrs List[bool]
+) bool {
     let gidx = if ins.imm_int >= 0 && ins.imm_int < m.funcs.len() && m.funcs[ins.imm_int].name == ins.imm_str {
         ins.imm_int
     } else {
@@ -1080,14 +1080,14 @@ pure fn mir_elim_readonly_param_locals(m MirModule, inout f MirFunc) {
 pure fn verify_hoisted_rec_scalar_cow_unique(
     m MirModule,
     f MirFunc,
-    use_bi Int,
-    ur Int,
-    def_b Int,
-    def_i Int,
-    lid Int,
-    idom List[Int],
-    reachable List[Bool]
-) Result[Bool, Text] {
+    use_bi int,
+    ur int,
+    def_b int,
+    def_i int,
+    lid int,
+    idom List[int],
+    reachable List[bool]
+) Result[bool, Text] {
     if lid < 0 || lid >= f.locals.len() || !mir_is_cow_hoistable_record_ty(f.locals[lid].ty) {
         return Err("SSA error in `" ++ f.name ++ "`: CgUnique hoisted record CoW requires record/tuple OpLocalAddr")
     }
@@ -1181,8 +1181,8 @@ pure fn verify_unique_inout_local_mutation(
     m MirModule,
     f MirFunc,
     u_val MirValId,
-    def_block List[Int]
-) Result[Bool, Text] {
+    def_block List[int]
+) Result[bool, Text] {
     let ur = u_val.raw()
     if !u_val.is_some() || ur < 0 || ur >= def_block.len() {
         return Err("SSA error in `" ++ f.name ++ "`: unique_inout CgUnique target out of range")
@@ -1224,23 +1224,23 @@ pure fn verify_unique_inout_local_mutation(
 pure fn mir_inout_region_is_alias_free(
     m MirModule,
     f MirFunc,
-    lid Int,
-    region List[Bool],
-    def_b Int,
-    def_i Int
-) Bool {
+    lid int,
+    region List[bool],
+    def_b int,
+    def_i int
+) bool {
     mir_inout_region_is_alias_free_ext(m, f, lid, region, def_b, def_i, [])
 }
 
 pure fn mir_inout_region_is_alias_free_ext(
     m MirModule,
     f MirFunc,
-    lid Int,
-    region List[Bool],
-    def_b Int,
-    def_i Int,
-    own_field_addrs List[Bool]
-) Bool {
+    lid int,
+    region List[bool],
+    def_b int,
+    def_i int,
+    own_field_addrs List[bool]
+) bool {
     let val_tys = mir_collect_val_tys(f)
     let cap = val_tys.len()
     var bi = 0

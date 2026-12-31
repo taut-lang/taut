@@ -15,12 +15,12 @@ fn test_d88_end_to_end_enforcement_negative_controls_and_impl_hygiene() {
     // 1. `@file(mem.no_heap)` rejects direct, transitive, `impl`-method, and `@test` allocators fail-closed!
     let neg_trans_heap = """
 @file(mem.no_heap)
-pub fn helper_alloc() List[Int] {
-    var xs List[Int] = []
+pub fn helper_alloc() List[int] {
+    var xs List[int] = []
     xs.push(42)
     xs
 }
-pub fn caller_trans() Int {
+pub fn caller_trans() int {
     let ys = helper_alloc()
     ys.len()
 }
@@ -30,11 +30,11 @@ pub fn caller_trans() Int {
 
     // 2. `@file(verify.checkfree)` rejects unproved overflow, div-by-zero, OOB index, impl method, & transitive traps!
     let neg_cf_cases = [
-        "@file(verify.checkfree)\npub pure fn ovf(a Int, b Int) Int { a + b }\n",
-        "@file(verify.checkfree)\npub pure fn dz(a Int, b Int) Int { a / b }\n",
-        "@file(verify.checkfree)\npub pure fn oob(xs List[Int], i Int) Int { xs[i] }\n",
-        "@file(verify.checkfree)\npub record Box { pub v Int }\nimpl Box {\n    pub pure fn bump(self, d Int) Int { self.v + d }\n}\n",
-        "@file(verify.checkfree)\n@test\nfn test_traps_not_exempt(a Int, b Int) { assert a + b >= 0 }\n",
+        "@file(verify.checkfree)\npub pure fn ovf(a int, b int) int { a + b }\n",
+        "@file(verify.checkfree)\npub pure fn dz(a int, b int) int { a / b }\n",
+        "@file(verify.checkfree)\npub pure fn oob(xs List[int], i int) int { xs[i] }\n",
+        "@file(verify.checkfree)\npub record Box { pub v int }\nimpl Box {\n    pub pure fn bump(self, d int) int { self.v + d }\n}\n",
+        "@file(verify.checkfree)\n@test\nfn test_traps_not_exempt(a int, b int) { assert a + b >= 0 }\n",
     ]
     var ci = 0
     while ci < neg_cf_cases.len() {
@@ -48,14 +48,14 @@ pub fn caller_trans() Int {
 
     // 3. Forbidden `impl`-level attributes & safety opt-outs MUST fail closed in PureVerifier (`E0701`)!
     let bad_impl_cases = [
-        "pub record R { pub x Int }\n@unsafe\nimpl R {\n    pub pure fn f(self) Int { self.x }\n}\n",
-        "pub record R { pub x Int }\n@verify.trusted\nimpl R {\n    pub pure fn f(self) Int { self.x }\n}\n",
-        "pub record R { pub x Int }\n@verify.assume\nimpl R {\n    pub pure fn f(self) Int { self.x }\n}\n",
-        "pub record R { pub x Int }\n@verify.axiom\nimpl R {\n    pub pure fn f(self) Int { self.x }\n}\n",
-        "pub record R { pub x Int }\n@ffi.export\nimpl R {\n    pub pure fn f(self) Int { self.x }\n}\n",
-        "pub record R { pub x Int }\n@mem.fip\nimpl R {\n    pub pure fn f(self) Int { self.x }\n}\n",
-        "pub record R { pub x Int }\n@test\nimpl R {\n    pub pure fn f(self) Int { self.x }\n}\n",
-        "pub record R { pub x Int }\n@allow(heap_alloc)\nimpl R {\n    pub pure fn f(self) Int { self.x }\n}\n",
+        "pub record R { pub x int }\n@unsafe\nimpl R {\n    pub pure fn f(self) int { self.x }\n}\n",
+        "pub record R { pub x int }\n@verify.trusted\nimpl R {\n    pub pure fn f(self) int { self.x }\n}\n",
+        "pub record R { pub x int }\n@verify.assume\nimpl R {\n    pub pure fn f(self) int { self.x }\n}\n",
+        "pub record R { pub x int }\n@verify.axiom\nimpl R {\n    pub pure fn f(self) int { self.x }\n}\n",
+        "pub record R { pub x int }\n@ffi.export\nimpl R {\n    pub pure fn f(self) int { self.x }\n}\n",
+        "pub record R { pub x int }\n@mem.fip\nimpl R {\n    pub pure fn f(self) int { self.x }\n}\n",
+        "pub record R { pub x int }\n@test\nimpl R {\n    pub pure fn f(self) int { self.x }\n}\n",
+        "pub record R { pub x int }\n@allow(heap_alloc)\nimpl R {\n    pub pure fn f(self) int { self.x }\n}\n",
     ]
     var bi = 0
     while bi < bad_impl_cases.len() {
@@ -66,10 +66,10 @@ pub fn caller_trans() Int {
 
     // 4. Bare unqualified shorthands in `@file(...)` fail closed (`E0701`) with exact D-88 qualified guidance!
     let shorthand_cases = [
-        ("@file(no_heap)\npub pure fn f() Int { 0 }\n", "mem.no_heap"),
-        ("@file(no_cow)\npub pure fn f() Int { 0 }\n", "mem.no_cow"),
-        ("@file(checkfree)\npub pure fn f() Int { 0 }\n", "verify.checkfree"),
-        ("@file(max_stack(4096))\npub pure fn f() Int { 0 }\n", "mem.max_stack(N)"),
+        ("@file(no_heap)\npub pure fn f() int { 0 }\n", "mem.no_heap"),
+        ("@file(no_cow)\npub pure fn f() int { 0 }\n", "mem.no_cow"),
+        ("@file(checkfree)\npub pure fn f() int { 0 }\n", "verify.checkfree"),
+        ("@file(max_stack(4096))\npub pure fn f() int { 0 }\n", "mem.max_stack(N)"),
     ]
     var si = 0
     while si < shorthand_cases.len() {
@@ -86,8 +86,8 @@ pub fn caller_trans() Int {
     // 5. `@file(deny(warnings))` promotes legacy `wrapping { x.as(Int) }` (`W0460`) to fail-closed `E0701`!
     let neg_deny_warn = """
 @file(deny(warnings))
-pub pure fn old_wrap(x Int) Int {
-    wrapping { x.as(Int) }
+pub pure fn old_wrap(x int) int {
+    wrapping { x.as(int) }
 }
 """
     let r_dw = PureVerifier.check_source(neg_deny_warn, false)
@@ -95,15 +95,15 @@ pub pure fn old_wrap(x Int) Int {
 
     let pos_deny_warn = """
 @file(deny(warnings))
-pub pure fn clean_cast(x Int) Int {
-    x.wrapping_as(Int)
+pub pure fn clean_cast(x int) int {
+    x.wrapping_as(int)
 }
 """
     let r_dw_ok = PureVerifier.check_source(pos_deny_warn, false)
     testing.assert_true(r_dw_ok.ok, "D-88: clean code under @file(deny(warnings)) MUST pass")
 
     // 6. Multi-file bundle lowering rejects forbidden `impl` attrs & lowers `@file(...)` strictly per file!
-    let bundle_bad = "@file(mem.no_heap)\npub record R { pub x Int }\n@verify.trusted\nimpl R {\n    pub pure fn f(self) Int { self.x }\n}\n"
+    let bundle_bad = "@file(mem.no_heap)\npub record R { pub x int }\n@verify.trusted\nimpl R {\n    pub pure fn f(self) int { self.x }\n}\n"
     match syntax.Parser.parse_source(bundle_bad) {
         Ok(pb) => {
             testing.assert_true(
@@ -118,8 +118,8 @@ pub pure fn clean_cast(x Int) Int {
 @test
 fn test_scheme_a_l0_bce_parity_all_five_container_types() {
     // 1. `List[Int]` BCE parity: `xs.len()` vs `len(xs)`
-    let list_dot = "@verify.checkfree\npub pure fn get_list(xs List[Int], i Int) Int\n    requires i >= 0 && i < xs.len()\n{\n    xs[i]\n}\n"
-    let list_proc = "@verify.checkfree\npub pure fn get_list(xs List[Int], i Int) Int\n    requires i >= 0 && i < len(xs)\n{\n    xs[i]\n}\n"
+    let list_dot = "@verify.checkfree\npub pure fn get_list(xs List[int], i int) int\n    requires i >= 0 && i < xs.len()\n{\n    xs[i]\n}\n"
+    let list_proc = "@verify.checkfree\npub pure fn get_list(xs List[int], i int) int\n    requires i >= 0 && i < len(xs)\n{\n    xs[i]\n}\n"
     let r_ld = PureVerifier.check_source(list_dot, false)
     let r_lp = PureVerifier.check_source(list_proc, false)
     testing.assert_true(r_ld.ok && r_lp.ok, "List[Int] BCE: both xs.len() and len(xs) must verify checkfree")
@@ -127,8 +127,8 @@ fn test_scheme_a_l0_bce_parity_all_five_container_types() {
     testing.assert_true(r_ld.hir.proved_sites.len() == r_lp.hir.proved_sites.len(), "List[Int] BCE: identical proved_sites")
 
     // 2. `Slice[Int]` BCE parity: `s.len()` vs `len(s)`
-    let slice_dot = "@verify.checkfree\npub pure fn get_slice(s Slice[Int], i Int) Int\n    requires i >= 0 && i < s.len()\n{\n    s[i]\n}\n"
-    let slice_proc = "@verify.checkfree\npub pure fn get_slice(s Slice[Int], i Int) Int\n    requires i >= 0 && i < len(s)\n{\n    s[i]\n}\n"
+    let slice_dot = "@verify.checkfree\npub pure fn get_slice(s Slice[int], i int) int\n    requires i >= 0 && i < s.len()\n{\n    s[i]\n}\n"
+    let slice_proc = "@verify.checkfree\npub pure fn get_slice(s Slice[int], i int) int\n    requires i >= 0 && i < len(s)\n{\n    s[i]\n}\n"
     let r_sd = PureVerifier.check_source(slice_dot, false)
     let r_sp = PureVerifier.check_source(slice_proc, false)
     testing.assert_true(r_sd.ok && r_sp.ok, "Slice[Int] BCE: both s.len() and len(s) must verify checkfree")
@@ -136,8 +136,8 @@ fn test_scheme_a_l0_bce_parity_all_five_container_types() {
     testing.assert_true(r_sd.hir.proved_sites.len() == r_sp.hir.proved_sites.len(), "Slice[Int] BCE: identical proved_sites")
 
     // 3. `Text` BCE parity: `t.len()` vs `len(t)`
-    let text_dot = "@verify.checkfree\npub pure fn get_text_byte(t Text, i Int) Int\n    requires i >= 0 && i < t.len()\n{\n    t[i]\n}\n"
-    let text_proc = "@verify.checkfree\npub pure fn get_text_byte(t Text, i Int) Int\n    requires i >= 0 && i < len(t)\n{\n    t[i]\n}\n"
+    let text_dot = "@verify.checkfree\npub pure fn get_text_byte(t Text, i int) int\n    requires i >= 0 && i < t.len()\n{\n    t[i]\n}\n"
+    let text_proc = "@verify.checkfree\npub pure fn get_text_byte(t Text, i int) int\n    requires i >= 0 && i < len(t)\n{\n    t[i]\n}\n"
     let r_td = PureVerifier.check_source(text_dot, false)
     let r_tp = PureVerifier.check_source(text_proc, false)
     testing.assert_true(r_td.ok && r_tp.ok, "Text BCE: both t.len() and len(t) must verify checkfree")
@@ -145,8 +145,8 @@ fn test_scheme_a_l0_bce_parity_all_five_container_types() {
     testing.assert_true(r_td.hir.proved_sites.len() == r_tp.hir.proved_sites.len(), "Text BCE: identical proved_sites")
 
     // 4. `Bytes` BCE parity: `bs.len()` vs `len(bs)`
-    let bytes_dot = "@verify.checkfree\npub pure fn get_byte(bs Bytes, i Int) UInt8\n    requires i >= 0 && i < bs.len()\n{\n    bs[i]\n}\n"
-    let bytes_proc = "@verify.checkfree\npub pure fn get_byte(bs Bytes, i Int) UInt8\n    requires i >= 0 && i < len(bs)\n{\n    bs[i]\n}\n"
+    let bytes_dot = "@verify.checkfree\npub pure fn get_byte(bs Bytes, i int) u8\n    requires i >= 0 && i < bs.len()\n{\n    bs[i]\n}\n"
+    let bytes_proc = "@verify.checkfree\npub pure fn get_byte(bs Bytes, i int) u8\n    requires i >= 0 && i < len(bs)\n{\n    bs[i]\n}\n"
     let r_bd = PureVerifier.check_source(bytes_dot, false)
     let r_bp = PureVerifier.check_source(bytes_proc, false)
     testing.assert_true(r_bd.ok && r_bp.ok, "Bytes BCE: both bs.len() and len(bs) must verify checkfree")
@@ -154,8 +154,8 @@ fn test_scheme_a_l0_bce_parity_all_five_container_types() {
     testing.assert_true(r_bd.hir.proved_sites.len() == r_bp.hir.proved_sites.len(), "Bytes BCE: identical proved_sites")
 
     // 5. Fixed-size array `[Int; 8]` parameter & local `[0; 16]` BCE + exact length parity!
-    let arr_dot = "@verify.checkfree\npub pure fn get_arr(a [Int; 8], i Int) Int\n    requires i >= 0 && i < a.len()\n    ensures a.len() == 8\n{\n    a[i]\n}\n"
-    let arr_proc = "@verify.checkfree\npub pure fn get_arr(a [Int; 8], i Int) Int\n    requires i >= 0 && i < len(a)\n    ensures len(a) == 8\n{\n    a[i]\n}\n"
+    let arr_dot = "@verify.checkfree\npub pure fn get_arr(a [int; 8], i int) int\n    requires i >= 0 && i < a.len()\n    ensures a.len() == 8\n{\n    a[i]\n}\n"
+    let arr_proc = "@verify.checkfree\npub pure fn get_arr(a [int; 8], i int) int\n    requires i >= 0 && i < len(a)\n    ensures len(a) == 8\n{\n    a[i]\n}\n"
     let r_ad = PureVerifier.check_source(arr_dot, false)
     let r_ap = PureVerifier.check_source(arr_proc, false)
     testing.assert_true(r_ad.ok && r_ap.ok, "[Int; 8] BCE: both a.len() and len(a) must verify checkfree & == 8")
@@ -163,16 +163,16 @@ fn test_scheme_a_l0_bce_parity_all_five_container_types() {
     testing.assert_true(r_ad.hir.proved_sites.len() == r_ap.hir.proved_sites.len(), "[Int; 8] BCE: identical proved_sites")
 
     // Local `[0; 16]` repeat literal: proves `buf.len() == 16`, `len(buf) == 16`, elides `buf[15]`, rejects `buf[16]`!
-    let rep_ok = "@verify.checkfree\npub pure fn use_rep() Int\n    ensures result == 16\n{\n    let buf [Int; 16] = [0; 16]\n    let x = buf[15]\n    discard x\n    buf.len()\n}\n"
+    let rep_ok = "@verify.checkfree\npub pure fn use_rep() int\n    ensures result == 16\n{\n    let buf [int; 16] = [0; 16]\n    let x = buf[15]\n    discard x\n    buf.len()\n}\n"
     let r_ro = PureVerifier.check_source(rep_ok, false)
     testing.assert_true(r_ro.ok && r_ro.all_clauses_proved(), "[0; 16] local repeat must prove len==16 & elide buf[15]")
 
-    let rep_oob = "pub pure fn bad_rep(a [Int; 8]) Int { a[8] }\n"
+    let rep_oob = "pub pure fn bad_rep(a [int; 8]) int { a[8] }\n"
     let r_roob = PureVerifier.check_source(rep_oob, false)
     testing.assert_true(!r_roob.ok && r_roob.has_code(DiagCode.E0410), "[Int; 8] OOB a[8] MUST fail closed E0410")
 
     // Off-by-one OOB negative control on Slice[Int] (`i <= s.len()`)
-    let slice_oob = "pub pure fn bad_slice_oob(s Slice[Int], i Int) Int\n    requires i >= 0 && i <= s.len()\n{\n    s[i]\n}\n"
+    let slice_oob = "pub pure fn bad_slice_oob(s Slice[int], i int) int\n    requires i >= 0 && i <= s.len()\n{\n    s[i]\n}\n"
     let r_soob = PureVerifier.check_source(slice_oob, false)
     testing.assert_true(!r_soob.ok && r_soob.has_code(DiagCode.E0410), "Slice[Int] off-by-one i <= s.len() MUST fail closed E0410")
 }
@@ -180,22 +180,22 @@ fn test_scheme_a_l0_bce_parity_all_five_container_types() {
 @test
 fn test_scheme_a_smt_and_lean4_parity_all_five_container_types() {
     let type_specs = [
-        ("List[Int]", false),
-        ("Slice[Int]", false),
+        ("List[int]", false),
+        ("Slice[int]", false),
         ("Text", false),
         ("Bytes", false),
-        ("[Int; 8]", true),
+        ("[int; 8]", true),
     ]
     var i = 0
     while i < type_specs.len() {
         let (ty_str, is_fixed) = type_specs[i]
-        let dot_src = "pub pure fn len_plus_one(xs " ++ ty_str ++ ") Int\n"
+        let dot_src = "pub pure fn len_plus_one(xs " ++ ty_str ++ ") int\n"
             ++ "    requires xs.len() <= 1000\n"
             ++ "    ensures result == xs.len() + 1 && result >= 1\n"
             ++ "{\n"
             ++ "    xs.len() + 1\n"
             ++ "}\n"
-        let proc_src = "pub pure fn len_plus_one(xs " ++ ty_str ++ ") Int\n"
+        let proc_src = "pub pure fn len_plus_one(xs " ++ ty_str ++ ") int\n"
             ++ "    requires len(xs) <= 1000\n"
             ++ "    ensures result == len(xs) + 1 && result >= 1\n"
             ++ "{\n"
@@ -249,8 +249,8 @@ fn test_scheme_a_smt_and_lean4_parity_all_five_container_types() {
     }
 
     // D. Fixed-size array `[Int; 8]` exact constant length theorem (`ensures result == 8`) in BOTH SMT & Lean 4!
-    let fa_dot = "pub pure fn arr_len_exact(arr [Int; 8]) Int\n    ensures result == 8\n{\n    arr.len()\n}\n"
-    let fa_proc = "pub pure fn arr_len_exact(arr [Int; 8]) Int\n    ensures result == 8\n{\n    len(arr)\n}\n"
+    let fa_dot = "pub pure fn arr_len_exact(arr [int; 8]) int\n    ensures result == 8\n{\n    arr.len()\n}\n"
+    let fa_proc = "pub pure fn arr_len_exact(arr [int; 8]) int\n    ensures result == 8\n{\n    len(arr)\n}\n"
     let r_fd = PureVerifier.check_source(fa_dot, false)
     let r_fp = PureVerifier.check_source(fa_proc, false)
     testing.assert_true(r_fd.ok && r_fp.ok, "[Int; 8] exact len==8 verifies for both arr.len() and len(arr)")
@@ -270,7 +270,7 @@ fn test_scheme_a_smt_and_lean4_parity_all_five_container_types() {
     }
 
     // E. Fail-closed negative control: user record with custom `len(self)` MUST fail closed in SMT & Lean 4!
-    let custom_bad = "pub record BadLen { pub x Int }\nimpl BadLen { pub pure fn len(self) Int { -1 } }\npub pure fn bad_use(b BadLen) Int\n    ensures result >= 0\n{\n    b.len()\n}\n"
+    let custom_bad = "pub record BadLen { pub x int }\nimpl BadLen { pub pure fn len(self) int { -1 } }\npub pure fn bad_use(b BadLen) int\n    ensures result >= 0\n{\n    b.len()\n}\n"
     testing.assert_true(!PureVerifier.check_source(custom_bad, false).ok, "Custom BadLen.len() MUST fail L0")
     testing.assert_true(SchemeALenCanon.emit_smtlib2_source(custom_bad).is_err(), "Custom BadLen.len() MUST fail SMT-LIB2 export")
 }

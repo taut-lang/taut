@@ -22,12 +22,12 @@ pub enum DekRej {
 }
 
 pub record DekState {
-    w0 Bool
-    w1 Bool
-    sb0 Bool
-    sb1 Bool
-    pc0 Int // 0=idle, 1=want_buf, 2=fenced, 3=cs
-    pc1 Int
+    w0 bool
+    w1 bool
+    sb0 bool
+    sb1 bool
+    pc0 int // 0=idle, 1=want_buf, 2=fenced, 3=cs
+    pc1 int
     where 0 <= pc0 && pc0 <= 3 && 0 <= pc1 && pc1 <= 3
 }
 
@@ -39,7 +39,7 @@ pub pure fn dek_evs(_s DekState) List[DekEv] {
     [T0BufWant, T0Drain, T0Fence, T0Enter, T0Exit, T1BufWant, T1Drain, T1Fence, T1Enter, T1Exit]
 }
 
-pub pure fn inv_dek_mutex(s DekState) Bool {
+pub pure fn inv_dek_mutex(s DekState) bool {
     !(s.pc0 == 3 && s.pc1 == 3)
 }
 
@@ -70,4 +70,4 @@ impl StateMachine for DekState {
     }
 }
 
-pub fn main() Int { 0 }
+pub fn main() int { 0 }

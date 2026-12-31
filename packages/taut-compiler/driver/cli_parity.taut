@@ -26,7 +26,7 @@ pub record CompanionBuildHelper {}
 
 impl CompanionBuildHelper {
     /// Fail-closed pre-flight validation that every `--c-src` file exists on disk.
-    pub fn validate_c_srcs_exist(c_srcs List[Text]) Result[Bool, Text]
+    pub fn validate_c_srcs_exist(c_srcs List[Text]) Result[bool, Text]
         ensures match result { Ok(_) => true, Err(_) => c_srcs.len() > 0 }
     {
         if c_srcs.len() == 0 {
@@ -189,7 +189,7 @@ impl CompanionBuildHelper {
     }
 
     /// Strips symbols from a built executable or shared library when `--strip` is requested.
-    pub fn strip_artifact(out_path Text, kind BuildLibKind, target Text) Result[Bool, Text]
+    pub fn strip_artifact(out_path Text, kind BuildLibKind, target Text) Result[bool, Text]
         ensures match result { Ok(_) => out_path.len() > 0, Err(_) => true }
     {
         if out_path.len() == 0 {
@@ -218,7 +218,7 @@ impl CompanionBuildHelper {
     }
 
     /// Decodes `.kbc` bytes via `kova decode` and writes canonical `.kir` to `kir_out_path`.
-    pub fn emit_kir_file(kova_bin Text, kbc_path Text, kir_out_path Text) Result[Bool, Text]
+    pub fn emit_kir_file(kova_bin Text, kbc_path Text, kir_out_path Text) Result[bool, Text]
         ensures match result { Ok(_) => kbc_path.len() > 0 && kir_out_path.len() > 0, Err(_) => true }
     {
         if kbc_path.len() == 0 || kir_out_path.len() == 0 {
@@ -235,7 +235,7 @@ impl CompanionBuildHelper {
     }
 
     /// Disassembles compiled `.o` via `objdump -d` (fallback `llvm-objdump -d`) into `asm_out_path`.
-    pub fn emit_asm_file(obj_path Text, asm_out_path Text) Result[Bool, Text]
+    pub fn emit_asm_file(obj_path Text, asm_out_path Text) Result[bool, Text]
         ensures match result { Ok(_) => obj_path.len() > 0 && asm_out_path.len() > 0, Err(_) => true }
     {
         if obj_path.len() == 0 || asm_out_path.len() == 0 {
@@ -271,7 +271,7 @@ record ParsedPinEntry {
 pub record PinManifestAuditor {}
 
 impl PinManifestAuditor {
-    pure fn is_lower_hex_64(s Text) Bool {
+    pure fn is_lower_hex_64(s Text) bool {
         if !spec.sha256_hex_len_ok(s.len()) {
             return false
         }
@@ -312,7 +312,7 @@ impl PinManifestAuditor {
         out
     }
 
-    pure fn has_path_traversal(p Text) Bool {
+    pure fn has_path_traversal(p Text) bool {
         p.is_empty() || p.contains("..") || p.contains("\\") || p.starts_with("/")
     }
 
@@ -386,7 +386,7 @@ impl PinManifestAuditor {
         pins_path Text,
         root_override Text,
         scan_override Text
-    ) Result[(Int, Text), (Int, Text)]
+    ) Result[(int, Text), (int, Text)]
         ensures match result { Ok(_) => pins_path.len() > 0, Err(_) => true }
     {
         if pins_path.len() == 0 {
@@ -554,14 +554,14 @@ impl PinManifestAuditor {
 
 record RefinedBoundInfo {
     ty_name  Text
-    has_ge0  Bool
-    has_gt0  Bool
+    has_ge0  bool
+    has_gt0  bool
 }
 
 pub record RedundantCheckAuditor {}
 
 impl RedundantCheckAuditor {
-    pure fn expr_is_zero(arena syntax.AstArena, eid syntax.ExprId) Bool {
+    pure fn expr_is_zero(arena syntax.AstArena, eid syntax.ExprId) bool {
         let id = eid.raw()
         if id <= 0 || id > arena.exprs.len() {
             return false
@@ -595,9 +595,9 @@ impl RedundantCheckAuditor {
     pure fn analyze_where_pred(
         arena syntax.AstArena,
         eid syntax.ExprId,
-        inout has_ge0 Bool,
-        inout has_gt0 Bool,
-        depth Int
+        inout has_ge0 bool,
+        inout has_gt0 bool,
+        depth int
     ) {
         if depth > 12 {
             return
@@ -626,7 +626,7 @@ impl RedundantCheckAuditor {
         }
     }
 
-    pure fn has_allow_redundant(arena syntax.AstArena, attrs List[syntax.AttrNode]) Bool {
+    pure fn has_allow_redundant(arena syntax.AstArena, attrs List[syntax.AttrNode]) bool {
         var i = 0
         while i < attrs.len() {
             if attrs[i].path == "allow" {
@@ -657,7 +657,7 @@ impl RedundantCheckAuditor {
 
     /// Scans a parsed program for `if` checks redundantly implied/contradicted by nominal
     /// `type ... where` / `alias ... where` parameter invariants, printing non-fatal `W0451`.
-    pub fn scan_and_warn(file Text, parsed syntax.ParseOutput) Int
+    pub fn scan_and_warn(file Text, parsed syntax.ParseOutput) int
         ensures result >= 0
     {
         let arena = parsed.arena
@@ -770,7 +770,7 @@ impl RedundantCheckAuditor {
         warnings
     }
 
-    pub fn warn_path(path Text, opts CompileOptions) Int
+    pub fn warn_path(path Text, opts CompileOptions) int
         ensures result >= 0
     {
         discard opts
@@ -913,7 +913,7 @@ impl FfiBoundaryCliRunner {
     }
 
     /// CLI handler for `tautc check --audit-ffi-boundary [--json|--ai-json] <path>`.
-    pub fn run_cli(target Text, opts CompileOptions) Int
+    pub fn run_cli(target Text, opts CompileOptions) int
         ensures result >= 0 && result <= 1
     {
         match FfiBoundaryCliRunner.audit_path(target) {
@@ -958,13 +958,13 @@ impl FfiBoundaryCliRunner {
 pub record CliMultiPathRunner {}
 
 impl CliMultiPathRunner {
-    pure fn is_skip_fmt_dir(name Text) Bool {
+    pure fn is_skip_fmt_dir(name Text) bool {
         name.is_empty()
             || name.starts_with(".")
             || name.match("target" | "build" | "dist" | "node_modules")
     }
 
-    fn discover_fmt_files_rec(cur_dir Text, depth Int, inout out List[Text]) Int
+    fn discover_fmt_files_rec(cur_dir Text, depth int, inout out List[Text]) int
         ensures result >= 0
     {
         if depth > 16 || out.len() >= 2048 {
@@ -1029,7 +1029,7 @@ impl CliMultiPathRunner {
     }
 
     /// Executes `tautc fmt [--check] <path1> [path2 ...]` across files and directories.
-    pub fn run_fmt(paths List[Text], check_only Bool) Int
+    pub fn run_fmt(paths List[Text], check_only bool) int
         ensures result >= 0 && result <= 2
     {
         if paths.len() == 0 {
@@ -1072,7 +1072,7 @@ impl CliMultiPathRunner {
     }
 
     /// Executes `tautc check [flags] <path1> <path2> ...` across multiple files/directories.
-    pub fn run_check_multi(paths List[Text], opts CompileOptions) Int
+    pub fn run_check_multi(paths List[Text], opts CompileOptions) int
         ensures result >= 0 && result <= 1
     {
         var all_ok = true
@@ -1154,7 +1154,7 @@ impl CliMultiPathRunner {
     }
 
     /// Filters discovered `@test` function names by `--filter` (substring or `--exact`).
-    pure fn filter_test_names(all_tests List[Text], filter_pat Text, exact Bool) List[Text] {
+    pure fn filter_test_names(all_tests List[Text], filter_pat Text, exact bool) List[Text] {
         if filter_pat.is_empty() {
             return all_tests
         }
@@ -1171,12 +1171,12 @@ impl CliMultiPathRunner {
         out
     }
 
-    /// Generates deterministic native `@test` harness `pub fn main() Int` source.
-    pub pure fn build_test_harness(base_no_main Text, tests List[Text], filtered_out Int) Text {
+    /// Generates deterministic native `@test` harness `pub fn main() int` source.
+    pub pure fn build_test_harness(base_no_main Text, tests List[Text], filtered_out int) Text {
         let hb = text.TextBuilder.new()
         hb.push_line(base_no_main)
         hb.push_line("")
-        hb.push_line("pub fn main() Int {")
+        hb.push_line("pub fn main() int {")
         var ti = 0
         while ti < tests.len() {
             let tn = tests[ti]
@@ -1203,7 +1203,7 @@ impl CliMultiPathRunner {
     }
 
     /// Executes `tautc test [flags] <path1> [path2 ...]` cleanly via selective `TestResultCache`.
-    pub fn run_test_multi(paths List[Text], opts CompileOptions) Int
+    pub fn run_test_multi(paths List[Text], opts CompileOptions) int
         ensures result >= 0
     {
         let rc = TestResultCache.run_workspace_or_multi(paths, opts)
@@ -1211,7 +1211,7 @@ impl CliMultiPathRunner {
     }
 
     /// Executes `tautc verify-proofs [<dir>] [--pins <file>] [--solver ...] [--json]`.
-    pub fn run_verify_proofs(target Text, opts CompileOptions) Int
+    pub fn run_verify_proofs(target Text, opts CompileOptions) int
         ensures result >= 0 && result <= 2
     {
         if !opts.pins_path.is_empty() {

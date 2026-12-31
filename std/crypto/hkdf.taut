@@ -2,7 +2,7 @@
 // Pure-Taut FIPS 180-4 SHA-512 & RFC 5869 HKDF-SHA256 Key Derivation.
 // Zero external dependencies; Perceus RC leak-free (`live_objects == 0`); `--strict-overflow` verified.
 
-const SHA512_K List[Int] = [
+const SHA512_K List[int] = [
     4794697086780616226, 8158064640168781261, -5349999486874862801, -1606136188198331460,
     4131703408338449720, 6480981068601479193, -7908458776815382629, -6116909921290321640,
     -2880145864133508542, 1334009975649890238, 2608012711638119052, 6128411473006802146,
@@ -25,22 +25,22 @@ const SHA512_K List[Int] = [
     5532061633213252278, 6448918945643986474, 6902733635092675308, 7801388544844847127
 ]
 
-pure fn cr_shr64(x Int, n Int) Int
+pure fn cr_shr64(x int, n int) int
     requires n >= 1 && n <= 63
 {
     let mask = 9223372036854775807 >> (n - 1)
     (x >> n) & mask
 }
 
-pure fn cr_rotr64(x Int, n Int) Int
+pure fn cr_rotr64(x int, n int) int
     requires n >= 1 && n <= 63
 {
     cr_shr64(x, n) | (x << (64 - n))
 }
 
-pure fn cr_read_u64_be(b Bytes, off Int) Int {
-    let hi = bytes_read_u32_be(b, off).as(Int)
-    let lo = bytes_read_u32_be(b, wrapping_add(off, 4)).as(Int)
+pure fn cr_read_u64_be(b Bytes, off int) int {
+    let hi = bytes_read_u32_be(b, off).as(int)
+    let lo = bytes_read_u32_be(b, wrapping_add(off, 4)).as(int)
     (hi << 32) | lo
 }
 
@@ -52,12 +52,12 @@ pure fn _sha512_impl(msg Bytes) Bytes {
     let init_cap = if orig_len <= 9223372036854775807 - 144 { orig_len + 144 } else { orig_len }
     var padded = bytes_new(init_cap)
     padded = bytes_append(padded, msg)
-    padded = bytes_push(padded, 128.as(UInt8))
+    padded = bytes_push(padded, 128.as(u8))
     var pad_steps = 0
     while (padded.len() % 128) != 112 && pad_steps < 128
         invariant 0 <= pad_steps && pad_steps <= 128
     {
-        padded = bytes_push(padded, 0.as(UInt8))
+        padded = bytes_push(padded, 0.as(u8))
         pad_steps += 1
     }
     padded = bytes_push_u64_be(padded, bit_len_hi)
@@ -72,7 +72,7 @@ pure fn _sha512_impl(msg Bytes) Bytes {
     var h6 = 2270897969802886507
     var h7 = 6620516959819538809
 
-    var w List[Int] = list_filled(80, 0)
+    var w List[int] = list_filled(80, 0)
     let total = padded.len()
     var off = 0
     while off >= 0 && total - off >= 128
@@ -172,7 +172,7 @@ pub pure fn crypto_sha512_hex(msg Text) Text {
 
 pure fn _hkdf_sha256_extract_impl(salt Bytes, ikm Bytes) Bytes {
     let eff_salt = if salt.len() == 0 {
-        bytes_filled(32, 0.as(UInt8))
+        bytes_filled(32, 0.as(u8))
     } else {
         salt
     }
@@ -187,7 +187,7 @@ pub pure fn hkdf_sha256_extract(salt Bytes, ikm Bytes) Bytes {
 
 /// RFC 5869 §2.3 HKDF-SHA256-Expand: expands `prk` (at least 32 bytes) and `info` into `out_len`
 /// bytes of output keying material (`0 <= out_len <= 255 * 32 = 8160`).
-pub pure fn hkdf_sha256_expand(prk Bytes, info Bytes, out_len Int) Result[Bytes, CryptoError]
+pub pure fn hkdf_sha256_expand(prk Bytes, info Bytes, out_len int) Result[Bytes, CryptoError]
     ensures match result {
     Ok(_) => len(prk) >= 32 && out_len >= 0 && out_len <= 8160
     Err(_) => len(prk) < 32 || out_len < 0 || out_len > 8160
@@ -214,7 +214,7 @@ pub pure fn hkdf_sha256_expand(prk Bytes, info Bytes, out_len Int) Result[Bytes,
         var inp = bytes_new(block_cap)
         inp = bytes_append(inp, prev)
         inp = bytes_append(inp, info)
-        inp = bytes_push(inp, counter.as(UInt8))
+        inp = bytes_push(inp, counter.as(u8))
         prev = crypto_hmac_sha256(prk, inp)
         let rem = out_len - okm.len()
         let take = if rem < 32 { rem } else { 32 }
@@ -225,7 +225,7 @@ pub pure fn hkdf_sha256_expand(prk Bytes, info Bytes, out_len Int) Result[Bytes,
 }
 
 /// RFC 5869 HKDF-SHA256 one-shot Extract-and-Expand key derivation.
-pub pure fn hkdf_sha256_derive(salt Bytes, ikm Bytes, info Bytes, out_len Int) Result[Bytes, CryptoError]
+pub pure fn hkdf_sha256_derive(salt Bytes, ikm Bytes, info Bytes, out_len int) Result[Bytes, CryptoError]
     ensures match result {
     Ok(_) => out_len >= 0 && out_len <= 8160
     Err(_) => true

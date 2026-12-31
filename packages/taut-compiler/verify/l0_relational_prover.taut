@@ -10,14 +10,14 @@ import taut_compiler.syntax
 // 3. Relational Slice & Bilinear Farkas Proof Engine (`L <= 0`)
 // ============================================================================
 
-pure fn lin_single_term(name Text, coeff Int) LinExpr {
+pure fn lin_single_term(name Text, coeff int) LinExpr {
     if coeff == 0 {
         return LinExpr.constant(0)
     }
     LinExpr { const_val = 0, terms = [LinTerm { name = name, coeff = coeff }] }
 }
 
-pure fn lin_is_opaque_len_ref(sl LinExpr) Bool {
+pure fn lin_is_opaque_len_ref(sl LinExpr) bool {
     if sl.const_val != 0 || sl.terms.len() != 1 {
         return false
     }
@@ -133,7 +133,7 @@ impl LinExpr {
 /// Sound mathematical-integer (`Z`) upper-bound check `lin <= 0` that never loses precision to
 /// irrelevant lower-bound underflow (e.g. `-16 * len(arr) - 3328 <= 0` with `len(arr) in [0, I64_MAX]`),
 /// while strictly failing closed on any positive-term upper-bound overflow.
-pure fn lin_ub_le_zero_math(lin LinExpr, env L0Env) Bool {
+pure fn lin_ub_le_zero_math(lin LinExpr, env L0Env) bool {
     var ub = lin.const_val
     var i = 0
     while i < lin.terms.len() {
@@ -180,7 +180,7 @@ impl LinExpr {
     /// Soundly bounds `self` from above using pairwise `rel_le` / `local_rel_le` cancellation
     /// (including scaled pairs `c*u - c*v <= c*d` and bilinear pairs `#mul:x*y - #mul:u*y <= d*y`
     /// when `y >= 0`) plus exact upper-bound evaluation on remaining terms. Returns `true` iff `self <= 0` proved!
-    pure fn prove_lin_le_zero_reduced(self, env L0Env) Bool {
+    pure fn prove_lin_le_zero_reduced(self, env L0Env) bool {
         var cur = self
         var step = 0
         while step < 8 {
@@ -245,10 +245,10 @@ impl LinExpr {
 /// Graph-only transitive relational difference bound `a - b <= max_diff` over genuine `rel_le`
 /// and `local_rel_le` edges (strictly EXCLUDES independent interval fallback `a.hi - b.lo`, which
 /// would otherwise greedily consume terms on non-relational pairs and block exact cancellation!).
-pure fn best_graph_rel_le(a Text, b Text, env L0Env) Option[Int] {
+pure fn best_graph_rel_le(a Text, b Text, env L0Env) Option[int] {
     if a == b { return Some(0) }
     var keys List[Text] = [a]
-    var dists List[Int] = [0]
+    var dists List[int] = [0]
     var pass = 0
     while pass < 4 {
         var changed = false
@@ -275,7 +275,7 @@ pure fn best_graph_rel_le(a Text, b Text, env L0Env) Option[Int] {
     None
 }
 
-pure fn best_rel_le_with_len_bridge(lhs Text, rhs Text, env L0Env) Option[Int] {
+pure fn best_rel_le_with_len_bridge(lhs Text, rhs Text, env L0Env) Option[int] {
     match best_graph_rel_le(lhs, rhs, env) {
         Some(d) => { return Some(d) }
         None => {}
@@ -319,7 +319,7 @@ pure fn best_rel_le_with_len_bridge(lhs Text, rhs Text, env L0Env) Option[Int] {
 }
 
 /// Applies one sound bilinear monotonicity reduction step on `cur` (`<= 0` goal), mutating `cur` iff reduced.
-pure fn try_reduce_bilinear_pair(inout cur LinExpr, env L0Env) Bool {
+pure fn try_reduce_bilinear_pair(inout cur LinExpr, env L0Env) bool {
     var i = 0
     let n_t = cur.terms.len()
     while i < n_t && i < cur.terms.len() {
@@ -432,7 +432,7 @@ pure fn try_reduce_bilinear_pair(inout cur LinExpr, env L0Env) Bool {
     false
 }
 
-pure fn prove_relational_lin_le_zero_core(goal LinExpr, env L0Env) Bool {
+pure fn prove_relational_lin_le_zero_core(goal LinExpr, env L0Env) bool {
     if goal.prove_lin_le_zero_reduced(env) {
         return true
     }
@@ -502,7 +502,7 @@ impl LinExpr {
     ///   1. Direct reduction of `self` (both raw and alias-expanded) via `rel_le`, bilinear monotonicity & intervals
     ///   2. Farkas combination `self - f <= 0` (and scaled `self - k*f <= 0`) against every `f <= 0` in `env.ext.lin_le_facts`
     ///   3. Exact `eq_len(idx_var, arr)` substitution for any `#len:arr` term in `self`!
-    pure fn prove_relational_lin_le_zero(self, env L0Env) Bool {
+    pure fn prove_relational_lin_le_zero(self, env L0Env) bool {
         if prove_relational_lin_le_zero_core(self, env) {
             return true
         }
@@ -531,7 +531,7 @@ impl LinExpr {
     }
 }
 
-pure fn find_matching_pos_scale(goal LinExpr, fact LinExpr) Int {
+pure fn find_matching_pos_scale(goal LinExpr, fact LinExpr) int {
     var i = 0
     while i < fact.terms.len() {
         let ft = fact.terms[i]
@@ -564,7 +564,7 @@ pure fn prove_relational_slice_index(
     idx_eid syntax.ExprId,
     arr_name Text,
     env L0Env
-) Bool {
+) bool {
     if arr_name.is_empty() || !idx_eid.is_some() || expr_contains_wrapping_node(arena, idx_eid, 0) {
         return false
     }
@@ -601,7 +601,7 @@ pure fn prove_relational_slice_index(
     false
 }
 
-pure fn lin_has_neg_term(lin LinExpr, name Text) Bool {
+pure fn lin_has_neg_term(lin LinExpr, name Text) bool {
     var i = 0
     while i < lin.terms.len() {
         if lin.terms[i].name == name && lin.terms[i].coeff < 0 {
@@ -619,7 +619,7 @@ pure fn prove_var_eq_const_div_rel(
     var_eid syntax.ExprId,
     div_eid syntax.ExprId,
     env L0Env
-) Bool {
+) bool {
     let vkey = match expr_arr_key_in_env(arena, var_eid, env) {
         Some(k) => k
         None => { return false }
@@ -658,7 +658,7 @@ pure fn prove_relational_contract_cmp(
     arena syntax.AstArena,
     lhs syntax.ExprId,
     rhs syntax.ExprId,
-    op_tag UInt8,
+    op_tag u8,
     env L0Env
 ) Option[AtomicCheckRes] {
     if expr_contains_wrapping_node(arena, lhs, 0) || expr_contains_wrapping_node(arena, rhs, 0) {
@@ -735,7 +735,7 @@ pure fn seed_let_rel_slice_lin(
     init_eid syntax.ExprId,
     pre_env L0Env,
     inout env L0Env,
-    in_wrapping Bool
+    in_wrapping bool
 ) {
     if in_wrapping || target.is_empty() || !init_eid.is_some()
         || expr_contains_wrapping_node(arena, init_eid, 0) {
@@ -901,7 +901,7 @@ pure fn preserve_rel_list_on_unit_dec(
     inout env L0Env,
     rels List[RelDiffBound],
     var_name Text,
-    local_only Bool
+    local_only bool
 ) {
     var i = 0
     while i < rels.len() {
@@ -974,7 +974,7 @@ pure fn collect_if_clamp_cond_cands(
     cond syntax.ExprId,
     env L0Env,
     inout out List[Text],
-    depth Int
+    depth int
 ) {
     if depth > 8 || !cond.is_some() { return }
     let cn = match arena_get_expr(arena, cond) { Some(n) => n, None => { return } }
@@ -1002,7 +1002,7 @@ pure fn collect_if_clamp_hi_cands(
     eid syntax.ExprId,
     env L0Env,
     inout out List[Text],
-    depth Int
+    depth int
 ) {
     if depth > 6 || !eid.is_some() { return }
     let en = match arena_get_expr(arena, eid) { Some(n) => n, None => { return } }
@@ -1017,10 +1017,10 @@ pure fn if_expr_all_branches_bound_var(
     arena syntax.AstArena,
     eid syntax.ExprId,
     hi_var Text,
-    max_diff Int,
+    max_diff int,
     env L0Env,
-    depth Int
-) Bool {
+    depth int
+) bool {
     if depth > 8 || !eid.is_some() { return false }
     let en = match arena_get_expr(arena, eid) { Some(n) => n, None => { return false } }
     if en.kind.tag() == syntax.ExprKind.ExBlock.tag() && en.stmts.len() == 1 {

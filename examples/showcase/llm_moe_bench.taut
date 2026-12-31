@@ -15,7 +15,7 @@ import std.text
 import taut_ai.llm as ai
 import std.os.env
 
-fn main() Int {
+fn main() int {
     let model_env = env.Env.get("TAUT_MODEL").unwrap_or("")
     let model_path = if len(model_env) > 0 {
         model_env

@@ -7,7 +7,7 @@
 import std.text
 import taut_compiler.syntax
 
-pure fn expr_is_pure_law_term(arena syntax.AstArena, eid syntax.ExprId, depth Int) Bool {
+pure fn expr_is_pure_law_term(arena syntax.AstArena, eid syntax.ExprId, depth int) bool {
     if depth > 12 || !eid.is_some() { return false }
     let en = match arena_get_expr(arena, eid) { Some(n) => n, None => { return false } }
     let d1 = v_inc(depth)
@@ -68,7 +68,7 @@ pure fn unpack_eq_pair_expr(arena syntax.AstArena, eid syntax.ExprId) Option[(sy
     }
 }
 
-pure fn unpack_cmp_le_pair_expr(arena syntax.AstArena, eid syntax.ExprId) Option[(syntax.ExprId, syntax.ExprId, Bool)] {
+pure fn unpack_cmp_le_pair_expr(arena syntax.AstArena, eid syntax.ExprId) Option[(syntax.ExprId, syntax.ExprId, bool)] {
     match arena_get_expr(arena, eid) {
         Some(en) => {
             if en.kind.tag() != syntax.ExprKind.ExBinary.tag() { return None }
@@ -120,8 +120,8 @@ impl L0Verifier {
         eid syntax.ExprId,
         tp_name Text,
         types TypeTable,
-        depth Int
-    ) Bool {
+        depth int
+    ) bool {
         if depth > 8 || !eid.is_some() || tp_name.is_empty() { return false }
         let en = match arena_get_expr(arena, eid) { Some(n) => n, None => { return false } }
         if en.kind.tag() == syntax.ExprKind.ExIdent.tag() {
@@ -168,8 +168,8 @@ impl L0Verifier {
         inout bound_exprs List[syntax.ExprId],
         env L0Env,
         types TypeTable,
-        depth Int
-    ) Bool {
+        depth int
+    ) bool {
         if depth > 16 || !pat_eid.is_some() || !goal_eid.is_some() { return false }
         let pn = match arena_get_expr(arena, pat_eid) { Some(n) => n, None => { return false } }
         let gn = match arena_get_expr(arena, goal_eid) { Some(n) => n, None => { return false } }
@@ -321,9 +321,9 @@ impl L0Verifier {
         assumed List[syntax.ExprId],
         a syntax.ExprId,
         b syntax.ExprId,
-        allow_sym Bool,
+        allow_sym bool,
         env L0Env
-    ) Bool {
+    ) bool {
         var i = 0
         while i < len(assumed) {
             match unpack_eq_pair_expr(arena, assumed[i]) {
@@ -350,7 +350,7 @@ impl L0Verifier {
         a syntax.ExprId,
         b syntax.ExprId,
         env L0Env
-    ) Bool {
+    ) bool {
         var i = 0
         while i < len(assumed) {
             match unpack_cmp_le_pair_expr(arena, assumed[i]) {
@@ -375,7 +375,7 @@ impl L0Verifier {
         stmts List[syntax.StmtId],
         inout env L0Env,
         types TypeTable,
-        depth Int
+        depth int
     ) AtomicCheckRes {
         let prev_ap = self.trait_state.assumed_preds
         if cond.is_some() { self.trait_state.assumed_preds.push(cond) }
@@ -390,10 +390,10 @@ impl L0Verifier {
         inout self,
         arena syntax.AstArena,
         eid syntax.ExprId,
-        polarity Bool,
+        polarity bool,
         env L0Env,
         types TypeTable,
-        depth Int
+        depth int
     ) Option[AtomicCheckRes] {
         match self.verify_trait_eq_method_refl(arena, eid, polarity, env) {
             Some(tr) => { return Some(tr) }
@@ -537,7 +537,7 @@ impl L0Verifier {
         tp_nm Text,
         law TraitLawDecl,
         assumed List[syntax.ExprId],
-        has_sym Bool,
+        has_sym bool,
         env L0Env,
         types TypeTable
     ) Option[AtomicCheckRes] {

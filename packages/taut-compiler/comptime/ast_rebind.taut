@@ -7,10 +7,10 @@ import std.text
 import taut_compiler.syntax
 
 pub record ConstBoundsInfo {
-    pub has_min Bool
-    pub min_val Int
-    pub has_max Bool
-    pub max_val Int
+    pub has_min bool
+    pub min_val int
+    pub has_max bool
+    pub max_val int
 }
 
 impl ConstBoundsInfo {
@@ -74,7 +74,7 @@ pure fn conjoin_pred_exprs(
 }
 
 /// Evaluates a constant integer literal expression (including unary `-N`).
-pure fn ct_eval_const_int_expr(arena syntax.AstArena, eid syntax.ExprId, depth Int) Option[Int] {
+pure fn ct_eval_const_int_expr(arena syntax.AstArena, eid syntax.ExprId, depth int) Option[int] {
     if depth > MAX_AST_DEPTH {
         return None
     }
@@ -98,7 +98,7 @@ pure fn ct_eval_const_int_expr(arena syntax.AstArena, eid syntax.ExprId, depth I
     None
 }
 
-pure fn is_self_ident_expr(arena syntax.AstArena, eid syntax.ExprId) Bool {
+pure fn is_self_ident_expr(arena syntax.AstArena, eid syntax.ExprId) bool {
     if !eid.is_some() {
         return false
     }
@@ -112,7 +112,7 @@ pure fn is_self_ident_expr(arena syntax.AstArena, eid syntax.ExprId) Bool {
 
 /// Extracts inclusive integer constant lower/upper bounds on `self` directly from a typed predicate AST
 /// (e.g. `self >= 0 && self <= 100`, `self > 0`, `1 <= self && self < 10`, `self == 42`).
-pure fn extract_const_bounds_ast(arena syntax.AstArena, eid syntax.ExprId, depth Int) ConstBoundsInfo {
+pure fn extract_const_bounds_ast(arena syntax.AstArena, eid syntax.ExprId, depth int) ConstBoundsInfo {
     if !eid.is_some() || depth > MAX_AST_DEPTH {
         return ConstBoundsInfo.empty()
     }
@@ -206,11 +206,11 @@ pure fn extract_const_bounds_text(pred Text) ConstBoundsInfo {
 pub record AstRebinder {
     pub avoid_names List[Text]
     pub renames     List[NameRename]
-    pub salt        Int
+    pub salt        int
 }
 
 impl AstRebinder {
-    pub pure fn new(avoid List[Text], salt_seed Int) AstRebinder
+    pub pure fn new(avoid List[Text], salt_seed int) AstRebinder
         ensures result.salt >= 0
     {
         AstRebinder {
@@ -231,7 +231,7 @@ impl AstRebinder {
         None
     }
 
-    pure fn restore_renames(inout self, saved_len Int) {
+    pure fn restore_renames(inout self, saved_len int) {
         var kept List[NameRename] = []
         var i = 0
         while i < saved_len && i < len(self.renames) {
@@ -262,7 +262,7 @@ impl AstRebinder {
         eid syntax.ExprId,
         bound List[Text],
         inout out List[Text],
-        depth Int
+        depth int
     ) {
         if !eid.is_some() || depth > MAX_AST_DEPTH {
             return
@@ -361,7 +361,7 @@ impl AstRebinder {
         stmts List[syntax.StmtId],
         base_bound List[Text],
         inout out List[Text],
-        depth Int
+        depth int
     ) {
         if depth > MAX_AST_DEPTH {
             return
@@ -440,7 +440,7 @@ impl AstRebinder {
         pid syntax.PatId,
         repl_fvs List[Text],
         inout bound_out List[Text],
-        depth Int
+        depth int
     ) {
         if !pid.is_some() || depth > MAX_AST_DEPTH {
             return
@@ -495,8 +495,8 @@ impl AstRebinder {
         stmts List[syntax.StmtId],
         froms List[Text],
         tos List[syntax.ExprId],
-        depth Int
-    ) Result[Bool, ComptimeError] {
+        depth int
+    ) Result[bool, ComptimeError] {
         if depth > MAX_AST_DEPTH {
             return Err(ComptimeError.budget_exceeded("AST rebind depth exceeded", syntax.Span.zero()))
         }
@@ -646,7 +646,7 @@ impl AstRebinder {
         eid syntax.ExprId,
         froms List[Text],
         tos List[syntax.ExprId],
-        depth Int
+        depth int
     ) Result[syntax.ExprId, ComptimeError] {
         if !eid.is_some() {
             return Ok(eid)
@@ -890,7 +890,7 @@ impl AstRebinder {
         expr_id syntax.ExprId,
         from_names List[Text],
         to_exprs List[syntax.ExprId],
-        salt_seed Int
+        salt_seed int
     ) Result[syntax.ExprId, ComptimeError] {
         let snap = arena
         let cloned = AstCloner.clone_expr(snap, arena, expr_id, 0)?

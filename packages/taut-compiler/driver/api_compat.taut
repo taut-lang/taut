@@ -18,8 +18,8 @@ pub record ApiCompatConfig {
     pub pkg_filter   Text
     pub out_path     Text
     pub next_tag     Text
-    pub require_next Bool
-    pub as_json      Bool
+    pub require_next bool
+    pub as_json      bool
 }
 
 pub record ApiCompatRunner {}
@@ -273,7 +273,7 @@ impl ApiCompatRunner {
         // Flat fixture fallback: if root dir contains `.taut` files directly (no subpackages), extract under `std.<dir>`
         let ents = loader.PathUtil.sort_texts(fs.read_dir(std_dir))
         let pkg_name = "std." ++ loader.PathUtil.file_name(loader.PathUtil.normalize(std_dir)).replace_all("-", "_")
-        var seen collections.Map[Text, Bool] = collections.Map.new()
+        var seen collections.Map[Text, bool] = collections.Map.new()
         var out List[api.ApiEntry] = []
         var i = 0
         while i < ents.len() {
@@ -304,7 +304,7 @@ impl ApiCompatRunner {
     }
 
     /// Programmatic entry point: dump canonical sorted API spec text for `std_dir`.
-    pub fn dump_to_text(std_dir Text, pkg_filter Text) Result[(Text, Int), Text]
+    pub fn dump_to_text(std_dir Text, pkg_filter Text) Result[(Text, int), Text]
         ensures match result { Ok(_) => std_dir.len() <= 4096, Err(_) => true }
     {
         if std_dir.len() > 4096 {
@@ -320,7 +320,7 @@ impl ApiCompatRunner {
         std_dir Text,
         baseline_path Text,
         pkg_filter Text,
-        require_next Bool
+        require_next bool
     ) Result[api.ApiCheckReport, Text]
         ensures match result { Ok(r) => r.baseline_symbols >= 0, Err(_) => true }
     {
@@ -335,7 +335,7 @@ impl ApiCompatRunner {
     }
 
     /// Executes `tautc api <args...>` CLI command and returns process exit code.
-    pub fn run_argv(tail List[Text]) Int
+    pub fn run_argv(tail List[Text]) int
         ensures result >= 0 && result <= 2
     {
         let cfg = match ApiCompatRunner.parse_args(tail) {

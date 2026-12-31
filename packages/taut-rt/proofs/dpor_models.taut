@@ -33,15 +33,15 @@ pub enum RcEvent {
 }
 
 pub record RcImmortalState {
-    pub alloc_state Int
-    pub rc Int
-    pub t1_has_ref Bool
-    pub t2_has_ref Bool
-    pub freelist_len Int
-    pub freelist_cap Int
-    pub ever_immortal Bool
-    pub uaf_count Int
-    pub double_free_count Int
+    pub alloc_state int
+    pub rc int
+    pub t1_has_ref bool
+    pub t2_has_ref bool
+    pub freelist_len int
+    pub freelist_cap int
+    pub ever_immortal bool
+    pub uaf_count int
+    pub double_free_count int
     where 0 <= alloc_state && alloc_state <= 3
     where 0 <= rc && rc <= 2
     where 0 <= freelist_len && freelist_len <= freelist_cap && freelist_cap <= 1
@@ -61,11 +61,11 @@ pub pure fn rc_events(s RcImmortalState) List[RcEvent] {
     [AllocT1, CloneToT2, FreezeImmortal, DecT1, DecT2, ImmortalRead, ToggleAsanCap]
 }
 
-pub pure fn inv_rc_zero_uaf_and_double_free(s RcImmortalState) Bool {
+pub pure fn inv_rc_zero_uaf_and_double_free(s RcImmortalState) bool {
     s.uaf_count == 0 && s.double_free_count == 0
 }
 
-pub pure fn inv_rc_exact_conservation(s RcImmortalState) Bool
+pub pure fn inv_rc_exact_conservation(s RcImmortalState) bool
     ensures (s.alloc_state == 0 || s.alloc_state == 3) => (result == (s.rc == 0 && !s.t1_has_ref && !s.t2_has_ref))
 {
     let refs = (if s.t1_has_ref { 1 } else { 0 }) + (if s.t2_has_ref { 1 } else { 0 })
@@ -78,23 +78,23 @@ pub pure fn inv_rc_exact_conservation(s RcImmortalState) Bool
     }
 }
 
-pub pure fn inv_rc_immortal_monotonic(s RcImmortalState) Bool {
+pub pure fn inv_rc_immortal_monotonic(s RcImmortalState) bool {
     !s.ever_immortal || s.alloc_state == 2
 }
 
-pub pure fn inv_rc_freelist_bounded(s RcImmortalState) Bool {
+pub pure fn inv_rc_freelist_bounded(s RcImmortalState) bool {
     0 <= s.freelist_len && s.freelist_len <= s.freelist_cap && (s.alloc_state != 3 || s.freelist_len == 1)
 }
 
-pub pure fn wit_rc_immortal_reached(s RcImmortalState) Bool {
+pub pure fn wit_rc_immortal_reached(s RcImmortalState) bool {
     s.alloc_state == 2 && s.ever_immortal
 }
 
-pub pure fn wit_rc_freelist_reached(s RcImmortalState) Bool {
+pub pure fn wit_rc_freelist_reached(s RcImmortalState) bool {
     s.alloc_state == 3 && s.freelist_len == 1
 }
 
-pub pure fn wit_rc_asan_zero_cap(s RcImmortalState) Bool {
+pub pure fn wit_rc_asan_zero_cap(s RcImmortalState) bool {
     s.freelist_cap == 0 && s.freelist_len == 0 && s.alloc_state == 1
 }
 
@@ -189,11 +189,11 @@ pub enum MutexEvent {
 }
 
 pub record MutexFutexState {
-    pub t1 Int
-    pub t2 Int
-    pub lock_owner Int
-    pub woken1 Bool
-    pub woken2 Bool
+    pub t1 int
+    pub t2 int
+    pub lock_owner int
+    pub woken1 bool
+    pub woken2 bool
     where 0 <= t1 && t1 <= 2
     where 0 <= t2 && t2 <= 2
     where 0 <= lock_owner && lock_owner <= 2
@@ -207,19 +207,19 @@ pub pure fn mutex_events(s MutexFutexState) List[MutexEvent] {
     [T1TryLock, T2TryLock, T1Unlock, T2Unlock, T1WakeAcquire, T2WakeAcquire, T1TimedOut, T2TimedOut]
 }
 
-pub pure fn inv_mutex_exclusion(s MutexFutexState) Bool
+pub pure fn inv_mutex_exclusion(s MutexFutexState) bool
     ensures result == !(s.t1 == 2 && s.t2 == 2)
 {
     !(s.t1 == 2 && s.t2 == 2)
 }
 
-pub pure fn inv_mutex_owner_consistent(s MutexFutexState) Bool {
+pub pure fn inv_mutex_owner_consistent(s MutexFutexState) bool {
     (s.t1 != 2 || s.lock_owner == 1)
         && (s.t2 != 2 || s.lock_owner == 2)
         && (s.lock_owner != 0 || (s.t1 != 2 && s.t2 != 2))
 }
 
-pub pure fn inv_mutex_no_orphaned_waiter(s MutexFutexState) Bool
+pub pure fn inv_mutex_no_orphaned_waiter(s MutexFutexState) bool
     ensures result == (s.lock_owner != 0 || (s.t1 != 1 && s.t2 != 1) || (s.t1 == 1 && s.woken1) || (s.t2 == 1 && s.woken2))
 {
     s.lock_owner != 0
@@ -228,11 +228,11 @@ pub pure fn inv_mutex_no_orphaned_waiter(s MutexFutexState) Bool
         || (s.t2 == 1 && s.woken2)
 }
 
-pub pure fn pred_t1_parked(s MutexFutexState) Bool { s.t1 == 1 }
-pub pure fn pred_t1_not_parked(s MutexFutexState) Bool { s.t1 != 1 }
-pub pure fn pred_t2_parked(s MutexFutexState) Bool { s.t2 == 1 }
-pub pure fn pred_t2_not_parked(s MutexFutexState) Bool { s.t2 != 1 }
-pub pure fn wit_mutex_handoff(s MutexFutexState) Bool { s.lock_owner == 0 && s.t2 == 1 && s.woken2 }
+pub pure fn pred_t1_parked(s MutexFutexState) bool { s.t1 == 1 }
+pub pure fn pred_t1_not_parked(s MutexFutexState) bool { s.t1 != 1 }
+pub pure fn pred_t2_parked(s MutexFutexState) bool { s.t2 == 1 }
+pub pure fn pred_t2_not_parked(s MutexFutexState) bool { s.t2 != 1 }
+pub pure fn wit_mutex_handoff(s MutexFutexState) bool { s.lock_owner == 0 && s.t2 == 1 && s.woken2 }
 
 @verify.model_check(
     name = "rt_mutex_futex_exclusion_and_liveness",
@@ -304,16 +304,16 @@ pub enum ChanSelEvent {
 }
 
 pub record ChanSelectState {
-    pub len_a Int
-    pub a0 Int
-    pub a1 Int
-    pub len_b Int
-    pub closed_a Bool
-    pub closed_b Bool
-    pub next_seq Int
-    pub expected_seq Int
-    pub sel_state Int
-    pub fifo_ok Bool
+    pub len_a int
+    pub a0 int
+    pub a1 int
+    pub len_b int
+    pub closed_a bool
+    pub closed_b bool
+    pub next_seq int
+    pub expected_seq int
+    pub sel_state int
+    pub fifo_ok bool
     where 0 <= len_a && len_a <= 2
     where 0 <= a0 && a0 <= 3
     where 0 <= a1 && a1 <= 3
@@ -335,20 +335,20 @@ pub pure fn chan_sel_events(s ChanSelectState) List[ChanSelEvent] {
     [SendA, SendB, SelectPark, SelectConsumeA, SelectConsumeB, CloseA, CloseB, SelectReturnClosed, ResetRound]
 }
 
-pub pure fn inv_chan_cap_and_fifo(s ChanSelectState) Bool
+pub pure fn inv_chan_cap_and_fifo(s ChanSelectState) bool
     ensures result == (0 <= s.len_a && s.len_a <= 2 && 0 <= s.len_b && s.len_b <= 1 && s.fifo_ok)
 {
     0 <= s.len_a && s.len_a <= 2 && 0 <= s.len_b && s.len_b <= 1 && s.fifo_ok
 }
 
-pub pure fn inv_chan_no_lost_wakeup(s ChanSelectState) Bool {
+pub pure fn inv_chan_no_lost_wakeup(s ChanSelectState) bool {
     s.sel_state != 1 || (s.len_a == 0 && s.len_b == 0 && !(s.closed_a && s.closed_b))
 }
 
-pub pure fn pred_sel_parked(s ChanSelectState) Bool { s.sel_state == 1 }
-pub pure fn pred_sel_not_parked(s ChanSelectState) Bool { s.sel_state != 1 }
-pub pure fn wit_chan_full_fifo(s ChanSelectState) Bool { s.len_a == 2 && s.a0 == 1 && s.a1 == 2 }
-pub pure fn wit_chan_select_woken(s ChanSelectState) Bool { s.sel_state == 2 }
+pub pure fn pred_sel_parked(s ChanSelectState) bool { s.sel_state == 1 }
+pub pure fn pred_sel_not_parked(s ChanSelectState) bool { s.sel_state != 1 }
+pub pure fn wit_chan_full_fifo(s ChanSelectState) bool { s.len_a == 2 && s.a0 == 1 && s.a1 == 2 }
+pub pure fn wit_chan_select_woken(s ChanSelectState) bool { s.sel_state == 2 }
 
 @verify.model_check(
     name = "rt_bounded_chan_and_select_n_safe",
@@ -437,12 +437,12 @@ pub enum TaskSchedEvent {
 }
 
 pub record TaskSchedState {
-    pub task_loc Int
-    pub task_done Bool
-    pub task_refcount Int
-    pub exec_count Int
-    pub joiner_state Int
-    pub leaked_slots Int
+    pub task_loc int
+    pub task_done bool
+    pub task_refcount int
+    pub exec_count int
+    pub joiner_state int
+    pub leaked_slots int
     where 0 <= task_loc && task_loc <= 5
     where 0 <= task_refcount && task_refcount <= 2
     where 0 <= exec_count && exec_count <= 2
@@ -458,26 +458,26 @@ pub pure fn task_sched_events(s TaskSchedState) List[TaskSchedEvent] {
     [SpawnTask, P0PopRun, P1Steal, P1RunStolen, FinishTask, AbortTask, JoinerPark, JoinerComplete, RecycleRound]
 }
 
-pub pure fn inv_task_exactly_once(s TaskSchedState) Bool {
+pub pure fn inv_task_exactly_once(s TaskSchedState) bool {
     s.exec_count <= 1 && (!s.task_done || s.exec_count == 1)
 }
 
-pub pure fn inv_task_join_never_early(s TaskSchedState) Bool {
+pub pure fn inv_task_join_never_early(s TaskSchedState) bool {
     s.joiner_state != 3 || s.task_done
 }
 
-pub pure fn inv_task_zero_leak_and_rc(s TaskSchedState) Bool {
+pub pure fn inv_task_zero_leak_and_rc(s TaskSchedState) bool {
     s.leaked_slots == 0 && (s.task_loc != 0 || s.task_refcount == 0)
 }
 
-pub pure fn inv_task_dekker_no_lost_wake(s TaskSchedState) Bool {
+pub pure fn inv_task_dekker_no_lost_wake(s TaskSchedState) bool {
     !(s.joiner_state == 1 && s.task_done)
 }
 
-pub pure fn pred_task_active(s TaskSchedState) Bool { s.task_loc >= 1 }
-pub pure fn pred_joiner_returned(s TaskSchedState) Bool { s.joiner_state == 3 }
-pub pure fn wit_task_stolen_running(s TaskSchedState) Bool { s.task_loc == 4 }
-pub pure fn wit_task_parked_woken(s TaskSchedState) Bool { s.joiner_state == 2 && s.task_done }
+pub pure fn pred_task_active(s TaskSchedState) bool { s.task_loc >= 1 }
+pub pure fn pred_joiner_returned(s TaskSchedState) bool { s.joiner_state == 3 }
+pub pure fn wit_task_stolen_running(s TaskSchedState) bool { s.task_loc == 4 }
+pub pure fn wit_task_parked_woken(s TaskSchedState) bool { s.joiner_state == 2 && s.task_done }
 
 @verify.model_check(
     name = "rt_mn_task_steal_join_abort_safe",
@@ -554,11 +554,11 @@ pub enum ReactorEvent {
 }
 
 pub record ReactorState {
-    pub fd_state Int
-    pub in_poller_list Bool
-    pub dispatch_active Bool
-    pub event_ready Bool
-    pub uaf_count Int
+    pub fd_state int
+    pub in_poller_list bool
+    pub dispatch_active bool
+    pub event_ready bool
+    pub uaf_count int
     where 0 <= fd_state && fd_state <= 3
     where 0 <= uaf_count && uaf_count <= 2
 }
@@ -571,17 +571,17 @@ pub pure fn reactor_events(s ReactorState) List[ReactorEvent] {
     [OpenFd, RegisterFd, KernelEventReady, PollerClaimDispatch, FinishDispatch, UnregisterClose]
 }
 
-pub pure fn inv_reactor_zero_uaf(s ReactorState) Bool {
+pub pure fn inv_reactor_zero_uaf(s ReactorState) bool {
     s.uaf_count == 0 && !(s.dispatch_active && s.fd_state == 0)
 }
 
-pub pure fn inv_reactor_list_consistent(s ReactorState) Bool {
+pub pure fn inv_reactor_list_consistent(s ReactorState) bool {
     !s.in_poller_list || (s.fd_state == 2 && !s.dispatch_active)
 }
 
-pub pure fn pred_reactor_ready(s ReactorState) Bool { s.event_ready }
-pub pure fn pred_reactor_drained(s ReactorState) Bool { !s.event_ready && !s.dispatch_active }
-pub pure fn wit_reactor_deferred_close(s ReactorState) Bool { s.fd_state == 3 && s.dispatch_active }
+pub pure fn pred_reactor_ready(s ReactorState) bool { s.event_ready }
+pub pure fn pred_reactor_drained(s ReactorState) bool { !s.event_ready && !s.dispatch_active }
+pub pure fn wit_reactor_deferred_close(s ReactorState) bool { s.fd_state == 3 && s.dispatch_active }
 
 @verify.model_check(
     name = "rt_reactor_register_dispatch_close_safe",
@@ -640,13 +640,13 @@ pub enum PreemptHelperEvent {
 }
 
 pub record AsyncPreemptHelperState {
-    pub runner Int
-    pub p_flag Int
-    pub budget Int
-    pub polls_done Int
-    pub preempts_counted Int
-    pub spurious_yields Int
-    pub done Bool
+    pub runner int
+    pub p_flag int
+    pub budget int
+    pub polls_done int
+    pub preempts_counted int
+    pub spurious_yields int
+    pub done bool
     where 0 <= runner && runner <= 3
     where 0 <= p_flag && p_flag <= 1
     where 0 <= budget && budget <= 2
@@ -666,20 +666,20 @@ pub pure fn preempt_helper_events(s AsyncPreemptHelperState) List[PreemptHelperE
     [ClaimByWorker, ClaimByMainHelper, SysmonFlagP, SysmonDetachP, StepPoll, RecycleHelperRound]
 }
 
-pub pure fn inv_def144_zero_spurious_yield(s AsyncPreemptHelperState) Bool {
+pub pure fn inv_def144_zero_spurious_yield(s AsyncPreemptHelperState) bool {
     s.spurious_yields == 0
 }
 
-pub pure fn inv_def144_coop_preempt_accounted(s AsyncPreemptHelperState) Bool {
+pub pure fn inv_def144_coop_preempt_accounted(s AsyncPreemptHelperState) bool {
     !s.done || s.preempts_counted >= 1
 }
 
-pub pure fn pred_helper_active(s AsyncPreemptHelperState) Bool { !s.done && s.polls_done > 0 }
-pub pure fn pred_helper_done(s AsyncPreemptHelperState) Bool { s.done }
-pub pure fn wit_main_helper_coop_yield(s AsyncPreemptHelperState) Bool {
+pub pure fn pred_helper_active(s AsyncPreemptHelperState) bool { !s.done && s.polls_done > 0 }
+pub pure fn pred_helper_done(s AsyncPreemptHelperState) bool { s.done }
+pub pure fn wit_main_helper_coop_yield(s AsyncPreemptHelperState) bool {
     s.runner == 0 && s.polls_done == 2 && s.preempts_counted >= 1
 }
-pub pure fn wit_detached_worker_yield(s AsyncPreemptHelperState) Bool {
+pub pure fn wit_detached_worker_yield(s AsyncPreemptHelperState) bool {
     s.runner == 2 && !s.done
 }
 

@@ -9,7 +9,7 @@ import std.testing
 
 // Worker entrypoint for multi-threaded concurrent slab + RC stress (ZERO Perceus RC heap allocs!).
 // Arg (8 bytes): +0 = result_out (writes 1 on exact success, 0 on failure)
-fn mt_alloc_stress_worker(arg Int) Int {
+fn mt_alloc_stress_worker(arg int) int {
     let ap = VmRawPtr.from_raw(arg)
     let arena = arena_new()
     let heap = heap_new(AllocCap.from(16))
@@ -222,8 +222,8 @@ fn test_multithreaded_concurrent_slab_and_rc_stress() {
     os_aligned_free(res_buf)
 }
 
-fn worker_cap_gate_fn(gate_addr Int) Int {
-    while unsafe { atomic_load_raw(gate_addr.as(MutPtr[Int]), 4) } == 0 {
+fn worker_cap_gate_fn(gate_addr int) int {
+    while unsafe { atomic_load_raw(gate_addr.as(MutPtr[int]), 4) } == 0 {
         // spin briefly until test releases gate
     }
     1

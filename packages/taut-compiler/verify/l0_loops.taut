@@ -646,7 +646,7 @@ impl L0Verifier {
         st syntax.StmtNode,
         inout env L0Env,
         types TypeTable,
-        depth Int
+        depth int
     ) {
         var idx_name = ""
         var elem_name = ""
@@ -932,7 +932,7 @@ impl L0Verifier {
         en syntax.ExprNode,
         inout env L0Env,
         types TypeTable,
-        depth Int
+        depth int
     ) Interval {
         discard self.eval_expr(arena, en.lhs, env, types, v_inc(depth))
         if en.arms.len() == 0 {
@@ -1096,7 +1096,7 @@ impl L0Verifier {
         ty Ty,
         inout arm_env L0Env,
         types TypeTable,
-        depth Int
+        depth int
     ) {
         if depth > 4 || !pid.is_some() || ty.name.is_empty() || ty.name == "Any" {
             return
@@ -1140,7 +1140,7 @@ impl L0Verifier {
         body_eid syntax.ExprId,
         inout env L0Env,
         types TypeTable,
-        depth Int
+        depth int
     ) Interval {
         let be = match arena_get_expr(arena, body_eid) {
             Some(n) => n

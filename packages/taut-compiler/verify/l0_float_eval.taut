@@ -10,13 +10,13 @@ import taut_compiler.syntax
 // ============================================================================
 
 pub record FloatAgOblig {
-    pub active       Bool
+    pub active       bool
     pub fmt          FloatFmt
-    pub need_finite  Bool
-    pub need_bounds  Bool
+    pub need_finite  bool
+    pub need_bounds  bool
     pub bounds       FloatInterval
-    pub literal_only Bool
-    pub is_distinct  Bool
+    pub literal_only bool
+    pub is_distinct  bool
     pub display_name Text
     pub where_expr   syntax.ExprId
 }
@@ -58,12 +58,12 @@ impl FloatAgOblig {
 }
 
 pub record FloatValFact {
-    pub is_finite_f32   Bool
-    pub is_finite_f64   Bool
-    pub is_non_nan      Bool
+    pub is_finite_f32   bool
+    pub is_finite_f64   bool
+    pub is_non_nan      bool
     pub fmt             FloatFmt
     pub iv              FloatInterval
-    pub is_lit_overflow Bool
+    pub is_lit_overflow bool
     pub detail          Text
 }
 
@@ -75,7 +75,7 @@ impl FloatValFact {
         }
     }
 
-    pub pure fn is_finite_in(self, fmt FloatFmt) Bool {
+    pub pure fn is_finite_in(self, fmt FloatFmt) bool {
         match fmt {
             FloatFmt.FmtF32 => self.is_finite_f32
             FloatFmt.FmtNone | FloatFmt.FmtF64 => self.is_finite_f64
@@ -127,7 +127,7 @@ pure fn strip_type_mod_prefix(name Text) Text {
     if last_dot >= 0 && st < n { name.slice(st, n) } else { name }
 }
 
-pure fn extract_float_const_expr(arena syntax.AstArena, eid syntax.ExprId, depth Int) Option[DecFloat] {
+pure fn extract_float_const_expr(arena syntax.AstArena, eid syntax.ExprId, depth int) Option[DecFloat] {
     if depth > 6 || !eid.is_some() { return None }
     let en = match arena_get_expr(arena, eid) { Some(n) => n, None => { return None } }
     if en.kind.tag() == syntax.ExprKind.ExFloat.tag() {
@@ -169,7 +169,7 @@ pure fn extract_self_float_where_oblig(
     arena syntax.AstArena,
     eid syntax.ExprId,
     inout out FloatAgOblig,
-    depth Int
+    depth int
 ) {
     if depth > 8 || !eid.is_some() { return }
     let en = match arena_get_expr(arena, eid) { Some(n) => n, None => { return } }
@@ -270,7 +270,7 @@ pure fn float_ag_oblig_for_ast_type(
     arena syntax.AstArena,
     tid syntax.TypeId,
     types TypeTable,
-    depth Int
+    depth int
 ) FloatAgOblig {
     if depth > 8 || !tid.is_some() { return FloatAgOblig.none() }
     let idx = tid.raw() - 1
@@ -298,7 +298,7 @@ pure fn float_ag_oblig_for_name_elem(
     raw_head Text,
     elem Text,
     types TypeTable,
-    depth Int
+    depth int
 ) FloatAgOblig {
     if depth > 8 || raw_head.is_empty() { return FloatAgOblig.none() }
     let head = canonical_prim_type_name(strip_type_mod_prefix(raw_head))
@@ -371,7 +371,7 @@ pure fn float_ag_oblig_for_name_elem(
 pure fn refine_env_float_cond(
     arena syntax.AstArena,
     eid syntax.ExprId,
-    polarity Bool,
+    polarity bool,
     snames List[Text],
     sexprs List[syntax.ExprId],
     inout env L0Env
@@ -657,7 +657,7 @@ impl L0Verifier {
         env L0Env,
         types TypeTable,
         target_fmt FloatFmt,
-        depth Int
+        depth int
     ) FloatValFact {
         if depth > 14 || !eid.is_some() { return FloatValFact.unknown(target_fmt) }
         if !target_fmt.is_some() && !self.expr_may_be_float(eid, types) {
@@ -1237,7 +1237,7 @@ impl L0Verifier {
 
 }
 
-pure fn scrub_expr_effects_for_float_env(arena syntax.AstArena, eid syntax.ExprId, inout env L0Env) Bool {
+pure fn scrub_expr_effects_for_float_env(arena syntax.AstArena, eid syntax.ExprId, inout env L0Env) bool {
     let eff = summarize_expr_effects_with_tables(arena, eid, [], env.ext.non_inout_fns, env.ext.has_inout_fns)
     if eff.has_unknown_node { return false }
     var wi = 0
@@ -1267,7 +1267,7 @@ pure fn ag_find_type_alias_ret_ty(arena syntax.AstArena, types TypeTable, name T
 }
 
 /// Zero-allocation, zero-`strlen` contract clause keyword classifier given precomputed `slen = src.len()`.
-pure fn classify_fn_clause_len(src Text, slen Int, arena syntax.AstArena, cid syntax.ExprId) FnClauseKind {
+pure fn classify_fn_clause_len(src Text, slen int, arena syntax.AstArena, cid syntax.ExprId) FnClauseKind {
     let st = expr_leftmost_start(arena, cid, 0)
     if slen > 0 && st > 0 && st <= slen {
         var p = st
@@ -1325,7 +1325,7 @@ pure fn classify_fn_clause_len(src Text, slen Int, arena syntax.AstArena, cid sy
 }
 
 impl L0Verifier {
-    pure fn fn_can_reach_target(self, arena syntax.AstArena, start_fn Text, target_fn Text) Bool {
+    pure fn fn_can_reach_target(self, arena syntax.AstArena, start_fn Text, target_fn Text) bool {
         var frontier List[Text] = [start_fn]
         var visited List[Text] = []
         var step = 0
@@ -1382,8 +1382,8 @@ pure fn call_is_known_non_inout(
     non_inout List[Text],
     has_inout List[Text],
     fidx L0FrameIndex,
-    allow_builtin_observer Bool
-) Bool {
+    allow_builtin_observer bool
+) bool {
     if name.is_empty() {
         return false
     }
@@ -1399,7 +1399,7 @@ pure fn call_is_known_non_inout(
     method_is_known_pure_observer(name, fidx)
 }
 
-pure fn method_is_known_pure_observer(name Text, fidx L0FrameIndex) Bool {
+pure fn method_is_known_pure_observer(name Text, fidx L0FrameIndex) bool {
     if !name.match(
         "len" | "is_empty" | "is_some" | "is_none" | "is_ok" | "is_err"
         | "raw" | "tag" | "as" | "wrapping_as"

@@ -13,7 +13,7 @@ import taut_compiler.syntax
 
 /// Returns `true` iff `tn` names a builtin container whose `.len()` is guaranteed to be
 /// the non-negative builtin container length (`>= 0`).
-pure fn is_builtin_len_container_name(tn Text) Bool {
+pure fn is_builtin_len_container_name(tn Text) bool {
     tn.match("List" | "Bytes" | "Text" | "Map" | "Set" | "Span" | "MutSpan" | "Deque" | "Ring" | "Str" | "Array")
         || tn.starts_with("List[") || tn.starts_with("Slice[") || tn.starts_with("[")
         || tn.starts_with("Map[") || tn.starts_with("Set[")
@@ -22,7 +22,7 @@ pure fn is_builtin_len_container_name(tn Text) Bool {
 
 /// Returns `true` iff `owner_tn` is a user-defined non-container type that defines a custom
 /// `len(self)` method (e.g. `record BadLen { ... } impl BadLen { pub pure fn len(self) Int { -1 } }`).
-pure fn type_has_custom_len(owner_tn Text, types TypeTable) Bool {
+pure fn type_has_custom_len(owner_tn Text, types TypeTable) bool {
     !owner_tn.is_empty()
         && !is_builtin_len_container_name(owner_tn)
         && types.find_method(owner_tn, "len").is_some()
@@ -30,11 +30,11 @@ pure fn type_has_custom_len(owner_tn Text, types TypeTable) Bool {
 
 /// Sound guard: returns `true` ONLY when `recv.len()` refers to a builtin container length
 /// and NOT a user-defined custom `len(self)` method on a record/enum in `env`.
-pub pure fn env_allows_builtin_len(arena syntax.AstArena, recv syntax.ExprId, env L0Env) Bool {
+pub pure fn env_allows_builtin_len(arena syntax.AstArena, recv syntax.ExprId, env L0Env) bool {
     env_allows_builtin_len_d(arena, recv, env, 0)
 }
 
-pure fn env_allows_builtin_len_d(arena syntax.AstArena, recv syntax.ExprId, env L0Env, depth Int) Bool {
+pure fn env_allows_builtin_len_d(arena syntax.AstArena, recv syntax.ExprId, env L0Env, depth int) bool {
     if depth > 8 || !recv.is_some() {
         return false
     }
@@ -120,7 +120,7 @@ pure fn expr_to_lin_with_len(
     arena syntax.AstArena,
     eid syntax.ExprId,
     env L0Env,
-    depth Int
+    depth int
 ) Option[LinExpr] {
     expr_to_lin_with_len_ex(arena, eid, env, false, depth)
 }
@@ -129,8 +129,8 @@ pure fn expr_to_lin_with_len_ex(
     arena syntax.AstArena,
     eid syntax.ExprId,
     env L0Env,
-    allow_result Bool,
-    depth Int
+    allow_result bool,
+    depth int
 ) Option[LinExpr] {
     if depth > 16 || !eid.is_some() {
         return None
@@ -200,7 +200,7 @@ pure fn expr_to_lin_ret_with_len(
     arena syntax.AstArena,
     eid syntax.ExprId,
     env L0Env,
-    depth Int
+    depth int
 ) Option[LinExpr] {
     if depth > 16 || !eid.is_some() { return None }
     match extract_len_target_name_in_env(arena, eid, env) {
@@ -237,9 +237,9 @@ pure fn subst_allows_builtin_len(
     recv syntax.ExprId,
     snames List[Text],
     sexprs List[syntax.ExprId],
-    is_callee_expr Bool,
+    is_callee_expr bool,
     env L0Env
-) Bool {
+) bool {
     match arena_get_expr(arena, recv) {
         Some(rn) => {
             if rn.kind.tag() == syntax.ExprKind.ExIdent.tag() {
@@ -291,7 +291,7 @@ pure fn record_where_expr_to_lin(
     prefix Text,
     rec_fields List[Text],
     env L0Env,
-    depth Int
+    depth int
 ) Option[LinExpr] {
     if depth > 12 || !eid.is_some() {
         return None
@@ -373,7 +373,7 @@ pure fn record_where_expr_to_lin(
 pure fn refine_record_where_len_cmp(
     arena syntax.AstArena,
     en syntax.ExprNode,
-    op_tag UInt8,
+    op_tag u8,
     prefix Text,
     rec_fields List[Text],
     inout env L0Env
@@ -475,9 +475,9 @@ pure fn rewrite_where_sym_name(
     nm Text,
     prefix Text,
     dot_pfx Text,
-    pfx_len Int,
+    pfx_len int,
     rec_fields List[Text],
-    to_bare Bool
+    to_bare bool
 ) Text {
     let is_len = nm.starts_with("#len:")
     let is_old = !is_len && nm.starts_with("old(") && nm.ends_with(")") && nm.len() > 5
@@ -516,10 +516,10 @@ pure fn rewrite_where_lin(
     lin LinExpr,
     prefix Text,
     dot_pfx Text,
-    pfx_len Int,
+    pfx_len int,
     rec_fields List[Text],
-    to_bare Bool
-) (LinExpr, Bool) {
+    to_bare bool
+) (LinExpr, bool) {
     var terms List[LinTerm] = []
     var changed = false
     var i = 0
@@ -594,7 +594,7 @@ pure fn project_record_where_len_facts(
 
 /// Supported parameter types for direct Lean 4 pure-function export (`Int`, `Bool`, plus ALL FIVE
 /// builtin containers `List[T]`, `Slice[T]`, `Text`, `Bytes`, and `[T; N]` for `xs.len()` == `len(xs)` parity).
-pure fn lean_param_type_with_containers_opt(arena syntax.AstArena, tid syntax.TypeId) Option[(Text, Bool)] {
+pure fn lean_param_type_with_containers_opt(arena syntax.AstArena, tid syntax.TypeId) Option[(Text, bool)] {
     SchemeALenCanon.lean_param_type(arena, tid)
 }
 
@@ -659,11 +659,11 @@ pure fn refine_record_where_eq_and_or(
     arena syntax.AstArena,
     lhs syntax.ExprId,
     rhs syntax.ExprId,
-    op_tag UInt8,
+    op_tag u8,
     prefix Text,
     rec_fields List[Text],
     inout env L0Env,
-    depth Int
+    depth int
 ) {
     if op_tag == syntax.BinOpKind.BinEq.tag() {
         match extract_len_target_name(arena, lhs) {
@@ -1016,8 +1016,8 @@ pure fn record_where_conjunct_all_fields_unmutated(
     prefix Text,
     rec_fields List[Text],
     post_env L0Env,
-    depth Int
-) Bool {
+    depth int
+) bool {
     if depth > 16 || !eid.is_some() || prefix.is_empty() {
         return false
     }
@@ -1075,7 +1075,7 @@ pure fn record_where_conjunct_all_fields_unmutated(
 }
 
 /// Swaps comparison operands (`a < b` <=> `b > a`, `a <= b` <=> `b >= a`), distinct from negation `flip_cmp_op`.
-pure fn swap_cmp_op(op_tag UInt8) UInt8 {
+pure fn swap_cmp_op(op_tag u8) u8 {
     if op_tag == syntax.BinOpKind.BinLt.tag() { return syntax.BinOpKind.BinGt.tag() }
     if op_tag == syntax.BinOpKind.BinLe.tag() { return syntax.BinOpKind.BinGe.tag() }
     if op_tag == syntax.BinOpKind.BinGt.tag() { return syntax.BinOpKind.BinLt.tag() }

@@ -13,81 +13,81 @@ import std.text as builder
 // 1. Formally Verified Refined Types & Constants
 // =========================================================================
 
-pub alias ArenaId = Int where 1 <= self && self <= 5
-pub alias HealthPts = Int where 0 <= self && self <= 10
-pub alias AmmoPts = Int where 0 <= self && self <= 8
+pub alias ArenaId = int where 1 <= self && self <= 5
+pub alias HealthPts = int where 0 <= self && self <= 10
+pub alias AmmoPts = int where 0 <= self && self <= 8
 
-pub const TOTAL_ARENAS types.Positive[Int] = 5
+pub const TOTAL_ARENAS types.Positive[int] = 5
 
-pub const WEAPON_FISTS   Int = 0
-pub const WEAPON_PISTOL  Int = 1
-pub const WEAPON_SHOTGUN Int = 2
-pub const WEAPON_KATANA  Int = 3
-pub const WEAPON_BOTTLE  Int = 4
+pub const WEAPON_FISTS   int = 0
+pub const WEAPON_PISTOL  int = 1
+pub const WEAPON_SHOTGUN int = 2
+pub const WEAPON_KATANA  int = 3
+pub const WEAPON_BOTTLE  int = 4
 
-pub const ENEMY_STRIKER    Int = 0
-pub const ENEMY_MARKSMAN   Int = 1
-pub const ENEMY_SHOTGUNNER Int = 2
-pub const ENEMY_SENTINEL   Int = 3
+pub const ENEMY_STRIKER    int = 0
+pub const ENEMY_MARKSMAN   int = 1
+pub const ENEMY_SHOTGUNNER int = 2
+pub const ENEMY_SENTINEL   int = 3
 
-pub const PHASE_TITLE      Int = 0
-pub const PHASE_PLAYING    Int = 1
-pub const PHASE_RELIC      Int = 2
-pub const PHASE_VICTORY    Int = 3
-pub const PHASE_GAMEOVER   Int = 4
+pub const PHASE_TITLE      int = 0
+pub const PHASE_PLAYING    int = 1
+pub const PHASE_RELIC      int = 2
+pub const PHASE_VICTORY    int = 3
+pub const PHASE_GAMEOVER   int = 4
 
 // Material IDs shared by Native Metal 3D & WebGL2 Shaders
-pub const MAT_MARBLE       Int = 0
-pub const MAT_GLASS        Int = 1
-pub const MAT_CRIMSON      Int = 2
-pub const MAT_GOLD_BOSS    Int = 3
-pub const MAT_BULLET_ENEMY Int = 4
-pub const MAT_BULLET_ALLY  Int = 5
-pub const MAT_WEAPON       Int = 6
-pub const MAT_LASER        Int = 7
-pub const MAT_SHARD_GLASS  Int = 8
-pub const MAT_SHARD_RED    Int = 9
-pub const MAT_OBSIDIAN     Int = 10
+pub const MAT_MARBLE       int = 0
+pub const MAT_GLASS        int = 1
+pub const MAT_CRIMSON      int = 2
+pub const MAT_GOLD_BOSS    int = 3
+pub const MAT_BULLET_ENEMY int = 4
+pub const MAT_BULLET_ALLY  int = 5
+pub const MAT_WEAPON       int = 6
+pub const MAT_LASER        int = 7
+pub const MAT_SHARD_GLASS  int = 8
+pub const MAT_SHARD_RED    int = 9
+pub const MAT_OBSIDIAN     int = 10
 
 // Input bitmask flags
-pub const BTN_FIRE   Int = 1
-pub const BTN_THROW  Int = 2
-pub const BTN_DASH   Int = 4
-pub const BTN_RETRY  Int = 8
+pub const BTN_FIRE   int = 1
+pub const BTN_THROW  int = 2
+pub const BTN_DASH   int = 4
+pub const BTN_RETRY  int = 8
 
 // Relic bitmask flags
-pub const RELIC_DEFLECT    Int = 1
-pub const RELIC_ARMOR      Int = 2
-pub const RELIC_MAGNET     Int = 4
-pub const RELIC_BLINK      Int = 8
-pub const RELIC_FULL_CATCH Int = 16
-pub const RELIC_NOVA       Int = 32
+pub const RELIC_DEFLECT    int = 1
+pub const RELIC_ARMOR      int = 2
+pub const RELIC_MAGNET     int = 4
+pub const RELIC_BLINK      int = 8
+pub const RELIC_FULL_CATCH int = 16
+pub const RELIC_NOVA       int = 32
 
-pub const PI_F Float = 3.141592653589793
-pub const TWO_PI_F Float = 6.283185307179586
-pub const HALF_PI_F Float = 1.5707963267948966
+pub const PI_F float = 3.141592653589793
+pub const TWO_PI_F float = 6.283185307179586
+pub const HALF_PI_F float = 1.5707963267948966
 
 // =========================================================================
 // 2. Portable Zero-Libm Math (Identical across Native ARM64 & Wasm32!)
 // =========================================================================
 
-pub pure fn pt_abs(x Float) Float {
+pub pure fn pt_abs(x float) float {
     if x < 0.0 { -x } else { x }
 }
 
-pub pure fn pt_min(a Float, b Float) Float {
+pub pure fn pt_min(a float, b float) float {
     if a < b { a } else { b }
 }
 
-pub pure fn pt_max(a Float, b Float) Float {
+pub pure fn pt_max(a float, b float) float {
     if a > b { a } else { b }
 }
 
-pub pure fn pt_clamp(x Float, lo Float, hi Float) Float {
+pub pure fn pt_clamp(x float, lo float, hi float) float {
     if x < lo { lo } else if x > hi { hi } else { x }
 }
 
-pub pure fn pt_sqrt(x Float) Float {
+pub pure fn pt_sqrt(x float) float {
     if x <= 0.0 { return 0.0 }
     var g = if x > 1.0 { x * 0.5 } else { 1.0 }
     var i = 0
@@ -98,7 +98,7 @@ pub pure fn pt_sqrt(x Float) Float {
     g
 }
 
-pub pure fn pt_wrap_angle(a Float) Float {
+pub pure fn pt_wrap_angle(a float) float {
     var r = a
     var guard = 0
     while r > PI_F && guard < 16 {
@@ -112,7 +112,7 @@ pub pure fn pt_wrap_angle(a Float) Float {
     r
 }
 
-pub pure fn pt_sin(x Float) Float {
+pub pure fn pt_sin(x float) float {
     var a = pt_wrap_angle(x)
     if a > HALF_PI_F { a = PI_F - a }
     else if a < -HALF_PI_F { a = -PI_F - a }
@@ -124,17 +124,17 @@ pub pure fn pt_sin(x Float) Float {
     a - t3 + t5 - t7 + t9
 }
 
-pub pure fn pt_cos(x Float) Float {
+pub pure fn pt_cos(x float) float {
     pt_sin(x + HALF_PI_F)
 }
 
-pub pure fn pt_atan_unit(z Float) Float {
+pub pure fn pt_atan_unit(z float) float {
     // High-accuracy minimax rational approximation for |z| <= 1
     let z2 = z * z
     z * (0.9998660 + z2 * (-0.3302995 + z2 * (0.1801410 + z2 * (-0.0851330 + z2 * 0.0208351))))
 }
 
-pub pure fn pt_atan2(y Float, x Float) Float {
+pub pure fn pt_atan2(y float, x float) float {
     let ax = pt_abs(x)
     let ay = pt_abs(y)
     if ax < 0.000001 && ay < 0.000001 { return 0.0 }
@@ -149,21 +149,21 @@ pub pure fn pt_atan2(y Float, x Float) Float {
 }
 
 /// Deterministic LCG PRNG seed step with statically proved 31-bit non-negative mask.
-pub pure fn rng_next_seed(seed Int) Int
+pub pure fn rng_next_seed(seed int) int
     ensures 0 <= result && result <= 2147483647
 {
     (seed * 1103515245 + 12345) & 2147483647
 }
 
 /// Deterministic LCG PRNG step returning `(next_seed, rand_unit_0_1)`.
-pub pure fn rng_next(seed Int) (Int, Float) {
+pub pure fn rng_next(seed int) (int, float) {
     let n = rng_next_seed(seed)
-    let u = ((n & 65535).as(Float)) / 65536.0
+    let u = ((n & 65535).as(float)) / 65536.0
     (n, u)
 }
 
 /// Clamps raw health points into valid `HealthPts` (`0..=10`).
-pub pure fn clamp_health(hp Int) HealthPts
+pub pure fn clamp_health(hp int) HealthPts
     ensures 0 <= result && result <= 10
     ensures hp < 0 => result == 0
     ensures hp > 10 => result == 10
@@ -172,7 +172,7 @@ pub pure fn clamp_health(hp Int) HealthPts
 }
 
 /// Clamps arena index into valid `ArenaId` (`1..=5`).
-pub pure fn clamp_arena(a Int) ArenaId
+pub pure fn clamp_arena(a int) ArenaId
     ensures 1 <= result && result <= 5
     ensures a < 1 => result == 1
     ensures a > 5 => result == 5
@@ -182,14 +182,14 @@ pub pure fn clamp_arena(a Int) ArenaId
 
 /// Formally verified arena enemy conservation invariant (`alive + killed == total_enemies`).
 pub record ArenaKillConservation {
-    total_enemies Int
-    alive         Int
-    killed        Int
+    total_enemies int
+    alive         int
+    killed        int
     where total_enemies >= 0 && alive >= 0 && killed >= 0 && alive + killed == total_enemies
 }
 
 impl ArenaKillConservation {
-    pub pure fn new(total_enemies Int) ArenaKillConservation
+    pub pure fn new(total_enemies int) ArenaKillConservation
         requires total_enemies >= 0
         ensures result.alive == total_enemies && result.killed == 0
     {
@@ -209,14 +209,14 @@ impl ArenaKillConservation {
         }
     }
 
-    pub pure fn is_cleared(self) Bool
+    pub pure fn is_cleared(self) bool
         ensures result == (self.alive == 0 && self.killed == self.total_enemies)
     {
         self.alive == 0
     }
 }
 
-pub pure fn weapon_max_ammo(w Int) AmmoPts
+pub pure fn weapon_max_ammo(w int) AmmoPts
     ensures 0 <= result && result <= 8
     ensures w == WEAPON_PISTOL => result == 4
     ensures w == WEAPON_SHOTGUN => result == 2
@@ -228,7 +228,7 @@ pub pure fn weapon_max_ammo(w Int) AmmoPts
     else { 0 }
 }
 
-pub pure fn weapon_name_en(w Int) Text {
+pub pure fn weapon_name_en(w int) Text {
     if w == WEAPON_PISTOL { "PISTOL" }
     else if w == WEAPON_SHOTGUN { "SHOTGUN" }
     else if w == WEAPON_KATANA { "KATANA" }
@@ -249,134 +249,134 @@ pub pure fn arena_title(a ArenaId) Text {
 // =========================================================================
 
 pub record ObstacleBox {
-    cx         Float
-    cy         Float
-    cz         Float
-    sx         Float
-    sy         Float
-    sz         Float
-    mat        Int
-    blocks_los Bool
+    cx         float
+    cy         float
+    cz         float
+    sx         float
+    sy         float
+    sz         float
+    mat        int
+    blocks_los bool
 }
 
 pub record GlassPane {
-    pub cx     Float
-    pub cy     Float
-    pub cz     Float
-    pub sx     Float
-    pub sy     Float
-    pub sz     Float
-    pub intact Bool
+    pub cx     float
+    pub cy     float
+    pub cz     float
+    pub sx     float
+    pub sy     float
+    pub sz     float
+    pub intact bool
 }
 
 pub record WorldWeapon {
-    pub id     Int
-    pub kind   Int
+    pub id     int
+    pub kind   int
     pub ammo   AmmoPts
-    pub x      Float
-    pub y      Float
-    pub z      Float
-    pub vx     Float
-    pub vy     Float
-    pub vz     Float
-    pub yaw    Float
-    pub mode   Int // 0=pedestal, 1=airborne, 2=thrown, 3=dropped
-    pub age    Float
-    pub alive  Bool
+    pub x      float
+    pub y      float
+    pub z      float
+    pub vx     float
+    pub vy     float
+    pub vz     float
+    pub yaw    float
+    pub mode   int // 0=pedestal, 1=airborne, 2=thrown, 3=dropped
+    pub age    float
+    pub alive  bool
 }
 
 pub record EnemyUnit {
-    pub id        Int
-    pub kind      Int
-    pub weapon    Int
-    pub x         Float
-    pub y         Float
-    pub z         Float
-    pub vx        Float
-    pub vz        Float
-    pub yaw       Float
-    pub hp        Int
-    pub max_hp    Int
-    pub radius    Float
-    pub fire_cd   Float
-    pub telegraph Float
-    pub stunned   Float
-    pub strafe    Float
-    pub alive     Bool
-    pub disarmed  Bool
+    pub id        int
+    pub kind      int
+    pub weapon    int
+    pub x         float
+    pub y         float
+    pub z         float
+    pub vx        float
+    pub vz        float
+    pub yaw       float
+    pub hp        int
+    pub max_hp    int
+    pub radius    float
+    pub fire_cd   float
+    pub telegraph float
+    pub stunned   float
+    pub strafe    float
+    pub alive     bool
+    pub disarmed  bool
 }
 
 pub record Bullet {
-    pub id      Int
-    pub owner   Int // 0=enemy, 1=player
-    pub x       Float
-    pub y       Float
-    pub z       Float
-    pub px      Float
-    pub py      Float
-    pub pz      Float
-    pub vx      Float
-    pub vy      Float
-    pub vz      Float
-    pub age     Float
-    pub alive   Bool
+    pub id      int
+    pub owner   int // 0=enemy, 1=player
+    pub x       float
+    pub y       float
+    pub z       float
+    pub px      float
+    pub py      float
+    pub pz      float
+    pub vx      float
+    pub vy      float
+    pub vz      float
+    pub age     float
+    pub alive   bool
 }
 
 pub record Shard {
-    pub x      Float
-    pub y      Float
-    pub z      Float
-    pub vx     Float
-    pub vy     Float
-    pub vz     Float
-    pub yaw    Float
-    pub scale  Float
-    pub mat    Int
-    pub age    Float
-    pub alive  Bool
+    pub x      float
+    pub y      float
+    pub z      float
+    pub vx     float
+    pub vy     float
+    pub vz     float
+    pub yaw    float
+    pub scale  float
+    pub mat    int
+    pub age    float
+    pub alive  bool
 }
 
 pub record PlayerState {
-    pub x          Float
-    pub y          Float
-    pub z          Float
-    pub yaw        Float
-    pub pitch      Float
+    pub x          float
+    pub y          float
+    pub z          float
+    pub yaw        float
+    pub pitch      float
     pub hp         HealthPts
     pub max_hp     HealthPts
-    pub shield     Int
-    pub weapon     Int
+    pub shield     int
+    pub weapon     int
     pub ammo       AmmoPts
-    pub attack_cd  Float
-    pub throw_cd   Float
-    pub dash_cd    Float
-    pub dash_t     Float
-    pub dash_dx    Float
-    pub dash_dz    Float
-    pub invuln     Float
-    pub recoil     Float
-    pub flash      Float
-    pub combo      types.NonNegative[Int]
-    pub combo_t    Float
-    pub score      types.NonNegative[Int]
-    pub kills      types.NonNegative[Int]
-    pub catches    types.NonNegative[Int]
-    pub shattered  types.NonNegative[Int]
-    pub sliced     types.NonNegative[Int]
+    pub attack_cd  float
+    pub throw_cd   float
+    pub dash_cd    float
+    pub dash_t     float
+    pub dash_dx    float
+    pub dash_dz    float
+    pub invuln     float
+    pub recoil     float
+    pub flash      float
+    pub combo      types.NonNegative[int]
+    pub combo_t    float
+    pub score      types.NonNegative[int]
+    pub kills      types.NonNegative[int]
+    pub catches    types.NonNegative[int]
+    pub shattered  types.NonNegative[int]
+    pub sliced     types.NonNegative[int]
 }
 
 pub record PrismWorld {
-    pub seed        Int
-    pub phase       Int
+    pub seed        int
+    pub phase       int
     pub arena       ArenaId
-    pub half_w      Float
-    pub half_d      Float
-    pub time_scale  Float
-    pub hitstop     Float
-    pub sim_time    Float
-    pub real_time   Float
-    pub relics      Int
-    pub next_id     Int
+    pub half_w      float
+    pub half_d      float
+    pub time_scale  float
+    pub hitstop     float
+    pub sim_time    float
+    pub real_time   float
+    pub relics      int
+    pub next_id     int
     pub player      PlayerState
     pub obstacles   List[ObstacleBox]
     pub glass_walls List[GlassPane]
@@ -385,33 +385,33 @@ pub record PrismWorld {
     pub bullets     List[Bullet]
     pub shards      List[Shard]
     pub flash_msg   Text
-    pub flash_t     Float
-    pub sfx_mask    Int // bit0=shot, bit1=shatter, bit2=kill, bit3=catch, bit4=slice, bit5=hurt, bit6=dash
+    pub flash_t     float
+    pub sfx_mask    int // bit0=shot, bit1=shatter, bit2=kill, bit3=catch, bit4=slice, bit5=hurt, bit6=dash
 }
 
 pub record FrameInput {
-    pub dt          Float
-    pub move_x      Float // -1..1 right
-    pub move_z      Float // -1..1 forward
-    pub dyaw        Float
-    pub dpitch      Float
-    pub buttons     Int   // BTN_* bitmask
+    pub dt          float
+    pub move_x      float // -1..1 right
+    pub move_z      float // -1..1 forward
+    pub dyaw        float
+    pub dpitch      float
+    pub buttons     int   // BTN_* bitmask
 }
 
 // =========================================================================
 // 4. 3D Geometry & Collision Primitives
 // =========================================================================
 
-pub pure fn box_contains_xz(cx Float, cz Float, sx Float, sz Float, px Float, pz Float, pad Float) Bool {
+pub pure fn box_contains_xz(cx float, cz float, sx float, sz float, px float, pz float, pad float) bool {
     let hx = sx * 0.5 + pad
     let hz = sz * 0.5 + pad
     px >= cx - hx && px <= cx + hx && pz >= cz - hz && pz <= cz + hz
 }
 
 pub pure fn slide_against_box(
-    px Float, pz Float, rad Float,
-    cx Float, cz Float, sx Float, sz Float,
-) (Float, Float) {
+    px float, pz float, rad float,
+    cx float, cz float, sx float, sz float,
+) (float, float) {
     let hx = sx * 0.5 + rad
     let hz = sz * 0.5 + rad
     let dx = px - cx
@@ -431,11 +431,11 @@ pub pure fn slide_against_box(
 }
 
 pub pure fn resolve_world_xz(
-    x Float, z Float, rad Float,
-    half_w Float, half_d Float,
+    x float, z float, rad float,
+    half_w float, half_d float,
     obs List[ObstacleBox],
     glass List[GlassPane],
-) (Float, Float) {
+) (float, float) {
     var nx = pt_clamp(x, -half_w + rad, half_w - rad)
     var nz = pt_clamp(z, -half_d + rad, half_d - rad)
     var i = 0
@@ -460,23 +460,23 @@ pub pure fn resolve_world_xz(
 }
 
 pub pure fn point_hits_box3(
-    px Float, py Float, pz Float,
-    cx Float, cy Float, cz Float,
-    sx Float, sy Float, sz Float,
-    pad Float,
-) Bool {
+    px float, py float, pz float,
+    cx float, cy float, cz float,
+    sx float, sy float, sz float,
+    pad float,
+) bool {
     pt_abs(px - cx) <= sx * 0.5 + pad &&
     pt_abs(py - cy) <= sy * 0.5 + pad &&
     pt_abs(pz - cz) <= sz * 0.5 + pad
 }
 
 pub pure fn segment_blocked_by_obs(
-    ax Float, az Float, bx Float, bz Float,
+    ax float, az float, bx float, bz float,
     obs List[ObstacleBox],
-) Bool {
+) bool {
     var step = 1
     while step <= 7 {
-        let t = (step.as(Float)) / 8.0
+        let t = (step.as(float)) / 8.0
         let sx = ax + (bx - ax) * t
         let sz = az + (bz - az) * t
         var i = 0
@@ -496,7 +496,7 @@ pub pure fn segment_blocked_by_obs(
 // 5. 5 Architectural 3D Arenas (Glass-Tempo Gallery Aesthetic)
 // =========================================================================
 
-pub pure fn make_enemy(id Int, kind Int, x Float, z Float) EnemyUnit {
+pub pure fn make_enemy(id int, kind int, x float, z float) EnemyUnit {
     let w = if kind == ENEMY_SHOTGUNNER { WEAPON_SHOTGUN }
     else if kind == ENEMY_STRIKER { WEAPON_PISTOL }
     else if kind == ENEMY_SENTINEL { WEAPON_SHOTGUN }
@@ -507,14 +507,14 @@ pub pure fn make_enemy(id Int, kind Int, x Float, z Float) EnemyUnit {
         id, kind, weapon = w,
         x, y = 0.0, z, vx = 0.0, vz = 0.0, yaw = 0.0,
         hp, max_hp = hp, radius = rad,
-        fire_cd = 0.75 + ((id % 3).as(Float)) * 0.25,
+        fire_cd = 0.75 + ((id % 3).as(float)) * 0.25,
         telegraph = 0.0, stunned = 0.0,
         strafe = if (id % 2) == 0 { 1.0 } else { -1.0 },
         alive = true, disarmed = false,
     }
 }
 
-pub pure fn make_pedestal_weapon(id Int, kind Int, x Float, y Float, z Float) WorldWeapon {
+pub pure fn make_pedestal_weapon(id int, kind int, x float, y float, z float) WorldWeapon {
     WorldWeapon {
         id, kind, ammo = weapon_max_ammo(kind),
         x, y, z, vx = 0.0, vy = 0.0, vz = 0.0,
@@ -523,14 +523,14 @@ pub pure fn make_pedestal_weapon(id Int, kind Int, x Float, y Float, z Float) Wo
 }
 
 pub pure fn build_arena_world(
-    seed Int,
+    seed int,
     arena ArenaId,
-    prev_score types.NonNegative[Int],
-    prev_kills types.NonNegative[Int],
-    prev_catches types.NonNegative[Int],
-    prev_shattered types.NonNegative[Int],
-    prev_sliced types.NonNegative[Int],
-    relics Int,
+    prev_score types.NonNegative[int],
+    prev_kills types.NonNegative[int],
+    prev_catches types.NonNegative[int],
+    prev_shattered types.NonNegative[int],
+    prev_sliced types.NonNegative[int],
+    relics int,
 ) PrismWorld {
     var half_w = 8.0
     var half_d = 11.2
@@ -702,12 +702,12 @@ pub pure fn build_arena_world(
     }
 }
 
-pub pure fn prism_new_world(seed Int, start_arena ArenaId) PrismWorld {
+pub pure fn prism_new_world(seed int, start_arena ArenaId) PrismWorld {
     build_arena_world(seed, start_arena, 0, 0, 0, 0, 0, 0)
 }
 
-pub pure fn prism_alive_enemies(enemies List[EnemyUnit]) types.NonNegative[Int] {
-    var cnt types.NonNegative[Int] = 0
+pub pure fn prism_alive_enemies(enemies List[EnemyUnit]) types.NonNegative[int] {
+    var cnt types.NonNegative[int] = 0
     var i = 0
     while i < len(enemies) {
         if enemies[i].alive { cnt += 1 }
@@ -717,9 +717,9 @@ pub pure fn prism_alive_enemies(enemies List[EnemyUnit]) types.NonNegative[Int] 
 }
 
 pub pure fn spawn_shatter_burst(
-    shards List[Shard], seed Int,
-    cx Float, cy Float, cz Float, mat Int, count Int,
-) (List[Shard], Int) {
+    shards List[Shard], seed int,
+    cx float, cy float, cz float, mat int, count int,
+) (List[Shard], int) {
     var out = shards
     var s = seed
     var i = 0
@@ -750,7 +750,7 @@ pub pure fn spawn_shatter_burst(
 // 6. Fixed-Step 3D Time-Freeze Simulation (`prism_step`)
 // =========================================================================
 
-pub pure fn prism_pick_relic(w PrismWorld, choice Int) PrismWorld {
+pub pure fn prism_pick_relic(w PrismWorld, choice int) PrismWorld {
     let bit = if choice == 1 { RELIC_DEFLECT }
     else if choice == 2 { RELIC_ARMOR }
     else { RELIC_MAGNET }
@@ -951,7 +951,7 @@ pub pure fn prism_step(w PrismWorld, inp FrameInput) PrismWorld {
         } else if cur_weapon == WEAPON_SHOTGUN && cur_ammo > 0 {
             var p_idx = -2
             while p_idx <= 2 {
-                let spread = (p_idx.as(Float)) * 0.065
+                let spread = (p_idx.as(float)) * 0.065
                 let syaw = nyaw + spread
                 let sfx_d = pt_sin(syaw) * flat
                 let sfz_d = -pt_cos(syaw) * flat
@@ -1431,7 +1431,7 @@ pub pure fn prism_step(w PrismWorld, inp FrameInput) PrismWorld {
                             if e.kind == ENEMY_SHOTGUNNER || e.kind == ENEMY_SENTINEL {
                                 var sp = -1
                                 while sp <= 1 {
-                                    let a = eyaw + (sp.as(Float)) * 0.12
+                                    let a = eyaw + (sp.as(float)) * 0.12
                                     let bx = pt_sin(a)
                                     let bz = -pt_cos(a)
                                     bullets = push(bullets, Bullet {
@@ -1565,7 +1565,7 @@ pub pure fn prism_step(w PrismWorld, inp FrameInput) PrismWorld {
 // 7. Autonomous Chrono-Assassin Demo & Balance Bot (`prism_bot_input`)
 // =========================================================================
 
-pub pure fn prism_bot_input(w PrismWorld, dt Float) FrameInput {
+pub pure fn prism_bot_input(w PrismWorld, dt float) FrameInput {
     let p = w.player
     // Find nearest alive enemy
     var best_e = -1
@@ -1637,29 +1637,29 @@ pub pure fn prism_bot_input(w PrismWorld, dt Float) FrameInput {
 // =========================================================================
 
 pub pure fn push_box12(
-    inout out List[Float32],
-    cx Float, cy Float, cz Float,
-    sx Float, sy Float, sz Float,
-    yaw Float,
-    r Float, g Float, b Float, a Float,
-    mat Int,
+    inout out List[f32],
+    cx float, cy float, cz float,
+    sx float, sy float, sz float,
+    yaw float,
+    r float, g float, b float, a float,
+    mat int,
 ) {
-    out = push(out, cx.as!(Float32))
-    out = push(out, cy.as!(Float32))
-    out = push(out, cz.as!(Float32))
-    out = push(out, sx.as!(Float32))
-    out = push(out, sy.as!(Float32))
-    out = push(out, sz.as!(Float32))
-    out = push(out, yaw.as!(Float32))
-    out = push(out, r.as!(Float32))
-    out = push(out, g.as!(Float32))
-    out = push(out, b.as!(Float32))
-    out = push(out, a.as!(Float32))
-    out = push(out, (mat.as(Float)).as!(Float32))
+    out = push(out, cx.as!(f32))
+    out = push(out, cy.as!(f32))
+    out = push(out, cz.as!(f32))
+    out = push(out, sx.as!(f32))
+    out = push(out, sy.as!(f32))
+    out = push(out, sz.as!(f32))
+    out = push(out, yaw.as!(f32))
+    out = push(out, r.as!(f32))
+    out = push(out, g.as!(f32))
+    out = push(out, b.as!(f32))
+    out = push(out, a.as!(f32))
+    out = push(out, (mat.as(float)).as!(f32))
 }
 
-pub pure fn prism_emit_scene_boxes(w PrismWorld) List[Float32] {
-    var out List[Float32] = []
+pub pure fn prism_emit_scene_boxes(w PrismWorld) List[f32] {
+    var out List[f32] = []
     let hw = w.half_w
     let hd = w.half_d
 
@@ -1842,11 +1842,11 @@ pub pure fn prism_emit_scene_boxes(w PrismWorld) List[Float32] {
 // 9. Compact JSON Render Snapshot for Wasm32 <-> WebGL2 Browser Bridge
 // =========================================================================
 
-pub pure fn f_q(v Float) Text {
+pub pure fn f_q(v float) Text {
     // Fast deterministic 2-decimal number formatting (zero libc `snprintf` needed on Wasm32!)
     let neg = v < 0.0
     let av = if neg { -v } else { v }
-    let scaled = ((av * 100.0 + 0.5).as!(Int))
+    let scaled = ((av * 100.0 + 0.5).as!(int))
     let whole = scaled / 100
     let frac = scaled % 100
     let pfx = if neg && scaled > 0 { "-" } else { "" }
@@ -1915,11 +1915,11 @@ pub pure fn prism_render_json(w PrismWorld) Text {
     while i < nb {
         if i > 0 { tb.push(",") }
         let base = i * 12
-        tb.push(f_q(boxes[base].as(Float)))
+        tb.push(f_q(boxes[base].as(float)))
         var k = 1
         while k < 12 {
             tb.push(",")
-            tb.push(f_q(boxes[base + k].as(Float)))
+            tb.push(f_q(boxes[base + k].as(float)))
             k += 1
         }
         i += 1

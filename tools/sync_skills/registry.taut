@@ -120,7 +120,7 @@ impl SkillRegistry {
         SkillRegistry { skills = items }
     }
 
-    pub pure fn count(self) Int
+    pub pure fn count(self) int
         ensures result == self.skills.len()
     {
         self.skills.len()

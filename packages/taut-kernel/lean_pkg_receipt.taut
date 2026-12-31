@@ -163,7 +163,7 @@ impl LeanPkgReceiptAuditor {
         }
     }
 
-    pure fn push_outer_lean_pkg_fields(b text.TextBuilder, root json.JsonValue) Result[Bool, KernelErr] {
+    pure fn push_outer_lean_pkg_fields(b text.TextBuilder, root json.JsonValue) Result[bool, KernelErr] {
         match root.get("lean_pkg_bindings_sha256") {
             Some(sv) => {
                 let s = sv.as_str() ?? return Err(KernelErr.new(InvalidFormat, "`lean_pkg_bindings_sha256` must be string"))

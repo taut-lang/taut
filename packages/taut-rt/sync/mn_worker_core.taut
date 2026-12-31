@@ -7,66 +7,66 @@ import std.ffi
 import std.mem
 
 // `TautP` extra offsets (Cache Line 1 unused L1-hot slots 80..103 + sysmon epoch slot 152)
-const P_OFF_RUNNEXT Int = 80
-const P_OFF_OWNER_M Int = 88
-const P_OFF_DISPATCH_TICK Int = 96
-const P_OFF_LAST_SEEN_EPOCH Int = 152
+const P_OFF_RUNNEXT int = 80
+const P_OFF_OWNER_M int = 88
+const P_OFF_DISPATCH_TICK int = 96
+const P_OFF_LAST_SEEN_EPOCH int = 152
 
 // Unified `TautTask` 5-state lifecycle word stored at `TASK_OFF_DONE` (+16) is defined by
 // `@ffi.repr(UInt8) pub enum MnTaskState` (`Free=0, Running=1, Parked=2, Done=3, Detached=4`)
 // in `sync_types.taut` (`D-60`).
 
 // `TautM` offsets (0..72 bit-identical to `taut_sync.c`; +80..96 owned by Pure-Taut worker pool)
-const M_OFF_ID Int = 0
-const M_OFF_HANDOFF_P Int = 16
-const M_OFF_IN_IDLE Int = 64
-const M_OFF_SHUTDOWN Int = 72
-const M_OFF_WAKE_MU Int = 80
-const M_OFF_WAKE_CV Int = 88
-const M_OFF_NEXT_IDLE Int = 96
-const M_ALLOC_BYTES Int = 112
+const M_OFF_ID int = 0
+const M_OFF_HANDOFF_P int = 16
+const M_OFF_IN_IDLE int = 64
+const M_OFF_SHUTDOWN int = 72
+const M_OFF_WAKE_MU int = 80
+const M_OFF_WAKE_CV int = 88
+const M_OFF_NEXT_IDLE int = 96
+const M_ALLOC_BYTES int = 112
 
-const TN_MAX_MS Int = 128
-const TN_MAX_SPINNING Int = 1
-const TN_JOIN_SHARDS Int = 16
-const TN_TASK_POOL_CAP Int = 65536
-const TN_DIRECT_CHAIN_MAX Int = 64
-const P_ALLOC_STRIDE Int = 33280
-const TN_PREEMPT_QUANTUM_NS Int = 500000
-const TN_ACTIVE_DETACH_NS Int = 2000000
-const TN_PASSIVE_DETACH_NS Int = 10000000
+const TN_MAX_MS int = 128
+const TN_MAX_SPINNING int = 1
+const TN_JOIN_SHARDS int = 16
+const TN_TASK_POOL_CAP int = 65536
+const TN_DIRECT_CHAIN_MAX int = 64
+const P_ALLOC_STRIDE int = 33280
+const TN_PREEMPT_QUANTUM_NS int = 500000
+const TN_ACTIVE_DETACH_NS int = 2000000
+const TN_PASSIVE_DETACH_NS int = 10000000
 
 // Pure-Taut TLS `TautM*` + M:N scheduler descriptor & pools (zero C11 scheduler state!)
-@thread_local var tls_sched_m Int = 0
-@static_global var g_sched_init_state Int = 0
-@static_global var g_sched_desc_ptr USize = 0usize
-@static_global var g_sched_sleeping Int = 0
-@static_global var g_sched_spinning Int = 0
-@static_global var g_sched_preemptions Int = 0
-@static_global var g_sched_detaches Int = 0
-@static_global var g_task_pool_cursor Int = 0
+@thread_local var tls_sched_m int = 0
+@static_global var g_sched_init_state int = 0
+@static_global var g_sched_desc_ptr usize = 0usize
+@static_global var g_sched_sleeping int = 0
+@static_global var g_sched_spinning int = 0
+@static_global var g_sched_preemptions int = 0
+@static_global var g_sched_detaches int = 0
+@static_global var g_task_pool_cursor int = 0
 // Main-owned counters (single-writer on `main`; `g_main_stripe_seq` is published Release after each
 // shard push and matched against lazily-cleared `g_inj_empty_epoch` -> ZERO worker RMWs on shard steals!)
-@static_global var g_main_task_cursor Int = 0
-@static_global var g_main_stripe_seq Int = 0
-@static_global var g_main_completed Int = 0
-@static_global var g_main_claimed Int = 0
-@static_global var g_main_m_ptr USize = 0usize
+@static_global var g_main_task_cursor int = 0
+@static_global var g_main_stripe_seq int = 0
+@static_global var g_main_completed int = 0
+@static_global var g_main_claimed int = 0
+@static_global var g_main_m_ptr usize = 0usize
 // Shared cross-worker handoff & lazily-cleared epoch / external runnable counters
-@static_global var g_main_runnext Int = 0
-@static_global var g_inj_empty_epoch Int = 0
-@static_global var g_ext_runnable Int = 0
+@static_global var g_main_runnext int = 0
+@static_global var g_inj_empty_epoch int = 0
+@static_global var g_ext_runnable int = 0
 
 // Pure-Taut M-pool & per-P / per-join-shard OS mutex/condvar tables (zero OS struct ABI dependencies!)
-@static_global var g_mpool_mu Int = 0
-@static_global var g_idle_m_head Int = 0
-@static_global var g_total_ms Int = 0
-@static_global var g_next_m_id Int = 1
-@static_global var g_workers_started Int = 0
-@static_global var g_p_wake_mus Int = 0 // 64 * 8B array of OsMutexPtr
-@static_global var g_p_wake_cvs Int = 0 // 64 * 8B array of OsCondvarPtr
-@static_global var g_j_mus Int = 0 // 16 * 8B array of OsMutexPtr
-@static_global var g_j_cvs Int = 0 // 16 * 8B array of OsCondvarPtr
+@static_global var g_mpool_mu int = 0
+@static_global var g_idle_m_head int = 0
+@static_global var g_total_ms int = 0
+@static_global var g_next_m_id int = 1
+@static_global var g_workers_started int = 0
+@static_global var g_p_wake_mus int = 0 // 64 * 8B array of OsMutexPtr
+@static_global var g_p_wake_cvs int = 0 // 64 * 8B array of OsCondvarPtr
+@static_global var g_j_mus int = 0 // 16 * 8B array of OsMutexPtr
+@static_global var g_j_cvs int = 0 // 16 * 8B array of OsCondvarPtr
 
 @inline
 @mem.no_heap
@@ -83,7 +83,7 @@ fn mn_tls_set_m(m SyncAddr) {
 @inline
 @mem.no_heap
 fn mn_sched_desc() SyncAddr {
-    SyncAddr.from(unsafe { atomic_load_raw(static_addr(g_sched_desc_ptr).as(MutPtr[Int]), 1) })
+    SyncAddr.from(unsafe { atomic_load_raw(static_addr(g_sched_desc_ptr).as(MutPtr[int]), 1) })
 }
 
 @mem.no_heap
@@ -91,7 +91,7 @@ fn mn_sched_get_or_claim_m() SyncAddr {
     let m = SyncAddr.from(unsafe { tls_sched_m })
     if !m.is_null() { return m }
     if unsafe { atomic_cas_raw(static_addr(g_main_claimed), 0, 1, 3, 0) } {
-        let mm = SyncAddr.from(unsafe { g_main_m_ptr }.wrapping_as(Int))
+        let mm = SyncAddr.from(unsafe { g_main_m_ptr }.wrapping_as(int))
         if !mm.is_null() {
             mm.offset(M_OFF_IS_MAIN).wr(1)
             unsafe { tls_sched_m = mm.raw() }
@@ -104,7 +104,7 @@ fn mn_sched_get_or_claim_m() SyncAddr {
 // Verified sysmon action logic (matches `taut_rt_core_sysmon_action` in `packages/taut-rt-core/rt_core.taut`):
 //   0 = none, 1 = preempt, 2 = detach_active (syscall), 3 = detach_passive (stuck user)
 @mem.no_heap
-pure fn mn_sysmon_action(status Int, same_ep Int, elapsed_ns Int) Int {
+pure fn mn_sysmon_action(status int, same_ep int, elapsed_ns int) int {
     if status == TN_P_SYSCALL {
         if elapsed_ns >= TN_ACTIVE_DETACH_NS { 2 } else { 0 }
     } else if status == TN_P_USER {
@@ -117,7 +117,7 @@ pure fn mn_sysmon_action(status Int, same_ep Int, elapsed_ns Int) Int {
 }
 
 @mem.no_heap
-pub fn mn_p_signal(p_idx Int) {
+pub fn mn_p_signal(p_idx int) {
     if p_idx < 0 || p_idx >= 64 { return }
     let mus = SyncAddr.from(unsafe { g_p_wake_mus })
     let cvs = SyncAddr.from(unsafe { g_p_wake_cvs })
@@ -134,7 +134,7 @@ pub fn mn_p_signal(p_idx Int) {
 // Invoked strictly on the cold path when the runner's `AcqRel` `xchg(state, TS_DONE)` observes `TS_PARKED`.
 // Zero `SeqCst` load or cache-line touch on uncontended task completion!
 @mem.no_heap
-pub fn mn_join_wake(shard_idx Int) {
+pub fn mn_join_wake(shard_idx int) {
     let idx = shard_idx & 15
     let mus = SyncAddr.from(unsafe { g_j_mus })
     let cvs = SyncAddr.from(unsafe { g_j_cvs })
@@ -153,7 +153,7 @@ pub fn mn_join_wake(shard_idx Int) {
 // operates on the exact same atomic state word, either `CAS` fails (task already `TS_DONE`, return immediately)
 // or runner MUST observe `TS_PARKED` and acquire `j_mu[shard]` before broadcasting `j_cv[shard]`.
 @mem.no_heap
-fn mn_join_park(task_ptr TaskPtr, shard_idx Int) {
+fn mn_join_park(task_ptr TaskPtr, shard_idx int) {
     let idx = shard_idx & 15
     let mus = SyncAddr.from(unsafe { g_j_mus })
     let cvs = SyncAddr.from(unsafe { g_j_cvs })
@@ -178,7 +178,7 @@ fn mn_join_park(task_ptr TaskPtr, shard_idx Int) {
     unsafe { taut_os_mu_unlock(mu) }
 }
 
-fn mn_worker_loop(m Int) Int {
+fn mn_worker_loop(m int) int {
     let mp = SyncAddr.from(m)
     if mp.is_null() { return 0 }
     mn_tls_set_m(mp)
@@ -197,12 +197,12 @@ fn mn_worker_loop(m Int) Int {
 
     let desc = mn_sched_desc()
     let n_w = desc.offset(DESC_NUM_WORKERS).rd()
-    let spin_p = desc.offset(DESC_SPINNING_PTR).rd().as(MutPtr[Int])
-    let sleep_p = desc.offset(DESC_SLEEPING_PTR).rd().as(MutPtr[Int])
+    let spin_p = desc.offset(DESC_SPINNING_PTR).rd().as(MutPtr[int])
+    let sleep_p = desc.offset(DESC_SLEEPING_PTR).rd().as(MutPtr[int])
     let p_mus = SyncAddr.from(unsafe { g_p_wake_mus })
     let p_cvs = SyncAddr.from(unsafe { g_p_wake_cvs })
-    var dispatch_tick Int = 0
-    var pending_yield_t Int = 0
+    var dispatch_tick int = 0
+    var pending_yield_t int = 0
 
     while true {
         while mp.offset(M_OFF_P).rd() == 0 {
@@ -404,7 +404,7 @@ fn mn_worker_loop(m Int) Int {
                     }
                 } else {
                     if was_preempted != 0 {
-                        unsafe { discard atomic_fetch_add_raw(desc.offset(DESC_PREEMPTIONS_PTR).rd().as(MutPtr[Int]), 1, 0) }
+                        unsafe { discard atomic_fetch_add_raw(desc.offset(DESC_PREEMPTIONS_PTR).rd().as(MutPtr[int]), 1, 0) }
                     }
                     let kind = (wait_hint >> 56) & 7
                     let payload = wait_hint & TN_WAIT_PAYLOAD_MASK
@@ -505,7 +505,7 @@ fn mn_worker_loop(m Int) Int {
                         if !pending_child_fr.is_null() {
                             unsafe { taut_rc_mark_shared(pending_child_fr) }
                         }
-                        rt_poller_park_fd(task, payload.as!(Int32), if kind == 2 { 1 } else { 0 })
+                        rt_poller_park_fd(task, payload.as!(i32), if kind == 2 { 1 } else { 0 })
                         cur_t = 0
                     } else {
                         if !pending_child_fr.is_null() {
@@ -599,7 +599,7 @@ fn mn_worker_loop(m Int) Int {
 }
 
 fn mn_m_alloc_and_start(initial_p SyncAddr) SyncAddr {
-    let m = SyncAddr.from(unsafe { calloc(1usize, M_ALLOC_BYTES.as(USize)).as(Int) })
+    let m = SyncAddr.from(unsafe { calloc(1usize, M_ALLOC_BYTES.as(usize)).as(int) })
     if m.is_null() { return NULL_SYNC_ADDR }
     let mid = unsafe { atomic_fetch_add_raw(static_addr(g_next_m_id), 1, 0) }
     let mu = unsafe { taut_os_mu_alloc() }
@@ -616,7 +616,7 @@ fn mn_m_alloc_and_start(initial_p SyncAddr) SyncAddr {
     m.offset(M_OFF_HANDOFF_P).wr(initial_p.raw())
     m.offset(M_OFF_WAKE_MU).wr(mu.raw())
     m.offset(M_OFF_WAKE_CV).wr(cv.raw())
-    let entry = OsFnPtr.from(unsafe { c_fn_ptr(mn_worker_loop).as(USize) })
+    let entry = OsFnPtr.from(unsafe { c_fn_ptr(mn_worker_loop).as(usize) })
     if unsafe { taut_os_spawn_detached_abi(entry, m) } == 0 {
         unsafe {
             taut_os_cv_free(cv)
@@ -677,16 +677,16 @@ fn mn_handoff_p_to_m(p SyncAddr) {
     }
 }
 
-fn mn_sysmon_detach_p(desc SyncAddr, p SyncAddr, expected_status Int) {
+fn mn_sysmon_detach_p(desc SyncAddr, p SyncAddr, expected_status int) {
     if unsafe { atomic_cas_raw(p.offset(P_OFF_STATUS).as_mut_i64(), expected_status, TN_P_HANDOFF, 3, 0) } {
-        discard unsafe { atomic_fetch_add_raw(desc.offset(DESC_DETACHES_PTR).rd().as(MutPtr[Int]), 1, 0) }
+        discard unsafe { atomic_fetch_add_raw(desc.offset(DESC_DETACHES_PTR).rd().as(MutPtr[int]), 1, 0) }
         mn_handoff_p_to_m(p)
     }
 }
 
 // Sysmon owns `P_OFF_RUN_START_NS` & `P_OFF_LAST_SEEN_EPOCH` timestamping exclusively:
 // worker dispatch loops perform ZERO `taut_time_now_ns()` calls!
-fn mn_sysmon_loop(arg Int) Int {
+fn mn_sysmon_loop(arg int) int {
     let desc = mn_sched_desc()
     let n_w = desc.offset(DESC_NUM_WORKERS).rd()
     while true {
@@ -742,14 +742,14 @@ fn mn_sysmon_loop(arg Int) Int {
 fn mn_sched_ensure_init() SyncAddr {
     let st_p = unsafe { static_addr(g_sched_init_state) }
     if unsafe { atomic_load_raw(st_p, 1) } == 2 {
-        return SyncAddr.from(unsafe { g_sched_desc_ptr }.wrapping_as(Int))
+        return SyncAddr.from(unsafe { g_sched_desc_ptr }.wrapping_as(int))
     }
     if unsafe { atomic_cas_raw(st_p, 0, 1, 3, 1) } {
         let hw = unsafe { taut_thread_hw_concurrency() }
         var n_w = if hw > 2 { hw - 1 } else { hw }
         if n_w < 2 { n_w = 2 } else if n_w > 16 { n_w = 16 }
         let n_q = n_w + TN_INJ_SHARDS + 1
-        let workers = SyncAddr.from(unsafe { calloc(n_q.as(USize), P_ALLOC_STRIDE.as(USize)).as(Int) })
+        let workers = SyncAddr.from(unsafe { calloc(n_q.as(usize), P_ALLOC_STRIDE.as(usize)).as(int) })
         var wi_init = 0
         while wi_init < n_q {
             let p = workers.offset(wi_init * P_ALLOC_STRIDE)
@@ -757,29 +757,29 @@ fn mn_sched_ensure_init() SyncAddr {
             p.offset(P_OFF_ID).wr(wi_init)
             wi_init = wi_init + 1
         }
-        let task_pool = unsafe { calloc(TN_TASK_POOL_CAP.as(USize), TASK_SIZE.as(USize)).as(Int) }
-        let main_m = unsafe { calloc(1usize, M_ALLOC_BYTES.as(USize)).as(Int) }
-        let desc = SyncAddr.from(unsafe { calloc(1usize, 128usize).as(Int) })
+        let task_pool = unsafe { calloc(TN_TASK_POOL_CAP.as(usize), TASK_SIZE.as(usize)).as(int) }
+        let main_m = unsafe { calloc(1usize, M_ALLOC_BYTES.as(usize)).as(int) }
+        let desc = SyncAddr.from(unsafe { calloc(1usize, 128usize).as(int) })
         desc.offset(DESC_WORKERS_BASE).wr(workers.raw())
         desc.offset(DESC_WORKER_STRIDE).wr(P_ALLOC_STRIDE)
         desc.offset(DESC_NUM_WORKERS).wr(n_w)
         desc.offset(DESC_NUM_QUEUES).wr(n_q)
         desc.offset(DESC_TASK_POOL_BASE).wr(task_pool)
         desc.offset(DESC_TASK_POOL_END).wr(task_pool + TN_TASK_POOL_CAP * TASK_SIZE)
-        desc.offset(DESC_SLEEPING_PTR).wr(unsafe { static_addr(g_sched_sleeping).as(Int) })
-        desc.offset(DESC_SPINNING_PTR).wr(unsafe { static_addr(g_sched_spinning).as(Int) })
-        desc.offset(DESC_PREEMPTIONS_PTR).wr(unsafe { static_addr(g_sched_preemptions).as(Int) })
-        desc.offset(DESC_DETACHES_PTR).wr(unsafe { static_addr(g_sched_detaches).as(Int) })
-        desc.offset(DESC_TASK_POOL_CUR_PTR).wr(unsafe { static_addr(g_task_pool_cursor).as(Int) })
-        desc.offset(DESC_MAIN_TASK_CUR_PTR).wr(unsafe { static_addr(g_main_task_cursor).as(Int) })
-        desc.offset(DESC_MAIN_STRIPE_PTR).wr(unsafe { static_addr(g_main_stripe_seq).as(Int) })
+        desc.offset(DESC_SLEEPING_PTR).wr(unsafe { static_addr(g_sched_sleeping).as(int) })
+        desc.offset(DESC_SPINNING_PTR).wr(unsafe { static_addr(g_sched_spinning).as(int) })
+        desc.offset(DESC_PREEMPTIONS_PTR).wr(unsafe { static_addr(g_sched_preemptions).as(int) })
+        desc.offset(DESC_DETACHES_PTR).wr(unsafe { static_addr(g_sched_detaches).as(int) })
+        desc.offset(DESC_TASK_POOL_CUR_PTR).wr(unsafe { static_addr(g_task_pool_cursor).as(int) })
+        desc.offset(DESC_MAIN_TASK_CUR_PTR).wr(unsafe { static_addr(g_main_task_cursor).as(int) })
+        desc.offset(DESC_MAIN_STRIPE_PTR).wr(unsafe { static_addr(g_main_stripe_seq).as(int) })
         desc.offset(DESC_EXT_MU_PTR).wr(unsafe { taut_os_mu_alloc() }.raw())
 
         let pm = unsafe { taut_os_mu_alloc() }.raw()
-        let p_mus = SyncAddr.from(unsafe { calloc(64usize, 8usize).as(Int) })
-        let p_cvs = SyncAddr.from(unsafe { calloc(64usize, 8usize).as(Int) })
-        let j_mus = SyncAddr.from(unsafe { calloc(16usize, 8usize).as(Int) })
-        let j_cvs = SyncAddr.from(unsafe { calloc(16usize, 8usize).as(Int) })
+        let p_mus = SyncAddr.from(unsafe { calloc(64usize, 8usize).as(int) })
+        let p_cvs = SyncAddr.from(unsafe { calloc(64usize, 8usize).as(int) })
+        let j_mus = SyncAddr.from(unsafe { calloc(16usize, 8usize).as(int) })
+        let j_cvs = SyncAddr.from(unsafe { calloc(16usize, 8usize).as(int) })
         var qi = 0
         while qi < n_q && qi < 64 {
             p_mus.offset(qi * 8).wr(unsafe { taut_os_mu_alloc() }.raw())
@@ -793,14 +793,14 @@ fn mn_sched_ensure_init() SyncAddr {
             ji = ji + 1
         }
         unsafe {
-            g_main_m_ptr = main_m.wrapping_as(USize)
+            g_main_m_ptr = main_m.wrapping_as(usize)
             g_mpool_mu = pm
             g_p_wake_mus = p_mus.raw()
             g_p_wake_cvs = p_cvs.raw()
             g_j_mus = j_mus.raw()
             g_j_cvs = j_cvs.raw()
             g_total_ms = n_w
-            atomic_store_raw(static_addr(g_sched_desc_ptr).as(MutPtr[Int]), desc.raw(), 2)
+            atomic_store_raw(static_addr(g_sched_desc_ptr).as(MutPtr[int]), desc.raw(), 2)
         }
         var wi = 0
         while wi < n_w {
@@ -811,7 +811,7 @@ fn mn_sched_ensure_init() SyncAddr {
         while unsafe { atomic_load_raw(started_p, 1) } < n_w {
             unsafe { taut_os_yield_abi() }
         }
-        let sysmon_entry = OsFnPtr.from(unsafe { c_fn_ptr(mn_sysmon_loop).as(USize) })
+        let sysmon_entry = OsFnPtr.from(unsafe { c_fn_ptr(mn_sysmon_loop).as(usize) })
         unsafe {
             discard taut_os_spawn_detached_abi(sysmon_entry, NULL_SYNC_ADDR)
             atomic_store_raw(desc.as_mut_i64(), 1, 2)
@@ -822,5 +822,5 @@ fn mn_sched_ensure_init() SyncAddr {
     while unsafe { atomic_load_raw(st_p, 1) } != 2 {
         unsafe { taut_os_yield_abi() }
     }
-    SyncAddr.from(unsafe { g_sched_desc_ptr }.wrapping_as(Int))
+    SyncAddr.from(unsafe { g_sched_desc_ptr }.wrapping_as(int))
 }

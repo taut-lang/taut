@@ -3,13 +3,13 @@
 // License: MIT
 
 pub pure fn overlapping_arena_bad(
-    buf_in List[Int],
-    a_lo Int,
-    a_hi Int,
-    b_lo Int,
-    b_hi Int,
-    val_a Int
-) List[Int]
+    buf_in List[int],
+    a_lo int,
+    a_hi int,
+    b_lo int,
+    b_hi int,
+    val_a int
+) List[int]
     requires 4 <= len(buf_in) && len(buf_in) <= 4096
     // BUG: forgets `a_hi <= b_lo`!
     requires 0 <= a_lo && a_lo < a_hi && a_hi <= len(buf_in)

@@ -7,15 +7,15 @@ import std.text
 import std.verify
 import taut_gpu.tile
 
-pure fn hlo_in(inputs List[Text], idx Int) Text {
+pure fn hlo_in(inputs List[Text], idx int) Text {
     if idx >= 0 && idx < inputs.len() { inputs[idx] } else { "" }
 }
 
-pure fn hlo_tensor_ty(rows Int, cols Int, dt tile.TileDType) Text {
+pure fn hlo_tensor_ty(rows int, cols int, dt tile.TileDType) Text {
     "tensor<" ++ rows.to_text() ++ "x" ++ cols.to_text() ++ "x" ++ dt.hlo_ty() ++ ">"
 }
 
-pure fn hlo_f32_2d(rows Int, cols Int) Text {
+pure fn hlo_f32_2d(rows int, cols int) Text {
     "tensor<" ++ rows.to_text() ++ "x" ++ cols.to_text() ++ "xf32>"
 }
 
@@ -23,9 +23,9 @@ pure fn hlo_emit_rotate(
     b text.TextBuilder,
     id Text,
     input Text,
-    s Int,
-    heads Int,
-    d Int,
+    s int,
+    heads int,
+    d int,
     ty Text
 ) Text {
     if d <= 1 {
@@ -88,11 +88,11 @@ pure fn hlo_emit_gqa(
     k_name Text,
     v_name Text,
     out_name Text,
-    s Int,
-    query Int,
-    kv Int,
+    s int,
+    query int,
+    kv int,
     dt tile.TileDType,
-    causal Bool
+    causal bool
 ) {
     let ty = dt.hlo_ty()
     let d_raw = if kv >= 1 && kv <= 65536 { tile.tile_head_width(kv) } else { 1 }

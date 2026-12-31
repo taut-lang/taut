@@ -13,7 +13,7 @@ import taut_kernel as tk
 import taut_verify_pure as tv
 
 /// Strictly curated pure `StdIntrinsic` calls whose semantics are total/checked pure primitives (`!io`).
-pure fn cov_is_pure_std_intrinsic_call(cname Text) Bool {
+pure fn cov_is_pure_std_intrinsic_call(cname Text) bool {
     cname.match(
         "bytes_new" | "bytes_filled" | "bytes_zeroed" | "bytes_len" | "bytes_get" | "bytes_set"
         | "bytes_push" | "bytes_append" | "bytes_append_range" | "bytes_push_text" | "bytes_clear"
@@ -42,7 +42,7 @@ pure fn cov_is_pure_std_intrinsic_call(cname Text) Bool {
 
 /// Pure builtin/std container & scalar methods allowed inside verified transparent pure delegations
 /// (ONLY when the enclosing function already passed `!vs.has_io && !vs.has_diag && d.is_pure`).
-pure fn cov_is_pure_stdlib_method_call(mname Text) Bool {
+pure fn cov_is_pure_stdlib_method_call(mname Text) bool {
     mname.match(
         "new" | "with_capacity" | "zeroed" | "empty" | "finish" | "from_int" | "from_float" | "from_f32"
         | "from_byte" | "from_text" | "from_bytes" | "from_int_lit" | "from_bits" | "try_from" | "from"
@@ -77,7 +77,7 @@ pure fn cov_is_pure_stdlib_method_call(mname Text) Bool {
 
 /// Checks if an expression is a safe pure argument (literal, path, accessor, enum/record ctor,
 /// cast, concat, or recursive pure delegation call — NEVER arbitrary raw arithmetic `x + 1`).
-pure fn cov_deleg_arg(a sx.AstArena, eid sx.ExprId, pfns tv.StrIndex, d Int) Bool {
+pure fn cov_deleg_arg(a sx.AstArena, eid sx.ExprId, pfns tv.StrIndex, d int) bool {
     if !eid.is_some() || d > 12 { return false }
     let en = match tv.arena_get_expr(a, cov_unw(a, eid)) { Some(v) => v, None => { return false } }
     let nd = d_inc(d)
@@ -153,7 +153,7 @@ pure fn cov_deleg_arg(a sx.AstArena, eid sx.ExprId, pfns tv.StrIndex, d Int) Boo
 /// curated pure stdlib/trait method, or locally declared `pure` trait method).
 /// Explicitly rejects calls to unknown/unproved user functions (`unproved_helper`), `@verify.opaque`,
 /// and impure functions!
-pure fn cov_deleg_call(a sx.AstArena, eid sx.ExprId, pfns tv.StrIndex, d Int) Bool {
+pure fn cov_deleg_call(a sx.AstArena, eid sx.ExprId, pfns tv.StrIndex, d int) bool {
     if !eid.is_some() || d > 12 { return false }
     let en = match tv.arena_get_expr(a, cov_unw(a, eid)) { Some(v) => v, None => { return false } }
     let nd = d_inc(d)
@@ -217,7 +217,7 @@ pure fn cov_deleg_call(a sx.AstArena, eid sx.ExprId, pfns tv.StrIndex, d Int) Bo
 }
 
 /// Checks total modular arithmetic inside `wrapping { ... }` (zero overflow traps!).
-pure fn cov_wrapping_total_expr(a sx.AstArena, eid sx.ExprId, pfns tv.StrIndex, d Int) Bool {
+pure fn cov_wrapping_total_expr(a sx.AstArena, eid sx.ExprId, pfns tv.StrIndex, d int) bool {
     if !eid.is_some() || d > 8 { return false }
     let en = match tv.arena_get_expr(a, cov_unw(a, eid)) { Some(v) => v, None => { return false } }
     let nd = d_inc(d)
@@ -233,7 +233,7 @@ pure fn cov_wrapping_total_expr(a sx.AstArena, eid sx.ExprId, pfns tv.StrIndex, 
 
 /// Checks if a single expression is a pure cast accessor (`self.ptr.as(Int)`, `self.as(Float)`,
 /// `bytes_get(self, idx).wrapping_as(UInt8)`, `self.ptr.as(Int) == 0`).
-pure fn cov_is_pure_cast_accessor(a sx.AstArena, eid sx.ExprId, pfns tv.StrIndex) Bool
+pure fn cov_is_pure_cast_accessor(a sx.AstArena, eid sx.ExprId, pfns tv.StrIndex) bool
     ensures eid.raw() <= 0 => !result
 {
     if eid.raw() <= 0 { return false }
@@ -251,7 +251,7 @@ pure fn cov_is_pure_cast_accessor(a sx.AstArena, eid sx.ExprId, pfns tv.StrIndex
 /// Checks if `eid` is a pure delegation expression (call, `match` over delegations/ctors,
 /// pure record lit wrapping a delegation/wrapping call, or string concat of pure args).
 /// Strictly rejects raw arithmetic (`x + 1`) and raw scalar branching (`if x < 0 { 0 } else { x }`)!
-pure fn cov_pure_deleg_expr(a sx.AstArena, eid sx.ExprId, pfns tv.StrIndex, d Int) Bool {
+pure fn cov_pure_deleg_expr(a sx.AstArena, eid sx.ExprId, pfns tv.StrIndex, d int) bool {
     if !eid.is_some() || d > 12 { return false }
     let en = match tv.arena_get_expr(a, cov_unw(a, eid)) { Some(v) => v, None => { return false } }
     let nd = d_inc(d)
@@ -308,7 +308,7 @@ pure fn cov_pure_deleg_expr(a sx.AstArena, eid sx.ExprId, pfns tv.StrIndex, d In
 
 /// Checks parametric generic value move/swap (`take[T](inout slot T, replacement T) T`, `swap[T](inout a T, inout b T)`):
 /// ALL params have an unconstrained generic type parameter `T` in `d.type_params`, and body has <= 4 pure ident moves!
-pure fn cov_is_parametric_generic_swap(a sx.AstArena, d sx.DeclNode) Bool {
+pure fn cov_is_parametric_generic_swap(a sx.AstArena, d sx.DeclNode) bool {
     if d.type_params.len() == 0 || d.params.len() < 2 || d.body.len() == 0 || d.body.len() > 4 {
         return false
     }
@@ -348,11 +348,11 @@ pure fn cov_pure_deleg_stmts(
     a sx.AstArena,
     stmts List[sx.StmtId],
     pfns tv.StrIndex,
-    allow_self_intrinsic_assign Bool,
-    allow_verified_while Bool,
-    require_call Bool,
-    d Int
-) Bool {
+    allow_self_intrinsic_assign bool,
+    allow_verified_while bool,
+    require_call bool,
+    d int
+) bool {
     if d > 10 || stmts.len() == 0 || stmts.len() > 16 { return false }
     let nd = d_inc(d)
     var saw_deleg_call = false
@@ -443,7 +443,7 @@ pure fn cov_pure_deleg_stmts(
 
 /// Checks if a single-stmt pure indexed getter (`requires` + `self.buf[i]` / `self.owner[self.start + idx]`)
 /// or structural enum `PartialEq.eq` is a transparent total pure definition (already proved zero-diag by L0!).
-pure fn cov_is_verified_pure_getter_or_eq(a sx.AstArena, d sx.DeclNode, pfns tv.StrIndex) Bool {
+pure fn cov_is_verified_pure_getter_or_eq(a sx.AstArena, d sx.DeclNode, pfns tv.StrIndex) bool {
     if d.body.len() != 1 { return false }
     let st = match tv.arena_get_stmt(a, d.body[0]) { Some(v) => v, None => { return false } }
     if !st.kind.match(sx.StmtKind.StExpr | sx.StmtKind.StReturn) || !st.expr.is_some() { return false }
@@ -458,7 +458,7 @@ pure fn cov_is_verified_pure_getter_or_eq(a sx.AstArena, d sx.DeclNode, pfns tv.
     false
 }
 
-pure fn cov_is_pure_struct_eq_match(a sx.AstArena, eid sx.ExprId, d Int) Bool {
+pure fn cov_is_pure_struct_eq_match(a sx.AstArena, eid sx.ExprId, d int) bool {
     if !eid.is_some() || d > 4 { return false }
     let en = match tv.arena_get_expr(a, cov_unw(a, eid)) { Some(v) => v, None => { return false } }
     if cov_ek(en, sx.ExprKind.ExBool) { return true }
@@ -486,7 +486,7 @@ pure fn cov_non_pure_kw_safe_wrapper(
     a sx.AstArena,
     d sx.DeclNode,
     pfns tv.StrIndex,
-    has_inout Bool,
+    has_inout bool,
     vs FnVerifyStatus,
     sc FnScan
 ) Option[Text] {
@@ -521,7 +521,7 @@ pure fn cov_non_pure_kw_safe_wrapper(
     None
 }
 
-pure fn cov_is_upper_ident(a sx.AstArena, eid sx.ExprId) Bool {
+pure fn cov_is_upper_ident(a sx.AstArena, eid sx.ExprId) bool {
     let nm = cov_ident(a, eid)
     !nm.is_empty() && nm.byte_at(0) >= b'A' && nm.byte_at(0) <= b'Z'
 }
@@ -529,7 +529,7 @@ pure fn cov_is_upper_ident(a sx.AstArena, eid sx.ExprId) Bool {
 /// Checks early-return bounds-checked indexed getter (`if oob { return fallback }; self.buf[idx]`)
 /// — exact early-return dual of Wave-5's `if in_bounds { self.buf[idx] } else { fallback }`!
 /// Only runs when `d.is_pure && !has_inout && !vs.has_diag && !sc.has_loop` (L0 already proved E0410 safe!).
-pure fn cov_is_early_return_checked_index_getter(a sx.AstArena, d sx.DeclNode, pfns tv.StrIndex) Bool {
+pure fn cov_is_early_return_checked_index_getter(a sx.AstArena, d sx.DeclNode, pfns tv.StrIndex) bool {
     let n = d.body.len()
     if n < 2 || n > 8 { return false }
     let last = match tv.arena_get_stmt(a, d.body[n - 1]) { Some(v) => v, None => { return false } }
@@ -566,7 +566,7 @@ pure fn cov_is_early_return_checked_index_getter(a sx.AstArena, d sx.DeclNode, p
 /// Checks pure `Unit`-returning `TextBuilder` buffer formatter (`buf_push_int`):
 /// `d.is_pure && !has_inout && !d.ret_ty.is_some() && !vs.has_io && !vs.has_diag`, calling ONLY
 /// `buf_push_*` / proved pure helpers (with local `var`/`let`/unary-neg/`if`/`else if` dispatch).
-pure fn cov_unit_buf_fmt_stmts(a sx.AstArena, stmts List[sx.StmtId], pfns tv.StrIndex, d Int) Bool
+pure fn cov_unit_buf_fmt_stmts(a sx.AstArena, stmts List[sx.StmtId], pfns tv.StrIndex, d int) bool
     ensures d > 8 => !result
 {
     if d > 8 || stmts.len() == 0 || stmts.len() > 16 { return false }
@@ -613,7 +613,7 @@ pure fn cov_unit_buf_fmt_stmts(a sx.AstArena, stmts List[sx.StmtId], pfns tv.Str
     saw_buf_call
 }
 
-pure fn cov_unit_buf_fmt_if(a sx.AstArena, eid sx.ExprId, pfns tv.StrIndex, d Int) Bool {
+pure fn cov_unit_buf_fmt_if(a sx.AstArena, eid sx.ExprId, pfns tv.StrIndex, d int) bool {
     if d > 8 || !eid.is_some() { return false }
     let ie = match tv.arena_get_expr(a, eid) { Some(v) => v, None => { return false } }
     if !cov_ek(ie, sx.ExprKind.ExIf) { return false }
@@ -629,7 +629,7 @@ pure fn cov_unit_buf_fmt_if(a sx.AstArena, eid sx.ExprId, pfns tv.StrIndex, d In
     }
 }
 
-pure fn cov_is_buf_push_call(a sx.AstArena, eid sx.ExprId, pfns tv.StrIndex) Bool {
+pure fn cov_is_buf_push_call(a sx.AstArena, eid sx.ExprId, pfns tv.StrIndex) bool {
     let en = match tv.arena_get_expr(a, cov_unw(a, eid)) { Some(v) => v, None => { return false } }
     if cov_ek(en, sx.ExprKind.ExCall) {
         let cn = cov_ident(a, en.lhs)
@@ -638,7 +638,7 @@ pure fn cov_is_buf_push_call(a sx.AstArena, eid sx.ExprId, pfns tv.StrIndex) Boo
     false
 }
 
-pure fn cov_is_direct_pure_intrinsic_expr(a sx.AstArena, eid sx.ExprId) Bool
+pure fn cov_is_direct_pure_intrinsic_expr(a sx.AstArena, eid sx.ExprId) bool
     ensures a.exprs.len() == 0 => !result
 {
     if a.exprs.len() == 0 {
@@ -675,13 +675,13 @@ pure fn cov_is_direct_pure_intrinsic_expr(a sx.AstArena, eid sx.ExprId) Bool
     }
 }
 
-pure fn cov_ek_id(a sx.AstArena, eid sx.ExprId, k sx.ExprKind) Bool {
+pure fn cov_ek_id(a sx.AstArena, eid sx.ExprId, k sx.ExprKind) bool {
     match tv.arena_get_expr(a, eid) { Some(en) => en.kind.tag() == k.tag(), None => false }
 }
 
 /// Checks if a single-match `Option`/`Result` combinator (`map`, `and_then`, `filter`, `or_else`,
 /// `map_err`, `unwrap_or_else`) only forwards its callback parameter without any direct IO or loops.
-pure fn cov_is_pure_opt_res_combinator(a sx.AstArena, d sx.DeclNode, owner_nm Text) Bool {
+pure fn cov_is_pure_opt_res_combinator(a sx.AstArena, d sx.DeclNode, owner_nm Text) bool {
     if !owner_nm.match("Option" | "Result") || d.body.len() != 1 || d.params.len() < 2 {
         return false
     }
@@ -706,7 +706,7 @@ pure fn cov_is_pure_opt_res_combinator(a sx.AstArena, d sx.DeclNode, owner_nm Te
     true
 }
 
-pure fn cov_comb_arm_ok(a sx.AstArena, eid sx.ExprId, cb_names List[Text], d Int) Bool {
+pure fn cov_comb_arm_ok(a sx.AstArena, eid sx.ExprId, cb_names List[Text], d int) bool {
     if !eid.is_some() || d > 6 { return false }
     let en = match tv.arena_get_expr(a, cov_unw(a, eid)) { Some(v) => v, None => { return false } }
     let nd = d_inc(d)
@@ -737,8 +737,8 @@ pure fn cov_is_pure_match_comb_expr(
     eid sx.ExprId,
     pnames List[Text],
     pfns tv.StrIndex,
-    d Int
-) Bool {
+    d int
+) bool {
     if !eid.is_some() || d > 4 { return false }
     let me = match tv.arena_get_expr(a, cov_unw(a, eid)) { Some(v) => v, None => { return false } }
     if !cov_ek(me, sx.ExprKind.ExMatch) || me.arms.len() < 2 || !cov_deleg_call(a, me.lhs, pfns, 0) {
@@ -775,7 +775,7 @@ pure fn cov_is_pure_match_comb_expr(
 ///   1. Single-stmt `match <pure_deleg_call> { ... }` whose arms only forward a parameter or `self.<field>` callback
 ///   2. Pure left-fold `var acc = init; for x in seq { acc = cb(acc, x) }; acc` forwarding a parameter callback `cb`
 /// Strictly gated on `d.is_pure && !d.is_unsafe && !vs.has_diag && !vs.direct_has_io && !sc.has_io_call`.
-pure fn cov_is_pure_callback_combinator(a sx.AstArena, d sx.DeclNode, pfns tv.StrIndex) Bool {
+pure fn cov_is_pure_callback_combinator(a sx.AstArena, d sx.DeclNode, pfns tv.StrIndex) bool {
     var pnames List[Text] = []
     var pi = 0
     while pi < d.params.len() {
@@ -819,7 +819,7 @@ pure fn cov_is_pure_callback_combinator(a sx.AstArena, d sx.DeclNode, pfns tv.St
 
 /// Checks pure record-tuple split constructor (`let m = clamp; let l = Rec{...}; let r = Rec{...}; (l, r)`):
 /// ONLY pure non-`inout`, zero-loop, zero-diag bodies where every record literal's `where` was already verified by L0!
-pure fn cov_is_pure_record_tuple_ctor(a sx.AstArena, d sx.DeclNode, pfns tv.StrIndex) Bool {
+pure fn cov_is_pure_record_tuple_ctor(a sx.AstArena, d sx.DeclNode, pfns tv.StrIndex) bool {
     let n = d.body.len()
     if n < 2 || n > 6 { return false }
     let last = match tv.arena_get_stmt(a, d.body[n - 1]) { Some(v) => v, None => { return false } }
@@ -849,7 +849,7 @@ pure fn cov_pub_transparent_ext(
     d sx.DeclNode,
     owner_nm Text,
     pfns tv.StrIndex,
-    has_inout Bool,
+    has_inout bool,
     vs FnVerifyStatus,
     sc FnScan
 ) Option[Text] {
@@ -938,8 +938,8 @@ fn cov_collect_proved_fns_per_fn(
     vidx CovVerifyIdx,
     root Text,
     fdir Text,
-    off Int,
-    auto_loops List[Int],
+    off int,
+    auto_loops List[int],
     auto_recs List[Text]
 ) tv.StrIndex
     ensures (ds.len() == 0 && eps.len() == 0 && a.decls.len() == 0) => result.count == 0
@@ -960,8 +960,8 @@ fn cov_collect_proved_fns_per_fn_seeded(
     vidx CovVerifyIdx,
     root Text,
     fdir Text,
-    off Int,
-    auto_loops List[Int],
+    off int,
+    auto_loops List[int],
     auto_recs List[Text],
     seed_pfns List[Text]
 ) tv.StrIndex

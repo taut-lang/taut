@@ -10,7 +10,7 @@ import taut_compiler.mir
 import taut_compiler.syntax
 import taut_verify_pure
 
-pub const MAX_EMBED_ASSET_BYTES Int = 16777216
+pub const MAX_EMBED_ASSET_BYTES int = 16777216
 
 pub record EmbedAssetResolver {}
 
@@ -95,7 +95,7 @@ impl EmbedAssetResolver {
     pure fn merge_unique(
         inout dst List[mir.MirEmbedBlob],
         extra List[mir.MirEmbedBlob]
-    ) Result[Bool, Text] {
+    ) Result[bool, Text] {
         var i = 0
         while i < extra.len() {
             let nb = extra[i]

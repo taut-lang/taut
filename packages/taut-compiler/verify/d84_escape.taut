@@ -10,7 +10,7 @@ import std.ffi
 import std.text
 import taut_compiler.syntax
 
-@ffi.repr(UInt8)
+@ffi.repr(u8)
 @derive(Eq)
 pub enum EscapeKind {
     EscNone        = 0
@@ -39,13 +39,13 @@ pub record AllocSiteSummary {
     pub expr_id          syntax.ExprId
     pub kind_label       Text
     pub escape           EscapeKind
-    pub stack_promotable Bool
+    pub stack_promotable bool
 }
 
 pub record FnEscapeSummary {
     pub fn_name       Text
     pub param_names   List[Text]
-    pub param_escapes List[Bool]
+    pub param_escapes List[bool]
     pub alloc_sites   List[AllocSiteSummary]
 }
 
@@ -64,33 +64,33 @@ impl FnEscapeSummary {
 
 record EscVarEntry {
     pub name       Text
-    pub loop_depth Int
-    pub is_inout   Bool
-    pub orig_ids   List[Int]
+    pub loop_depth int
+    pub is_inout   bool
+    pub orig_ids   List[int]
 }
 
 record EscFnCtx {
     pub fn_name        Text
-    pub num_params     Int
+    pub num_params     int
     pub orig_escaped   List[EscapeKind]
     pub orig_eids      List[syntax.ExprId]
     pub orig_kinds     List[Text]
     pub vars           List[EscVarEntry]
-    pub loop_depth     Int
+    pub loop_depth     int
     pub known_fn_idx   StrIndex
     pub known_fn_names List[Text]
-    pub known_fn_escs  List[List[Bool]]
+    pub known_fn_escs  List[List[bool]]
 }
 
 impl EscFnCtx {
-    pure fn mark_orig_escaped(inout self, oid Int, kind EscapeKind) {
+    pure fn mark_orig_escaped(inout self, oid int, kind EscapeKind) {
         if oid >= 0 && oid < self.orig_escaped.len()
             && self.orig_escaped[oid].tag() == EscapeKind.EscNone.tag() {
             self.orig_escaped[oid] = kind
         }
     }
 
-    pure fn mark_origins_escaped(inout self, oids List[Int], kind EscapeKind) {
+    pure fn mark_origins_escaped(inout self, oids List[int], kind EscapeKind) {
         var i = 0
         while i < oids.len() {
             self.mark_orig_escaped(oids[i], kind)
@@ -98,7 +98,7 @@ impl EscFnCtx {
         }
     }
 
-    pure fn lookup_var_idx(self, name Text) Int {
+    pure fn lookup_var_idx(self, name Text) int {
         var i = self.vars.len()
         while i > 0 {
             let idx = v_dec(i)
@@ -110,7 +110,7 @@ impl EscFnCtx {
         -1
     }
 
-    pure fn any_origin_escaped(self, oids List[Int]) Bool {
+    pure fn any_origin_escaped(self, oids List[int]) bool {
         var i = 0
         while i < oids.len() {
             let oid = oids[i]
@@ -123,7 +123,7 @@ impl EscFnCtx {
         false
     }
 
-    pure fn alloc_origin(inout self, eid syntax.ExprId, kind_label Text) Int {
+    pure fn alloc_origin(inout self, eid syntax.ExprId, kind_label Text) int {
         var i = 0
         while i < self.orig_eids.len() {
             if self.orig_eids[i].raw() == eid.raw() {
@@ -138,7 +138,7 @@ impl EscFnCtx {
         oid
     }
 
-    pure fn lookup_callee_param_escapes(self, callee_name Text, arg_idx Int) Bool {
+    pure fn lookup_callee_param_escapes(self, callee_name Text, arg_idx int) bool {
         let idx = self.known_fn_idx.get(callee_name)
         if idx >= 0 && idx < self.known_fn_escs.len() {
             let pe = self.known_fn_escs[idx]
@@ -152,7 +152,7 @@ impl EscFnCtx {
     }
 }
 
-pure fn esc_merge_int_ids(inout dst List[Int], src List[Int]) {
+pure fn esc_merge_int_ids(inout dst List[int], src List[int]) {
     var i = 0
     while i < src.len() {
         let v = src[i]
@@ -178,8 +178,8 @@ pure fn esc_analyze_expr(
     arena syntax.AstArena,
     eid syntax.ExprId,
     inout ctx EscFnCtx,
-    depth Int
-) List[Int] {
+    depth int
+) List[int] {
     if depth > 32 || !eid.is_some() {
         return []
     }
@@ -202,7 +202,7 @@ pure fn esc_analyze_expr(
         }
         syntax.ExprKind.ExRecordLit => {
             let oid = ctx.alloc_origin(eid, "record")
-            var out List[Int] = [oid]
+            var out List[int] = [oid]
             var i = 0
             while i < en.args.len() {
                 let a_origs = esc_analyze_expr(arena, en.args[i], ctx, nd)
@@ -213,7 +213,7 @@ pure fn esc_analyze_expr(
         }
         syntax.ExprKind.ExLambda => {
             let oid = ctx.alloc_origin(eid, "closure")
-            var out List[Int] = [oid]
+            var out List[int] = [oid]
             // Any captured outer variable flows into the closure object!
             var cap_names List[Text] = []
             esc_collect_free_idents(arena, en.lhs, en.arg_names, cap_names, 0)
@@ -237,7 +237,7 @@ pure fn esc_analyze_expr(
             }
             if is_dyn_cast {
                 let oid = ctx.alloc_origin(eid, "dyn")
-                var out List[Int] = [oid]
+                var out List[int] = [oid]
                 esc_merge_int_ids(out, sub)
                 out
             } else {
@@ -246,7 +246,7 @@ pure fn esc_analyze_expr(
         }
         syntax.ExprKind.ExList => {
             let oid = ctx.alloc_origin(eid, "list")
-            var out List[Int] = [oid]
+            var out List[int] = [oid]
             var i = 0
             while i < en.args.len() {
                 let ao = esc_analyze_expr(arena, en.args[i], ctx, nd)
@@ -257,7 +257,7 @@ pure fn esc_analyze_expr(
             out
         }
         syntax.ExprKind.ExArrayRepeat | syntax.ExprKind.ExTuple => {
-            var out List[Int] = []
+            var out List[int] = []
             if en.lhs.is_some() {
                 let lo = esc_analyze_expr(arena, en.lhs, ctx, nd)
                 ctx.mark_origins_escaped(lo, EscapeKind.EscHeapStore)
@@ -296,7 +296,7 @@ pure fn esc_analyze_expr(
             }
             if is_enum_ctor && en.args.len() > 0 {
                 let oid = ctx.alloc_origin(eid, "enum")
-                var out List[Int] = [oid]
+                var out List[int] = [oid]
                 var i = 0
                 while i < en.args.len() {
                     esc_merge_int_ids(out, esc_analyze_expr(arena, en.args[i], ctx, nd))
@@ -331,7 +331,7 @@ pure fn esc_analyze_expr(
                 let fill_o = esc_analyze_expr(arena, en.args[1], ctx, nd)
                 ctx.mark_origins_escaped(fill_o, EscapeKind.EscHeapStore)
                 let oid = ctx.alloc_origin(eid, "list")
-                var out List[Int] = [oid]
+                var out List[int] = [oid]
                 esc_merge_int_ids(out, fill_o)
                 return out
             }
@@ -402,7 +402,7 @@ pure fn esc_analyze_expr(
         }
         syntax.ExprKind.ExIf => {
             discard esc_analyze_expr(arena, en.cond, ctx, nd)
-            var out List[Int] = []
+            var out List[int] = []
             let saved = ctx.vars.len()
             esc_merge_int_ids(out, esc_analyze_stmts(arena, en.stmts, ctx, false, nd))
             while ctx.vars.len() > saved { discard ctx.vars.pop() }
@@ -419,7 +419,7 @@ pure fn esc_analyze_expr(
         }
         syntax.ExprKind.ExMatch => {
             discard esc_analyze_expr(arena, en.lhs, ctx, nd)
-            var out List[Int] = []
+            var out List[int] = []
             var ai = 0
             while ai < en.arms.len() {
                 if en.arms[ai].guard.is_some() {
@@ -454,13 +454,13 @@ pure fn esc_analyze_stmts(
     arena syntax.AstArena,
     stmts List[syntax.StmtId],
     inout ctx EscFnCtx,
-    is_fn_root Bool,
-    depth Int
-) List[Int] {
+    is_fn_root bool,
+    depth int
+) List[int] {
     if depth > 32 {
         return []
     }
-    var tail_origs List[Int] = []
+    var tail_origs List[int] = []
     let n = stmts.len()
     var i = 0
     while i < n {
@@ -592,7 +592,7 @@ pure fn esc_extract_root_var(arena syntax.AstArena, eid syntax.ExprId) Text {
     ""
 }
 
-pure fn is_upper_ident_esc(s Text) Bool {
+pure fn is_upper_ident_esc(s Text) bool {
     if s.is_empty() { return false }
     let b = s.byte_at(0)
     b >= b'A' && b <= b'Z'
@@ -618,7 +618,7 @@ pure fn esc_collect_free_idents(
     eid syntax.ExprId,
     bound List[Text],
     inout out List[Text],
-    depth Int
+    depth int
 ) {
     if depth > 24 || !eid.is_some() { return }
     let en = match arena_get_expr(arena, eid) {
@@ -711,7 +711,7 @@ impl EscapeAnalyzer {
         if prog.decls.len() == 0 { return [] }
         var fn_names List[Text] = []
         var fn_decls List[syntax.DeclNode] = []
-        var fn_opaque List[Bool] = []
+        var fn_opaque List[bool] = []
         var di = 0
         while di < prog.decls.len() {
             match arena_get_decl(arena, prog.decls[di]) {
@@ -743,7 +743,7 @@ impl EscapeAnalyzer {
         }
         let n = fn_names.len()
         var fn_idx = StrIndex.with_capacity(n)
-        var fn_escs List[List[Bool]] = []
+        var fn_escs List[List[bool]] = []
         var i = 0
         while i < n && i < fn_decls.len() && i < fn_opaque.len() {
             fn_idx.insert_if_absent(fn_names[i], i)
@@ -859,7 +859,7 @@ impl EscapeAnalyzer {
         d syntax.DeclNode,
         fn_idx StrIndex,
         fn_names List[Text],
-        fn_escs List[List[Bool]]
+        fn_escs List[List[bool]]
     ) List[EscapeKind] {
         let np = d.params.len()
         var ctx = EscFnCtx {

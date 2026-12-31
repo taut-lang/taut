@@ -23,14 +23,14 @@ pub fn model(
     tensor.tensor2d_add_relu(tensor.tensor2d_matmul(h, w2), bias2)
 }
 
-pub fn main() Int
+pub fn main() int
     ensures result == 0 || result == 1
 {
-    let a_data List[Float32] = [1.0f32, -2.0f32, 0.5f32, 4.0f32, 1.0f32, -1.0f32]
-    let w_data List[Float32] = [2.0f32, -1.0f32, 3.0f32, 0.5f32, 4.0f32, 2.0f32]
-    let b_data List[Float32] = [1.0f32, 2.0f32]
-    let w2_data List[Float32] = [1.0f32, 0.5f32, -2.0f32, 3.0f32, -1.0f32, 1.0f32]
-    let b2_data List[Float32] = [1.0f32, -2.0f32, 2.0f32]
+    let a_data List[f32] = [1.0f32, -2.0f32, 0.5f32, 4.0f32, 1.0f32, -1.0f32]
+    let w_data List[f32] = [2.0f32, -1.0f32, 3.0f32, 0.5f32, 4.0f32, 2.0f32]
+    let b_data List[f32] = [1.0f32, 2.0f32]
+    let w2_data List[f32] = [1.0f32, 0.5f32, -2.0f32, 3.0f32, -1.0f32, 1.0f32]
+    let b2_data List[f32] = [1.0f32, -2.0f32, 2.0f32]
     if a_data.len() != 6 || w_data.len() != 6 || b_data.len() != 2 || w2_data.len() != 6 || b2_data.len() != 3 {
         return 1
     }
@@ -55,7 +55,7 @@ pub fn main() Int
         }
     }
     print(backend)
-    let expected List[Float32] = [4.0f32, 0.0f32, 3.0f32, 9.0f32, 2.0f32, 0.0f32]
+    let expected List[f32] = [4.0f32, 0.0f32, 3.0f32, 9.0f32, 2.0f32, 0.0f32]
     let cpu_ok = match runtime.gpu_run_mlp(a, w, bias, w2, bias2, runtime.FallbackPolicy.CpuOnly) {
         Ok(cpu) => {
             if output.data.len() != 6 || cpu.output.data.len() != 6 || expected.len() != 6 {

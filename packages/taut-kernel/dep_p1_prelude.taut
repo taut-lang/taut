@@ -13,7 +13,7 @@ impl DepP1Prelude {
         inout decls List[json.JsonValue],
         inout ind_names List[Text],
         ind DepIndInput
-    ) Result[Bool, KernelErr]
+    ) Result[bool, KernelErr]
         ensures match result {
         Ok(_) => decls.len() >= 1 && ind_names.len() >= 1
         Err(_) => true
@@ -29,7 +29,7 @@ impl DepP1Prelude {
         inout kernel DepKernel,
         inout decls List[json.JsonValue],
         def DepDefInput
-    ) Result[Bool, KernelErr]
+    ) Result[bool, KernelErr]
         ensures match result {
         Ok(_) => decls.len() >= 1
         Err(_) => true
@@ -46,7 +46,7 @@ impl DepP1Prelude {
         inout kernel DepKernel,
         inout decls List[json.JsonValue],
         inout ind_names List[Text]
-    ) Result[Bool, Text]
+    ) Result[bool, Text]
         ensures match result {
         Ok(_) => decls.len() >= 1
         Err(_) => true
@@ -259,7 +259,7 @@ impl DepEqRewriter {
         inout kernel DepKernel,
         ctx LocalCtx,
         ev TermId,
-        fuel Int
+        fuel int
     ) Option[(TermId, TermId, TermId)]
         requires fuel >= 0
     {
@@ -294,8 +294,8 @@ impl DepEqRewriter {
         src_t TermId,
         dst_t TermId,
         ev_ty_t TermId,
-        fuel Int,
-        depth Int
+        fuel int,
+        depth int
     ) Option[(TermId, TermId)]
         requires fuel >= 0
         ensures match result {
@@ -379,7 +379,7 @@ impl DepEqRewriter {
         goal_lhs TermId,
         goal_rhs TermId,
         evidence List[TermId],
-        fuel Int
+        fuel int
     ) Result[TermId, Text]
         requires fuel >= 0
         ensures match result {

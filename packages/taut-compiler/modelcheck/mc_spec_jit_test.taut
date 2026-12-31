@@ -42,12 +42,12 @@ pure fn spec_jit_2pc_src() Text {
         ++ "        FaultEarlyCommit => if s.tm == TmState.Init && s.r0 == RmState.Prepared { Ok(TwoPc3 { ..s, tm = TmState.Committed, r0 = RmState.Committed }) } else { Err(\"no\") }\n"
         ++ "    }\n"
         ++ "}\n"
-        ++ "pub pure fn tp_consistent(s TwoPc3) Bool {\n"
+        ++ "pub pure fn tp_consistent(s TwoPc3) bool {\n"
         ++ "    let any_c = s.r0 == RmState.Committed || s.r1 == RmState.Committed || s.r2 == RmState.Committed\n"
         ++ "    let any_a = s.r0 == RmState.Aborted || s.r1 == RmState.Aborted || s.r2 == RmState.Aborted\n"
         ++ "    !(any_c && any_a)\n"
         ++ "}\n"
-        ++ "pub pure fn tp_all_committed(s TwoPc3) Bool {\n"
+        ++ "pub pure fn tp_all_committed(s TwoPc3) bool {\n"
         ++ "    s.r0 == RmState.Committed && s.r1 == RmState.Committed && s.r2 == RmState.Committed\n"
         ++ "}\n"
         ++ "@verify.model_check(machine = TwoPc3, name = \"2pc_3rm_safe\", init = tp_init, events = tp_events_safe, step = tp_step, invariants = [tp_consistent], witnesses = [tp_all_committed], max_states = 4096)\n"
@@ -89,10 +89,10 @@ pure fn spec_jit_consensus_src() Text {
         ++ "        SplitBrainFault => if s.role0 == NodeRole.Leader && s.role1 == NodeRole.Follower { Ok(Consensus2 { ..s, role1 = NodeRole.Leader, term1 = s.term0 }) } else { Err(\"no\") }\n"
         ++ "    }\n"
         ++ "}\n"
-        ++ "pub pure fn election_safety(s Consensus2) Bool {\n"
+        ++ "pub pure fn election_safety(s Consensus2) bool {\n"
         ++ "    !(s.role0 == NodeRole.Leader && s.role1 == NodeRole.Leader && s.term0 == s.term1)\n"
         ++ "}\n"
-        ++ "pub pure fn commit_monotonic(prev Consensus2, _ev ConEv, next Consensus2) Bool {\n"
+        ++ "pub pure fn commit_monotonic(prev Consensus2, _ev ConEv, next Consensus2) bool {\n"
         ++ "    next.committed >= prev.committed\n"
         ++ "}\n"
         ++ "@verify.model_check(machine = Consensus2, name = \"consensus_safe\", init = con_init, events = con_events_safe, step = con_step, invariants = [election_safety, commit_monotonic], max_states = 4096)\n"
@@ -127,7 +127,7 @@ pure fn spec_jit_ring_and_traps_src() Text {
         ++ "        }\n"
         ++ "    }\n"
         ++ "}\n"
-        ++ "pub pure fn rb_bounds(s RingBuf) Bool { s.head >= 0 && s.head < s.cap && s.len >= 0 && s.len <= s.cap }\n"
+        ++ "pub pure fn rb_bounds(s RingBuf) bool { s.head >= 0 && s.head < s.cap && s.len >= 0 && s.len <= s.cap }\n"
         ++ "@verify.model_check(machine = RingBuf, name = \"rb_safe\", init = rb_init, events = rb_evs_safe, step = rb_step, invariants = [rb_bounds], deadlock_free = true, max_states = 512)\n"
         ++ "pub fn mc_rb_safe() {}\n"
         ++ "@verify.model_check(machine = RingBuf, name = \"rb_div0_trap\", init = rb_init, events = rb_evs_div0, step = rb_step, invariants = [rb_bounds], max_states = 512)\n"
@@ -161,12 +161,12 @@ pure fn spec_jit_dynamic_deopt_src() Text {
         ++ "        } else { Err(\"empty\") }\n"
         ++ "    }\n"
         ++ "}\n"
-        ++ "pub pure fn q_len_ok(s DynQueue) Bool { s.items.len() >= 0 && s.items.len() <= 3 }\n"
+        ++ "pub pure fn q_len_ok(s DynQueue) bool { s.items.len() >= 0 && s.items.len() <= 3 }\n"
         ++ "@verify.model_check(machine = DynQueue, name = \"dyn_queue_safe\", init = q_init, events = q_events, step = q_step, invariants = [q_len_ok], max_states = 64)\n"
         ++ "pub fn mc_dyn_q() {}\n"
 }
 
-pure fn spec_jit_grid_bench_src(limit Int) Text {
+pure fn spec_jit_grid_bench_src(limit int) Text {
     let lim = text.from_int(limit)
     "pub record Grid3D {\n"
         ++ "    pub x Int\n"
@@ -187,7 +187,7 @@ pure fn spec_jit_grid_bench_src(limit Int) Text {
         ++ "        DecZ => if s.z > 0 { Ok(Grid3D { x = s.x, y = s.y, z = s.z - 1, parity = (s.x + s.y + s.z - 1) & 1 }) } else { Err(\"no\") }\n"
         ++ "    }\n"
         ++ "}\n"
-        ++ "pub pure fn g_parity_ok(s Grid3D) Bool { s.parity == ((s.x + s.y + s.z) & 1) && s.x >= 0 && s.y >= 0 && s.z >= 0 }\n"
+        ++ "pub pure fn g_parity_ok(s Grid3D) bool { s.parity == ((s.x + s.y + s.z) & 1) && s.x >= 0 && s.y >= 0 && s.z >= 0 }\n"
         ++ "@verify.model_check(machine = Grid3D, name = \"grid3d_bench\", init = g_init, events = g_events, step = g_step, invariants = [g_parity_ok], deadlock_free = true, max_states = 32768)\n"
         ++ "pub fn mc_grid3d() {}\n"
 }
@@ -261,7 +261,7 @@ fn test_spec_jit_3way_parity_2pc_and_consensus() {
     testing.assert_true(r_2pc_ok.jit_active, "2PC safe MUST execute on native Kova MAP_JIT Spec-JIT")
     testing.assert_true(r_2pc_ok.parity_jit_vs_bc, "2PC safe Spec-JIT vs Bytecode mismatch: " ++ (r_2pc_ok.mismatch_detail ?? ""))
     testing.assert_true(r_2pc_ok.parity_jit_vs_interp, "2PC safe Spec-JIT vs Interp mismatch: " ++ (r_2pc_ok.mismatch_detail ?? ""))
-    testing.assert_eq(r_2pc_ok.verdict.tag().as(Int), McVerdict.ExhaustiveInModel.tag().as(Int), "2pc safe verdict")
+    testing.assert_eq(r_2pc_ok.verdict.tag().as(int), McVerdict.ExhaustiveInModel.tag().as(int), "2pc safe verdict")
 
     let r_2pc_bad = match McSpecJitOracle.verify_3way_source_case(spec_jit_2pc_src(), 1, opts) {
         Ok(r) => r
@@ -273,7 +273,7 @@ fn test_spec_jit_3way_parity_2pc_and_consensus() {
     testing.assert_true(r_2pc_bad.jit_active, "2PC buggy MUST execute on native Kova MAP_JIT Spec-JIT")
     testing.assert_true(r_2pc_bad.parity_jit_vs_bc, "2PC buggy Spec-JIT vs Bytecode mismatch: " ++ (r_2pc_bad.mismatch_detail ?? ""))
     testing.assert_true(r_2pc_bad.parity_jit_vs_interp, "2PC buggy Spec-JIT vs Interp mismatch: " ++ (r_2pc_bad.mismatch_detail ?? ""))
-    testing.assert_eq(r_2pc_bad.verdict.tag().as(Int), McVerdict.CounterexampleFound.tag().as(Int), "2pc buggy verdict")
+    testing.assert_eq(r_2pc_bad.verdict.tag().as(int), McVerdict.CounterexampleFound.tag().as(int), "2pc buggy verdict")
 
     // Verify full runner report (paired baseline + fault_action traversal) with Default-ON Spec-JIT!
     let rep_2pc = ModelChecker.check_source_with_jit(spec_jit_2pc_src(), opts)
@@ -291,7 +291,7 @@ fn test_spec_jit_3way_parity_2pc_and_consensus() {
     testing.assert_true(r_con_ok.jit_active, "Consensus safe MUST execute on native Kova MAP_JIT Spec-JIT")
     testing.assert_true(r_con_ok.parity_jit_vs_bc, "Consensus safe Spec-JIT vs Bytecode mismatch: " ++ (r_con_ok.mismatch_detail ?? ""))
     testing.assert_true(r_con_ok.parity_jit_vs_interp, "Consensus safe Spec-JIT vs Interp mismatch: " ++ (r_con_ok.mismatch_detail ?? ""))
-    testing.assert_eq(r_con_ok.verdict.tag().as(Int), McVerdict.ExhaustiveInModel.tag().as(Int), "con safe verdict")
+    testing.assert_eq(r_con_ok.verdict.tag().as(int), McVerdict.ExhaustiveInModel.tag().as(int), "con safe verdict")
 
     let r_con_bad = match McSpecJitOracle.verify_3way_source_case(spec_jit_consensus_src(), 1, opts) {
         Ok(r) => r
@@ -303,7 +303,7 @@ fn test_spec_jit_3way_parity_2pc_and_consensus() {
     testing.assert_true(r_con_bad.jit_active, "Consensus buggy MUST execute on native Kova MAP_JIT Spec-JIT")
     testing.assert_true(r_con_bad.parity_jit_vs_bc, "Consensus buggy Spec-JIT vs Bytecode mismatch: " ++ (r_con_bad.mismatch_detail ?? ""))
     testing.assert_true(r_con_bad.parity_jit_vs_interp, "Consensus buggy Spec-JIT vs Interp mismatch: " ++ (r_con_bad.mismatch_detail ?? ""))
-    testing.assert_eq(r_con_bad.verdict.tag().as(Int), McVerdict.CounterexampleFound.tag().as(Int), "con buggy verdict")
+    testing.assert_eq(r_con_bad.verdict.tag().as(int), McVerdict.CounterexampleFound.tag().as(int), "con buggy verdict")
 }
 
 @test
@@ -321,7 +321,7 @@ fn test_spec_jit_ring_buffer_traps_and_fail_closed_bounds() {
     }
     testing.assert_true(r0.jit_active, "RingBuffer safe must run on Spec-JIT")
     testing.assert_true(r0.parity_jit_vs_bc && r0.parity_jit_vs_interp, "RingBuffer safe 3-way parity: " ++ (r0.mismatch_detail ?? ""))
-    testing.assert_eq(r0.verdict.tag().as(Int), McVerdict.ExhaustiveInModel.tag().as(Int), "rb safe verdict")
+    testing.assert_eq(r0.verdict.tag().as(int), McVerdict.ExhaustiveInModel.tag().as(int), "rb safe verdict")
 
     // Case 1: Checked division-by-zero trap MUST fail closed to SpecError (Red-Formal #2 regression!)
     let r1 = match McSpecJitOracle.verify_3way_source_case(src, 1, opts) {
@@ -333,7 +333,7 @@ fn test_spec_jit_ring_buffer_traps_and_fail_closed_bounds() {
     }
     testing.assert_true(r1.jit_active, "RingBuffer div0 trap must run on Spec-JIT")
     testing.assert_true(r1.parity_jit_vs_bc && r1.parity_jit_vs_interp, "RingBuffer div0 3-way parity: " ++ (r1.mismatch_detail ?? ""))
-    testing.assert_eq(r1.verdict.tag().as(Int), McVerdict.SpecError.tag().as(Int), "rb div0 verdict")
+    testing.assert_eq(r1.verdict.tag().as(int), McVerdict.SpecError.tag().as(int), "rb div0 verdict")
 
     // Case 2: Checked i64 overflow trap MUST fail closed to SpecError (Red-Formal #1 regression!)
     let r2 = match McSpecJitOracle.verify_3way_source_case(src, 2, opts) {
@@ -345,7 +345,7 @@ fn test_spec_jit_ring_buffer_traps_and_fail_closed_bounds() {
     }
     testing.assert_true(r2.jit_active, "RingBuffer overflow trap must run on Spec-JIT")
     testing.assert_true(r2.parity_jit_vs_bc && r2.parity_jit_vs_interp, "RingBuffer ovf 3-way parity: " ++ (r2.mismatch_detail ?? ""))
-    testing.assert_eq(r2.verdict.tag().as(Int), McVerdict.SpecError.tag().as(Int), "rb ovf verdict")
+    testing.assert_eq(r2.verdict.tag().as(int), McVerdict.SpecError.tag().as(int), "rb ovf verdict")
 
     // Case 3: max_states=4 MUST fail closed to Unknown
     let r3 = match McSpecJitOracle.verify_3way_source_case(src, 3, opts) {
@@ -357,7 +357,7 @@ fn test_spec_jit_ring_buffer_traps_and_fail_closed_bounds() {
     }
     testing.assert_true(r3.jit_active, "RingBuffer max_states must run on Spec-JIT")
     testing.assert_true(r3.parity_jit_vs_bc && r3.parity_jit_vs_interp, "RingBuffer max_states 3-way parity: " ++ (r3.mismatch_detail ?? ""))
-    testing.assert_eq(r3.verdict.tag().as(Int), McVerdict.Unknown.tag().as(Int), "rb max_states verdict")
+    testing.assert_eq(r3.verdict.tag().as(int), McVerdict.Unknown.tag().as(int), "rb max_states verdict")
 
     // Case 4: max_depth=2 MUST fail closed to Unknown
     let r4 = match McSpecJitOracle.verify_3way_source_case(src, 4, opts) {
@@ -369,7 +369,7 @@ fn test_spec_jit_ring_buffer_traps_and_fail_closed_bounds() {
     }
     testing.assert_true(r4.jit_active, "RingBuffer max_depth must run on Spec-JIT")
     testing.assert_true(r4.parity_jit_vs_bc && r4.parity_jit_vs_interp, "RingBuffer max_depth 3-way parity: " ++ (r4.mismatch_detail ?? ""))
-    testing.assert_eq(r4.verdict.tag().as(Int), McVerdict.Unknown.tag().as(Int), "rb max_depth verdict")
+    testing.assert_eq(r4.verdict.tag().as(int), McVerdict.Unknown.tag().as(int), "rb max_depth verdict")
 }
 
 @test
@@ -383,11 +383,11 @@ fn test_spec_jit_deopt_opt_out_and_explain_diagnostics() {
         Some(d) => {
             testing.assert_true(!d.deopt_reason.is_jit_active(), "dynamic List state must deopt")
             testing.assert_eq(
-                d.deopt_reason.tag().as(Int),
-                McDeoptReason.IneligibleStateLayout.tag().as(Int),
+                d.deopt_reason.tag().as(int),
+                McDeoptReason.IneligibleStateLayout.tag().as(int),
                 "dyn deopt reason"
             )
-            testing.assert_eq(d.engine.tag().as(Int), McExecEngineKind.EngineRefInterp.tag().as(Int), "dyn engine")
+            testing.assert_eq(d.engine.tag().as(int), McExecEngineKind.EngineRefInterp.tag().as(int), "dyn engine")
         }
         None => { testing.assert_true(false, "missing jit_diag on dynamic deopt") }
     }
@@ -436,7 +436,7 @@ fn test_spec_jit_live_multithousand_state_benchmark_and_parity() {
     testing.assert_true(rep.parity_jit_vs_bc, "Grid3D Spec-JIT vs Bytecode mismatch: " ++ (rep.mismatch_detail ?? ""))
     testing.assert_true(rep.parity_jit_vs_interp, "Grid3D Spec-JIT vs Interp mismatch: " ++ (rep.mismatch_detail ?? ""))
     testing.assert_eq(rep.states_explored, 4096, "grid3d states")
-    testing.assert_eq(rep.verdict.tag().as(Int), McVerdict.ExhaustiveInModel.tag().as(Int), "grid3d verdict")
+    testing.assert_eq(rep.verdict.tag().as(int), McVerdict.ExhaustiveInModel.tag().as(int), "grid3d verdict")
 
     let jit_us = if rep.jit_exec_us > 0 { rep.jit_exec_us } else { 1 }
     let bc_us = if rep.bc_exec_us > 0 { rep.bc_exec_us } else { 1 }

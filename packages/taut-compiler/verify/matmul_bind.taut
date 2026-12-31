@@ -11,7 +11,7 @@ import taut_compiler.syntax
 pub record MatMulImplInfo {
     pub impl_decl_id   syntax.DeclId
     pub method_decl_id syntax.DeclId
-    pub is_trait_impl  Bool
+    pub is_trait_impl  bool
     pub owner_name     Text
     pub generic_params List[syntax.GenericParamNode]
     pub self_ty        syntax.TypeId
@@ -21,7 +21,7 @@ pub record MatMulImplInfo {
 }
 
 record MatMulUnifyResult {
-    pub matched  Bool
+    pub matched  bool
     pub conflict Text
 }
 
@@ -35,11 +35,11 @@ impl MatMulUnifyResult {
     }
 }
 
-pure fn matmul_is_trait_name(name Text) Bool {
+pure fn matmul_is_trait_name(name Text) bool {
     name == "MatMul" || name.ends_with(".MatMul")
 }
 
-pure fn matmul_type_is_self_ref(arena syntax.AstArena, tid syntax.TypeId) Bool {
+pure fn matmul_type_is_self_ref(arena syntax.AstArena, tid syntax.TypeId) bool {
     if !tid.is_some() {
         return false
     }
@@ -52,7 +52,7 @@ pure fn matmul_type_is_self_ref(arena syntax.AstArena, tid syntax.TypeId) Bool {
         && len(tn.args) == 0 && len(tn.generic_args) == 0
 }
 
-pure fn matmul_type_is_self_output(arena syntax.AstArena, tid syntax.TypeId) Bool {
+pure fn matmul_type_is_self_output(arena syntax.AstArena, tid syntax.TypeId) bool {
     if !tid.is_some() {
         return false
     }
@@ -238,7 +238,7 @@ impl Resolver {
         arena syntax.AstArena,
         impl_gparams List[syntax.GenericParamNode],
         decl_gp syntax.GenericParamNode,
-        has_explicit Bool,
+        has_explicit bool,
         pat_arg syntax.GenericArgNode,
         actual_part Text,
         inout subst GenericSubst
@@ -356,7 +356,7 @@ impl Resolver {
         pat_tid syntax.TypeId,
         actual_tid SemTypeId,
         inout subst GenericSubst,
-        depth Int
+        depth int
     ) MatMulUnifyResult {
         if depth > 16 || !pat_tid.is_some() {
             return MatMulUnifyResult.fail("missing pattern type")

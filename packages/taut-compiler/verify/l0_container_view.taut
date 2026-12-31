@@ -6,16 +6,16 @@ import std.ffi
 import std.text
 import taut_compiler.syntax
 
-pub const MAX_CONTAINER_VIEW_OPS Int = 16
+pub const MAX_CONTAINER_VIEW_OPS int = 16
 pub pure fn old_len_sym(k Text) Text { "old(len(" ++ k ++ "))" }
 
-@ffi.repr(UInt8)
+@ffi.repr(u8)
 @derive(Eq)
 pub enum ViewValKind { VvUnknown = 0, VvLin = 1, VvConst = 2, VvSym = 3 }
-@ffi.repr(UInt8)
+@ffi.repr(u8)
 @derive(Eq)
 pub enum ViewCmpStatus { VcUnknown = 0, VcEqual = 1, VcNotEq = 2 }
-@ffi.repr(UInt8)
+@ffi.repr(u8)
 @derive(Eq)
 pub enum ViewOpKind { VoPush = 0, VoPop = 1, VoSet = 2, VoRemove = 3, VoUnknown = 4 }
 
@@ -23,7 +23,7 @@ pub record ViewVal { pub kind ViewValKind, pub lin LinExpr, pub text Text }
 pub record ViewOp { pub kind ViewOpKind, pub key ViewVal, pub val ViewVal }
 pub record ViewNePair { pub a Text, pub b Text }
 pub record ContainerViewEntry {
-    pub key Text, pub origin Text, pub is_map Bool, pub fresh Bool, pub cur_len_lin LinExpr, pub ops List[ViewOp]
+    pub key Text, pub origin Text, pub is_map bool, pub fresh bool, pub cur_len_lin LinExpr, pub ops List[ViewOp]
 }
 pub record ContainerViewState { pub entries List[ContainerViewEntry], pub ne List[ViewNePair], pub invalidated List[Text] }
 
@@ -31,7 +31,7 @@ impl ViewVal {
     pub pure fn unk() ViewVal { ViewVal { kind = ViewValKind.VvUnknown, lin = LinExpr.constant(0), text = "" } }
     pub pure fn of_lin(l LinExpr) ViewVal { ViewVal { kind = ViewValKind.VvLin, lin = l, text = "" } }
     pub pure fn of_tag(kind ViewValKind, text Text) ViewVal { ViewVal { kind, lin = LinExpr.constant(0), text } }
-    pub pure fn is_unk(self) Bool { self.kind == ViewValKind.VvUnknown }
+    pub pure fn is_unk(self) bool { self.kind == ViewValKind.VvUnknown }
     pure fn as_var(self) Option[Text] {
         if self.kind == ViewValKind.VvSym && !self.text.is_empty() { return Some(self.text) }
         if self.kind == ViewValKind.VvLin && self.lin.const_val == 0 {
@@ -40,7 +40,7 @@ impl ViewVal {
         }
         None
     }
-    pure fn exact_eq(self, o ViewVal) Bool {
+    pure fn exact_eq(self, o ViewVal) bool {
         if self.kind != o.kind { return (self.as_var() ?? return false) == (o.as_var() ?? return false) }
         match self.kind {
             ViewValKind.VvUnknown => false
@@ -48,7 +48,7 @@ impl ViewVal {
             ViewValKind.VvConst | ViewValKind.VvSym => self.text == o.text
         }
     }
-    pure fn hits(self, t Text) Bool {
+    pure fn hits(self, t Text) bool {
         match self.kind {
             ViewValKind.VvUnknown | ViewValKind.VvConst => false
             ViewValKind.VvLin => self.lin.mentions_overlapping(t)
@@ -68,7 +68,7 @@ impl ViewVal {
 }
 
 impl ContainerViewEntry {
-    pub pure fn mk(key Text, is_map Bool, fresh Bool, cur_len_lin LinExpr, ops List[ViewOp]) ContainerViewEntry {
+    pub pure fn mk(key Text, is_map bool, fresh bool, cur_len_lin LinExpr, ops List[ViewOp]) ContainerViewEntry {
         ContainerViewEntry { key, origin = key, is_map, fresh, cur_len_lin, ops }
     }
     pub pure fn with_ops(self, cur_len_lin LinExpr, ops List[ViewOp]) ContainerViewEntry {
@@ -79,11 +79,11 @@ impl ContainerViewEntry {
     }
 }
 
-pure fn key_hit_fast(k Text, tgt Text, own Bool, nested Bool) Bool {
+pure fn key_hit_fast(k Text, tgt Text, own bool, nested bool) bool {
     (own && k == tgt) || (nested && env_key_is_strict_under(k, tgt))
 }
 
-pure fn collect_keys(es List[ContainerViewEntry], inout ks List[Text], inout ims List[Bool]) {
+pure fn collect_keys(es List[ContainerViewEntry], inout ks List[Text], inout ims List[bool]) {
     var i = 0
     while i < es.len() {
         if !list_has_text(ks, es[i].key) {
@@ -96,8 +96,8 @@ pure fn collect_keys(es List[ContainerViewEntry], inout ks List[Text], inout ims
 
 impl ContainerViewState {
     pub pure fn new() ContainerViewState { ContainerViewState { entries = [], ne = [], invalidated = [] } }
-    pub pure fn has_any(self) Bool { self.entries.len() > 0 || self.ne.len() > 0 || self.invalidated.len() > 0 }
-    pure fn is_inv(self, key Text) Bool {
+    pub pure fn has_any(self) bool { self.entries.len() > 0 || self.ne.len() > 0 || self.invalidated.len() > 0 }
+    pure fn is_inv(self, key Text) bool {
         var i = 0
         while i < self.invalidated.len() {
             if env_key_overlaps(self.invalidated[i], key) { return true }
@@ -116,7 +116,7 @@ impl ContainerViewState {
         }
         self.invalidated = kept
     }
-    pure fn get_e(self, key Text, is_map Bool) Option[ContainerViewEntry] {
+    pure fn get_e(self, key Text, is_map bool) Option[ContainerViewEntry] {
         var i = 0
         while i < self.entries.len() {
             if self.entries[i].key == key && self.entries[i].is_map == is_map { return Some(self.entries[i]) }
@@ -148,7 +148,7 @@ impl ContainerViewState {
         if a.is_empty() || b.is_empty() || a == b || self.ne.len() >= 32 || self.has_ne(a, b) { return }
         self.ne.push(if a < b { ViewNePair { a, b } } else { ViewNePair { a = b, b = a } })
     }
-    pure fn has_ne(self, a Text, b Text) Bool {
+    pure fn has_ne(self, a Text, b Text) bool {
         if a.is_empty() || b.is_empty() || a == b { return false }
         let lo = if a < b { a } else { b }; let hi = if a < b { b } else { a }; var i = 0
         while i < self.ne.len() {
@@ -157,7 +157,7 @@ impl ContainerViewState {
         }
         false
     }
-    pure fn clear_for_key(inout self, tgt Text, own Bool, own_len Bool, nested Bool) {
+    pure fn clear_for_key(inout self, tgt Text, own bool, own_len bool, nested bool) {
         discard own_len
         if own { self.mark_inv(tgt) }
         if self.ne.len() == 0 && self.entries.len() == 0 { return }
@@ -203,7 +203,7 @@ impl ContainerViewState {
         if self.entries.len() == 0 && other.entries.len() == 0 {
             return ContainerViewState { entries = [], ne, invalidated = inv }
         }
-        var ks List[Text] = []; var ims List[Bool] = []
+        var ks List[Text] = []; var ims List[bool] = []
         collect_keys(self.entries, ks, ims); collect_keys(other.entries, ks, ims)
         var out List[ContainerViewEntry] = []; var i = 0
         while i < ks.len() && i < ims.len() {
@@ -244,7 +244,7 @@ impl ContainerViewState {
     }
 }
 
-pure fn vv_hits_any(v ViewVal, targets List[Text]) Bool {
+pure fn vv_hits_any(v ViewVal, targets List[Text]) bool {
     var i = 0
     while i < targets.len() {
         if v.hits(targets[i]) { return true }
@@ -313,7 +313,7 @@ impl L0Env {
 }
 
 /// Returns `2` (`== 0`), `-1` (`< 0`), `1` (`> 0`), or `0` (unknown) for `diff` under `env`.
-pure fn lin_diff_sign(diff LinExpr, env L0Env) Int {
+pure fn lin_diff_sign(diff LinExpr, env L0Env) int {
     if diff.is_const() { return if diff.const_val == 0 { 2 } else if diff.const_val < 0 { -1 } else { 1 } }
     match diff.as_diff_pair() {
         Some(dp) => {
@@ -340,7 +340,7 @@ pure fn lin_diff_sign(diff LinExpr, env L0Env) Int {
 }
 
 impl LinExpr {
-    pure fn math_ge(self, min_c Int, env L0Env) Bool {
+    pure fn math_ge(self, min_c int, env L0Env) bool {
         let e = env.with_old_len_nonneg(self); let iv = self.eval_interval(e)
         if !iv.empty && iv.lo >= min_c { return true }
         if self.const_val < min_c { return false }
@@ -366,7 +366,7 @@ impl LinExpr {
         if st.coeff == -1 && env.excludes_const(st.name, diff.const_val) { return ViewCmpStatus.VcNotEq }
         ViewCmpStatus.VcUnknown
     }
-    pure fn proved_lt(self, b LinExpr, env L0Env) Bool {
+    pure fn proved_lt(self, b LinExpr, env L0Env) bool {
         let diff = self.sub(b) ?? return false
         if lin_diff_sign(diff, env) < 0 { return true }
         match (self.single_term(), b.single_term()) {
@@ -384,7 +384,7 @@ impl LinExpr {
     }
 }
 
-pure fn snap_vv(a syntax.AstArena, eid syntax.ExprId, env L0Env, d Int) ViewVal {
+pure fn snap_vv(a syntax.AstArena, eid syntax.ExprId, env L0Env, d int) ViewVal {
     if d > 12 || !eid.is_some() { return ViewVal.unk() }
     match eval_const_int_in_env(a, eid, env, v_inc(d)) { Some(c) => { return ViewVal.of_lin(LinExpr.constant(c)) }, None => {} }
     let en = arena_get_expr(a, eid) ?? return ViewVal.unk(); let k = en.kind.tag()
@@ -408,10 +408,10 @@ pure fn step_view(
     b ContainerViewEntry,
     op Text,
     args List[syntax.ExprId],
-    plo Int,
+    plo int,
     a syntax.AstArena,
     e L0Env,
-    d Int
+    d int
 ) Option[ContainerViewEntry] {
     if d > 12 || b.ops.len() >= MAX_CONTAINER_VIEW_OPS { return None }
     var ops = b.ops
@@ -436,7 +436,7 @@ pure fn step_view(
     None
 }
 
-pure fn is_ctor_new(a syntax.AstArena, en syntax.ExprNode, cls Text) Bool {
+pure fn is_ctor_new(a syntax.AstArena, en syntax.ExprNode, cls Text) bool {
     en.kind.tag() == syntax.ExprKind.ExMethodCall.tag() && en.text == "new" && en.args.len() == 0
         && expr_is_ident_named(a, en.lhs, cls)
 }
@@ -445,8 +445,8 @@ pure fn resolve_view_expr(
     a syntax.AstArena,
     eid syntax.ExprId,
     env L0Env,
-    im Bool,
-    d Int
+    im bool,
+    d int
 ) Option[ContainerViewEntry] {
     if d > 12 || !eid.is_some() { return None }
     let en = arena_get_expr(a, eid) ?? return None; let k = en.kind.tag()
@@ -487,7 +487,7 @@ pure fn resolve_view_expr(
     }
 }
 
-pure fn container_len_to_lin(a syntax.AstArena, eid syntax.ExprId, env L0Env, d Int, bare Bool) Option[LinExpr] {
+pure fn container_len_to_lin(a syntax.AstArena, eid syntax.ExprId, env L0Env, d int, bare bool) Option[LinExpr] {
     if d > 16 || !eid.is_some() { return None }
     let en = arena_get_expr(a, eid) ?? return None
     if en.kind.tag() == syntax.ExprKind.ExOld.tag() && en.args.len() == 1 {
@@ -544,7 +544,7 @@ pure fn container_len_to_lin(a syntax.AstArena, eid syntax.ExprId, env L0Env, d 
     }
 }
 
-pure fn refine_container_view_cond(a syntax.AstArena, l syntax.ExprId, r syntax.ExprId, op UInt8, inout env L0Env) {
+pure fn refine_container_view_cond(a syntax.AstArena, l syntax.ExprId, r syntax.ExprId, op u8, inout env L0Env) {
     if op == syntax.BinOpKind.BinNe.tag() || op == syntax.BinOpKind.BinEq.tag() {
         let lk = expr_arr_key_in_env(a, l, env) ?? return; let rk = expr_arr_key_in_env(a, r, env) ?? return
         if op == syntax.BinOpKind.BinNe.tag() { env.ext.views.add_ne(lk, rk) } else if env.ext.views.has_ne(lk, rk) { env.unreachable = true }
@@ -560,7 +560,7 @@ pure fn refine_container_view_cond(a syntax.AstArena, l syntax.ExprId, r syntax.
     env.add_rel_le(iname, rt.name, md); env.add_local_rel_le(iname, rt.name, md)
 }
 
-@ffi.repr(UInt8)
+@ffi.repr(u8)
 @derive(Eq)
 enum LookupKind { LkUnk = 0, LkVal = 1, LkNone = 2, LkOld = 3 }
 record LookupRes { kind LookupKind, val ViewVal, origin Text, key ViewVal }
@@ -603,7 +603,7 @@ pure fn eval_entry_lookup(e ContainerViewEntry, q ViewVal, env L0Env) LookupRes 
     else { LookupRes { kind = LookupKind.LkOld, val = ViewVal.unk(), origin = e.origin, key = q } }
 }
 
-pure fn eval_lookup_expr(a syntax.AstArena, eid syntax.ExprId, se L0Env, pe L0Env, im Bool, d Int) LookupRes {
+pure fn eval_lookup_expr(a syntax.AstArena, eid syntax.ExprId, se L0Env, pe L0Env, im bool, d int) LookupRes {
     if d > 16 || !eid.is_some() { return lk(LookupKind.LkUnk, ViewVal.unk()) }
     let u = lk(LookupKind.LkUnk, ViewVal.unk()); let en = arena_get_expr(a, eid) ?? return u
     if en.kind.tag() == syntax.ExprKind.ExOld.tag() && en.args.len() == 1 {
@@ -634,7 +634,7 @@ pure fn eval_lookup_expr(a syntax.AstArena, eid syntax.ExprId, se L0Env, pe L0En
     let v = snap_vv(a, eid, se, 0); if v.is_unk() { u } else { lk(LookupKind.LkVal, v) }
 }
 
-pure fn expr_has_seq_elem(a syntax.AstArena, eid syntax.ExprId, d Int) Bool {
+pure fn expr_has_seq_elem(a syntax.AstArena, eid syntax.ExprId, d int) bool {
     if d > 16 || !eid.is_some() { return false }
     let en = arena_get_expr(a, eid) ?? return false
     en.kind.tag() == syntax.ExprKind.ExIndex.tag()
@@ -642,7 +642,7 @@ pure fn expr_has_seq_elem(a syntax.AstArena, eid syntax.ExprId, d Int) Bool {
         || (en.kind.tag() == syntax.ExprKind.ExMethodCall.tag() && en.text == "get" && en.args.len() == 1)
 }
 
-pure fn cmp_lookup(a LookupRes, b LookupRes, env L0Env, eq Bool, lbl Text) Option[AtomicCheckRes] {
+pure fn cmp_lookup(a LookupRes, b LookupRes, env L0Env, eq bool, lbl Text) Option[AtomicCheckRes] {
     if a.kind == LookupKind.LkUnk || b.kind == LookupKind.LkUnk { return None }
     let cmp = match a.kind {
         LookupKind.LkUnk => ViewCmpStatus.VcUnknown
@@ -658,7 +658,7 @@ pure fn cmp_lookup(a LookupRes, b LookupRes, env L0Env, eq Bool, lbl Text) Optio
     }
 }
 
-pure fn base_view_entry(pre ContainerViewState, env L0Env, key Text, im Bool) ContainerViewEntry {
+pure fn base_view_entry(pre ContainerViewState, env L0Env, key Text, im bool) ContainerViewEntry {
     pre.get_e(key, im) ?? ContainerViewEntry.mk(key, im, false, if im { LinExpr.constant(0) } else { env.get_sym_len_lin(key) ?? LinExpr.var_term(old_len_sym(key)) }, [])
 }
 
@@ -690,7 +690,7 @@ impl L0Verifier {
         a syntax.AstArena,
         eid syntax.ExprId,
         own Text,
-        plo Int,
+        plo int,
         pre ContainerViewState,
         inout env L0Env
     ) {
@@ -741,7 +741,7 @@ impl L0Verifier {
         match resolve_view_expr(a, ret, src, false, 0) { Some(sv) => { dst.ext.views.set_e(sv.rebind("result")); dst.set_sym_len_lin("result", sv.cur_len_lin) }, None => {} }
         match resolve_view_expr(a, ret, src, true, 0) { Some(mv) => dst.ext.views.set_e(mv.rebind("result")), None => {} }
     }
-    pure fn index_proved_via_container_view(self, a syntax.AstArena, idx syntax.ExprId, arr Text, env L0Env) Bool {
+    pure fn index_proved_via_container_view(self, a syntax.AstArena, idx syntax.ExprId, arr Text, env L0Env) bool {
         let sv = env.ext.views.get_e(arr, false) ?? return false; let il = expr_to_lin(a, idx, env, None, false, 0) ?? return false
         il.math_ge(0, env) && il.proved_lt(sv.cur_len_lin, env)
     }
@@ -750,7 +750,7 @@ impl L0Verifier {
         a syntax.AstArena,
         l syntax.ExprId,
         r syntax.ExprId,
-        op UInt8,
+        op u8,
         env L0Env
     ) Option[AtomicCheckRes] {
         if op != syntax.BinOpKind.BinEq.tag() && op != syntax.BinOpKind.BinNe.tag() { return None }
@@ -854,13 +854,13 @@ impl L0Verifier {
         inout self,
         arena syntax.AstArena,
         eid syntax.ExprId,
-        polarity Bool,
+        polarity bool,
         env L0Env,
         ret_eid syntax.ExprId,
         ret_iv Interval,
-        allow_result Bool,
+        allow_result bool,
         types TypeTable,
-        depth Int
+        depth int
     ) Option[AtomicCheckRes] {
         let en = match arena_get_expr(arena, eid) {
             Some(n) => n
@@ -913,14 +913,14 @@ impl L0Verifier {
         inout self,
         arena syntax.AstArena,
         ant_eid syntax.ExprId,
-        ant_pol Bool,
+        ant_pol bool,
         cons_eid syntax.ExprId,
         env L0Env,
         ret_eid syntax.ExprId,
         ret_iv Interval,
-        allow_result Bool,
+        allow_result bool,
         types TypeTable,
-        depth Int
+        depth int
     ) AtomicCheckRes {
         var case_a_eid = ant_eid
         var case_a_pol = ant_pol
@@ -1102,9 +1102,9 @@ impl L0Verifier {
         cur_env L0Env,
         ret_eid syntax.ExprId,
         ret_iv Interval,
-        allow_result Bool,
+        allow_result bool,
         types TypeTable,
-        depth Int
+        depth int
     ) AtomicCheckRes {
         match arena_get_expr(arena, lhs_eid) {
             Some(ln) => if ln.kind.tag() == syntax.ExprKind.ExUnary.tag()
@@ -1239,7 +1239,7 @@ impl L0Verifier {
 
 /// Soundly propagates `len(aname) op c` bounds & disequalities (`==`, `!=`, `<`, `<=`, `>`, `>=`)
 /// to every local `iv` proven equal to `len(aname)` via `env.eq_len`, and detects `#len:<aname> != c` conflicts.
-pure fn propagate_len_const_to_eq_vars(aname Text, op_tag UInt8, c Int, inout env L0Env) {
+pure fn propagate_len_const_to_eq_vars(aname Text, op_tag u8, c int, inout env L0Env) {
     if env.get_len(aname).empty { env.unreachable = true }
     let lsym = "#len:" ++ aname
     if op_tag == syntax.BinOpKind.BinEq.tag() && env.excludes_const(lsym, c) {
@@ -1274,7 +1274,7 @@ pure fn propagate_len_const_to_eq_vars(aname Text, op_tag UInt8, c Int, inout en
 
 /// Records flow-sensitive `local_rel_le` bounds between `idx_name` and `#len:<aname>`
 /// (always cleared automatically by `invalidate_arr_eq_len` / `invalidate_var` on mutation).
-pure fn refine_idx_len_local_rel(aname Text, idx_name Text, op_for_idx_vs_arr UInt8, inout env L0Env) {
+pure fn refine_idx_len_local_rel(aname Text, idx_name Text, op_for_idx_vs_arr u8, inout env L0Env) {
     let lsym = "#len:" ++ aname
     if op_for_idx_vs_arr == syntax.BinOpKind.BinLt.tag() {
         env.add_local_rel_le(idx_name, lsym, -1)
@@ -1293,11 +1293,11 @@ pure fn refine_idx_len_local_rel(aname Text, idx_name Text, op_for_idx_vs_arr UI
 impl L0Env {
     /// Checks up to 4-hop transitive `local_rel_le` + `rel_le` upper bound `a - b <= max_diff`
     /// via bounded Bellman-Ford relaxation (handles `#len:result <= #len:out <= i <= #len:sorted <= #len:items`).
-    pure fn best_rel_le_3hop(self, a Text, b Text) Option[Int] {
+    pure fn best_rel_le_3hop(self, a Text, b Text) Option[int] {
         if a == b { return Some(0) }
         var best = self.best_local_or_rel_le(a, b)
         var keys List[Text] = [a]
-        var dists List[Int] = [0]
+        var dists List[int] = [0]
         var pass = 0
         while pass < 4 {
             var changed = false
@@ -1331,7 +1331,7 @@ impl L0Env {
     }
 }
 
-pure fn relax_rel_edge(lhs Text, rhs Text, w Int, inout keys List[Text], inout dists List[Int]) Bool {
+pure fn relax_rel_edge(lhs Text, rhs Text, w int, inout keys List[Text], inout dists List[int]) bool {
     var li = -1
     var ri = -1
     var i = 0

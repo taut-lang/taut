@@ -39,7 +39,7 @@ fn task_scope_structured_concurrency_and_cancel() {
 
 @test
 fn bounded_channel_backpressure_and_try_send() {
-    let ch = chan_bounded[Int](2)
+    let ch = chan_bounded[int](2)
     assert ch.try_send(10)
     assert ch.try_send(20)
     // Capacity is 2 -> 3rd non-blocking try_send must fail cleanly (backpressure!)
@@ -88,7 +88,7 @@ fn bounded_channel_backpressure_and_try_send() {
 
 @test
 fn multi_channel_select2_and_high_concurrency_backpressure() {
-    let ch_a = chan_bounded[Int](2)
+    let ch_a = chan_bounded[int](2)
     let ch_b = chan_bounded[Text](2)
 
     // Non-blocking immediate timeout when both channels empty
@@ -145,10 +145,10 @@ fn multi_channel_select2_and_high_concurrency_backpressure() {
 
 @test
 fn n_way_select_any_and_async_channel_stream_zero_leaks() {
-    let c0 = chan_bounded[Int](2)
-    let c1 = chan_bounded[Int](2)
-    let c2 = chan_bounded[Int](2)
-    let c3 = chan_bounded[Int](2)
+    let c0 = chan_bounded[int](2)
+    let c1 = chan_bounded[int](2)
+    let c2 = chan_bounded[int](2)
+    let c3 = chan_bounded[int](2)
     let chans = [c0, c1, c2, c3]
 
     // Empty timeout returns None
@@ -181,7 +181,7 @@ fn n_way_select_any_and_async_channel_stream_zero_leaks() {
     assert sum == 10 + 11 + 20 + 21 + 30 + 31 + 40 + 41
 
     // Async ChannelStream drain test via block_on
-    let sch = chan_bounded[Int](4)
+    let sch = chan_bounded[int](4)
     assert sch.send(5)
     assert sch.send(7)
     assert sch.send(9)
@@ -191,21 +191,21 @@ fn n_way_select_any_and_async_channel_stream_zero_leaks() {
     assert collected[0] + collected[1] + collected[2] == 21
 }
 
-async fn drain_stream_helper(ch Channel[Int]) List[Int] {
+async fn drain_stream_helper(ch Channel[int]) List[int] {
     var st = channel_stream(ch)
     async_stream_collect(st, 10).await
 }
 
 @test
 fn linear_oneshot_and_linear_task_scope_zero_leaks() {
-    let (tx, rx) = oneshot[Int]()
+    let (tx, rx) = oneshot[int]()
     assert tx.send_once(42)
     match rx.recv_once() {
         Some(v) => { assert v == 42 }
         None => { assert false }
     }
 
-    let (tx2, rx2) = oneshot[Int]()
+    let (tx2, rx2) = oneshot[int]()
     tx2.cancel()
     match rx2.recv_once() {
         None => {}
@@ -223,12 +223,12 @@ fn linear_oneshot_and_linear_task_scope_zero_leaks() {
 @test
 fn address_level_futex_wait32_wait64_and_multithreaded_wake() {
     let mem_buf = unsafe { raw_alloc(16) }
-    let addr32 = mem_buf.as(Int)
-    let addr64 = unsafe { ptr_add(mem_buf, 8).as(Int) }
+    let addr32 = mem_buf.as(int)
+    let addr64 = unsafe { ptr_add(mem_buf, 8).as(int) }
 
     // 1. Immediate WAIT_NOT_EQUAL and timeout paths on 32-bit futex word
     unsafe {
-        let p32 = addr32.as(MutPtr[UInt8])
+        let p32 = addr32.as(MutPtr[u8])
         atomic_mem_store(p32, 4, 7)
         assert futex_wait32(p32, 99, 5000000) == WAIT_NOT_EQUAL
         assert futex_wait32(p32, 7, 0) == WAIT_TIMED_OUT
@@ -240,14 +240,14 @@ fn address_level_futex_wait32_wait64_and_multithreaded_wake() {
     let ready32 = atomic_new(0)
     let t32 = thread_start(|| {
             atomic_store(ready32, 1, ORDER_RELEASE)
-            unsafe { futex_wait32(addr32.as(MutPtr[UInt8]), 7, 2000000000) }
+            unsafe { futex_wait32(addr32.as(MutPtr[u8]), 7, 2000000000) }
     })
     while atomic_load(ready32, ORDER_ACQUIRE) == 0 {
         sleep_ms(1)
     }
     sleep_ms(5)
     let woken32 = unsafe {
-        let p32 = addr32.as(MutPtr[UInt8])
+        let p32 = addr32.as(MutPtr[u8])
         atomic_mem_store(p32, 4, 8)
         futex_wake_one(p32)
     }
@@ -256,25 +256,25 @@ fn address_level_futex_wait32_wait64_and_multithreaded_wake() {
 
     // 3. Multi-waiter futex_wait64 + futex_wake_all (2 concurrent waiters woken together)
     unsafe {
-        let p64 = addr64.as(MutPtr[UInt8])
+        let p64 = addr64.as(MutPtr[u8])
         atomic_mem_store(p64, 8, 0x0102030405060708)
         assert futex_wait64(p64, 123, 1000000) == WAIT_NOT_EQUAL
     }
     let ready64 = atomic_new(0)
     let w1 = thread_start(|| {
             discard atomic_fetch_add(ready64, 1, ORDER_ACQ_REL)
-            unsafe { futex_wait64(addr64.as(MutPtr[UInt8]), 0x0102030405060708, 2000000000) }
+            unsafe { futex_wait64(addr64.as(MutPtr[u8]), 0x0102030405060708, 2000000000) }
     })
     let w2 = thread_start(|| {
             discard atomic_fetch_add(ready64, 1, ORDER_ACQ_REL)
-            unsafe { futex_wait64(addr64.as(MutPtr[UInt8]), 0x0102030405060708, 2000000000) }
+            unsafe { futex_wait64(addr64.as(MutPtr[u8]), 0x0102030405060708, 2000000000) }
     })
     while atomic_load(ready64, ORDER_ACQUIRE) < 2 {
         sleep_ms(1)
     }
     sleep_ms(10)
     let woken64 = unsafe {
-        let p64 = addr64.as(MutPtr[UInt8])
+        let p64 = addr64.as(MutPtr[u8])
         atomic_mem_store(p64, 8, 999)
         futex_wake_all(p64)
     }
@@ -287,7 +287,7 @@ fn address_level_futex_wait32_wait64_and_multithreaded_wake() {
 
 record FrozenInner {
     tag  Text
-    nums List[Int]
+    nums List[int]
 }
 
 record FrozenConfig {
@@ -298,7 +298,7 @@ record FrozenConfig {
 @test
 fn frozen_immortal_multithreaded_reads_and_cow_isolation() {
     // 1. Frozen[List[Int]]: heap-allocated list -> immortal flag, 4-thread concurrent reads, CoW isolation
-    var init_xs List[Int] = []
+    var init_xs List[int] = []
     init_xs.push(10)
     init_xs.push(20)
     init_xs.push(30)
@@ -357,7 +357,7 @@ fn frozen_immortal_multithreaded_reads_and_cow_isolation() {
     assert frozen.get()[3] == 40
 
     // 2. Frozen[NestedRecord]: transitive DAG freeze + 4-thread reads + CoW mutation
-    var cfg_nums List[Int] = []
+    var cfg_nums List[int] = []
     cfg_nums.push(1)
     cfg_nums.push(2)
     cfg_nums.push(3)

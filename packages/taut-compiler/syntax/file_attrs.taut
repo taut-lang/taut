@@ -31,14 +31,14 @@ impl FileAttrDiag {
 pub record EffectiveFnAttrs {
     pub decl_id   DeclId
     pub name      Text
-    pub is_erased Bool
+    pub is_erased bool
     pub attrs     List[AttrNode]
-    pub max_stack Option[Int]
+    pub max_stack Option[int]
     pub span      Span
 }
 
 impl EffectiveFnAttrs {
-    pub pure fn has_attr_path(self, path Text) Bool
+    pub pure fn has_attr_path(self, path Text) bool
         ensures path.len() == 0 => !result
     {
         if path.len() == 0 { return false }
@@ -54,7 +54,7 @@ impl EffectiveFnAttrs {
         found
     }
 
-    pub pure fn has_deny_lint(self, arena AstArena, lint Text) Bool
+    pub pure fn has_deny_lint(self, arena AstArena, lint Text) bool
         ensures lint.len() == 0 => !result
     {
         if lint.len() == 0 { return false }
@@ -80,7 +80,7 @@ impl EffectiveFnAttrs {
         found
     }
 
-    pub pure fn effective_max_stack(self) Option[Int] { self.max_stack }
+    pub pure fn effective_max_stack(self) Option[int] { self.max_stack }
 }
 
 /// Output of single-pass `D-88` AST normalization (`FileAttrEngine.normalize_parsed`).
@@ -93,7 +93,7 @@ pub record FileAttrNormResult {
 }
 
 impl FileAttrNormResult {
-    pub pure fn is_ok(self) Bool { self.diagnostics.len() == 0 }
+    pub pure fn is_ok(self) bool { self.diagnostics.len() == 0 }
 
     pub pure fn find_fn(self, name Text) Option[EffectiveFnAttrs]
         ensures match result { Some(_) => self.fn_attrs.len() > 0, None => true }
@@ -126,7 +126,7 @@ impl FileAttrEngine {
 
     /// Parses a positive decimal integer literal (`N > 0`, optional `_` separators).
     /// Fails closed (`None`) on `0`, negatives, non-digits, or 64-bit signed overflow.
-    pub pure fn parse_positive_int(raw Text) Option[Int]
+    pub pure fn parse_positive_int(raw Text) Option[int]
         ensures match result { Some(v) => v > 0, None => true }
     {
         let s = raw.trim()
@@ -155,7 +155,7 @@ impl FileAttrEngine {
 
     /// Extracts a dotted attribute path (`mem.no_heap`, `verify.checkfree`, `unsafe`) from an
     /// `ExIdent` / `ExField` chain inside `@file(...)` (zero `_ =>` wildcards).
-    pub pure fn extract_dotted_path(arena AstArena, eid ExprId, depth Int) Option[Text]
+    pub pure fn extract_dotted_path(arena AstArena, eid ExprId, depth int) Option[Text]
         ensures match result { Some(_) => eid.raw() >= 1 && depth <= 16, None => true }
     {
         if depth > 16 || eid.raw() < 1 { return None }
@@ -212,30 +212,30 @@ impl FileAttrEngine {
         }
     }
 
-    pub pure fn is_runtime_restriction_attr(path Text) Bool {
+    pub pure fn is_runtime_restriction_attr(path Text) bool {
         path.match("mem.no_heap" | "mem.no_cow" | "mem.max_stack" | "verify.checkfree")
     }
 
-    pub pure fn is_known_deny_name(nm Text) Bool {
+    pub pure fn is_known_deny_name(nm Text) bool {
         nm.match("wildcard_match" | "warnings")
     }
 
-    pub pure fn is_warning_only_allow_name(nm Text) Bool {
+    pub pure fn is_warning_only_allow_name(nm Text) bool {
         nm.match("legacy_wrapping_block" | "W0460" | "redundant_check" | "W0451" | "legacy_type_info" | "W0455")
     }
 
-    pub pure fn is_safety_opt_out_allow_name(nm Text) Bool {
+    pub pure fn is_safety_opt_out_allow_name(nm Text) bool {
         nm.match(
             "heap_alloc" | "no_heap" | "no_cow" | "checkfree" | "max_stack" | "unsafe"
             | "mem.no_heap" | "mem.no_cow" | "verify.checkfree"
         )
     }
 
-    pub pure fn is_forbidden_impl_attr_path(path Text) Bool {
+    pub pure fn is_forbidden_impl_attr_path(path Text) bool {
         path.match("unsafe" | "verify.trusted" | "verify.assume" | "verify.axiom" | "ffi.export" | "mem.fip" | "test")
     }
 
-    pub pure fn parse_positive_stack_arg(arena AstArena, args List[ExprId]) Option[Int]
+    pub pure fn parse_positive_stack_arg(arena AstArena, args List[ExprId]) Option[int]
         ensures match result { Some(v) => v > 0, None => true }
     {
         if args.len() != 1 { return None }
@@ -249,7 +249,7 @@ impl FileAttrEngine {
         if val > 0 { Some(val) } else { None }
     }
 
-    pure fn all_args_match_lint(arena AstArena, args List[ExprId], check_allow Bool) Bool {
+    pure fn all_args_match_lint(arena AstArena, args List[ExprId], check_allow bool) bool {
         var ai = 0
         while ai < args.len() {
             let ok = match FileAttrEngine.get_expr(arena, args[ai]) {
@@ -268,7 +268,7 @@ impl FileAttrEngine {
     }
 
     /// Validates one attribute spec against the strict `D-88` monotonic allowlist.
-    pub pure fn validate_spec_attr(arena AstArena, a AttrNode) Result[Bool, Text]
+    pub pure fn validate_spec_attr(arena AstArena, a AttrNode) Result[bool, Text]
         ensures match result { Ok(_) => a.path.len() > 0, Err(_) => true }
     {
         if a.path.len() == 0 {
@@ -312,14 +312,14 @@ impl FileAttrEngine {
         Err("forbidden attribute `" ++ p ++ "` in `@file(...)`: D-88 permits only monotonic restrictions (`mem.no_heap`, `mem.no_cow`, `mem.max_stack(N)`, `verify.checkfree`, `deny(...)`) or warning-only `allow(...)`")
     }
 
-    pure fn is_propagatable_impl_attr(arena AstArena, a AttrNode) Bool {
+    pure fn is_propagatable_impl_attr(arena AstArena, a AttrNode) bool {
         if a.path.match("mem.no_heap" | "mem.no_cow" | "mem.max_stack" | "verify.checkfree" | "deny") {
             return true
         }
         a.path == "allow" && FileAttrEngine.all_args_match_lint(arena, a.args, true)
     }
 
-    pure fn attrs_has_path(attrs List[AttrNode], path Text) Bool {
+    pure fn attrs_has_path(attrs List[AttrNode], path Text) bool {
         var i = 0
         while i < attrs.len() {
             if attrs[i].path == path { return true }
@@ -329,7 +329,7 @@ impl FileAttrEngine {
     }
 
     /// Computes the tightest positive `mem.max_stack(N)` limit from `attrs` (`None` if absent).
-    pub pure fn min_max_stack(arena AstArena, attrs List[AttrNode]) Option[Int]
+    pub pure fn min_max_stack(arena AstArena, attrs List[AttrNode]) Option[int]
         ensures match result { Some(v) => v > 0, None => true }
     {
         if attrs.len() == 0 { return None }
@@ -398,7 +398,7 @@ impl FileAttrEngine {
         }
     }
 
-    pure fn attr_list_has_exact(arena AstArena, attrs List[AttrNode], cand AttrNode) Bool {
+    pure fn attr_list_has_exact(arena AstArena, attrs List[AttrNode], cand AttrNode) bool {
         var i = 0
         while i < attrs.len() {
             if attrs[i].path == cand.path && attrs[i].args.len() == cand.args.len() {
@@ -423,7 +423,7 @@ impl FileAttrEngine {
         arena AstArena,
         existing List[AttrNode],
         extra List[AttrNode],
-        is_erased_spec Bool
+        is_erased_spec bool
     ) List[AttrNode] {
         var out = existing
         var i = 0

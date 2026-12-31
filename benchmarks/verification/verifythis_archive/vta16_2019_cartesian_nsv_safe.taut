@@ -2,14 +2,14 @@
 // Provenance: Clean-room MIT Taut port of VerifyThis 2019 Challenge 2 (`left_nearest_smaller`).
 // License: MIT
 
-pub pure fn left_nearest_smaller(xs List[Int]) List[Int]
+pub pure fn left_nearest_smaller(xs List[int]) List[int]
     requires len(xs) <= 4096
     ensures len(result) == len(xs)
     ensures forall i in 0..len(result): -1 <= result[i] && result[i] < i
 {
     let n = len(xs)
-    var left List[Int] = []
-    var stack List[Int] = []
+    var left List[int] = []
+    var stack List[int] = []
     var z = 0
     while z < n
         invariant 0 <= z && z <= n && len(stack) == z
@@ -49,7 +49,7 @@ pub pure fn left_nearest_smaller(xs List[Int]) List[Int]
     left
 }
 
-pub fn main() Int {
+pub fn main() int {
     let l = left_nearest_smaller([4, 2, 5, 1, 3])
     assert l[0] == -1 && l[1] == -1 && l[2] == 1 && l[3] == -1 && l[4] == 3
     0

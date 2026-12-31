@@ -15,7 +15,7 @@ import taut_modelcheck_pure as mc
 pub record ModelCheckCliRunner {}
 
 impl ModelCheckCliRunner {
-    pure fn has_text(xs List[Text], needle Text) Bool {
+    pure fn has_text(xs List[Text], needle Text) bool {
         var i = 0
         while i < xs.len() {
             if xs[i] == needle {
@@ -26,7 +26,7 @@ impl ModelCheckCliRunner {
         false
     }
 
-    pure fn should_skip_std_pkg(pkg Text) Bool {
+    pure fn should_skip_std_pkg(pkg Text) bool {
         pkg.match(
             "std.collections" | "std.text" | "std.verify" | "std.ffi" | "std.core" | "std.sync"
             | "std.net.reactor" | "std.os.net" | "std.os.process" | "std.os.fs"
@@ -117,7 +117,7 @@ impl ModelCheckCliRunner {
     }
 
     /// Runs `tautc modelcheck [--json] [--std <dir>] <file.taut>` directly via `taut_modelcheck_pure`.
-    pub fn run_file(target Text, opts CompileOptions) Int
+    pub fn run_file(target Text, opts CompileOptions) int
         ensures result >= 0 && result <= 2
     {
         if target.is_empty() {

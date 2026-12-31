@@ -8,7 +8,7 @@ import std.text
 import taut_compiler.syntax
 
 /// Closed enum of permitted `D-88` monotonic restriction & lint specs inside `[[policy]] enforce`.
-@ffi.repr(UInt8)
+@ffi.repr(u8)
 @derive(EnumName)
 pub enum PolicyAttrKind {
     PaNoHeap = 0
@@ -22,7 +22,7 @@ pub enum PolicyAttrKind {
 pub record PolicyAttrSpec {
     pub kind      PolicyAttrKind
     pub raw       Text
-    pub stack_lim Int
+    pub stack_lim int
     pub lint_name Text
 }
 
@@ -133,7 +133,7 @@ impl PolicyGlob {
     }
 
     /// Linear-space iterative wildcard matcher within a single path segment (`*` and `?`, zero recursion).
-    pub pure fn segment_matches(pat Text, seg Text) Bool
+    pub pure fn segment_matches(pat Text, seg Text) bool
         ensures pat.len() == 0 => result == (seg.len() == 0)
     {
         let pn = pat.len()
@@ -170,7 +170,7 @@ impl PolicyGlob {
     }
 
     /// Matches a normalized relative path against a glob pattern (`*`, `?`, `**`, exact paths).
-    pub pure fn matches(pattern Text, rel_path Text) Bool
+    pub pure fn matches(pattern Text, rel_path Text) bool
         ensures (pattern.len() == 0 || rel_path.len() == 0) => !result
     {
         if pattern.len() == 0 || rel_path.len() == 0 { return false }
@@ -219,7 +219,7 @@ pub record PolicyEnforcer {}
 
 impl PolicyEnforcer {
     /// Validates one parsed `[[policy]]` rule from `taut.toml` fail-closed.
-    pub pure fn validate_rule(rule PolicyRule, root_dir Text) Result[Bool, LoaderError]
+    pub pure fn validate_rule(rule PolicyRule, root_dir Text) Result[bool, LoaderError]
         ensures match result { Ok(_) => rule.paths.len() > 0 && rule.enforce.len() > 0, Err(_) => true }
     {
         let tag = "`taut.toml` `[[policy]]` #" ++ text.from_int(rule.rule_index)
@@ -297,7 +297,7 @@ impl PolicyEnforcer {
         }
     }
 
-    pub pure fn rule_matches_path(rule PolicyRule, rel_path Text) Bool
+    pub pure fn rule_matches_path(rule PolicyRule, rel_path Text) bool
         ensures rel_path.len() == 0 => !result
     {
         if rel_path.len() == 0 {
@@ -320,7 +320,7 @@ impl PolicyEnforcer {
         arena syntax.AstArena,
         fn_eff syntax.EffectiveFnAttrs,
         spec PolicyAttrSpec
-    ) Result[Bool, Text] {
+    ) Result[bool, Text] {
         match spec.kind {
             PolicyAttrKind.PaNoHeap => if fn_eff.has_attr_path("mem.no_heap") { Ok(true) } else { Err("missing required `mem.no_heap`") }
             PolicyAttrKind.PaNoCow => if fn_eff.has_attr_path("mem.no_cow") { Ok(true) } else { Err("missing required `mem.no_cow`") }
@@ -470,7 +470,7 @@ impl PolicyEnforcer {
         out.push(m2)
     }
 
-    pure fn file_is_std_origin(modules List[LoadedModule], fid FileId) Bool {
+    pure fn file_is_std_origin(modules List[LoadedModule], fid FileId) bool {
         var mi = 0
         while mi < modules.len() {
             if modules[mi].origin.tag() == DepOrigin.OriginStd.tag() {

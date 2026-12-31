@@ -12,7 +12,7 @@ import std.text
 
 attr lean_model(pin Text)
 
-pure fn wasm_cli_parse_nonneg(raw Text) Result[Int, Text] {
+pure fn wasm_cli_parse_nonneg(raw Text) Result[int, Text] {
     let s = raw.trim()
     let bs = Bytes.from_text(s)
     let n = bs.len()
@@ -22,7 +22,7 @@ pure fn wasm_cli_parse_nonneg(raw Text) Result[Int, Text] {
     var acc = 0
     var i = 0
     while i < n {
-        let ch = bs.get(i).as(Int)
+        let ch = bs.get(i).as(int)
         if ch < 48 || ch > 57 {
             return Err("invalid non-negative integer `" ++ raw ++ "`")
         }
@@ -34,7 +34,7 @@ pure fn wasm_cli_parse_nonneg(raw Text) Result[Int, Text] {
     Ok(acc)
 }
 
-@ffi.repr(UInt8)
+@ffi.repr(u8)
 pub enum WasmCliMode {
     CliModeHelp       = 0
     CliModeEmitIr     = 1
@@ -46,10 +46,10 @@ pub record WasmCliConfig {
     pub mode              WasmCliMode
     pub in_path           Text
     pub out_path          Text
-    pub validate_only     Bool
-    pub coalesce_ms       Int
-    pub debounce_cards_ms Int
-    pub anti_join         Bool
+    pub validate_only     bool
+    pub coalesce_ms       int
+    pub debounce_cards_ms int
+    pub anti_join         bool
 }
 
 impl WasmCliConfig {
@@ -199,7 +199,7 @@ impl WasmCli {
     }
 
     @lean_model("proofs/lean4/Tier2PackagesSoundness.lean#thm_wasm_cli_run_contract")
-    pub fn run(argv List[Text]) Int {
+    pub fn run(argv List[Text]) int {
         let cfg = match WasmCliConfig.parse_args(argv) {
             Ok(c) => c
             Err(msg) => {
@@ -317,6 +317,6 @@ impl WasmCli {
     }
 }
 
-pub fn main() Int {
+pub fn main() int {
     WasmCli.run(args.argv())
 }

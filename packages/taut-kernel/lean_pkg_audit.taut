@@ -10,7 +10,7 @@ import std.ffi
 import std.os.fs
 import std.text
 
-pub const LEAN_PKG_SCHEMA_V1 Int = 1
+pub const LEAN_PKG_SCHEMA_V1 int = 1
 
 // =========================================================================
 // 1. Data Structures & Canonical Wire-Format Helpers (`taut-lean/lean_pkg`)
@@ -33,24 +33,24 @@ pub record LeanStubEntry {
 }
 
 pub record LeanPkgManifestV1 {
-    pub schema_version      Int
+    pub schema_version      int
     pub pkg_name            Text
     pub pkg_version         Text
     pub module_prefix       Text
     pub export_format       Text
     pub export_file         Text
     pub export_sha256       Text
-    pub strict_mode         Bool
+    pub strict_mode         bool
     pub allowed_axioms      List[Text]
-    pub verified_decl_count Int
+    pub verified_decl_count int
     pub exported_theorems   List[LeanExportedThm]
     pub stubs_sha256        Text
     pub bundle_sha256       Text
 }
 
 pub record LeanPkgAuditResult {
-    pub ok                Bool
-    pub tampered          Bool
+    pub ok                bool
+    pub tampered          bool
     pub error             Text
     pub pkg_name          Text
     pub pkg_version       Text
@@ -58,13 +58,13 @@ pub record LeanPkgAuditResult {
     pub bundle_sha256     Text
     pub export_sha256     Text
     pub stubs_sha256      Text
-    pub dep_replayed      Bool
+    pub dep_replayed      bool
     pub transitive_axioms List[Text]
     pub theorems          List[LeanExportedThm]
 }
 
 impl LeanPkgAuditResult {
-    pub pure fn failed(tampered Bool, error Text) LeanPkgAuditResult {
+    pub pure fn failed(tampered bool, error Text) LeanPkgAuditResult {
         LeanPkgAuditResult {
             ok = false,
             tampered,
@@ -106,7 +106,7 @@ impl LeanPkgAuditResult {
     }
 }
 
-pub pure fn is_standard_lean_axiom(ax Text) Bool {
+pub pure fn is_standard_lean_axiom(ax Text) bool {
     ax.match("propext" | "Classical.choice" | "Quot.sound")
 }
 
@@ -130,7 +130,7 @@ pure fn lpkg_push_framed(inout tb text.TextBuilder, s Text) {
     tb.push_byte(10)
 }
 
-pure fn lpkg_hex_nibble(n Int) Int {
+pure fn lpkg_hex_nibble(n int) int {
     let v = n & 15
     if v < 10 { wrapping { 48 + v } } else { wrapping { 87 + v } }
 }
@@ -174,7 +174,7 @@ pure fn lpkg_json_str_list(xs List[Text]) Text {
     tb.finish()
 }
 
-pure fn lpkg_has_ctrl_or_ws(s Text) Bool {
+pure fn lpkg_has_ctrl_or_ws(s Text) bool {
     var i = 0
     while i < s.len() {
         let b = s.byte_at(i)
@@ -184,7 +184,7 @@ pure fn lpkg_has_ctrl_or_ws(s Text) Bool {
     false
 }
 
-pure fn lpkg_safe_rel_path(s Text) Bool {
+pure fn lpkg_safe_rel_path(s Text) bool {
     if s.len() == 0 || s.len() > 256 || lpkg_has_ctrl_or_ws(s) { return false }
     if s.starts_with("/") || s.ends_with("/") || s.contains("\\") || s.contains(":") || s.contains("..") {
         return false
@@ -543,7 +543,7 @@ record NdjsonAuditState {
     pub fmt_version Text
     pub dep_levels  List[LevelId]
     pub dep_terms   List[TermId]
-    pub dep_compat  Bool
+    pub dep_compat  bool
     pub kernel      DepKernel
 }
 
@@ -564,11 +564,11 @@ impl NdjsonAuditState {
         }
     }
 
-    pure fn name_at(self, idx Int) Text {
+    pure fn name_at(self, idx int) Text {
         if idx >= 0 && idx < self.names.len() { self.names[idx] } else { "" }
     }
 
-    pure fn refs_at(self, idx Int) List[Text] {
+    pure fn refs_at(self, idx int) List[Text] {
         if idx >= 0 && idx < self.expr_refs.len() { self.expr_refs[idx] } else { [] }
     }
 
@@ -582,7 +582,7 @@ impl NdjsonAuditState {
         }
     }
 
-    pure fn find_decl_idx(self, name Text) Int {
+    pure fn find_decl_idx(self, name Text) int {
         var i = 0
         while i < self.decls.len() {
             if self.decls[i].name == name { return i }
@@ -623,11 +623,11 @@ impl NdjsonAuditState {
         lpkg_sort_dedup(found_ax)
     }
 
-    pure fn level_at(self, idx Int) Option[LevelId] {
+    pure fn level_at(self, idx int) Option[LevelId] {
         if idx >= 0 && idx < self.dep_levels.len() { Some(self.dep_levels[idx]) } else { None }
     }
 
-    pure fn term_at(self, idx Int) Option[TermId] {
+    pure fn term_at(self, idx int) Option[TermId] {
         if idx >= 0 && idx < self.dep_terms.len() { Some(self.dep_terms[idx]) } else { None }
     }
 
@@ -652,7 +652,7 @@ impl NdjsonAuditState {
         out
     }
 
-    pure fn process_name_line(inout self, obj json.JsonValue) Result[Bool, KernelErr] {
+    pure fn process_name_line(inout self, obj json.JsonValue) Result[bool, KernelErr] {
         let id = obj.get_int("in") ?? return Err(KernelErr.new(InvalidFormat, "bad `in` id"))
         if id != self.names.len() {
             return Err(KernelErr.new(InvalidFormat, "non-sequential `in` name id in export.ndjson"))
@@ -682,7 +682,7 @@ impl NdjsonAuditState {
         Err(KernelErr.new(InvalidFormat, "unsupported `in` entry in export.ndjson"))
     }
 
-    pure fn process_level_line(inout self, obj json.JsonValue) Result[Bool, KernelErr] {
+    pure fn process_level_line(inout self, obj json.JsonValue) Result[bool, KernelErr] {
         let id = obj.get_int("il") ?? return Err(KernelErr.new(InvalidFormat, "bad `il` id"))
         if id != self.dep_levels.len() {
             return Err(KernelErr.new(InvalidFormat, "non-sequential `il` level id in export.ndjson"))
@@ -729,7 +729,7 @@ impl NdjsonAuditState {
         Ok(true)
     }
 
-    pure fn process_expr_line(inout self, obj json.JsonValue) Result[Bool, KernelErr] {
+    pure fn process_expr_line(inout self, obj json.JsonValue) Result[bool, KernelErr] {
         let id = obj.get_int("ie") ?? return Err(KernelErr.new(InvalidFormat, "bad `ie` id"))
         if id != self.expr_refs.len() {
             return Err(KernelErr.new(InvalidFormat, "non-sequential `ie` expr id in export.ndjson"))
@@ -848,8 +848,8 @@ impl NdjsonAuditState {
     pure fn process_decl_line(
         inout self,
         obj json.JsonValue,
-        strict_mode Bool
-    ) Result[Bool, KernelErr] {
+        strict_mode bool
+    ) Result[bool, KernelErr] {
         match obj.get("axiom") {
             Some(ax) => {
                 if ax.get_bool("isUnsafe") ?? false {
@@ -1005,7 +1005,7 @@ impl NdjsonAuditState {
 pure fn audit_export_ndjson(
     export_text Text,
     expected_fmt Text,
-    strict_mode Bool
+    strict_mode bool
 ) Result[NdjsonAuditState, KernelErr] {
     let lines = export_text.lines()
     var st = NdjsonAuditState.new()
@@ -1062,7 +1062,7 @@ impl LeanPkgAuditor {
         pinned_bundle_sha Text,
         pinned_export_sha Text,
         pinned_stubs_sha Text,
-        require_strict Bool
+        require_strict bool
     ) LeanPkgAuditResult
         ensures result.theorems.len() >= 0
     {
@@ -1212,9 +1212,9 @@ impl LeanPkgAuditor {
     fn collect_stubs_dir_rec(
         pkg_dir Text,
         rel_dir Text,
-        depth Int,
+        depth int,
         inout out List[LeanStubEntry]
-    ) Result[Bool, Text]
+    ) Result[bool, Text]
         ensures match result { Ok(_) => depth <= 16, Err(_) => true }
     {
         if depth > 16 { return Err("stubs directory nesting exceeds limit") }
@@ -1250,7 +1250,7 @@ impl LeanPkgAuditor {
     }
 
     /// 100% offline disk verification (`taut-kernel verify-lean-pkg <pkg-dir> [--strict] [--json]`).
-    pub fn verify_dir(pkg_dir Text, require_strict Bool) LeanPkgAuditResult
+    pub fn verify_dir(pkg_dir Text, require_strict bool) LeanPkgAuditResult
         ensures result.theorems.len() >= 0
     {
         if pkg_dir.len() == 0 || !fs.is_dir(pkg_dir) {

@@ -2,7 +2,7 @@
 // Provenance: Clean-room Taut port of VerifyThis 2011 `max_in_array` two-pointer algorithm.
 // License: MIT
 
-pub pure fn two_way_max(xs List[Int]) Int
+pub pure fn two_way_max(xs List[int]) int
     requires len(xs) >= 1 && len(xs) <= 1000000
     ensures 0 <= result && result < len(xs)
     ensures forall k in 0..len(xs): xs[k] <= xs[result]
@@ -24,7 +24,7 @@ pub pure fn two_way_max(xs List[Int]) Int
     x
 }
 
-pub fn main() Int {
+pub fn main() int {
     let xs = [4, 17, 9, 25, 11, 25, 3]
     let idx = two_way_max(xs)
     assert xs[idx] == 25

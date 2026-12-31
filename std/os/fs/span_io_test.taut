@@ -20,7 +20,7 @@ fn test_file_span_io_arena_roundtrip() {
         assert arena.write_u8(tx_sl.off + i, (i * 7 + 13) & 255)
         i += 1
     }
-    let tx_span = unsafe { mem.Span[UInt8].from_raw((arena.base_addr() + tx_sl.off).as(Ptr[UInt8]), 64) }
+    let tx_span = unsafe { mem.Span[u8].from_raw((arena.base_addr() + tx_sl.off).as(Ptr[u8]), 64) }
 
     let wf = match File.open(path, mode = "w") {
         Ok(f) => f
@@ -34,7 +34,7 @@ fn test_file_span_io_arena_roundtrip() {
         Err(_) => { assert false }
     }
     // Empty span is a zero-cost no-op returning Ok(0)
-    match wf.write_span(mem.Span[UInt8].empty()) {
+    match wf.write_span(mem.Span[u8].empty()) {
         Ok(n) => { assert n == 0 }
         Err(_) => { assert false }
     }
@@ -48,7 +48,7 @@ fn test_file_span_io_arena_roundtrip() {
     }
 
     // 2. Read back directly into `MutSpan[UInt8]` (ZERO intermediate `Bytes` allocation)
-    var rx_span = unsafe { mem.MutSpan[UInt8].from_raw((arena.base_addr() + rx_sl.off).as(MutPtr[UInt8]), 64) }
+    var rx_span = unsafe { mem.MutSpan[u8].from_raw((arena.base_addr() + rx_sl.off).as(MutPtr[u8]), 64) }
     let rf = match File.open(path, mode = "r") {
         Ok(f) => f
         Err(_) => {
@@ -63,7 +63,7 @@ fn test_file_span_io_arena_roundtrip() {
         }
         var j = 0
         while j < 64 {
-            assert rx_span.get_byte(j) == ((j * 7 + 13) & 255).as(UInt8)
+            assert rx_span.get_byte(j) == ((j * 7 + 13) & 255).as(u8)
             j += 1
         }
         // Subsequent read at EOF returns Ok(0)
@@ -80,7 +80,7 @@ fn test_file_span_io_arena_roundtrip() {
         Ok(pos) => { assert pos == 16 }
         Err(_) => { assert false }
     }
-    var sub_span = unsafe { mem.MutSpan[UInt8].from_raw((arena.base_addr() + sub_sl.off).as(MutPtr[UInt8]), 32) }
+    var sub_span = unsafe { mem.MutSpan[u8].from_raw((arena.base_addr() + sub_sl.off).as(MutPtr[u8]), 32) }
     if sub_span.len() == 32 {
         match rf.read_into(sub_span) {
             Ok(n) => { assert n == 32 }
@@ -88,7 +88,7 @@ fn test_file_span_io_arena_roundtrip() {
         }
         var k = 0
         while k < 32 {
-            assert sub_span.get_byte(k) == (((k + 16) * 7 + 13) & 255).as(UInt8)
+            assert sub_span.get_byte(k) == (((k + 16) * 7 + 13) & 255).as(u8)
             k += 1
         }
     } else {
@@ -98,7 +98,7 @@ fn test_file_span_io_arena_roundtrip() {
     assert rf.close()
 
     // Reading from a closed handle returns Err(IoFailure)
-    var empty_rx = mem.MutSpan[UInt8].empty()
+    var empty_rx = mem.MutSpan[u8].empty()
     match rf.read_into(empty_rx) {
         Err(IoFailure(_)) => {}
         _ => { assert false }
@@ -152,10 +152,10 @@ fn test_file_std_io_reader_writer_unification() {
     let p1 = Bytes.from_text("hello-")
     let p2 = Bytes.from_text("stdio-")
     let p3 = Bytes.from_text("file!")
-    assert io.write_all(bw, mem.Span[UInt8].from_bytes(p1)).is_ok()
+    assert io.write_all(bw, mem.Span[u8].from_bytes(p1)).is_ok()
     assert bw.buffered() == 6
-    assert io.write_all(bw, mem.Span[UInt8].from_bytes(p2)).is_ok()
-    assert io.write_all(bw, mem.Span[UInt8].from_bytes(p3)).is_ok()
+    assert io.write_all(bw, mem.Span[u8].from_bytes(p2)).is_ok()
+    assert io.write_all(bw, mem.Span[u8].from_bytes(p3)).is_ok()
     let wf_back = match bw.into_inner() {
         Ok(f) => f
         Err(_) => {
@@ -177,7 +177,7 @@ fn test_file_std_io_reader_writer_unification() {
     }
     var arena = mem.ScratchArena.with_capacity(128)
     let rx_sl = arena.alloc_zeroed(17)
-    var rx_span = unsafe { mem.MutSpan[UInt8].from_raw((arena.base_addr() + rx_sl.off).as(MutPtr[UInt8]), 17) }
+    var rx_span = unsafe { mem.MutSpan[u8].from_raw((arena.base_addr() + rx_sl.off).as(MutPtr[u8]), 17) }
     assert io.read_exact(rf, rx_span).is_ok()
     let expected = Bytes.from_text("hello-stdio-file!")
     if rx_span.len() == 17 && expected.len() == 17 {
@@ -192,7 +192,7 @@ fn test_file_std_io_reader_writer_unification() {
 
     // 3. Subsequent `read_exact` at EOF yields `IoError.UnexpectedEof` (clean Ok(0) EOF, zero -1 sentinel)
     let eof_sl = arena.alloc_zeroed(4)
-    var eof_span = unsafe { mem.MutSpan[UInt8].from_raw((arena.base_addr() + eof_sl.off).as(MutPtr[UInt8]), 4) }
+    var eof_span = unsafe { mem.MutSpan[u8].from_raw((arena.base_addr() + eof_sl.off).as(MutPtr[u8]), 4) }
     match io.read_exact(rf, eof_span) {
         Err(io.IoError.UnexpectedEof(_)) => {}
         _ => { assert false }
@@ -232,7 +232,7 @@ fn test_file_std_io_reader_writer_unification() {
         Err(io.IoError.Other(_)) => {}
         _ => { assert false }
     }
-    match io.write_all(closed_stream, mem.Span[UInt8].from_bytes(p1)) {
+    match io.write_all(closed_stream, mem.Span[u8].from_bytes(p1)) {
         Err(io.IoError.Other(_)) => {}
         _ => { assert false }
     }
@@ -282,7 +282,7 @@ fn test_file_io_copy_short_reads_and_buf_reader() {
         }
     }
     let tiny_sl = arena.alloc_zeroed(5)
-    var tiny_buf = unsafe { mem.MutSpan[UInt8].from_raw((arena.base_addr() + tiny_sl.off).as(MutPtr[UInt8]), 5) }
+    var tiny_buf = unsafe { mem.MutSpan[u8].from_raw((arena.base_addr() + tiny_sl.off).as(MutPtr[u8]), 5) }
     match io.copy_with_buf(rf_src, wf_dst, tiny_buf) {
         Ok(copied) => { assert copied == payload_bs.len() }
         Err(_) => { assert false }
@@ -318,7 +318,7 @@ fn test_file_io_copy_short_reads_and_buf_reader() {
         }
     }
     let rx_sl = arena.alloc_zeroed(37)
-    var rx_sp = unsafe { mem.MutSpan[UInt8].from_raw((arena.base_addr() + rx_sl.off).as(MutPtr[UInt8]), 37) }
+    var rx_sp = unsafe { mem.MutSpan[u8].from_raw((arena.base_addr() + rx_sl.off).as(MutPtr[u8]), 37) }
     assert io.read_exact(buf_rd, rx_sp).is_ok()
     if rx_sp.len() == 37 && payload_bs.len() == 37 {
         var i = 0
@@ -330,7 +330,7 @@ fn test_file_io_copy_short_reads_and_buf_reader() {
         assert false
     }
     let eof_sl = arena.alloc_zeroed(4)
-    var eof_sp = unsafe { mem.MutSpan[UInt8].from_raw((arena.base_addr() + eof_sl.off).as(MutPtr[UInt8]), 4) }
+    var eof_sp = unsafe { mem.MutSpan[u8].from_raw((arena.base_addr() + eof_sl.off).as(MutPtr[u8]), 4) }
     match buf_rd.read(eof_sp) {
         Ok(n) => { assert n == 0 }
         Err(_) => { assert false }
@@ -349,7 +349,7 @@ fn test_file_io_short_read_eof_and_error_preservation() {
     let small_path = "/tmp/taut_file_io_err_" ++ time_now_ns().to_text() ++ ".bin"
     var arena = mem.ScratchArena.with_capacity(64)
     let probe_sl = arena.alloc_zeroed(8)
-    var probe_sp = unsafe { mem.MutSpan[UInt8].from_raw((arena.base_addr() + probe_sl.off).as(MutPtr[UInt8]), 8) }
+    var probe_sp = unsafe { mem.MutSpan[u8].from_raw((arena.base_addr() + probe_sl.off).as(MutPtr[u8]), 8) }
 
     // 1. Write 5 bytes & verify reading from write-only FileIo returns `Err(IoError.Other)` (NOT -1 and NOT fake EOF Ok(0))
     var small_w = match FileIo.open(small_path, mode = "w") {
@@ -360,7 +360,7 @@ fn test_file_io_short_read_eof_and_error_preservation() {
         }
     }
     let short5 = Bytes.from_text("hello")
-    assert io.write_all(small_w, mem.Span[UInt8].from_bytes(short5)).is_ok()
+    assert io.write_all(small_w, mem.Span[u8].from_bytes(short5)).is_ok()
     assert small_w.flush().is_ok()
     match small_w.read(probe_sp) {
         Err(io.IoError.Other(_)) => {}
@@ -382,11 +382,11 @@ fn test_file_io_short_read_eof_and_error_preservation() {
     }
 
     // 3. Writing to a read-only FileIo returns `Err(IoError.Other)` (NEVER -1 or Ok(0)!)
-    match small_r.write(mem.Span[UInt8].from_bytes(short5)) {
+    match small_r.write(mem.Span[u8].from_bytes(short5)) {
         Err(io.IoError.Other(_)) => {}
         _ => { assert false }
     }
-    match io.write_all(small_r, mem.Span[UInt8].from_bytes(short5)) {
+    match io.write_all(small_r, mem.Span[u8].from_bytes(short5)) {
         Err(io.IoError.Other(_)) => {}
         _ => { assert false }
     }
@@ -397,7 +397,7 @@ fn test_file_io_short_read_eof_and_error_preservation() {
         Err(io.IoError.Other(_)) => {}
         _ => { assert false }
     }
-    match small_r.write(mem.Span[UInt8].from_bytes(short5)) {
+    match small_r.write(mem.Span[u8].from_bytes(short5)) {
         Err(io.IoError.Other(_)) => {}
         _ => { assert false }
     }

@@ -524,7 +524,7 @@ pure fn poly_parse_enums(
     Ok(out)
 }
 
-pure fn poly_is_json_object(v json.JsonValue) Bool {
+pure fn poly_is_json_object(v json.JsonValue) bool {
     match v {
         json.JObj(_) => true
         _ => false

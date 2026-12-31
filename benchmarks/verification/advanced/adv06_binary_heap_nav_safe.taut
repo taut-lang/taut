@@ -2,7 +2,7 @@
 // Provenance: Clean-room MIT Taut port of array-backed binary heap (`parent`/`left`/`right`) bounds & termination.
 // License: MIT
 
-pub pure fn heap_sift_up(inout h List[Int], start Int) Int
+pub pure fn heap_sift_up(inout h List[int], start int) int
     requires len(h) >= 1 && len(h) <= 100000
     requires 0 <= start && start < len(h)
     ensures len(h) >= 1 && len(h) <= 100000
@@ -25,7 +25,7 @@ pub pure fn heap_sift_up(inout h List[Int], start Int) Int
     i
 }
 
-pub pure fn heap_sift_down(inout h List[Int], start Int) Int
+pub pure fn heap_sift_down(inout h List[int], start int) int
     requires len(h) >= 1 && len(h) <= 100000
     requires 0 <= start && start < len(h)
     ensures len(h) >= 1 && len(h) <= 100000
@@ -54,7 +54,7 @@ pub pure fn heap_sift_down(inout h List[Int], start Int) Int
     i
 }
 
-pub fn main() Int {
+pub fn main() int {
     var h = [10, 20, 30, 5]
     let pos = heap_sift_up(h, 3)
     assert pos == 0 && h[0] == 5

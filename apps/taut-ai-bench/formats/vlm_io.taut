@@ -18,31 +18,31 @@ import taut_ai.bpe
 // 1. Pure-Taut RGB Image Container, PPM (P6) & BMP (24/32-bit) Decoders
 // =========================================================================
 
-pub const VLM_IMG_SIZE        Int = 512
-pub const VLM_IMAGE_SEQ_LEN   Int = 64
-pub const VLM_BOS_ID          Int = 1      // <|im_start|>
-pub const VLM_IM_END_ID       Int = 2      // <|im_end|>
-pub const VLM_GLOBAL_IMG_ID   Int = 49152  // <global-img>
-pub const VLM_FAKE_IMG_ID     Int = 49189  // <fake_token_around_image>
-pub const VLM_IMAGE_TOK_ID    Int = 49190  // <image>
-pub const VLM_EOS_ID          Int = 49279  // <end_of_utterance>
-pub const VLM_VOCAB_SIZE      Int = 49280
+pub const VLM_IMG_SIZE        int = 512
+pub const VLM_IMAGE_SEQ_LEN   int = 64
+pub const VLM_BOS_ID          int = 1      // <|im_start|>
+pub const VLM_IM_END_ID       int = 2      // <|im_end|>
+pub const VLM_GLOBAL_IMG_ID   int = 49152  // <global-img>
+pub const VLM_FAKE_IMG_ID     int = 49189  // <fake_token_around_image>
+pub const VLM_IMAGE_TOK_ID    int = 49190  // <image>
+pub const VLM_EOS_ID          int = 49279  // <end_of_utterance>
+pub const VLM_VOCAB_SIZE      int = 49280
 
 pub record RgbImage {
-    pub width  Int
-    pub height Int
+    pub width  int
+    pub height int
     pub rgb    Bytes // width * height * 3 tightly packed RGB bytes (top-down row-major)
 }
 
-pure fn ppm_skip_ws_comments(buf Bytes, n Int, p Int) Int {
+pure fn ppm_skip_ws_comments(buf Bytes, n int, p int) int {
     var i = p
     while i < n {
-        let b = buf[i].as(Int)
+        let b = buf[i].as(int)
         if b == b' ' || b == b'\t' || b == b'\n' || b == b'\r' {
             i += 1
         } else if b == b'#' { // '#' comment to newline
             i += 1
-            while i < n && (buf[i].as(Int)) != 10 {
+            while i < n && (buf[i].as(int)) != 10 {
                 i += 1
             }
         } else {
@@ -52,12 +52,12 @@ pure fn ppm_skip_ws_comments(buf Bytes, n Int, p Int) Int {
     i
 }
 
-pure fn ppm_read_uint(buf Bytes, n Int, p Int) (Int, Int, Bool) {
+pure fn ppm_read_uint(buf Bytes, n int, p int) (int, int, bool) {
     var i = ppm_skip_ws_comments(buf, n, p)
     var val = 0
     var digits = 0
     while i < n {
-        let b = buf[i].as(Int)
+        let b = buf[i].as(int)
         if b >= b'0' && b <= b'9' {
             val = val * 10 + (b - 48)
             digits += 1
@@ -75,7 +75,7 @@ pub pure fn parse_ppm_p6(raw Bytes) Result[RgbImage, Text] {
     if n < 11 {
         return Err("PPM too short")
     }
-    if (raw[0].as(Int)) != 80 || (raw[1].as(Int)) != 54 {
+    if (raw[0].as(int)) != 80 || (raw[1].as(int)) != 54 {
         return Err("PPM magic must be P6")
     }
     let (w, p1, ok1) = ppm_read_uint(raw, n, 2)
@@ -87,7 +87,7 @@ pub pure fn parse_ppm_p6(raw Bytes) Result[RgbImage, Text] {
     if p3 >= n {
         return Err("Truncated PPM header")
     }
-    let bws = raw[p3].as(Int)
+    let bws = raw[p3].as(int)
     if bws != 32 && bws != 9 && bws != 10 && bws != 13 {
         return Err("Expected single whitespace byte after PPM maxval")
     }
@@ -99,14 +99,14 @@ pub pure fn parse_ppm_p6(raw Bytes) Result[RgbImage, Text] {
     var rgb = Bytes.filled(need, 0)
     var i = 0
     while i < need {
-        rgb[i] = raw[data_start + i].as(Int)
+        rgb[i] = raw[data_start + i].as(int)
         i += 1
     }
     Ok(RgbImage { width = w, height = h, rgb })
 }
 
-pure fn vlm_read_i32_le(buf Bytes, off Int) Int {
-    let u = buf.read_u32_le(off).as(Int)
+pure fn vlm_read_i32_le(buf Bytes, off int) int {
+    let u = buf.read_u32_le(off).as(int)
     if u >= 2147483648 { u - 4294967296 } else { u }
 }
 
@@ -116,14 +116,14 @@ pub pure fn parse_bmp_rgb(raw Bytes) Result[RgbImage, Text] {
     if n < 54 {
         return Err("BMP too short")
     }
-    if (raw[0].as(Int)) != 66 || (raw[1].as(Int)) != 77 {
+    if (raw[0].as(int)) != 66 || (raw[1].as(int)) != 77 {
         return Err("BMP magic must be BM")
     }
-    let pix_off = raw.read_u32_le(10).as(Int)
+    let pix_off = raw.read_u32_le(10).as(int)
     let w = vlm_read_i32_le(raw, 18)
     let raw_h = vlm_read_i32_le(raw, 22)
-    let bpp = raw.read_u16_le(28).as(Int)
-    let comp = raw.read_u32_le(30).as(Int)
+    let bpp = raw.read_u16_le(28).as(int)
+    let comp = raw.read_u32_le(30).as(int)
     let top_down = raw_h < 0
     let h = if top_down { 0 - raw_h } else { raw_h }
     if w <= 0 || h <= 0 {
@@ -151,9 +151,9 @@ pub pure fn parse_bmp_rgb(raw Bytes) Result[RgbImage, Text] {
         while x < w {
             let sp = src_base + x * bpp_bytes
             let dp = dst_base + x * 3
-            let b_v = raw[sp].as(Int)
-            let g_v = raw[sp + 1].as(Int)
-            let r_v = raw[sp + 2].as(Int)
+            let b_v = raw[sp].as(int)
+            let g_v = raw[sp + 1].as(int)
+            let r_v = raw[sp + 2].as(int)
             rgb[dp] = r_v
             rgb[dp + 1] = g_v
             rgb[dp + 2] = b_v
@@ -170,8 +170,8 @@ pub pure fn decode_image_rgb(raw Bytes) Result[RgbImage, Text] {
     if n < 2 {
         return Err("Image buffer too short")
     }
-    let b0 = raw[0].as(Int)
-    let b1 = raw[1].as(Int)
+    let b0 = raw[0].as(int)
+    let b1 = raw[1].as(int)
     if b0 == b'P' && b1 == b'6' {
         return parse_ppm_p6(raw)
     }
@@ -185,38 +185,38 @@ pub pure fn decode_image_rgb(raw Bytes) Result[RgbImage, Text] {
 // 2. Center-Aligned Bilinear Resize & SigLIP CHW Normalization
 // =========================================================================
 
-pure fn vlm_clamp_int(v Int, lo Int, hi Int) Int {
+pure fn vlm_clamp_int(v int, lo int, hi int) int {
     if v < lo { lo } else if v > hi { hi } else { v }
 }
 
 /// Center-aligned bilinear resize matching PIL `Resampling.BILINEAR`.
 /// When `img.width == dst_w && img.height == dst_h`, returns `img` unchanged (0 resampling error).
-pub pure fn resize_rgb_bilinear(img RgbImage, dst_w Int, dst_h Int) RgbImage {
+pub pure fn resize_rgb_bilinear(img RgbImage, dst_w int, dst_h int) RgbImage {
     if img.width == dst_w && img.height == dst_h {
         return img
     }
     let sw = img.width
     let sh = img.height
-    let scale_x = (sw.as(Float)) / (dst_w.as(Float))
-    let scale_y = (sh.as(Float)) / (dst_h.as(Float))
+    let scale_x = (sw.as(float)) / (dst_w.as(float))
+    let scale_y = (sh.as(float)) / (dst_h.as(float))
     var out = Bytes.filled(dst_w * dst_h * 3, 0)
 
     var y = 0
     while y < dst_h {
-        let fy_raw = ((y.as(Float)) + 0.5) * scale_y - 0.5
-        let fy = if fy_raw < 0.0 { 0.0 } else if fy_raw > ((sh - 1).as(Float)) { ((sh - 1).as(Float)) } else { fy_raw }
-        let y0 = (fy.as!(Int))
+        let fy_raw = ((y.as(float)) + 0.5) * scale_y - 0.5
+        let fy = if fy_raw < 0.0 { 0.0 } else if fy_raw > ((sh - 1).as(float)) { ((sh - 1).as(float)) } else { fy_raw }
+        let y0 = (fy.as!(int))
         let y1 = vlm_clamp_int(y0 + 1, 0, sh - 1)
-        let wy1 = fy - (y0.as(Float))
+        let wy1 = fy - (y0.as(float))
         let wy0 = 1.0 - wy1
 
         var x = 0
         while x < dst_w {
-            let fx_raw = ((x.as(Float)) + 0.5) * scale_x - 0.5
-            let fx = if fx_raw < 0.0 { 0.0 } else if fx_raw > ((sw - 1).as(Float)) { ((sw - 1).as(Float)) } else { fx_raw }
-            let x0 = (fx.as!(Int))
+            let fx_raw = ((x.as(float)) + 0.5) * scale_x - 0.5
+            let fx = if fx_raw < 0.0 { 0.0 } else if fx_raw > ((sw - 1).as(float)) { ((sw - 1).as(float)) } else { fx_raw }
+            let x0 = (fx.as!(int))
             let x1 = vlm_clamp_int(x0 + 1, 0, sw - 1)
-            let wx1 = fx - (x0.as(Float))
+            let wx1 = fx - (x0.as(float))
             let wx0 = 1.0 - wx1
 
             let p00 = (y0 * sw + x0) * 3
@@ -227,13 +227,13 @@ pub pure fn resize_rgb_bilinear(img RgbImage, dst_w Int, dst_h Int) RgbImage {
 
             var c = 0
             while c < 3 {
-                let v00 = ((img.rgb[p00 + c].as(Int)).as(Float))
-                let v01 = ((img.rgb[p01 + c].as(Int)).as(Float))
-                let v10 = ((img.rgb[p10 + c].as(Int)).as(Float))
-                let v11 = ((img.rgb[p11 + c].as!(Int)).as(Float))
+                let v00 = ((img.rgb[p00 + c].as(int)).as(float))
+                let v01 = ((img.rgb[p01 + c].as(int)).as(float))
+                let v10 = ((img.rgb[p10 + c].as(int)).as(float))
+                let v11 = ((img.rgb[p11 + c].as!(int)).as(float))
                 let top = v00 * wx0 + v01 * wx1
                 let bot = v10 * wx0 + v11 * wx1
-                let val = ((top * wy0 + bot * wy1 + 0.5).as!(Int))
+                let val = ((top * wy0 + bot * wy1 + 0.5).as!(int))
                 out[dp + c] = vlm_clamp_int(val, 0, 255)
                 c += 1
             }
@@ -245,19 +245,19 @@ pub pure fn resize_rgb_bilinear(img RgbImage, dst_w Int, dst_h Int) RgbImage {
 }
 
 /// Converts an `RgbImage` into SigLIP CHW FP32 `[3, H, W]` with `(x/255.0 - 0.5) / 0.5`.
-pub pure fn normalize_siglip_chw(img RgbImage) List[Float32] {
+pub pure fn normalize_siglip_chw(img RgbImage) List[f32] {
     let hw = img.width * img.height
-    var out List[Float32] = List.filled(3 * hw, 0.0)
+    var out List[f32] = List.filled(3 * hw, 0.0)
     let rescale = 1.0 / 255.0
     var i = 0
     while i < hw {
         let base = i * 3
-        let r = ((((img.rgb[base].as(Int)).as(Float)) * rescale) - 0.5) * 2.0
-        let g = ((((img.rgb[base + 1].as(Int)).as(Float)) * rescale) - 0.5) * 2.0
-        let b = ((((img.rgb[base + 2].as(Int)).as(Float)) * rescale) - 0.5) * 2.0
-        out[i] = r.as!(Float32)
-        out[hw + i] = g.as!(Float32)
-        out[2 * hw + i] = b.as!(Float32)
+        let r = ((((img.rgb[base].as(int)).as(float)) * rescale) - 0.5) * 2.0
+        let g = ((((img.rgb[base + 1].as(int)).as(float)) * rescale) - 0.5) * 2.0
+        let b = ((((img.rgb[base + 2].as(int)).as(float)) * rescale) - 0.5) * 2.0
+        out[i] = r.as!(f32)
+        out[hw + i] = g.as!(f32)
+        out[2 * hw + i] = b.as!(f32)
         i += 1
     }
     out
@@ -267,54 +267,54 @@ pub pure fn normalize_siglip_chw(img RgbImage) List[Float32] {
 // 3. Pure-Taut HuggingFace `tokenizer.json` BPE Encoder & Decoder
 // =========================================================================
 
-const VLM_TOK_HASH_SIZE   Int = 131072
-const VLM_TOK_HASH_MASK   Int = 131071
-const VLM_MERGE_HASH_SIZE Int = 131072
-const VLM_MERGE_HASH_MASK Int = 131071
+const VLM_TOK_HASH_SIZE   int = 131072
+const VLM_TOK_HASH_MASK   int = 131071
+const VLM_MERGE_HASH_SIZE int = 131072
+const VLM_MERGE_HASH_MASK int = 131071
 
 pub record VlmTokenizer {
-    vocab_size     Int
+    vocab_size     int
     id_to_token    List[Text]
-    is_special     List[Int]  // 1 if special added token, 0 otherwise
+    is_special     List[int]  // 1 if special added token, 0 otherwise
     added_strs     List[Text]
-    added_ids      List[Int]
-    tok_buckets    List[Int]  // FNV-1a open-addressed: piece -> id + 1 (0 = empty)
-    byte_to_tok_id List[Int]  // raw byte 0..255 -> single-byte BPE token ID (-1 if absent)
-    u2b            List[Int]  // 324-entry GPT-2 Unicode codepoint -> raw byte (0..255, -1 if unmapped)
-    merge_keys     List[Int]  // (id_a << 20) | id_b (-1 = empty)
-    merge_ranks    List[Int]
-    merge_out      List[Int]  // merged token ID
+    added_ids      List[int]
+    tok_buckets    List[int]  // FNV-1a open-addressed: piece -> id + 1 (0 = empty)
+    byte_to_tok_id List[int]  // raw byte 0..255 -> single-byte BPE token ID (-1 if absent)
+    u2b            List[int]  // 324-entry GPT-2 Unicode codepoint -> raw byte (0..255, -1 if unmapped)
+    merge_keys     List[int]  // (id_a << 20) | id_b (-1 = empty)
+    merge_ranks    List[int]
+    merge_out      List[int]  // merged token ID
 }
 
-pure fn vlm_pair_hash(key Int) Int {
+pure fn vlm_pair_hash(key int) int {
     var x = (key ^ (key >> 16)) * 73244475
     x = (x ^ (x >> 16)) & 2147483647
     x
 }
 
-pure fn tj_skip_ws(buf Bytes, n Int, p Int) Int { bpe.json_bytes_skip_ws(buf, n, p) }
-pure fn tj_parse_str(buf Bytes, n Int, p Int) (Text, Int) { bpe.json_bytes_parse_str(buf, n, p) }
-pure fn tj_parse_int(buf Bytes, n Int, p Int) (Int, Int) { bpe.json_bytes_parse_int(buf, n, p) }
+pure fn tj_skip_ws(buf Bytes, n int, p int) int { bpe.json_bytes_skip_ws(buf, n, p) }
+pure fn tj_parse_str(buf Bytes, n int, p int) (Text, int) { bpe.json_bytes_parse_str(buf, n, p) }
+pure fn tj_parse_int(buf Bytes, n int, p int) (int, int) { bpe.json_bytes_parse_int(buf, n, p) }
 
-pure fn tj_parse_bool(buf Bytes, n Int, p Int) (Bool, Int) {
+pure fn tj_parse_bool(buf Bytes, n int, p int) (bool, int) {
     let i = tj_skip_ws(buf, n, p)
-    if i + 4 <= n && (buf[i].as(Int)) == 116 { // 't' -> true
+    if i + 4 <= n && (buf[i].as(int)) == 116 { // 't' -> true
         return (true, i + 4)
     }
-    if i + 5 <= n && (buf[i].as(Int)) == 102 { // 'f' -> false
+    if i + 5 <= n && (buf[i].as(int)) == 102 { // 'f' -> false
         return (false, i + 5)
     }
     (false, i)
 }
 
-pure fn tj_skip_val(buf Bytes, n Int, p Int) Int {
+pure fn tj_skip_val(buf Bytes, n int, p int) int {
     var i = tj_skip_ws(buf, n, p)
     if i >= n { return n }
-    let b = buf[i].as(Int)
+    let b = buf[i].as(int)
     if b == b'"' {
         i += 1
         while i < n {
-            let c = buf[i].as(Int)
+            let c = buf[i].as(int)
             if c == b'\\' { i += 2 }
             else if c == b'"' { return i + 1 }
             else { i += 1 }
@@ -327,7 +327,7 @@ pure fn tj_skip_val(buf Bytes, n Int, p Int) Int {
         var depth = 0
         var in_str = false
         while i < n {
-            let c = buf[i].as(Int)
+            let c = buf[i].as(int)
             if in_str {
                 if c == b'\\' { i += 2 }
                 else if c == b'"' { in_str = false; i += 1 }
@@ -345,7 +345,7 @@ pure fn tj_skip_val(buf Bytes, n Int, p Int) Int {
         return i
     }
     while i < n {
-        let c = buf[i].as(Int)
+        let c = buf[i].as(int)
         if c == b',' || c == b'}' || c == b']' || c == b' ' || c == b'\n' || c == b'\r' || c == b'\t' {
             return i
         }
@@ -354,7 +354,7 @@ pure fn tj_skip_val(buf Bytes, n Int, p Int) Int {
     i
 }
 
-pure fn tok_map_insert(inout buckets List[Int], id_to_token List[Text], piece Text, tid Int) {
+pure fn tok_map_insert(inout buckets List[int], id_to_token List[Text], piece Text, tid int) {
     var slot = bpe.fnv1a_text(piece) & VLM_TOK_HASH_MASK
     var probes = 0
     while probes < 128 {
@@ -371,7 +371,7 @@ pure fn tok_map_insert(inout buckets List[Int], id_to_token List[Text], piece Te
     }
 }
 
-pure fn tok_map_lookup(buckets List[Int], id_to_token List[Text], piece Text) Int {
+pure fn tok_map_lookup(buckets List[int], id_to_token List[Text], piece Text) int {
     var slot = bpe.fnv1a_text(piece) & VLM_TOK_HASH_MASK
     var probes = 0
     while probes < 128 {
@@ -388,13 +388,13 @@ pure fn tok_map_lookup(buckets List[Int], id_to_token List[Text], piece Text) In
 }
 
 pure fn merge_map_insert(
-    inout mkeys List[Int],
-    inout mranks List[Int],
-    inout mout List[Int],
-    id_a Int,
-    id_b Int,
-    rank Int,
-    id_ab Int,
+    inout mkeys List[int],
+    inout mranks List[int],
+    inout mout List[int],
+    id_a int,
+    id_b int,
+    rank int,
+    id_ab int,
 ) {
     let key = (id_a << 20) | id_b
     var slot = vlm_pair_hash(key) & VLM_MERGE_HASH_MASK
@@ -415,7 +415,7 @@ pure fn merge_map_insert(
     }
 }
 
-pure fn merge_map_lookup(tok VlmTokenizer, id_a Int, id_b Int) (Int, Int) {
+pure fn merge_map_lookup(tok VlmTokenizer, id_a int, id_b int) (int, int) {
     let key = (id_a << 20) | id_b
     var slot = vlm_pair_hash(key) & VLM_MERGE_HASH_MASK
     var probes = 0
@@ -435,40 +435,40 @@ pure fn merge_map_lookup(tok VlmTokenizer, id_a Int, id_b Int) (Int, Int) {
 pub pure fn parse_vlm_tokenizer(json_bytes Bytes) Result[VlmTokenizer, Text] {
     let n = json_bytes.len()
     var p = tj_skip_ws(json_bytes, n, 0)
-    if p >= n || (json_bytes[p].as(Int)) != 123 {
+    if p >= n || (json_bytes[p].as(int)) != 123 {
         return Err("tokenizer.json must start with '{'")
     }
     p += 1
 
     var id_to_token List[Text] = List.filled(VLM_VOCAB_SIZE, "")
-    var is_special List[Int] = List.filled(VLM_VOCAB_SIZE, 0)
+    var is_special List[int] = List.filled(VLM_VOCAB_SIZE, 0)
     var added_strs List[Text] = []
-    var added_ids List[Int] = []
-    var tok_buckets List[Int] = List.filled(VLM_TOK_HASH_SIZE, 0)
-    var merge_keys List[Int] = List.filled(VLM_MERGE_HASH_SIZE, -1)
-    var merge_ranks List[Int] = List.filled(VLM_MERGE_HASH_SIZE, 0)
-    var merge_out List[Int] = List.filled(VLM_MERGE_HASH_SIZE, -1)
+    var added_ids List[int] = []
+    var tok_buckets List[int] = List.filled(VLM_TOK_HASH_SIZE, 0)
+    var merge_keys List[int] = List.filled(VLM_MERGE_HASH_SIZE, -1)
+    var merge_ranks List[int] = List.filled(VLM_MERGE_HASH_SIZE, 0)
+    var merge_out List[int] = List.filled(VLM_MERGE_HASH_SIZE, -1)
     var max_id = 0
     var vocab_count = 0
 
     while p < n {
         p = tj_skip_ws(json_bytes, n, p)
         if p >= n { break }
-        let ch = json_bytes[p].as(Int)
+        let ch = json_bytes[p].as(int)
         if ch == b'}' { break }
         if ch == b',' { p += 1; continue }
 
         let (k, p1) = tj_parse_str(json_bytes, n, p)
         p = tj_skip_ws(json_bytes, n, p1)
-        if p < n && (json_bytes[p].as(Int)) == 58 { p += 1 }
+        if p < n && (json_bytes[p].as(int)) == 58 { p += 1 }
         p = tj_skip_ws(json_bytes, n, p)
 
-        if k == "added_tokens" && p < n && (json_bytes[p].as(Int)) == 91 {
+        if k == "added_tokens" && p < n && (json_bytes[p].as(int)) == 91 {
             p += 1
             while p < n {
                 p = tj_skip_ws(json_bytes, n, p)
                 if p >= n { break }
-                let ac = json_bytes[p].as(Int)
+                let ac = json_bytes[p].as(int)
                 if ac == 93 { p += 1; break }
                 if ac == 44 { p += 1; continue }
                 if ac != 123 { p = tj_skip_val(json_bytes, n, p); continue }
@@ -479,12 +479,12 @@ pub pure fn parse_vlm_tokenizer(json_bytes Bytes) Result[VlmTokenizer, Text] {
                 while p < n {
                     p = tj_skip_ws(json_bytes, n, p)
                     if p >= n { break }
-                    let oc = json_bytes[p].as(Int)
+                    let oc = json_bytes[p].as(int)
                     if oc == 125 { p += 1; break }
                     if oc == 44 { p += 1; continue }
                     let (fk, fp1) = tj_parse_str(json_bytes, n, p)
                     p = tj_skip_ws(json_bytes, n, fp1)
-                    if p < n && (json_bytes[p].as(Int)) == 58 { p += 1 }
+                    if p < n && (json_bytes[p].as(int)) == 58 { p += 1 }
                     p = tj_skip_ws(json_bytes, n, p)
                     if fk == "id" {
                         let (v, np) = tj_parse_int(json_bytes, n, p)
@@ -511,30 +511,30 @@ pub pure fn parse_vlm_tokenizer(json_bytes Bytes) Result[VlmTokenizer, Text] {
                     tok_map_insert(tok_buckets, id_to_token, acontent, aid)
                 }
             }
-        } else if k == "model" && p < n && (json_bytes[p].as(Int)) == 123 {
+        } else if k == "model" && p < n && (json_bytes[p].as(int)) == 123 {
             p += 1
             while p < n {
                 p = tj_skip_ws(json_bytes, n, p)
                 if p >= n { break }
-                let mc = json_bytes[p].as(Int)
+                let mc = json_bytes[p].as(int)
                 if mc == 125 { p += 1; break }
                 if mc == 44 { p += 1; continue }
                 let (mk, mp1) = tj_parse_str(json_bytes, n, p)
                 p = tj_skip_ws(json_bytes, n, mp1)
-                if p < n && (json_bytes[p].as(Int)) == 58 { p += 1 }
+                if p < n && (json_bytes[p].as(int)) == 58 { p += 1 }
                 p = tj_skip_ws(json_bytes, n, p)
 
-                if mk == "vocab" && p < n && (json_bytes[p].as(Int)) == 123 {
+                if mk == "vocab" && p < n && (json_bytes[p].as(int)) == 123 {
                     p += 1
                     while p < n {
                         p = tj_skip_ws(json_bytes, n, p)
                         if p >= n { break }
-                        let vc = json_bytes[p].as(Int)
+                        let vc = json_bytes[p].as(int)
                         if vc == 125 { p += 1; break }
                         if vc == 44 { p += 1; continue }
                         let (tstr, vp1) = tj_parse_str(json_bytes, n, p)
                         p = tj_skip_ws(json_bytes, n, vp1)
-                        if p < n && (json_bytes[p].as(Int)) == 58 { p += 1 }
+                        if p < n && (json_bytes[p].as(int)) == 58 { p += 1 }
                         let (tid, vp2) = tj_parse_int(json_bytes, n, p)
                         p = vp2
                         if tid >= 0 && tid < VLM_VOCAB_SIZE {
@@ -544,13 +544,13 @@ pub pure fn parse_vlm_tokenizer(json_bytes Bytes) Result[VlmTokenizer, Text] {
                             vocab_count += 1
                         }
                     }
-                } else if mk == "merges" && p < n && (json_bytes[p].as(Int)) == 91 {
+                } else if mk == "merges" && p < n && (json_bytes[p].as(int)) == 91 {
                     p += 1
                     var rank = 0
                     while p < n {
                         p = tj_skip_ws(json_bytes, n, p)
                         if p >= n { break }
-                        let ec = json_bytes[p].as(Int)
+                        let ec = json_bytes[p].as(int)
                         if ec == 93 { p += 1; break }
                         if ec == 44 { p += 1; continue }
                         var sa = ""
@@ -561,11 +561,11 @@ pub pure fn parse_vlm_tokenizer(json_bytes Bytes) Result[VlmTokenizer, Text] {
                             let (a1, p_a) = tj_parse_str(json_bytes, n, p)
                             sa = a1
                             p = tj_skip_ws(json_bytes, n, p_a)
-                            if p < n && (json_bytes[p].as(Int)) == 44 { p += 1 }
+                            if p < n && (json_bytes[p].as(int)) == 44 { p += 1 }
                             let (b1, p_b) = tj_parse_str(json_bytes, n, p)
                             sb = b1
                             p = tj_skip_ws(json_bytes, n, p_b)
-                            if p < n && (json_bytes[p].as(Int)) == 93 { p += 1 }
+                            if p < n && (json_bytes[p].as(int)) == 93 { p += 1 }
                         } else if ec == 34 {
                             // Legacy HF format: "a b"
                             let (pair_s, p_s) = tj_parse_str(json_bytes, n, p)
@@ -609,7 +609,7 @@ pub pure fn parse_vlm_tokenizer(json_bytes Bytes) Result[VlmTokenizer, Text] {
 
     let u2b = bpe.gpt2_unicode_to_byte_table()
     let b2str = bpe.gpt2_byte_to_text_table()
-    var byte_to_tok_id List[Int] = List.filled(256, -1)
+    var byte_to_tok_id List[int] = List.filled(256, -1)
     var bi = 0
     while bi < 256 {
         byte_to_tok_id[bi] = tok_map_lookup(tok_buckets, id_to_token, b2str[bi])
@@ -631,24 +631,24 @@ pub pure fn parse_vlm_tokenizer(json_bytes Bytes) Result[VlmTokenizer, Text] {
     })
 }
 
-pure fn vlm_is_ascii_ws(b Int) Bool {
+pure fn vlm_is_ascii_ws(b int) bool {
     b == b' ' || b == b'\t' || b == b'\n' || b == b'\r' || b == 11 || b == 12
 }
 
-pure fn vlm_is_ascii_digit(b Int) Bool {
+pure fn vlm_is_ascii_digit(b int) bool {
     b >= b'0' && b <= b'9'
 }
 
-pure fn vlm_is_letter_byte(b Int) Bool {
+pure fn vlm_is_letter_byte(b int) bool {
     (b >= b'A' && b <= b'Z') || (b >= b'a' && b <= b'z') || b >= 128
 }
 
-pure fn vlm_is_punct_byte(b Int) Bool {
+pure fn vlm_is_punct_byte(b int) bool {
     !vlm_is_ascii_ws(b) && !vlm_is_ascii_digit(b) && !vlm_is_letter_byte(b)
 }
 
 /// Checks GPT-2 English contraction at `pos`: `'s`, `'t`, `'m`, `'d` (len 2) or `'re`, `'ve`, `'ll` (len 3).
-pure fn vlm_match_contraction(s Text, n Int, pos Int) Int {
+pure fn vlm_match_contraction(s Text, n int, pos int) int {
     if s.byte_at(pos) != b'\'' { return 0 } // '\''
     if pos + 2 <= n {
         let c1 = s.byte_at(pos + 1)
@@ -666,10 +666,10 @@ pure fn vlm_match_contraction(s Text, n Int, pos Int) Int {
 }
 
 /// Runs rank-ordered BPE merges on a single pre-tokenized UTF-8 chunk -> list of token IDs.
-pure fn vlm_bpe_encode_chunk(tok VlmTokenizer, chunk Text) List[Int] {
+pure fn vlm_bpe_encode_chunk(tok VlmTokenizer, chunk Text) List[int] {
     let n = len(chunk)
     if n == 0 { return [] }
-    var ids List[Int] = []
+    var ids List[int] = []
     var i = 0
     while i < n {
         let tid = tok.byte_to_tok_id[chunk.byte_at(i)]
@@ -698,7 +698,7 @@ pure fn vlm_bpe_encode_chunk(tok VlmTokenizer, chunk Text) List[Int] {
             j += 1
         }
         if best_out < 0 { break }
-        var next_ids List[Int] = []
+        var next_ids List[int] = []
         var k = 0
         while k < m {
             if k + 1 < m && ids[k] == best_a && ids[k + 1] == best_b {
@@ -715,7 +715,7 @@ pure fn vlm_bpe_encode_chunk(tok VlmTokenizer, chunk Text) List[Int] {
 }
 
 /// Runs GPT-2 `ByteLevel(use_regex=True)` pre-tokenizer + BPE on a digit-split piece.
-pure fn vlm_encode_gpt2_piece(tok VlmTokenizer, s Text, inout out List[Int]) {
+pure fn vlm_encode_gpt2_piece(tok VlmTokenizer, s Text, inout out List[int]) {
     let n = len(s)
     var pos = 0
     while pos < n {
@@ -768,7 +768,7 @@ pure fn vlm_encode_gpt2_piece(tok VlmTokenizer, s Text, inout out List[Int]) {
 }
 
 /// Applies `Digits(individual_digits=True)` followed by GPT-2 `ByteLevel(use_regex=True)` BPE.
-pure fn vlm_encode_plain(tok VlmTokenizer, s Text, inout out List[Int]) {
+pure fn vlm_encode_plain(tok VlmTokenizer, s Text, inout out List[int]) {
     let n = len(s)
     var seg_start = 0
     var i = 0
@@ -787,7 +787,7 @@ pure fn vlm_encode_plain(tok VlmTokenizer, s Text, inout out List[Int]) {
     }
 }
 
-pure fn vlm_text_starts_at(hay Text, pos Int, needle Text) Bool {
+pure fn vlm_text_starts_at(hay Text, pos int, needle Text) bool {
     let nlen = len(needle)
     if pos + nlen > len(hay) { return false }
     var i = 0
@@ -799,10 +799,10 @@ pure fn vlm_text_starts_at(hay Text, pos Int, needle Text) Bool {
 }
 
 /// Encodes arbitrary text (including any `<...>` added special tokens) with 100% HF SmolVLM2 BPE fidelity!
-pub pure fn vlm_encode_text(tok VlmTokenizer, text Text) List[Int] {
+pub pure fn vlm_encode_text(tok VlmTokenizer, text Text) List[int] {
     let n = len(text)
     let n_added = len(tok.added_strs)
-    var out List[Int] = []
+    var out List[int] = []
     var seg_start = 0
     var pos = 0
     while pos < n {
@@ -840,8 +840,8 @@ pub pure fn vlm_encode_text(tok VlmTokenizer, text Text) List[Int] {
 /// Formats and tokenizes a single-image SmolVLM2 chat turn (`do_image_splitting=False`),
 /// expanding `<image>` into exact `<fake_token_around_image><global-img> + 64*<image> + <fake_token_around_image>`
 /// matching `AutoProcessor.apply_chat_template` + `AutoProcessor(...)` 100% identically!
-pub pure fn vlm_encode_chat_single_image(tok VlmTokenizer, user_prompt Text) List[Int] {
-    var ids List[Int] = []
+pub pure fn vlm_encode_chat_single_image(tok VlmTokenizer, user_prompt Text) List[int] {
+    var ids List[int] = []
     ids = push(ids, VLM_BOS_ID)
     vlm_encode_plain(tok, "User:", ids)
     ids = push(ids, VLM_FAKE_IMG_ID)
@@ -864,7 +864,7 @@ pub pure fn vlm_encode_chat_single_image(tok VlmTokenizer, user_prompt Text) Lis
 }
 
 /// Decodes SmolVLM2 BPE token IDs into exact UTF-8 text (`skip_special=true` omits special added tokens).
-pub pure fn vlm_decode_tokens(tok VlmTokenizer, tokens List[Int], skip_special Bool) Text {
+pub pure fn vlm_decode_tokens(tok VlmTokenizer, tokens List[int], skip_special bool) Text {
     let h = builder.TextBuilder.new()
     let nt = len(tokens)
     var i = 0

@@ -12,35 +12,35 @@ import std.text as builder
 import taut_ai.bpe
 import formats as pure_safetensors
 
-const CLIP_HASH_SIZE Int = 131072
-const CLIP_HASH_MASK Int = 131071
+const CLIP_HASH_SIZE int = 131072
+const CLIP_HASH_MASK int = 131071
 
 pub record ClipTokenizer {
     vocab_keys    List[Text]
-    vocab_ids     List[Int]
-    vocab_buckets List[Int] // 131072-entry FNV-1a table -> idx + 1
+    vocab_ids     List[int]
+    vocab_buckets List[int] // 131072-entry FNV-1a table -> idx + 1
     merge_keys    List[Text]
-    merge_ranks   List[Int]
-    merge_buckets List[Int] // 131072-entry FNV-1a table -> idx + 1
+    merge_ranks   List[int]
+    merge_buckets List[int] // 131072-entry FNV-1a table -> idx + 1
 }
 
 pub pure fn parse_clip_tokenizer(vocab_bytes Bytes, merges_bytes Bytes) ClipTokenizer {
     var vkeys List[Text] = []
-    var vids List[Int] = []
-    var vbuckets List[Int] = List.filled(CLIP_HASH_SIZE, 0)
+    var vids List[int] = []
+    var vbuckets List[int] = List.filled(CLIP_HASH_SIZE, 0)
 
     let vn = vocab_bytes.len()
     var p = bpe.json_bytes_skip_ws(vocab_bytes, vn, 0)
-    if p < vn && (vocab_bytes[p].as(Int)) == 123 { p += 1 }
+    if p < vn && (vocab_bytes[p].as(int)) == 123 { p += 1 }
     while p < vn {
         p = bpe.json_bytes_skip_ws(vocab_bytes, vn, p)
         if p >= vn { break }
-        let ch = vocab_bytes[p].as(Int)
+        let ch = vocab_bytes[p].as(int)
         if ch == 125 { break }
         if ch == 44 { p += 1; continue }
         let (key, p1) = bpe.json_bytes_parse_str(vocab_bytes, vn, p)
         p = bpe.json_bytes_skip_ws(vocab_bytes, vn, p1)
-        if p < vn && (vocab_bytes[p].as(Int)) == 58 { p += 1 }
+        if p < vn && (vocab_bytes[p].as(int)) == 58 { p += 1 }
         let (tid, p2) = bpe.json_bytes_parse_int(vocab_bytes, vn, p)
         p = p2
         let idx = len(vkeys)
@@ -59,13 +59,13 @@ pub pure fn parse_clip_tokenizer(vocab_bytes Bytes, merges_bytes Bytes) ClipToke
     }
 
     var mkeys List[Text] = []
-    var mranks List[Int] = []
-    var mbuckets List[Int] = List.filled(CLIP_HASH_SIZE, 0)
+    var mranks List[int] = []
+    var mbuckets List[int] = List.filled(CLIP_HASH_SIZE, 0)
 
     let mn = merges_bytes.len()
     var mp = 0
     // Skip first line (`#version: 0.2`)
-    while mp < mn && (merges_bytes[mp].as(Int)) != 10 { mp += 1 }
+    while mp < mn && (merges_bytes[mp].as(int)) != 10 { mp += 1 }
     if mp < mn { mp += 1 }
 
     var rank = 0
@@ -73,7 +73,7 @@ pub pure fn parse_clip_tokenizer(vocab_bytes Bytes, merges_bytes Bytes) ClipToke
         let h = builder.TextBuilder.new()
         var line_len = 0
         while mp < mn {
-            let b = merges_bytes[mp].as(Int)
+            let b = merges_bytes[mp].as(int)
             mp += 1
             if b == 10 { break }
             if b != 13 {
@@ -110,7 +110,7 @@ pub pure fn parse_clip_tokenizer(vocab_bytes Bytes, merges_bytes Bytes) ClipToke
     }
 }
 
-pure fn clip_vocab_lookup(tok ClipTokenizer, s Text) Int {
+pure fn clip_vocab_lookup(tok ClipTokenizer, s Text) int {
     var slot = bpe.fnv1a_text(s) & CLIP_HASH_MASK
     var pr = 0
     while pr < 128 {
@@ -126,7 +126,7 @@ pure fn clip_vocab_lookup(tok ClipTokenizer, s Text) Int {
     -1
 }
 
-pure fn clip_merge_rank(tok ClipTokenizer, a Text, b Text) Int {
+pure fn clip_merge_rank(tok ClipTokenizer, a Text, b Text) int {
     let pair = a ++ " " ++ b
     var slot = bpe.fnv1a_text(pair) & CLIP_HASH_MASK
     var pr = 0
@@ -143,20 +143,20 @@ pure fn clip_merge_rank(tok ClipTokenizer, a Text, b Text) Int {
     999999999
 }
 
-pure fn is_ascii_alpha(b Int) Bool {
+pure fn is_ascii_alpha(b int) bool {
     (b >= 97 && b <= 122) || (b >= 65 && b <= 90)
 }
 
-pure fn is_ascii_digit(b Int) Bool {
+pure fn is_ascii_digit(b int) bool {
     b >= 48 && b <= 57
 }
 
-pure fn is_ascii_space(b Int) Bool {
+pure fn is_ascii_space(b int) bool {
     b == 32 || b == 9 || b == 10 || b == 13
 }
 
 /// Applies exact CLIP BPE merge ranks to a lowercase pre-token word.
-pure fn clip_bpe_word(tok ClipTokenizer, word Text) List[Int] {
+pure fn clip_bpe_word(tok ClipTokenizer, word Text) List[int] {
     let n = len(word)
     if n == 0 { return [] }
     var syms List[Text] = []
@@ -199,7 +199,7 @@ pure fn clip_bpe_word(tok ClipTokenizer, word Text) List[Int] {
         syms = next_syms
     }
 
-    var out List[Int] = []
+    var out List[int] = []
     var s = 0
     while s < len(syms) {
         let tid = clip_vocab_lookup(tok, syms[s])
@@ -212,7 +212,7 @@ pure fn clip_bpe_word(tok ClipTokenizer, word Text) List[Int] {
 }
 
 /// Encodes a prompt into exact 77 `Int32` CLIP token IDs (`[49406, ..., 49407, 0, ...]`).
-pub pure fn clip_tokenize_77(tok ClipTokenizer, prompt Text) List[Int32] {
+pub pure fn clip_tokenize_77(tok ClipTokenizer, prompt Text) List[i32] {
     // Lowercase ASCII
     let h = builder.TextBuilder.new()
     let pn = len(prompt)
@@ -225,7 +225,7 @@ pub pure fn clip_tokenize_77(tok ClipTokenizer, prompt Text) List[Int32] {
     }
     let low = h.finish()
 
-    var ids List[Int] = [49406] // <|startoftext|>
+    var ids List[int] = [49406] // <|startoftext|>
     let ln = len(low)
     var pos = 0
     while pos < ln && len(ids) < 76 {
@@ -258,10 +258,10 @@ pub pure fn clip_tokenize_77(tok ClipTokenizer, prompt Text) List[Int32] {
     }
     ids = push(ids, 49407) // <|endoftext|>
 
-    var out List[Int32] = List.filled(77, 0.as(Int32))
+    var out List[i32] = List.filled(77, 0.as(i32))
     var j = 0
     while j < len(ids) && j < 77 {
-        out[j] = ids[j].as!(Int32)
+        out[j] = ids[j].as!(i32)
         j += 1
     }
     out
@@ -272,42 +272,42 @@ pub pure fn clip_tokenize_77(tok ClipTokenizer, prompt Text) List[Int32] {
 // =========================================================================
 
 pub record ClipLayerOffs {
-    ln1_w Int
-    ln1_b Int
-    q_w   Int
-    q_b   Int
-    k_w   Int
-    k_b   Int
-    v_w   Int
-    v_b   Int
-    o_w   Int
-    o_b   Int
-    ln2_w Int
-    ln2_b Int
-    fc1_w Int
-    fc1_b Int
-    fc2_w Int
-    fc2_b Int
+    ln1_w int
+    ln1_b int
+    q_w   int
+    q_b   int
+    k_w   int
+    k_b   int
+    v_w   int
+    v_b   int
+    o_w   int
+    o_b   int
+    ln2_w int
+    ln2_b int
+    fc1_w int
+    fc1_b int
+    fc2_w int
+    fc2_b int
 }
 
 pub record PureClipModel {
-    mmap_buf   Int
+    mmap_buf   int
     tok        ClipTokenizer
-    tok_emb    Int
-    pos_emb    Int
-    final_ln_w Int
-    final_ln_b Int
+    tok_emb    int
+    pos_emb    int
+    final_ln_w int
+    final_ln_b int
     layers     List[ClipLayerOffs]
     // Reusable GPU scratch buffers
-    b_ids      Int
-    b_x        Int
-    b_xn       Int
-    b_q        Int
-    b_k        Int
-    b_v        Int
-    b_attn     Int
-    b_mlp      Int
-    b_out      Int
+    b_ids      int
+    b_x        int
+    b_xn       int
+    b_q        int
+    b_k        int
+    b_v        int
+    b_attn     int
+    b_mlp      int
+    b_out      int
 }
 
 pub fn pure_clip_load(model_dir Text) Result[PureClipModel, Text] {
@@ -319,7 +319,7 @@ pub fn pure_clip_load(model_dir Text) Result[PureClipModel, Text] {
     let mmap_buf = gpu_mmap_file(st_path)
     if mmap_buf == 0 { return Err("Failed to mmap CLIP safetensors: " ++ st_path) }
     let hdr_prefix = gpu_mmap_read_bytes(mmap_buf, 0, 8)
-    let hlen = hdr_prefix.read_u64_le(0).as!(Int)
+    let hlen = hdr_prefix.read_u64_le(0).as!(int)
     let hdr_all = gpu_mmap_read_bytes(mmap_buf, 0, 8 + hlen)
     let st = match pure_safetensors.parse_safetensors_header(hdr_all) {
         Ok(s) => s
@@ -400,7 +400,7 @@ pub fn pure_clip_free(c PureClipModel) {
 }
 
 /// Encodes `prompt` through ALL 23 OpenCLIP ViT-H/14 layers on Metal GPU -> `[77, 1024]` in `c.b_out`!
-pub fn pure_clip_encode(c PureClipModel, p AiPipelines, prompt Text) List[Int32] {
+pub fn pure_clip_encode(c PureClipModel, p AiPipelines, prompt Text) List[i32] {
     let ids = clip_tokenize_77(c.tok, prompt)
     gpu_buf_write_i32(c.b_ids, 0, ids)
 

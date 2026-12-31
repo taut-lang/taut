@@ -62,7 +62,7 @@ impl Parser {
         }
     }
 
-    pure fn is_assign_op(k TokKind) Bool {
+    pure fn is_assign_op(k TokKind) bool {
         match k {
             Eq | PlusEq | MinusEq | StarEq | SlashEq | AmpEq | PipeEq | CaretEq | ShlEq | ShrEq => true
             KwImport | KwAs | KwPub | KwType | KwRecord | KwEnum | KwTrait | KwImpl | KwFor | KwIn | KwDyn | KwFn
@@ -98,7 +98,7 @@ impl Parser {
         }
     }
 
-    pure fn can_start_expr_after_kw(self) Bool {
+    pure fn can_start_expr_after_kw(self) bool {
         let k = self.peek_kind()
         match k {
             Newline | Semi | RBrace | RParen | RBracket | Comma | Eof | DocComment => false
@@ -832,15 +832,15 @@ impl Parser {
 }
 
 /// Default strict-tactic toggle (`true` post-`[P0 Cutover]`: legacy whitespace tactics rejected with `E0459`).
-pub const D85_STRICT_TACTICS_DEFAULT Bool = true
+pub const D85_STRICT_TACTICS_DEFAULT bool = true
 
 /// Policy controlling `D-85` canonical call-syntax tactic enforcement (`E0459`).
 pub record D85TacticPolicy {
-    pub strict_call_syntax Bool
+    pub strict_call_syntax bool
 }
 
 /// Returns `true` iff `name` is a zero-argument Layer-3 proof tactic (`refl()`, `omega()`, etc.).
-pub pure fn d85_is_zero_arg_tactic(name Text) Bool {
+pub pure fn d85_is_zero_arg_tactic(name Text) bool {
     name.match(
         "assumption" | "split" | "left" | "right" | "sym" | "refl" | "rfl"
         | "omega" | "simp" | "bv" | "trivial" | "contradiction" | "sorry"
@@ -848,7 +848,7 @@ pub pure fn d85_is_zero_arg_tactic(name Text) Bool {
 }
 
 /// Returns `true` iff `name` is an argument-taking Layer-3 proof tactic (`intro(n)`, `rewrite(ih)`, etc.).
-pub pure fn d85_is_arg_tactic(name Text) Bool {
+pub pure fn d85_is_arg_tactic(name Text) bool {
     name.match(
         "intro" | "intros" | "induction" | "cases" | "rewrite" | "rw"
         | "rewrite_back" | "rw_rev" | "apply" | "exact" | "have" | "calc" | "reveal"
@@ -856,7 +856,7 @@ pub pure fn d85_is_arg_tactic(name Text) Bool {
 }
 
 /// Returns `true` iff `name` belongs to the canonical `D-85` proof tactic repertoire.
-pub pure fn d85_is_tactic_name(name Text) Bool {
+pub pure fn d85_is_tactic_name(name Text) bool {
     d85_is_zero_arg_tactic(name) || d85_is_arg_tactic(name)
 }
 
@@ -971,7 +971,7 @@ impl D85TacticPolicy {
         D85TacticPolicy { strict_call_syntax = D85_STRICT_TACTICS_DEFAULT }
     }
 
-    pure fn check_proof_block(self, arena AstArena, st StmtNode, inout errs List[SyntaxError], depth Int) {
+    pure fn check_proof_block(self, arena AstArena, st StmtNode, inout errs List[SyntaxError], depth int) {
         if !self.strict_call_syntax || depth > 32 { return }
         if st.label != "calc" && st.label != "calc_step" && st.body.len() == 0 && !st.name.trim().is_empty() {
             let hint = d85_canonical_call_hint(st.name)
@@ -1010,7 +1010,7 @@ impl D85TacticPolicy {
         }
     }
 
-    pure fn check_expr_walk(self, arena AstArena, eid ExprId, inout errs List[SyntaxError], depth Int) {
+    pure fn check_expr_walk(self, arena AstArena, eid ExprId, inout errs List[SyntaxError], depth int) {
         if !eid.is_some() || depth > 32 { return }
         let idx = eid.raw() - 1
         if idx < 0 || idx >= arena.exprs.len() { return }
@@ -1032,7 +1032,7 @@ impl D85TacticPolicy {
         }
     }
 
-    pure fn check_stmts_walk(self, arena AstArena, stmts List[StmtId], inout errs List[SyntaxError], depth Int) {
+    pure fn check_stmts_walk(self, arena AstArena, stmts List[StmtId], inout errs List[SyntaxError], depth int) {
         if depth > 32 { return }
         var i = 0
         while i < stmts.len() {
@@ -1095,14 +1095,14 @@ impl D85TacticPolicy {
     }
 }
 
-pub pure fn d85_slice(s Text, lo Int, hi Int) Text
+pub pure fn d85_slice(s Text, lo int, hi int) Text
     ensures s.len() == 0 => result.len() == 0
 {
     if s.len() == 0 { return s }
     if lo >= 0 && lo <= hi && hi <= s.len() { s.slice(lo, hi) } else { "" }
 }
 
-pub pure fn d85_is_ident_ch(c Int) Bool {
+pub pure fn d85_is_ident_ch(c int) bool {
     (c >= b'a' && c <= b'z') || (c >= b'A' && c <= b'Z') || (c >= b'0' && c <= b'9') || c == b'_'
 }
 
@@ -1141,7 +1141,7 @@ pub pure fn d85_strip_parens(raw Text) Text
 }
 
 /// Splits `raw` at depth-0 binary operator `op` (`right_assoc` controls scan order).
-pub pure fn d85_split_binop(raw Text, op Text, right_assoc Bool) Option[(Text, Text)]
+pub pure fn d85_split_binop(raw Text, op Text, right_assoc bool) Option[(Text, Text)]
     ensures match result { Some(_) => op.len() > 0, None => true }
 {
     if op.len() == 0 { return None }

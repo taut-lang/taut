@@ -18,7 +18,7 @@ pure fn json_str_list(xs List[Text]) json.JsonValue {
     json.JArr(out)
 }
 
-pure fn json_bool_list(xs List[Bool]) json.JsonValue {
+pure fn json_bool_list(xs List[bool]) json.JsonValue {
     var out List[json.JsonValue] = []
     var i = 0
     while i < len(xs) {
@@ -55,8 +55,8 @@ pure fn parse_json_str_list(v json.JsonValue, key Text) Result[List[Text], Text]
     }
 }
 
-pure fn parse_json_bool_list(v json.JsonValue, key Text) Result[List[Bool], Text] {
-    var out List[Bool] = []
+pure fn parse_json_bool_list(v json.JsonValue, key Text) Result[List[bool], Text] {
+    var out List[bool] = []
     match v {
         json.JArr(items) => {
             var i = 0
@@ -85,7 +85,7 @@ pure fn j_field_str(obj json.JsonValue, key Text) Result[Text, Text] {
     }
 }
 
-pure fn j_field_bool(obj json.JsonValue, key Text) Result[Bool, Text] {
+pure fn j_field_bool(obj json.JsonValue, key Text) Result[bool, Text] {
     match obj.get(key) {
         Some(v) => match v {
             json.JBool(b) => Ok(b)
@@ -95,7 +95,7 @@ pure fn j_field_bool(obj json.JsonValue, key Text) Result[Bool, Text] {
     }
 }
 
-pure fn j_field_int(obj json.JsonValue, key Text) Result[Int, Text] {
+pure fn j_field_int(obj json.JsonValue, key Text) Result[int, Text] {
     match obj.get(key) {
         Some(v) => match v {
             json.JInt(n) => Ok(n)
@@ -122,7 +122,7 @@ pure fn j_field_str_list(obj json.JsonValue, key Text) Result[List[Text], Text] 
     }
 }
 
-pure fn j_field_bool_list(obj json.JsonValue, key Text) Result[List[Bool], Text] {
+pure fn j_field_bool_list(obj json.JsonValue, key Text) Result[List[bool], Text] {
     match obj.get(key) {
         Some(v) => parse_json_bool_list(v, key)
         None => Err("missing required view interface field `" ++ key ++ "`")

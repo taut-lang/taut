@@ -6,7 +6,7 @@ import std.core as ops
 import std.text
 import std.collections as map
 
-pub fn main() Int {
+pub fn main() int {
     let n = 50000
     var m = map.Map[Text, Text].new()
     var i = 0

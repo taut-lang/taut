@@ -2,7 +2,7 @@
 import std.mem
 
 @mem.no_heap
-pub pure fn compute_mix(iters Int) Int {
+pub pure fn compute_mix(iters int) int {
     var x = 123456789
     var acc = 0
     var i = 0
@@ -18,7 +18,7 @@ pub pure fn compute_mix(iters Int) Int {
     acc
 }
 
-pub fn main() Int {
+pub fn main() int {
     let ans = compute_mix(100000000)
     print(ans)
     0

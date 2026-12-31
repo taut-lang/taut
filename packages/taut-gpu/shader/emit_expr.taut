@@ -6,9 +6,9 @@ import std.encoding.json
 import std.text
 
 impl ShaderEmitCtx {
-    pure fn eval_call_args(inout self, args List[json.JsonValue], indent Int, b text.TextBuilder) List[Text] {
+    pure fn eval_call_args(inout self, args List[json.JsonValue], indent int, b text.TextBuilder) List[Text] {
         let n = args.len()
-        var has_later List[Bool] = []
+        var has_later List[bool] = []
         var i = 0
         while i < n {
             has_later.push(false)
@@ -41,7 +41,7 @@ impl ShaderEmitCtx {
         inout self,
         callee json.JsonValue,
         args List[json.JsonValue],
-        indent Int,
+        indent int,
         b text.TextBuilder
     ) Text {
         let ck = callee.get_str("k") ?? ""
@@ -223,7 +223,7 @@ impl ShaderEmitCtx {
     pure fn emit_expr(
         inout self,
         expr json.JsonValue,
-        indent Int,
+        indent int,
         expected_cty Option[Text],
         b text.TextBuilder
     ) Text {
@@ -240,7 +240,7 @@ impl ShaderEmitCtx {
     pure fn emit_expr_inner(
         inout self,
         expr json.JsonValue,
-        indent Int,
+        indent int,
         expected_cty Option[Text],
         b text.TextBuilder
     ) Text {

@@ -8,15 +8,15 @@ import std.net.reactor
 import std.net.http
 import std.ffi
 
-pub const SSL_VERIFY_NONE         Int = 0
-pub const SSL_VERIFY_PEER         Int = 1
-pub const SSL_FILETYPE_PEM        Int = 1
-pub const SSL_CTRL_SET_TLSEXT_HOSTNAME Int = 55
-pub const SSL_ERROR_WANT_READ     Int = 2
-pub const SSL_ERROR_WANT_WRITE    Int = 3
+pub const SSL_VERIFY_NONE         int = 0
+pub const SSL_VERIFY_PEER         int = 1
+pub const SSL_FILETYPE_PEM        int = 1
+pub const SSL_CTRL_SET_TLSEXT_HOSTNAME int = 55
+pub const SSL_ERROR_WANT_READ     int = 2
+pub const SSL_ERROR_WANT_WRITE    int = 3
 
 @ffi.link("crypto")
-extern "C" fn OpenSSL_version_num() UInt64
+extern "C" fn OpenSSL_version_num() u64
 
 @ffi.link("ssl")
 extern "C" fn TLS_client_method() Ptr[CVoid]
@@ -37,16 +37,16 @@ extern "C" fn SSL_CTX_set_default_verify_paths(ctx MutPtr[CVoid]) CInt
 extern "C" fn SSL_CTX_set_verify(ctx MutPtr[CVoid], mode CInt, cb Ptr[CVoid])
 
 @ffi.link("ssl")
-extern "C" fn SSL_CTX_use_certificate_chain_file(ctx MutPtr[CVoid], file Ptr[UInt8]) CInt
+extern "C" fn SSL_CTX_use_certificate_chain_file(ctx MutPtr[CVoid], file Ptr[u8]) CInt
 
 @ffi.link("ssl")
-extern "C" fn SSL_CTX_use_PrivateKey_file(ctx MutPtr[CVoid], file Ptr[UInt8], typ CInt) CInt
+extern "C" fn SSL_CTX_use_PrivateKey_file(ctx MutPtr[CVoid], file Ptr[u8], typ CInt) CInt
 
 @ffi.link("ssl")
-extern "C" fn SSL_CTX_set_alpn_protos(ctx MutPtr[CVoid], protos Ptr[UInt8], protos_len CUInt) CInt
+extern "C" fn SSL_CTX_set_alpn_protos(ctx MutPtr[CVoid], protos Ptr[u8], protos_len CUInt) CInt
 
 @ffi.link("ssl")
-extern "C" fn SSL_get0_alpn_selected(ssl Ptr[CVoid], data MutPtr[Ptr[UInt8]], len_out MutPtr[CUInt])
+extern "C" fn SSL_get0_alpn_selected(ssl Ptr[CVoid], data MutPtr[Ptr[u8]], len_out MutPtr[CUInt])
 
 @ffi.link("ssl")
 extern "C" fn SSL_new(ctx MutPtr[CVoid]) MutPtr[CVoid]
@@ -55,7 +55,7 @@ extern "C" fn SSL_new(ctx MutPtr[CVoid]) MutPtr[CVoid]
 extern "C" fn SSL_set_fd(ssl MutPtr[CVoid], fd CInt) CInt
 
 @ffi.link("ssl")
-extern "C" fn SSL_ctrl(ssl MutPtr[CVoid], cmd CInt, larg Int64, parg Ptr[CVoid]) Int64
+extern "C" fn SSL_ctrl(ssl MutPtr[CVoid], cmd CInt, larg i64, parg Ptr[CVoid]) i64
 
 @ffi.link("ssl")
 extern "C" fn SSL_connect(ssl MutPtr[CVoid]) CInt
@@ -67,10 +67,10 @@ extern "C" fn SSL_accept(ssl MutPtr[CVoid]) CInt
 extern "C" fn SSL_get_error(ssl MutPtr[CVoid], ret CInt) CInt
 
 @ffi.link("ssl")
-extern "C" fn SSL_read(ssl MutPtr[CVoid], buf MutPtr[UInt8], num CInt) CInt
+extern "C" fn SSL_read(ssl MutPtr[CVoid], buf MutPtr[u8], num CInt) CInt
 
 @ffi.link("ssl")
-extern "C" fn SSL_write(ssl MutPtr[CVoid], buf Ptr[UInt8], num CInt) CInt
+extern "C" fn SSL_write(ssl MutPtr[CVoid], buf Ptr[u8], num CInt) CInt
 
 @ffi.link("ssl")
 extern "C" fn SSL_shutdown(ssl MutPtr[CVoid]) CInt
@@ -85,7 +85,7 @@ pub record TlsContext {
 
 pub record TlsStream {
     raw        MutPtr[CVoid]
-    fd         Int
+    fd         int
     open_state AtomicInt
 }
 
@@ -106,16 +106,16 @@ pub pure fn tls_encode_alpn_wire(protos List[Text]) Result[Bytes, Text]
         if plen <= 0 || plen > 255 {
             return Err("tls: ALPN protocol name length must be in 1..=255")
         }
-        out.push(plen.as(UInt8))
+        out.push(plen.as(u8))
         out.push_text(p)
         i += 1
     }
     Ok(out)
 }
 
-pub fn tls_openssl_version() Int {
+pub fn tls_openssl_version() int {
     unsafe {
-        OpenSSL_version_num().as!(Int)
+        OpenSSL_version_num().as!(int)
     }
 }
 
@@ -144,7 +144,7 @@ pub fn tls_server_context() Result[TlsContext, Text] {
 }
 
 impl TlsContext {
-    pub fn enable_verify_peer(self) Result[Bool, Text] {
+    pub fn enable_verify_peer(self) Result[bool, Text] {
         if !self.is_open() {
             return Err("tls: context is closed")
         }
@@ -159,7 +159,7 @@ impl TlsContext {
         }
     }
 
-    pub fn load_cert_key(self, cert_path Text, key_path Text) Result[Bool, Text]
+    pub fn load_cert_key(self, cert_path Text, key_path Text) Result[bool, Text]
         ensures match result {
         Ok(_) => cert_path.len() > 0 && key_path.len() > 0
         Err(_) => true
@@ -185,7 +185,7 @@ impl TlsContext {
     }
 
     /// Configures client ALPN protocol list (RFC 7301, e.g. `["h2", "http/1.1"]`).
-    pub fn set_alpn_protos(self, protos List[Text]) Result[Bool, Text]
+    pub fn set_alpn_protos(self, protos List[Text]) Result[bool, Text]
         ensures match result {
         Ok(_) => protos.len() > 0
         Err(_) => true
@@ -205,7 +205,7 @@ impl TlsContext {
                     return Err("tls: invalid ALPN protocol list length")
                 }
                 unsafe {
-                    let buf MutPtr[UInt8] = raw_alloc(wlen)
+                    let buf MutPtr[u8] = raw_alloc(wlen)
                     if ptr_is_null(buf) {
                         return Err("tls: ALPN buffer allocation failed")
                     }
@@ -217,7 +217,7 @@ impl TlsContext {
                         ptr_write(p, bytes_get(wire, i))
                         i += 1
                     }
-                    let rc = SSL_CTX_set_alpn_protos(self.raw, buf.as(Ptr[UInt8]), wlen.as(CUInt))
+                    let rc = SSL_CTX_set_alpn_protos(self.raw, buf.as(Ptr[u8]), wlen.as(CUInt))
                     raw_free(buf, wlen)
                     if rc != 0 {
                         Err("SSL_CTX_set_alpn_protos failed")
@@ -229,7 +229,7 @@ impl TlsContext {
         }
     }
 
-    pub fn connect_fd_sni(self, sock_fd Int, sni_host Text) Result[TlsStream, Text]
+    pub fn connect_fd_sni(self, sock_fd int, sni_host Text) Result[TlsStream, Text]
         ensures match result {
         Ok(_) => sock_fd >= 0 && sock_fd <= 2147483647
         Err(_) => true
@@ -260,7 +260,7 @@ impl TlsContext {
         }
     }
 
-    pub fn connect_fd(self, sock_fd Int) Result[TlsStream, Text]
+    pub fn connect_fd(self, sock_fd int) Result[TlsStream, Text]
         ensures match result {
         Ok(_) => sock_fd >= 0
         Err(_) => true
@@ -275,7 +275,7 @@ impl TlsContext {
         }
     }
 
-    pub fn accept_fd(self, sock_fd Int) Result[TlsStream, Text]
+    pub fn accept_fd(self, sock_fd int) Result[TlsStream, Text]
         ensures match result {
         Ok(_) => sock_fd >= 0 && sock_fd <= 2147483647
         Err(_) => true
@@ -302,7 +302,7 @@ impl TlsContext {
         }
     }
 
-    pub fn is_open(self) Bool {
+    pub fn is_open(self) bool {
         if self.raw.is_null() {
             return false
         }
@@ -339,25 +339,25 @@ impl TlsStream {
             return ""
         }
         unsafe {
-            let data_slot MutPtr[Ptr[UInt8]] = raw_alloc(8).as(MutPtr[Ptr[UInt8]])
+            let data_slot MutPtr[Ptr[u8]] = raw_alloc(8).as(MutPtr[Ptr[u8]])
             let len_slot MutPtr[CUInt] = raw_alloc(4).as(MutPtr[CUInt])
             if ptr_is_null(data_slot) || ptr_is_null(len_slot) {
-                if !ptr_is_null(data_slot) { raw_free(data_slot.as(MutPtr[UInt8]), 8) }
-                if !ptr_is_null(len_slot) { raw_free(len_slot.as(MutPtr[UInt8]), 4) }
+                if !ptr_is_null(data_slot) { raw_free(data_slot.as(MutPtr[u8]), 8) }
+                if !ptr_is_null(len_slot) { raw_free(len_slot.as(MutPtr[u8]), 4) }
                 return ""
             }
-            ptr_write(data_slot, 0.as(Ptr[UInt8]))
+            ptr_write(data_slot, 0.as(Ptr[u8]))
             ptr_write(len_slot, 0.as(CUInt))
             SSL_get0_alpn_selected(self.raw.as(Ptr[CVoid]), data_slot, len_slot)
             let p = ptr_read(data_slot)
-            let n = ptr_read(len_slot).as(Int)
-            raw_free(data_slot.as(MutPtr[UInt8]), 8)
-            raw_free(len_slot.as(MutPtr[UInt8]), 4)
+            let n = ptr_read(len_slot).as(int)
+            raw_free(data_slot.as(MutPtr[u8]), 8)
+            raw_free(len_slot.as(MutPtr[u8]), 4)
             if ptr_is_null(p) || n <= 0 || n > 65535 {
                 return ""
             }
             let alloc_len = n + 1
-            let tmp MutPtr[UInt8] = raw_alloc(alloc_len)
+            let tmp MutPtr[u8] = raw_alloc(alloc_len)
             if ptr_is_null(tmp) {
                 return ""
             }
@@ -365,19 +365,19 @@ impl TlsStream {
             while i < n
                 invariant 0 <= i && i <= n
             {
-                let src = ptr_add(p.as(MutPtr[UInt8]), i)
+                let src = ptr_add(p.as(MutPtr[u8]), i)
                 let dst = ptr_add(tmp, i)
                 ptr_write(dst, ptr_read(src))
                 i += 1
             }
-            ptr_write(ptr_add(tmp, n), 0.as(UInt8))
-            let out = cstr_to_text(tmp.as(Ptr[UInt8]))
+            ptr_write(ptr_add(tmp, n), 0.as(u8))
+            let out = cstr_to_text(tmp.as(Ptr[u8]))
             raw_free(tmp, alloc_len)
             out
         }
     }
 
-    pub fn write_text(self, data Text) Int
+    pub fn write_text(self, data Text) int
         ensures data.len() > 0 || result == 0
     {
         let total = data.len()
@@ -390,11 +390,11 @@ impl TlsStream {
         let n = if total > 2147483647 { 2147483647 } else { total }
         unsafe {
             let ptr = text_cstr_ptr(data)
-            SSL_write(self.raw, ptr, n.as(CInt)).as(Int)
+            SSL_write(self.raw, ptr, n.as(CInt)).as(int)
         }
     }
 
-    pub fn write_all(self, data Text) Result[Int, Text]
+    pub fn write_all(self, data Text) Result[int, Text]
         ensures match result {
         Ok(n) => n == data.len()
         Err(_) => data.len() > 0
@@ -426,32 +426,32 @@ impl TlsStream {
         Ok(sent)
     }
 
-    pub fn read_text(self, max_bytes Int) Text {
+    pub fn read_text(self, max_bytes int) Text {
         if max_bytes <= 0 || !self.is_open() {
             return ""
         }
         let cap = if max_bytes > 1073741824 { 1073741824 } else { max_bytes }
         let buf_len = cap + 1
         unsafe {
-            let buf MutPtr[UInt8] = raw_alloc(buf_len)
+            let buf MutPtr[u8] = raw_alloc(buf_len)
             if ptr_is_null(buf) {
                 return ""
             }
-            let n = SSL_read(self.raw, buf, cap.as(CInt)).as(Int)
+            let n = SSL_read(self.raw, buf, cap.as(CInt)).as(int)
             if n <= 0 || n > cap {
                 raw_free(buf, buf_len)
                 return ""
             }
             let end_p = ptr_add(buf, n)
-            ptr_write(end_p, 0.as(UInt8))
-            let s = cstr_to_text(buf.as(Ptr[UInt8]))
+            ptr_write(end_p, 0.as(u8))
+            let s = cstr_to_text(buf.as(Ptr[u8]))
             raw_free(buf, buf_len)
             s
         }
     }
 
     /// Non-blocking TLS read integrated with OS `kqueue`/`epoll` Reactor (`SSL_ERROR_WANT_READ`/`WANT_WRITE`).
-    pub fn read_reactor(self, max_bytes Int, rfd Int, timeout_ms Int) Result[Text, Text] {
+    pub fn read_reactor(self, max_bytes int, rfd int, timeout_ms int) Result[Text, Text] {
         if max_bytes <= 0 {
             return Ok("")
         }
@@ -464,7 +464,7 @@ impl TlsStream {
         let cap = if max_bytes > 1073741824 { 1073741824 } else { max_bytes }
         let buf_len = cap + 1
         unsafe {
-            let buf MutPtr[UInt8] = raw_alloc(buf_len)
+            let buf MutPtr[u8] = raw_alloc(buf_len)
             if ptr_is_null(buf) {
                 return Err("raw_alloc failed")
             }
@@ -473,15 +473,15 @@ impl TlsStream {
                 invariant 0 <= tries && tries <= 32
             {
                 let rc = SSL_read(self.raw, buf, cap.as(CInt))
-                let n = rc.as(Int)
+                let n = rc.as(int)
                 if n > 0 && n <= cap {
                     let end_p = ptr_add(buf, n)
-                    ptr_write(end_p, 0.as(UInt8))
-                    let s = cstr_to_text(buf.as(Ptr[UInt8]))
+                    ptr_write(end_p, 0.as(u8))
+                    let s = cstr_to_text(buf.as(Ptr[u8]))
                     raw_free(buf, buf_len)
                     return Ok(s)
                 }
-                let err = SSL_get_error(self.raw, rc).as(Int)
+                let err = SSL_get_error(self.raw, rc).as(int)
                 if err == SSL_ERROR_WANT_READ {
                     reactor_add(rfd, self.fd, reactor.EVENT_READ, 1)
                     reactor_wait(rfd, timeout_ms, 8)
@@ -501,7 +501,7 @@ impl TlsStream {
         }
     }
 
-    pub fn is_open(self) Bool
+    pub fn is_open(self) bool
         ensures !result || self.fd >= 0
     {
         if self.fd < 0 || self.raw.is_null() {
@@ -601,7 +601,7 @@ pub fn https_get_with_context(
 
 /// Serves one HTTP/1.1 request over an accepted TLS stream.
 // lint_style:allow(S020) — ADR-0008 frozen Tier-1 API
-pub fn https_serve_stream(stream TlsStream, handler fn(http.HttpRequest) http.HttpResponse) Int
+pub fn https_serve_stream(stream TlsStream, handler fn(http.HttpRequest) http.HttpResponse) int
     ensures result == 0 || result == 1
     ensures stream.fd >= 0 || result == 0
 {
@@ -647,7 +647,7 @@ impl ShutdownToken {
         atomic_store(self.stopped, 1, 3)
     }
 
-    pub fn is_shutdown(self) Bool {
+    pub fn is_shutdown(self) bool {
         atomic_load(self.stopped, 2) != 0
     }
 }
@@ -655,7 +655,7 @@ impl ShutdownToken {
 /// Upgrades an already-connected TCP descriptor (e.g. after PostgreSQL `pg_negotiate_ssl(fd)`
 /// returns `Ok(true)` or SMTP/IMAP STARTTLS) into an authenticated `TlsStream`.
 // lint_style:allow(S020) — ADR-0008 frozen Tier-1 API
-pub fn tls_upgrade_fd(ctx TlsContext, fd Int, sni_host Text) Result[TlsStream, Text]
+pub fn tls_upgrade_fd(ctx TlsContext, fd int, sni_host Text) Result[TlsStream, Text]
     ensures match result {
     Ok(_) => fd >= 0
     Err(_) => true
@@ -673,12 +673,12 @@ pub fn tls_upgrade_fd(ctx TlsContext, fd Int, sni_host Text) Result[TlsStream, T
 /// Serves accepted HTTPS connections on `listener_fd` until `shutdown.is_shutdown()` becomes true
 /// or `max_requests` (if `> 0`) have been handled. Each connection's `TlsStream` is closed deterministically.
 pub fn https_serve_loop(
-    listener_fd Int,
+    listener_fd int,
     ctx TlsContext,
     shutdown ShutdownToken,
-    max_requests Int,
+    max_requests int,
     handler fn(http.HttpRequest) http.HttpResponse,
-) Int
+) int
     ensures result >= 0
     ensures max_requests <= 0 || result <= max_requests
     ensures listener_fd >= 0 || result == 0

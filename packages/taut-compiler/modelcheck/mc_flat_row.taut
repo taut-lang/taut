@@ -16,21 +16,21 @@ import std.text
 import taut_compiler.syntax
 import taut_comptime_pure as ct
 
-pub const MAX_FLAT_STATE_SLOTS Int = 64
-pub const FLAT_HASH_SEED UInt64 = 0x9E3779B97F4A7C15u64
-pub const FLAT_HASH_MUL1 UInt64 = 0xBF58476D1CE4E5B9u64
-pub const FLAT_HASH_MUL2 UInt64 = 0x94D049BB133111EBu64
-pub const FLAT_HASH_STEP UInt64 = 0x517CC1B727220A95u64
+pub const MAX_FLAT_STATE_SLOTS int = 64
+pub const FLAT_HASH_SEED u64 = 0x9E3779B97F4A7C15u64
+pub const FLAT_HASH_MUL1 u64 = 0xBF58476D1CE4E5B9u64
+pub const FLAT_HASH_MUL2 u64 = 0x94D049BB133111EBu64
+pub const FLAT_HASH_STEP u64 = 0x517CC1B727220A95u64
 
 // ============================================================================
 // Nominal Zero-Cost IDs (`D-54`)
 // ============================================================================
 
 @derive(Eq, Ord, Hash, Display)
-pub type FlatRowId = Int where self >= 0
+pub type FlatRowId = int where self >= 0
 
 @derive(Eq, Ord, Hash, Display)
-pub type FlatSlotIdx = Int where self >= 0
+pub type FlatSlotIdx = int where self >= 0
 
 impl FlatRowId {
     pub pure fn init() FlatRowId
@@ -39,7 +39,7 @@ impl FlatRowId {
         FlatRowId.from(0)
     }
 
-    pub pure fn at(idx Int) FlatRowId
+    pub pure fn at(idx int) FlatRowId
         requires idx >= 0
         ensures result.raw() == idx
     {
@@ -52,7 +52,7 @@ impl FlatRowId {
 }
 
 impl FlatSlotIdx {
-    pub pure fn at(idx Int) FlatSlotIdx
+    pub pure fn at(idx int) FlatSlotIdx
         requires idx >= 0
         ensures result.raw() == idx
     {
@@ -64,7 +64,7 @@ impl FlatSlotIdx {
 // Closed `@ffi.repr(UInt8)` Flat Layout & Eligibility Enums (`0` `_ =>` wildcards)
 // ============================================================================
 
-@ffi.repr(UInt8)
+@ffi.repr(u8)
 @derive(EnumName)
 pub enum FlatSlotKind {
     SkBool = 0
@@ -76,7 +76,7 @@ pub enum FlatSlotKind {
 
 impl FlatSlotKind {
     @deny(wildcard_match)
-    pub pure fn is_bytecode_native(self) Bool {
+    pub pure fn is_bytecode_native(self) bool {
         match self {
             SkBool | SkInt64 | SkUnitEnum => true
             SkUInt64 | SkIntWidth => false
@@ -95,7 +95,7 @@ impl FlatSlotKind {
     }
 }
 
-@ffi.repr(UInt8)
+@ffi.repr(u8)
 @derive(EnumName)
 pub enum FlatIneligibleReason {
     IrEligible = 0
@@ -112,7 +112,7 @@ pub enum FlatIneligibleReason {
 
 impl FlatIneligibleReason {
     @deny(wildcard_match)
-    pub pure fn is_eligible(self) Bool {
+    pub pure fn is_eligible(self) bool {
         match self {
             IrEligible => true
             IrEmptyRecord | IrNonRecordState | IrMissingRecordDecl | IrUnsupportedFieldType | IrPayloadEnumField
@@ -144,9 +144,9 @@ impl FlatIneligibleReason {
 pub record FlatSlotDesc {
     pub name          Text
     pub kind          FlatSlotKind
-    pub int_bits      Int
-    pub is_unsigned   Bool
-    pub is_ptr_width  Bool
+    pub int_bits      int
+    pub is_unsigned   bool
+    pub is_ptr_width  bool
     pub type_name     Text
     pub pkg_name      Text
     pub enum_variants List[Text]
@@ -174,9 +174,9 @@ impl FlatSlotDesc {
     pub pure fn int_width_slot(
         name Text,
         type_name Text,
-        int_bits Int,
-        is_unsigned Bool,
-        is_ptr_width Bool
+        int_bits int,
+        is_unsigned bool,
+        is_ptr_width bool
     ) FlatSlotDesc
         requires int_bits >= 8 && int_bits <= 64
         ensures result.kind.tag() == FlatSlotKind.SkIntWidth.tag() && result.int_bits == int_bits
@@ -195,7 +195,7 @@ impl FlatSlotDesc {
         FlatSlotDesc { name, kind = FlatSlotKind.SkUnitEnum, int_bits = 64, is_unsigned = true, is_ptr_width = false, type_name, pkg_name, enum_variants = variants }
     }
 
-    pure fn find_variant_idx_impl(self, vname Text) Option[Int] {
+    pure fn find_variant_idx_impl(self, vname Text) Option[int] {
         let n = self.enum_variants.len()
         var i = 0
         while i < n
@@ -210,12 +210,12 @@ impl FlatSlotDesc {
     }
 
     /// Resolves a unit-enum variant name to its dense `0 .. card-1` tag index.
-    pub pure fn find_variant_idx(self, vname Text) Option[Int] {
+    pub pure fn find_variant_idx(self, vname Text) Option[int] {
         self.find_variant_idx_impl(vname)
     }
 
     @deny(wildcard_match)
-    pure fn encode_mc_node_impl(self, n McValNode) Option[UInt64] {
+    pure fn encode_mc_node_impl(self, n McValNode) Option[u64] {
         match self.kind {
             SkBool => {
                 if n.kind.tag() != McValKind.MvBool.tag() {
@@ -227,27 +227,27 @@ impl FlatSlotDesc {
                 if n.kind.tag() != McValKind.MvInt.tag() || n.is_unsigned || n.int_bits != 64 || n.is_ptr_width {
                     return None
                 }
-                Some(n.int_val.wrapping_as(UInt64))
+                Some(n.int_val.wrapping_as(u64))
             }
             SkUInt64 => {
                 if n.kind.tag() != McValKind.MvInt.tag() || !n.is_unsigned || n.int_bits != 64 || n.is_ptr_width {
                     return None
                 }
-                Some(n.int_val.wrapping_as(UInt64))
+                Some(n.int_val.wrapping_as(u64))
             }
             SkIntWidth => {
                 if n.kind.tag() != McValKind.MvInt.tag() || n.int_bits != self.int_bits
                     || n.is_unsigned != self.is_unsigned || n.is_ptr_width != self.is_ptr_width {
                     return None
                 }
-                Some(n.int_val.wrapping_as(UInt64))
+                Some(n.int_val.wrapping_as(u64))
             }
             SkUnitEnum => {
                 if n.kind.tag() != McValKind.MvEnum.tag() || n.items.len() != 0 {
                     return None
                 }
                 match self.find_variant_idx_impl(n.variant_name) {
-                    Some(vidx) => Some(vidx.wrapping_as(UInt64))
+                    Some(vidx) => Some(vidx.wrapping_as(u64))
                     None => None
                 }
             }
@@ -257,12 +257,12 @@ impl FlatSlotDesc {
     /// Encodes a single `McValNode` into an unboxed `UInt64` word, failing closed (`None`)
     /// on any kind mismatch, dynamic heap value, or out-of-range unit-enum variant.
     /// Lean 4 proof: `proofs/lean4/ModelCheckCompiledRowSoundness.lean#thm_encode_decode_slot_roundtrip`.
-    pub pure fn encode_mc_node(self, n McValNode) Option[UInt64] {
+    pub pure fn encode_mc_node(self, n McValNode) Option[u64] {
         self.encode_mc_node_impl(n)
     }
 
     @deny(wildcard_match)
-    pure fn decode_to_mc_node_impl(self, w UInt64) Option[McValNode] {
+    pure fn decode_to_mc_node_impl(self, w u64) Option[McValNode] {
         match self.kind {
             SkBool => {
                 if w != 0u64 && w != 1u64 {
@@ -274,14 +274,14 @@ impl FlatSlotDesc {
             }
             SkInt64 | SkUInt64 | SkIntWidth => {
                 var out = McValNode.empty(McValKind.MvInt)
-                out.int_val = w.wrapping_as(Int)
+                out.int_val = w.wrapping_as(int)
                 out.int_bits = self.int_bits
                 out.is_unsigned = self.is_unsigned
                 out.is_ptr_width = self.is_ptr_width
                 Some(out)
             }
             SkUnitEnum => {
-                let raw = w.wrapping_as(Int)
+                let raw = w.wrapping_as(int)
                 if raw < 0 || raw >= self.enum_variants.len() {
                     return None
                 }
@@ -297,33 +297,33 @@ impl FlatSlotDesc {
     /// Decodes a single unboxed `UInt64` word back into an exact `McValNode`, failing closed (`None`)
     /// on non-canonical boolean bits (`w > 1`) or out-of-range enum variant tags.
     /// Lean 4 proof: `proofs/lean4/ModelCheckCompiledRowSoundness.lean#thm_decode_encode_slot_roundtrip`.
-    pub pure fn decode_to_mc_node(self, w UInt64) Option[McValNode] {
+    pub pure fn decode_to_mc_node(self, w u64) Option[McValNode] {
         self.decode_to_mc_node_impl(w)
     }
 
     /// Writes the exact `McValArena.canonical_key` fragment for `w` directly into `tb` (0 `McValNode` allocs).
     @deny(wildcard_match)
-    pure fn write_canonical_word(self, w UInt64, tb text.TextBuilder) {
+    pure fn write_canonical_word(self, w u64, tb text.TextBuilder) {
         match self.kind {
             SkBool => {
                 tb.push(if w != 0u64 { "B:1" } else { "B:0" })
             }
             SkInt64 => {
                 tb.push("I64s:")
-                tb.push_int(w.wrapping_as(Int))
+                tb.push_int(w.wrapping_as(int))
             }
             SkUInt64 => {
                 tb.push("I64u:")
-                tb.push_int(w.wrapping_as(Int))
+                tb.push_int(w.wrapping_as(int))
             }
             SkIntWidth => {
                 tb.push("I")
                 tb.push_int(self.int_bits)
                 tb.push(if self.is_unsigned { "u:" } else { "s:" })
-                tb.push_int(w.wrapping_as(Int))
+                tb.push_int(w.wrapping_as(int))
             }
             SkUnitEnum => {
-                let raw = w.wrapping_as(Int)
+                let raw = w.wrapping_as(int)
                 let vname = if raw >= 0 && raw < self.enum_variants.len() {
                     self.enum_variants[raw]
                 } else {
@@ -339,16 +339,16 @@ impl FlatSlotDesc {
 
     /// Writes the exact `McValArena.format_val` fragment for `w` directly into `tb` (0 `McValNode` allocs).
     @deny(wildcard_match)
-    pure fn write_format_word(self, w UInt64, tb text.TextBuilder) {
+    pure fn write_format_word(self, w u64, tb text.TextBuilder) {
         match self.kind {
             SkBool => {
                 tb.push(if w != 0u64 { "true" } else { "false" })
             }
             SkInt64 | SkUInt64 | SkIntWidth => {
-                tb.push_int(w.wrapping_as(Int))
+                tb.push_int(w.wrapping_as(int))
             }
             SkUnitEnum => {
-                let raw = w.wrapping_as(Int)
+                let raw = w.wrapping_as(int)
                 let vname = if raw >= 0 && raw < self.enum_variants.len() {
                     self.enum_variants[raw]
                 } else {
@@ -368,9 +368,9 @@ pub record FlatStateLayout {
     pub record_name         Text
     pub pkg_name            Text
     pub slots               List[FlatSlotDesc]
-    pub canonical_order     List[Int]
-    pub stride              Int
-    pub all_bytecode_native Bool
+    pub canonical_order     List[int]
+    pub stride              int
+    pub all_bytecode_native bool
 }
 
 impl FlatStateLayout {
@@ -529,7 +529,7 @@ impl FlatStateLayout {
         }
     }
 
-    pure fn has_duplicate_field(names List[Text]) Bool {
+    pure fn has_duplicate_field(names List[Text]) bool {
         let n = names.len()
         var i = 0
         while i < n
@@ -634,8 +634,8 @@ impl FlatStateLayout {
         self,
         arena McValArena,
         val_id McValId,
-        inout dst List[UInt64]
-    ) Bool {
+        inout dst List[u64]
+    ) bool {
         let n = arena.get(val_id)
         if n.kind.tag() != McValKind.MvRecord.tag() || n.type_name != self.record_name {
             return false
@@ -690,12 +690,12 @@ impl FlatStateLayout {
         self,
         arena McValArena,
         val_id McValId,
-        inout dst List[UInt64]
-    ) Bool {
+        inout dst List[u64]
+    ) bool {
         self.pack_mc_val_into_impl(arena, val_id, dst)
     }
 
-    pure fn pack_mc_val_impl(self, arena McValArena, val_id McValId) Option[List[UInt64]] {
+    pure fn pack_mc_val_impl(self, arena McValArena, val_id McValId) Option[List[u64]] {
         if self.stride <= 0 {
             return None
         }
@@ -708,14 +708,14 @@ impl FlatStateLayout {
     }
 
     /// Allocates and returns a packed `List[UInt64]` row for `val_id` (fail-closed `None` on mismatch).
-    pub pure fn pack_mc_val(self, arena McValArena, val_id McValId) Option[List[UInt64]] {
+    pub pure fn pack_mc_val(self, arena McValArena, val_id McValId) Option[List[u64]] {
         self.pack_mc_val_impl(arena, val_id)
     }
 
     pure fn unpack_to_arena_impl(
         self,
-        words List[UInt64],
-        base Int,
+        words List[u64],
+        base int,
         inout arena McValArena
     ) Option[McValId] {
         let st = self.stride
@@ -750,8 +750,8 @@ impl FlatStateLayout {
     /// Lean 4 proof: `proofs/lean4/ModelCheckCompiledRowSoundness.lean#thm_unpack_pack_roundtrip`.
     pub pure fn unpack_to_arena(
         self,
-        words List[UInt64],
-        base Int,
+        words List[u64],
+        base int,
         inout arena McValArena
     ) Option[McValId] {
         self.unpack_to_arena_impl(words, base, arena)
@@ -759,8 +759,8 @@ impl FlatStateLayout {
 
     pure fn write_canonical_key_from_words_impl(
         self,
-        words List[UInt64],
-        base Int,
+        words List[u64],
+        base int,
         tb text.TextBuilder
     ) {
         let st = self.stride
@@ -791,15 +791,15 @@ impl FlatStateLayout {
     /// Writes the exact `McValArena.canonical_key` directly from flat `UInt64` words into `tb` (0 `McValNode`s).
     pub pure fn write_canonical_key_from_words(
         self,
-        words List[UInt64],
-        base Int,
+        words List[u64],
+        base int,
         tb text.TextBuilder
     ) {
         self.write_canonical_key_from_words_impl(words, base, tb)
     }
 
     /// Returns the exact canonical state key string directly from flat `UInt64` words.
-    pub pure fn canonical_key_from_words(self, words List[UInt64], base Int) Text
+    pub pure fn canonical_key_from_words(self, words List[u64], base int) Text
         ensures result.len() >= 0
     {
         let tb = text.TextBuilder.new()
@@ -807,7 +807,7 @@ impl FlatStateLayout {
         tb.finish()
     }
 
-    pure fn format_from_words_impl(self, words List[UInt64], base Int) Text {
+    pure fn format_from_words_impl(self, words List[u64], base int) Text {
         let st = self.stride
         if st <= 0 || st != self.slots.len() || base < 0 || words.len() - base < st {
             return self.record_name ++ " { }"
@@ -835,7 +835,7 @@ impl FlatStateLayout {
     }
 
     /// Returns the exact human-readable Stage-0 state string directly from flat `UInt64` words.
-    pub pure fn format_from_words(self, words List[UInt64], base Int) Text
+    pub pure fn format_from_words(self, words List[u64], base int) Text
         ensures result.len() >= 0
     {
         self.format_from_words_impl(words, base)
@@ -849,12 +849,12 @@ impl FlatStateLayout {
 /// Single parent-to-child BFS step reconstructed from `FlatStateTable` parent pointers.
 pub record FlatStemStep {
     pub parent FlatRowId
-    pub ev_idx Int
+    pub ev_idx int
     pub child  FlatRowId
 }
 
 impl FlatStemStep {
-    pub pure fn new(parent FlatRowId, ev_idx Int, child FlatRowId) FlatStemStep {
+    pub pure fn new(parent FlatRowId, ev_idx int, child FlatRowId) FlatStemStep {
         FlatStemStep { parent = parent, ev_idx = ev_idx, child = child }
     }
 }
@@ -864,24 +864,24 @@ impl FlatStemStep {
 /// `buckets[b]` stores `0` for empty, or `sid + 1` for occupied state `sid`.
 /// `parent_state_p1[sid]` / `parent_event_p1[sid]` store `0` for `None`, or `idx + 1` for `Some(idx)`.
 pub record FlatStateTable {
-    pub stride          Int
-    pub data            List[UInt64]
-    pub depths          List[Int]
-    pub parent_state_p1 List[Int]
-    pub parent_event_p1 List[Int]
-    pub state_count     Int
-    pub max_depth       Int
-    pub buckets         List[Int]
-    pub cap             Int
-    pub mask            Int
-    pub dedup_hits      Int
-    pub probe_steps     Int
-    pub hash_collisions Int
-    pub rehash_count    Int
+    pub stride          int
+    pub data            List[u64]
+    pub depths          List[int]
+    pub parent_state_p1 List[int]
+    pub parent_event_p1 List[int]
+    pub state_count     int
+    pub max_depth       int
+    pub buckets         List[int]
+    pub cap             int
+    pub mask            int
+    pub dedup_hits      int
+    pub probe_steps     int
+    pub hash_collisions int
+    pub rehash_count    int
 }
 
 impl FlatStateTable {
-    pure fn next_pow2_cap(min_cap Int) Int
+    pure fn next_pow2_cap(min_cap int) int
         ensures result >= 16
     {
         var c = 16
@@ -894,7 +894,7 @@ impl FlatStateTable {
         c
     }
 
-    pub pure fn new(stride Int, initial_cap Int) FlatStateTable
+    pub pure fn new(stride int, initial_cap int) FlatStateTable
         ensures result.stride >= 1 && result.state_count == 0 && result.cap >= 16
     {
         let st = if stride >= 1 { stride } else { 1 }
@@ -917,8 +917,8 @@ impl FlatStateTable {
         }
     }
 
-    pure fn hash_row_words_impl(words List[UInt64], base Int, stride Int) UInt64 {
-        var h = FLAT_HASH_SEED.wrapping_add(stride.wrapping_as(UInt64).wrapping_mul(FLAT_HASH_STEP))
+    pure fn hash_row_words_impl(words List[u64], base int, stride int) u64 {
+        var h = FLAT_HASH_SEED.wrapping_add(stride.wrapping_as(u64).wrapping_mul(FLAT_HASH_STEP))
         if base < 0 || stride <= 0 || words.len() - base < stride {
             return h
         }
@@ -940,16 +940,16 @@ impl FlatStateTable {
 
     /// SplitMix64 full-avalanche 64-bit word hash directly over `words[base .. base + stride]`
     /// with 0 heap allocations and 0 `Text` serialization.
-    pub pure fn hash_row_words(words List[UInt64], base Int, stride Int) UInt64 {
+    pub pure fn hash_row_words(words List[u64], base int, stride int) u64 {
         FlatStateTable.hash_row_words_impl(words, base, stride)
     }
 
     pure fn row_eq_slice_impl(
         self,
         sid FlatRowId,
-        cand List[UInt64],
-        cand_base Int
-    ) Bool {
+        cand List[u64],
+        cand_base int
+    ) bool {
         let st = self.stride
         let sraw = sid.raw()
         if st <= 0 || sraw < 0 || sraw >= self.state_count || cand_base < 0 {
@@ -975,18 +975,18 @@ impl FlatStateTable {
     pub pure fn row_eq_slice(
         self,
         sid FlatRowId,
-        cand List[UInt64],
-        cand_base Int
-    ) Bool {
+        cand List[u64],
+        cand_base int
+    ) bool {
         self.row_eq_slice_impl(sid, cand, cand_base)
     }
 
-    pure fn lookup_row_impl(self, cand List[UInt64], cand_base Int) Option[FlatRowId] {
+    pure fn lookup_row_impl(self, cand List[u64], cand_base int) Option[FlatRowId] {
         if self.cap <= 0 || self.buckets.len() < self.cap || self.stride <= 0 {
             return None
         }
         let h = FlatStateTable.hash_row_words_impl(cand, cand_base, self.stride)
-        let h_int = h.wrapping_as(Int)
+        let h_int = h.wrapping_as(int)
         var b = h_int & self.mask
         var step = 0
         while step < self.cap
@@ -1011,7 +1011,7 @@ impl FlatStateTable {
 
     /// O(1) open-addressing linear-probing lookup with exact direct word equality.
     /// Zero hash-collision false positives (Lean 4 `thm_probe_lookup_sound`).
-    pub pure fn lookup_row(self, cand List[UInt64], cand_base Int) Option[FlatRowId] {
+    pub pure fn lookup_row(self, cand List[u64], cand_base int) Option[FlatRowId] {
         self.lookup_row_impl(cand, cand_base)
     }
 
@@ -1029,7 +1029,7 @@ impl FlatStateTable {
             invariant 0 <= sid && sid <= n
         {
             let rbase = sid * st
-            let h = FlatStateTable.hash_row_words(self.data, rbase, st).wrapping_as(Int)
+            let h = FlatStateTable.hash_row_words(self.data, rbase, st).wrapping_as(int)
             var b = h & new_mask
             var step = 0
             while step < new_cap
@@ -1052,12 +1052,12 @@ impl FlatStateTable {
 
     pure fn insert_or_get_row_impl(
         inout self,
-        cand List[UInt64],
-        cand_base Int,
-        depth Int,
+        cand List[u64],
+        cand_base int,
+        depth int,
         parent Option[FlatRowId],
-        via_event Option[Int]
-    ) (FlatRowId, Bool) {
+        via_event Option[int]
+    ) (FlatRowId, bool) {
         if self.state_count < 0 {
             self.state_count = 0
         }
@@ -1065,7 +1065,7 @@ impl FlatStateTable {
         if st <= 0 || self.cap <= 0 || self.buckets.len() < self.cap {
             return (FlatRowId.init(), false)
         }
-        let h = FlatStateTable.hash_row_words_impl(cand, cand_base, st).wrapping_as(Int)
+        let h = FlatStateTable.hash_row_words_impl(cand, cand_base, st).wrapping_as(int)
         var b = h & self.mask
         let cur_cap = self.cap
         var step = 0
@@ -1151,17 +1151,17 @@ impl FlatStateTable {
     /// Returns `(row_id, is_newly_inserted)`.
     pub pure fn insert_or_get_row(
         inout self,
-        cand List[UInt64],
-        cand_base Int,
-        depth Int,
+        cand List[u64],
+        cand_base int,
+        depth int,
         parent Option[FlatRowId],
-        via_event Option[Int]
-    ) (FlatRowId, Bool) {
+        via_event Option[int]
+    ) (FlatRowId, bool) {
         self.insert_or_get_row_impl(cand, cand_base, depth, parent, via_event)
     }
 
     /// Returns the BFS discovery depth of row `sid`.
-    pub pure fn depth_of(self, sid FlatRowId) Int {
+    pub pure fn depth_of(self, sid FlatRowId) int {
         let idx = sid.raw()
         if idx >= 0 && idx < self.depths.len() { self.depths[idx] } else { 0 }
     }
@@ -1178,7 +1178,7 @@ impl FlatStateTable {
     }
 
     /// Returns the event index that first discovered `sid` (`None` for `Init`).
-    pub pure fn parent_event_of(self, sid FlatRowId) Option[Int] {
+    pub pure fn parent_event_of(self, sid FlatRowId) Option[int] {
         let idx = sid.raw()
         if idx >= 0 && idx < self.parent_event_p1.len() {
             let code = self.parent_event_p1[idx]
@@ -1189,9 +1189,9 @@ impl FlatStateTable {
     }
 
     pure fn stem_steps_to_impl(self, target FlatRowId) List[FlatStemStep] {
-        var rev_parent List[Int] = []
-        var rev_ev List[Int] = []
-        var rev_child List[Int] = []
+        var rev_parent List[int] = []
+        var rev_ev List[int] = []
+        var rev_child List[int] = []
         var cur = target
         var guard = 0
         let lim = mc_step_inc(self.state_count)
@@ -1259,7 +1259,7 @@ impl FlatStateTable {
     }
 
     /// Total number of `UInt64` words currently stored in the flat contiguous row buffer.
-    pub pure fn total_words(self) Int
+    pub pure fn total_words(self) int
         ensures result >= 0
     {
         self.data.len()

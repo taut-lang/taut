@@ -2,16 +2,16 @@
 // Provenance: Clean-room MIT Taut port of VerifyThis sorting multiset-permutation & global sortedness proof.
 // License: MIT
 
-pub alias SmallKey = Int where 0 <= self && self < 4
+pub alias SmallKey = int where 0 <= self && self < 4
 
-pub pure fn key_indicator(v SmallKey, target SmallKey) Int
+pub pure fn key_indicator(v SmallKey, target SmallKey) int
     ensures result == 0 || result == 1
 {
     if v == target { 1 } else { 0 }
 }
 
 // Local swap permutation lemma: swapping any two elements preserves every key's frequency and sum.
-pub pure fn swap_preserves_multiset(a SmallKey, b SmallKey, target SmallKey) Int
+pub pure fn swap_preserves_multiset(a SmallKey, b SmallKey, target SmallKey) int
     ensures result == 1
 {
     let before = key_indicator(a, target) + key_indicator(b, target)
@@ -118,7 +118,7 @@ pub pure fn counting_sort_perm_safe(xs List[SmallKey]) List[SmallKey]
     out
 }
 
-pub fn main() Int {
+pub fn main() int {
     assert swap_preserves_multiset(3, 1, 1) == 1
     let xs List[SmallKey] = [3, 1, 2, 0, 3, 1, 0, 2]
     let ys = counting_sort_perm_safe(xs)

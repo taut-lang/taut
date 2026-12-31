@@ -39,11 +39,11 @@ pub enum PmReject {
 }
 
 pub record PmHandoffState {
-    p_status             Int
-    m_old                Int
-    m_new                Int
-    detached             Bool
-    allow_unsafe_reclaim Bool
+    p_status             int
+    m_old                int
+    m_new                int
+    detached             bool
+    allow_unsafe_reclaim bool
 }
 
 pub pure fn init_pm_safe() PmHandoffState {
@@ -110,11 +110,11 @@ pub pure fn pm_unsafe_dual_m_events(s PmHandoffState) List[PmEvent] {
     ]
 }
 
-pub pure fn exclusive_p_ring_owner(s PmHandoffState) Bool {
+pub pure fn exclusive_p_ring_owner(s PmHandoffState) bool {
     !(s.m_old == 1 && s.m_new == 1)
 }
 
-pub pure fn handoff_never_overlaps_ring(s PmHandoffState) Bool {
+pub pure fn handoff_never_overlaps_ring(s PmHandoffState) bool {
     !(s.p_status == 4 && (s.m_old == 1 || s.m_new == 1))
 }
 
@@ -259,13 +259,13 @@ pub enum FairReject {
 }
 
 pub record PreemptFairnessState {
-    local_hog         Bool
-    global_hog        Bool
-    short_injected    Bool
-    short_completed   Bool
-    running_hog       Bool
-    preempt_flag      Bool
-    requeue_local_bug Bool
+    local_hog         bool
+    global_hog        bool
+    short_injected    bool
+    short_completed   bool
+    running_hog       bool
+    preempt_flag      bool
+    requeue_local_bug bool
 }
 
 pub pure fn init_fair_safe() PreemptFairnessState {
@@ -296,9 +296,9 @@ pub pure fn fair_events(s PreemptFairnessState) List[FairEvent] {
     [WorkerPick, SysmonPreempt, HogPreemptYield]
 }
 
-pub pure fn short_injected_pred(s PreemptFairnessState) Bool { s.short_injected }
-pub pure fn short_completed_pred(s PreemptFairnessState) Bool { s.short_completed }
-pub pure fn hog_never_duplicated(s PreemptFairnessState) Bool {
+pub pure fn short_injected_pred(s PreemptFairnessState) bool { s.short_injected }
+pub pure fn short_completed_pred(s PreemptFairnessState) bool { s.short_completed }
+pub pure fn hog_never_duplicated(s PreemptFairnessState) bool {
     let c = (if s.local_hog { 1 } else { 0 }) + (if s.global_hog { 1 } else { 0 }) + (if s.running_hog { 1 } else { 0 })
     c == 1
 }
@@ -382,12 +382,12 @@ pub enum ChanDeadlockReject {
 }
 
 pub record ChannelDetachState {
-    consumer_blocked Bool
-    p_detached       Bool
-    producer_queued  Bool
-    chan_has_item    Bool
-    consumer_done    Bool
-    detach_enabled   Bool
+    consumer_blocked bool
+    p_detached       bool
+    producer_queued  bool
+    chan_has_item    bool
+    consumer_done    bool
+    detach_enabled   bool
 }
 
 pub pure fn init_chan_detach_safe() ChannelDetachState {
@@ -416,9 +416,9 @@ pub pure fn detach_channel_events(s ChannelDetachState) List[ChanDeadlockEvent] 
     [SysmonDetachBlockedM, RunProducerOnFreeP, ResumeBlockedConsumer]
 }
 
-pub pure fn producer_queued_pred(s ChannelDetachState) Bool { s.producer_queued }
-pub pure fn consumer_done_pred(s ChannelDetachState) Bool { s.consumer_done }
-pub pure fn consumer_consistent(s ChannelDetachState) Bool { !(s.consumer_done && s.consumer_blocked) }
+pub pure fn producer_queued_pred(s ChannelDetachState) bool { s.producer_queued }
+pub pure fn consumer_done_pred(s ChannelDetachState) bool { s.consumer_done }
+pub pure fn consumer_consistent(s ChannelDetachState) bool { !(s.consumer_done && s.consumer_blocked) }
 
 @verify.model_check(
     name = "channel_detach_m_deadlock_free",
@@ -470,4 +470,4 @@ impl StateMachine for ChannelDetachState {
     }
 }
 
-pub fn main() Int { 0 }
+pub fn main() int { 0 }

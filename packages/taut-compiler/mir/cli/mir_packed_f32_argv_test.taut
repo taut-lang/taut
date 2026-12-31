@@ -15,7 +15,7 @@ import std.text
 import taut_compiler.mir
 import taut_compiler.syntax
 
-fn run_kbc_native_with_args(tag Text, kbc Bytes, cli_args List[Text], opt Text) (Int, Text) {
+fn run_kbc_native_with_args(tag Text, kbc Bytes, cli_args List[Text], opt Text) (int, Text) {
     let kova = find_kova_for_mir_test()
     assert kova == "kova" || fs.is_file(kova)
     let target = detect_kova_target_for_mir_test()
@@ -44,7 +44,7 @@ fn run_kbc_native_with_args(tag Text, kbc Bytes, cli_args List[Text], opt Text) 
     (rr.exit_code, rr.stdout)
 }
 
-fn lower_and_emit_kbc(mod_name Text, src Text, with_bce Bool, target Text) (mir.MirModule, Bytes) {
+fn lower_and_emit_kbc(mod_name Text, src Text, with_bce bool, target Text) (mir.MirModule, Bytes) {
     var m = if with_bce {
         let parsed = match syntax.Parser.parse_source(src) {
             Ok(p) => p
@@ -97,7 +97,7 @@ fn lower_and_emit_kbc(mod_name Text, src Text, with_bce Bool, target Text) (mir.
 @test
 fn test_a08_hosted_main_emits_save_args_abi_and_delivers_live_argv() {
     // Minimal hosted program WITHOUT `std.os.args` MUST still emit `main(i32, ptr)` calling `taut_rt_save_args_abi`!
-    let min_src = "pub fn main() Int { 0 }\n"
+    let min_src = "pub fn main() int { 0 }\n"
     let (_, min_kbc) = lower_and_emit_kbc("a08_min_hosted", min_src, false, "aarch64-linux")
     let min_kir = decode_kbc_for_perf_test("a08_min_hosted", min_kbc)
     let min_main = extract_kir_fn_body(min_kir, "main")
@@ -107,16 +107,16 @@ fn test_a08_hosted_main_emits_save_args_abi_and_delivers_live_argv() {
     // Full hosted program checking BOTH `taut_rt_saved_argc_abi`/`taut_rt_saved_argv_abi` AND `Args`,
     // plus negative runtime guards for `argc <= 0` and `argv == null`.
     let src = """
-extern "C" fn taut_rt_save_args_abi(argc Int32, argv Ptr[UInt8])
-extern "C" fn taut_rt_saved_argc_abi() Int
-extern "C" fn taut_rt_saved_argv_abi() Ptr[UInt8]
-extern "C" fn __mir_os_argc() Int
-extern "C" fn __mir_os_argv_at(i Int) Text
+extern "C" fn taut_rt_save_args_abi(argc i32, argv Ptr[u8])
+extern "C" fn taut_rt_saved_argc_abi() int
+extern "C" fn taut_rt_saved_argv_abi() Ptr[u8]
+extern "C" fn __mir_os_argc() int
+extern "C" fn __mir_os_argv_at(i int) Text
 
-pub fn main() Int {
+pub fn main() int {
     let ac = taut_rt_saved_argc_abi()
     let av = taut_rt_saved_argv_abi()
-    let null_p = 0.as(Ptr[UInt8])
+    let null_p = 0.as(Ptr[u8])
     if ac != 4 { return 1 }
     if av == null_p { return 2 }
     if __mir_os_argc() != 4 { return 3 }
@@ -147,7 +147,7 @@ pub fn main() Int {
 
 @test
 fn test_a08_negative_controls_freestanding_wasm32_mcu32_lib_and_pkg_merge() {
-    let src = "pub fn main() Int { 7 }\n"
+    let src = "pub fn main() int { 7 }\n"
     // 1. Wasm32 target: NO `(i32, ptr)` params and NO `taut_rt_save_args_abi` call
     let (_, wasm_kbc) = lower_and_emit_kbc("a08_wasm32", src, false, "wasm32-unknown-unknown")
     let wasm_main = extract_kir_fn_body(decode_kbc_for_perf_test("a08_wasm32", wasm_kbc), "main")
@@ -219,14 +219,14 @@ fn test_a08_negative_controls_freestanding_wasm32_mcu32_lib_and_pkg_merge() {
 
     // 5. Cross-package `KbcPkgMerger`: pkg A has `main` (no `has_os`), pkg B reads `taut_rt_saved_argc_abi`!
     let pkg_a = """
-extern "C" fn pkg_b_argc() Int
-pub fn main() Int {
+extern "C" fn pkg_b_argc() int
+pub fn main() int {
     if pkg_b_argc() == 3 { 0 } else { 1 }
 }
 """
     let pkg_b = """
-extern "C" fn taut_rt_saved_argc_abi() Int
-pub fn pkg_b_argc() Int {
+extern "C" fn taut_rt_saved_argc_abi() int
+pub fn pkg_b_argc() int {
     taut_rt_saved_argc_abi()
 }
 """
@@ -249,11 +249,11 @@ pub fn pkg_b_argc() Int {
 fn test_packed_f32_list_full_lifecycle_ieee754_bits_cow_slice_and_oob_trap() {
     let src = """
 pub record Layer {
-    pub weights List[Float32]
-    pub bias    Float32
+    pub weights List[f32]
+    pub bias    f32
 }
 
-pub fn sum_helper(xs List[Float32]) Float32 {
+pub fn sum_helper(xs List[f32]) f32 {
     var s = 0.0f32
     for x in xs {
         s = s + x
@@ -261,11 +261,11 @@ pub fn sum_helper(xs List[Float32]) Float32 {
     s
 }
 
-pub fn bump_f32(inout x Float32) {
+pub fn bump_f32(inout x f32) {
     x = x + 1.0f32
 }
 
-pub fn grow_and_read_same_loop(seed List[Float32], extra Int) Float32 {
+pub fn grow_and_read_same_loop(seed List[f32], extra int) f32 {
     var out = seed
     var i = 0
     while i < extra {
@@ -276,13 +276,13 @@ pub fn grow_and_read_same_loop(seed List[Float32], extra Int) Float32 {
     out[out.len() - 1]
 }
 
-pub fn main() Int {
+pub fn main() int {
     // 1. Empty typed `List[Float32]` + push past initial cap 8 (triggers realloc at 4B stride!)
-    var a List[Float32] = []
+    var a List[f32] = []
     if !a.is_empty() { return 1 }
     var i = 0
     while i < 20 {
-        a.push(i.as(Float32) + 0.5f32)
+        a.push(i.as(f32) + 0.5f32)
         i += 1
     }
     if a.len() != 20 || a.is_empty() { return 2 }
@@ -324,12 +324,12 @@ pub fn main() Int {
     if v0.reduce_sum() != 37.0f32 { return 13 }
 
     // 7. Exact IEEE-754 binary32 bit preservation (`-0.0`, +/-min subnormal, custom qNaN, +/-inf)
-    let neg_zero = Float32.from_bits(2147483648)
-    let pos_sub = Float32.from_bits(1)
-    let neg_sub = Float32.from_bits(2147483649)
-    let custom_nan = Float32.from_bits(2143294004)
-    let pos_inf = Float32.from_bits(2139095040)
-    let neg_inf = Float32.from_bits(4286578688)
+    let neg_zero = f32.from_bits(2147483648)
+    let pos_sub = f32.from_bits(1)
+    let neg_sub = f32.from_bits(2147483649)
+    let custom_nan = f32.from_bits(2143294004)
+    let pos_inf = f32.from_bits(2139095040)
+    let neg_inf = f32.from_bits(4286578688)
     var bits_l = [neg_zero, pos_sub, neg_sub, custom_nan, pos_inf, neg_inf]
     let bits_sl = bits_l.slice(0, 6)
     let bits_cl = bits_l.clone()
@@ -365,7 +365,7 @@ pub fn main() Int {
 
     // Negative control: unproved OOB read on packed `List[Float32]` MUST trap!
     let oob_src = """
-pub fn main() Int {
+pub fn main() int {
     let xs = [1.0f32, 2.0f32, 3.0f32]
     let v = xs[9]
     if v == 0.0f32 { 0 } else { 1 }
@@ -379,7 +379,7 @@ pub fn main() Int {
 @test
 fn test_packed_f32_unit_stride_kir_and_arm64_autovec_disasm() {
     let src = """
-pub fn f32_dot(a List[Float32], b List[Float32], n Int) Float32 {
+pub fn f32_dot(a List[f32], b List[f32], n int) f32 {
     var acc = 0.0f32
     var i = 0
     while i < n {
@@ -389,7 +389,7 @@ pub fn f32_dot(a List[Float32], b List[Float32], n Int) Float32 {
     acc
 }
 
-pub fn saxpy_f32(alpha Float32, x List[Float32], n Int) List[Float32] {
+pub fn saxpy_f32(alpha f32, x List[f32], n int) List[f32] {
     var y = List.filled(n, 1.0f32)
     var i = 0
     while i < n {
@@ -399,7 +399,7 @@ pub fn saxpy_f32(alpha Float32, x List[Float32], n Int) List[Float32] {
     y
 }
 
-pub fn matmul_f32(a List[Float32], b List[Float32], n Int) List[Float32] {
+pub fn matmul_f32(a List[f32], b List[f32], n int) List[f32] {
     var c = List.filled(n * n, 0.0f32)
     var i = 0
     while i < n {
@@ -420,7 +420,7 @@ pub fn matmul_f32(a List[Float32], b List[Float32], n Int) List[Float32] {
     c
 }
 
-pub fn main() Int {
+pub fn main() int {
     let x = [1.0f32, 2.0f32, 3.0f32, 4.0f32, 5.0f32, 6.0f32, 7.0f32, 8.0f32]
     let y = [8.0f32, 7.0f32, 6.0f32, 5.0f32, 4.0f32, 3.0f32, 2.0f32, 1.0f32]
     if f32_dot(x, y, 8) != 120.0f32 { return 1 }

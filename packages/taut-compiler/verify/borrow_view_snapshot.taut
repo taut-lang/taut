@@ -18,7 +18,7 @@ pub record SpanSnapshotEntry {
     pub owner_key  Text
     pub offset_lin LinExpr
     pub len_lin    LinExpr
-    pub is_empty   Bool
+    pub is_empty   bool
 }
 
 pub record ByteReadAlias {
@@ -69,7 +69,7 @@ impl SpanSnapshotState {
         SpanSnapshotState { snaps = [], byte_reads = [] }
     }
 
-    pub pure fn has_any(self) Bool {
+    pub pure fn has_any(self) bool {
         len(self.snaps) > 0 || len(self.byte_reads) > 0
     }
 
@@ -122,7 +122,7 @@ impl SpanSnapshotState {
     }
 
     /// Atomically scrubs any span snapshot or byte-read alias invalidated by mutating `target`.
-    pure fn clear_for_key(inout self, target Text, own Bool, nested Bool) {
+    pure fn clear_for_key(inout self, target Text, own bool, nested bool) {
         if !self.has_any() {
             return
         }
@@ -357,11 +357,11 @@ pure fn snap_len_exact_owner_key(lin LinExpr) Option[Text] {
 }
 
 /// Checks if `eid` refers to static receiver `Span` or `Span[...]` (optionally module-qualified `mem.Span`).
-pure fn expr_is_span_type_recv(arena syntax.AstArena, eid syntax.ExprId) Bool {
+pure fn expr_is_span_type_recv(arena syntax.AstArena, eid syntax.ExprId) bool {
     expr_is_span_type_recv_d(arena, eid, 0)
 }
 
-pure fn expr_is_span_type_recv_d(arena syntax.AstArena, eid syntax.ExprId, depth Int) Bool {
+pure fn expr_is_span_type_recv_d(arena syntax.AstArena, eid syntax.ExprId, depth int) bool {
     if depth > 16 || !eid.is_some() { return false }
     match arena_get_expr(arena, eid) {
         Some(en) => {
@@ -385,7 +385,7 @@ pure fn resolve_span_snapshot_expr(
     arena syntax.AstArena,
     eid syntax.ExprId,
     env L0Env,
-    depth Int
+    depth int
 ) Option[SpanSnapshotEntry] {
     if depth > 8 || !eid.is_some() {
         return None
@@ -794,7 +794,7 @@ impl L0Verifier {
         arena syntax.AstArena,
         lhs syntax.ExprId,
         rhs syntax.ExprId,
-        op_tag UInt8,
+        op_tag u8,
         env L0Env
     ) Option[AtomicCheckRes] {
         if op_tag != syntax.BinOpKind.BinEq.tag() && op_tag != syntax.BinOpKind.BinNe.tag() {
@@ -916,7 +916,7 @@ impl L0Verifier {
     }
 
     /// Checks if `ce` is `path == old(path)` or `old(path) == path`.
-    pure fn expr_is_field_eq_old(arena syntax.AstArena, eid syntax.ExprId, path Text) Bool {
+    pure fn expr_is_field_eq_old(arena syntax.AstArena, eid syntax.ExprId, path Text) bool {
         let ce = arena_get_expr(arena, eid) ?? return false
         if ce.kind.tag() != syntax.ExprKind.ExBinary.tag() || ce.bin_op.tag() != syntax.BinOpKind.BinEq.tag() {
             return false
@@ -956,7 +956,7 @@ impl L0Verifier {
         src Text,
         arena syntax.AstArena,
         qn Text
-    ) (Bool, Bool, Bool) {
+    ) (bool, bool, bool) {
         let md = self.find_fn_or_extern_decl_fast(arena, qn) ?? return (false, false, false)
         var keeps_len = false
         var keeps_ptr = false
@@ -1014,7 +1014,7 @@ impl L0Verifier {
         recv_eid syntax.ExprId,
         pf ParamFrame,
         env L0Env
-    ) Option[(Text, Option[SpanSnapshotEntry], Interval, Bool)] {
+    ) Option[(Text, Option[SpanSnapshotEntry], Interval, bool)] {
         if !pf.is_inout {
             return None
         }
@@ -1050,7 +1050,7 @@ impl L0Verifier {
         self,
         owner_tn Text,
         method_name Text,
-        saved Option[(Text, Option[SpanSnapshotEntry], Interval, Bool)],
+        saved Option[(Text, Option[SpanSnapshotEntry], Interval, bool)],
         inout env L0Env
     ) {
         let (base_key, snap_opt, saved_len, set_pos0) = match saved {
@@ -1083,7 +1083,7 @@ impl L0Verifier {
     }
 
     /// True if `eid` denotes `result.len`, `result.len()`, or `len(result)`.
-    pure fn expr_is_result_len(arena syntax.AstArena, eid syntax.ExprId) Bool {
+    pure fn expr_is_result_len(arena syntax.AstArena, eid syntax.ExprId) bool {
         let en = arena_get_expr(arena, eid) ?? return false
         if en.kind.tag() == syntax.ExprKind.ExField.tag() && en.text == "len" {
             return match arena_get_expr(arena, en.lhs) {

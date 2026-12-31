@@ -19,7 +19,7 @@ pub record CliArgs {
     positionals List[Text]
 }
 
-pure fn args_wants_value(name Text, value_flags List[Text]) Bool
+pure fn args_wants_value(name Text, value_flags List[Text]) bool
     ensures !result || len(value_flags) > 0
 {
     let n = len(value_flags)
@@ -164,7 +164,7 @@ pub pure fn parse_args(argv List[Text], value_flags List[Text]) CliArgs
 }
 
 impl CliArgs {
-    pub pure fn has_flag(self, name Text) Bool
+    pub pure fn has_flag(self, name Text) bool
         ensures !result || self.flags.len() > 0
     {
         if self.flags.len() == 0 {
@@ -197,7 +197,7 @@ impl CliArgs {
         self.options.get_or(name, default)
     }
 
-    pub pure fn get_int_opt(self, name Text, default Int) Result[Int, Text]
+    pub pure fn get_int_opt(self, name Text, default int) Result[int, Text]
         ensures match result {
         Ok(_) => true
         Err(_) => self.options.len() > 0
@@ -219,16 +219,16 @@ impl CliArgs {
         self.positionals
     }
 
-    pub pure fn positional_count(self) types.NonNegative[Int]
+    pub pure fn positional_count(self) types.NonNegative[int]
         ensures result >= 0
     {
         self.positionals.len()
     }
 
-    pub pure fn flag_count(self) types.NonNegative[Int]
+    pub pure fn flag_count(self) types.NonNegative[int]
         ensures result >= 0
     {
-        let c Int = self.flags.len()
+        let c int = self.flags.len()
         if c < 0 { 0 } else { c }
     }
 }

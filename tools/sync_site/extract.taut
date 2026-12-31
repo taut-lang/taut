@@ -193,7 +193,7 @@ impl SiteExtractor {
         out
     }
 
-    pure fn is_lower_under(s Text) Bool {
+    pure fn is_lower_under(s Text) bool {
         let n = s.len()
         if n == 0 {
             return false
@@ -631,7 +631,9 @@ impl SiteExtractor {
                     cur_desc_parts = []
                 }
                 let parts = SiteExtractor.split_on_double_space(line[2..].trim())
-                cur_cmd_parts.push(parts[0])
+                if parts.len() > 0 {
+                    cur_cmd_parts.push(parts[0])
+                }
                 if parts.len() > 1 {
                     cur_desc_parts.push(parts[1])
                 }
@@ -667,7 +669,7 @@ impl SiteExtractor {
         Ok(out)
     }
 
-    pure fn is_valid_diag_code(s Text) Bool {
+    pure fn is_valid_diag_code(s Text) bool {
         if s.len() != 5 {
             return false
         }
@@ -779,7 +781,9 @@ impl SiteExtractor {
                 }
                 let first_line = raw_first[h..].trim()
                 let parsed = SiteExtractor.parse_adr_heading(first_line, path.Path.file_stem(name).to_ascii_upper())
-                out.push(AdrEntry.new(parsed[0], rel, parsed[1]))
+                if parsed.len() >= 2 {
+                    out.push(AdrEntry.new(parsed[0], rel, parsed[1]))
+                }
             }
             i += 1
         }

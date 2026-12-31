@@ -4,11 +4,11 @@
 import std.text
 import std.verify
 
-pure fn sp_is_ws(b Int) Bool {
+pure fn sp_is_ws(b int) bool {
     b == b' ' || b == b'\t' || b == b'\r' || b == b'\n'
 }
 
-pure fn sp_find_byte(s Text, target Int, start Int) Int {
+pure fn sp_find_byte(s Text, target int, start int) int {
     let n = s.len()
     var i = if start < 0 { 0 } else { start }
     while i < n {
@@ -20,7 +20,7 @@ pure fn sp_find_byte(s Text, target Int, start Int) Int {
     -1
 }
 
-pure fn sp_split_once_ws(s Text) (Text, Text, Bool) {
+pure fn sp_split_once_ws(s Text) (Text, Text, bool) {
     let n = s.len()
     var i = 0
     while i < n {
@@ -32,7 +32,7 @@ pure fn sp_split_once_ws(s Text) (Text, Text, Bool) {
     (s.trim(), "", false)
 }
 
-pure fn sp_split_once_str(s Text, needle Text) (Text, Text, Bool) {
+pure fn sp_split_once_str(s Text, needle Text) (Text, Text, bool) {
     let n = s.len()
     let m = needle.len()
     if m == 0 || m > n {
@@ -51,7 +51,7 @@ pure fn sp_split_once_str(s Text, needle Text) (Text, Text, Bool) {
     (s, "", false)
 }
 
-pure fn sp_strip_trailing_tag(line Text) (Text, Bool, Text) {
+pure fn sp_strip_trailing_tag(line Text) (Text, bool, Text) {
     let n = line.len()
     var in_str = false
     var esc = false
@@ -85,7 +85,7 @@ pure fn sp_strip_trailing_tag(line Text) (Text, Bool, Text) {
     (line.trim(), false, "")
 }
 
-pure fn sp_split_top_level(s Text, delim Int) List[Text] {
+pure fn sp_split_top_level(s Text, delim int) List[Text] {
     var out List[Text] = []
     let n = s.len()
     var seg_start = 0
@@ -143,7 +143,7 @@ pure fn sp_split_top_level(s Text, delim Int) List[Text] {
     out
 }
 
-pure fn sp_find_matching_delim(s Text, open_idx Int, open_ch Int, close_ch Int) Int {
+pure fn sp_find_matching_delim(s Text, open_idx int, open_ch int, close_ch int) int {
     let n = s.len()
     if open_idx < 0 || open_idx >= n || s.byte_at(open_idx) != open_ch {
         return -1
@@ -183,7 +183,7 @@ pure fn sp_find_matching_delim(s Text, open_idx Int, open_ch Int, close_ch Int) 
     -1
 }
 
-pure fn sp_find_top_level_kw(s Text, kw Text, start Int) Int {
+pure fn sp_find_top_level_kw(s Text, kw Text, start int) int {
     let n = s.len()
     let m = kw.len()
     if m == 0 || start < 0 || start > n || m > n {
@@ -312,7 +312,7 @@ pure fn sp_parse_param_list(raw Text) List[ApiParam] {
 }
 
 @verify.lean("proofs/lean4/Tier2PackagesSoundness.lean#thm_sp_parse_callable_tail_contract")
-pure fn sp_parse_callable_tail(raw_tail Text) (Text, ApiGuarantees, List[Text], List[Text], Bool) {
+pure fn sp_parse_callable_tail(raw_tail Text) (Text, ApiGuarantees, List[Text], List[Text], bool) {
     var tail = raw_tail.trim()
     var has_default = false
     match tail.strip_suffix("= default") {
@@ -322,8 +322,8 @@ pure fn sp_parse_callable_tail(raw_tail Text) (Text, ApiGuarantees, List[Text], 
         }
         None => {}
     }
-    var starts List[Int] = []
-    var is_reqs List[Bool] = []
+    var starts List[int] = []
+    var is_reqs List[bool] = []
     let tlen = tail.len()
     var scan = 0
     while scan < tlen
@@ -448,7 +448,7 @@ pure fn sp_parse_record_fields_block(inner Text) List[ApiRecordField] {
     out
 }
 
-pure fn sp_parse_bit_width(raw Text) Int {
+pure fn sp_parse_bit_width(raw Text) int {
     match api_parse_nonneg_int(raw) {
         Some(v) => v
         None => 0

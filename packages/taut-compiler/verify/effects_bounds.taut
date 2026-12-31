@@ -19,7 +19,7 @@ pure fn strip_mod_qual_name(raw Text) Text {
 }
 
 /// Pure zero-heap scalar/math/SIMD/bytes-query intrinsics inside `std/` (`!io`, `!heap_alloc`).
-pure fn effect_is_pure_std_zero_heap_intrinsic(cname Text) Bool {
+pure fn effect_is_pure_std_zero_heap_intrinsic(cname Text) bool {
     cname.match(
         "bytes_len" | "bytes_equals" | "bytes_find_byte"
         | "wrapping_add" | "wrapping_sub" | "wrapping_mul" | "wrapping_neg"
@@ -33,7 +33,7 @@ pure fn effect_is_pure_std_zero_heap_intrinsic(cname Text) Bool {
 }
 
 /// Pure bounds-checked byte-read intrinsics inside `std/` (`!io`, `!heap_alloc`, `may_trap`).
-pure fn effect_is_pure_std_trap_intrinsic(cname Text) Bool {
+pure fn effect_is_pure_std_trap_intrinsic(cname Text) bool {
     cname.match(
         "bytes_get" | "bytes_read_u16_be" | "bytes_read_u16_le"
         | "bytes_read_u32_be" | "bytes_read_u32_le" | "bytes_read_u64_be" | "bytes_read_u64_le"
@@ -42,7 +42,7 @@ pure fn effect_is_pure_std_trap_intrinsic(cname Text) Bool {
 }
 
 /// Pure heap-allocating value/buffer intrinsics inside `std/` (`!io`, `heap_alloc`).
-pure fn effect_is_pure_std_heap_intrinsic(cname Text) Bool {
+pure fn effect_is_pure_std_heap_intrinsic(cname Text) bool {
     cname.match(
         "bytes_new" | "bytes_filled" | "bytes_zeroed" | "bytes_push" | "bytes_set" | "bytes_clear"
         | "bytes_append" | "bytes_append_range" | "bytes_push_text"
@@ -59,7 +59,7 @@ pure fn effect_is_pure_std_heap_intrinsic(cname Text) Bool {
 /// Zero-heap raw hardware atomic intrinsics & memory barriers (`DEF-240`).
 /// NOTE: `atomic_new` allocates a heap `AtomicInt` box and MUST NEVER be listed here!
 /// OS-blocking futex syscalls (`atomic_wait32`/`atomic_wait64`/`atomic_notify`) are also excluded.
-pure fn effect_is_zero_heap_atomic_intrinsic(cname Text) Bool {
+pure fn effect_is_zero_heap_atomic_intrinsic(cname Text) bool {
     cname.match(
         "atomic_load_raw" | "atomic_store_raw" | "atomic_cas_raw" | "atomic_cas_val_raw"
         | "atomic_fetch_add_raw" | "atomic_fetch_sub_raw" | "atomic_fetch_and_raw"
@@ -175,7 +175,7 @@ impl EffectAnalyzer {
         }
     }
 
-    pure fn fn_tparam_bound_for(self, fn_idx Int, tp Text) Text {
+    pure fn fn_tparam_bound_for(self, fn_idx int, tp Text) Text {
         if fn_idx < 0 || fn_idx >= self.summaries.len() || tp.is_empty() {
             return ""
         }
@@ -238,7 +238,7 @@ impl EffectAnalyzer {
     }
 
     /// Infers return type of `c.method(...)` when `c` has a trait-bounded generic type param `[C Trait]`.
-    pure fn lookup_tparam_bound_ret_ty(self, fn_idx Int, tp Text, mname Text) Text {
+    pure fn lookup_tparam_bound_ret_ty(self, fn_idx int, tp Text, mname Text) Text {
         let raw_b = self.fn_tparam_bound_for(fn_idx, tp)
         if raw_b.is_empty() {
             return ""
@@ -269,12 +269,12 @@ impl EffectAnalyzer {
         en syntax.ExprNode,
         tp Text,
         mname Text,
-        fn_idx Int,
-        has_l0 Bool,
-        in_wrapping Bool,
+        fn_idx int,
+        has_l0 bool,
+        in_wrapping bool,
         inout env EffectEnv,
         outer_decls List[Text],
-        depth Int
+        depth int
     ) Option[ExprEffectRes] {
         let raw_b = self.fn_tparam_bound_for(fn_idx, tp)
         if raw_b.is_empty() {
@@ -355,7 +355,7 @@ impl EffectAnalyzer {
 // Parameterized Type-Alias Expansion & Generic Type-String Substitution Helpers
 // ============================================================================
 
-pure fn effect_is_builtin_container_ty(ty Text) Bool {
+pure fn effect_is_builtin_container_ty(ty Text) bool {
     canonical_prim_type_name(ty).match("List" | "Option" | "Result" | "Map" | "Set" | "Bytes" | "Text" | "TextBuilder" |
         "Slice"
         | "map.Map" | "set.Set" | "builder.TextBuilder"
@@ -426,23 +426,23 @@ pure fn effect_type_str_args(ty_str Text) List[Text] {
     out
 }
 
-pure fn effect_is_json_ty(h Text) Bool { h == "JsonValue" || h.ends_with(".JsonValue") }
-pure fn effect_is_json_method(m Text) Bool {
+pure fn effect_is_json_ty(h Text) bool { h == "JsonValue" || h.ends_with(".JsonValue") }
+pure fn effect_is_json_method(m Text) bool {
     m.match("object" | "array" | "null" | "parse" | "stringify" | "get" | "get_str" | "get_int"
         | "get_bool" | "get_float" | "get_arr" | "get_obj" | "as_str" | "as_int" | "as_bool"
         | "as_float" | "as_arr" | "as_obj" | "is_null" | "is_str" | "is_int" | "is_bool"
         | "is_arr" | "is_obj" | "set" | "put" | "push" | "append" | "len" | "keys" | "has")
 }
-pure fn effect_is_text_builder_ty(h Text) Bool { h == "TextBuilder" || h.ends_with(".TextBuilder") }
-pure fn effect_is_text_builder_method(m Text) Bool {
+pure fn effect_is_text_builder_ty(h Text) bool { h == "TextBuilder" || h.ends_with(".TextBuilder") }
+pure fn effect_is_text_builder_method(m Text) bool {
     m.match("new" | "with_capacity" | "push" | "push_line" | "push_int" | "push_byte"
         | "push_char" | "finish" | "len" | "is_empty")
 }
-pure fn effect_is_wire_serializer_ty(h Text) Bool { h == "WireSerializer" || h.ends_with(".WireSerializer") }
-pure fn effect_is_wire_serializer_method(m Text) Bool {
+pure fn effect_is_wire_serializer_ty(h Text) bool { h == "WireSerializer" || h.ends_with(".WireSerializer") }
+pure fn effect_is_wire_serializer_method(m Text) bool {
     m == "new" || effect_is_known_pure_cross_pkg_trait_method("Serializer", m)
 }
-pure fn effect_is_pure_crypto_mod_call(mod_nm Text, fn_nm Text) Bool {
+pure fn effect_is_pure_crypto_mod_call(mod_nm Text, fn_nm Text) bool {
     (mod_nm == "sha256" && fn_nm.match("sha256_hex" | "sha256_bytes" | "sha256_text" | "hash"))
         || (mod_nm == "crypto" && fn_nm.match(
             "crypto_sha256_hex" | "crypto_sha256_bytes" | "crypto_bytes_to_hex" | "ct_eq"
@@ -450,7 +450,7 @@ pure fn effect_is_pure_crypto_mod_call(mod_nm Text, fn_nm Text) Bool {
     ))
 }
 
-pure fn effect_is_pure_math_mod_call(mod_nm Text, fn_nm Text) Bool {
+pure fn effect_is_pure_math_mod_call(mod_nm Text, fn_nm Text) bool {
     mod_nm == "math" && fn_nm.match(
         "abs" | "fabs" | "min" | "max" | "clamp" | "sqrt" | "sqrt_nonnegative_float" | "math_sqrt"
         | "sin" | "cos" | "tan" | "asin" | "acos" | "atan" | "atan2"
@@ -459,12 +459,12 @@ pure fn effect_is_pure_math_mod_call(mod_nm Text, fn_nm Text) Bool {
     )
 }
 
-pure fn effect_is_extra_alloc_static_call(mname Text) Bool {
+pure fn effect_is_extra_alloc_static_call(mname Text) bool {
     mname.match("from_float" | "from_bool" | "from_byte" | "from_char" | "from_utf8" | "from_utf8_lossy"
         | "from_text" | "from_list" | "join" | "repeat")
 }
 
-pure fn effect_is_pure_known_builtin_method(mname Text) Bool {
+pure fn effect_is_pure_known_builtin_method(mname Text) bool {
     mname.match("find" | "rfind" | "index_of" | "last_index_of" | "parse_int" | "parse_float"
         | "has" | "contains_key" | "remove" | "swap_remove" | "truncate" | "reverse" | "sort"
         | "first" | "last" | "as_bytes" | "as_span" | "subspan" | "is_ascii" | "ok" | "err"
@@ -473,7 +473,7 @@ pure fn effect_is_pure_known_builtin_method(mname Text) Bool {
         | "checked_div" | "checked_rem" | "saturating_mul")
 }
 
-pure fn effect_is_alloc_known_builtin_method(mname Text) Bool {
+pure fn effect_is_alloc_known_builtin_method(mname Text) bool {
     mname.match("set" | "put" | "extend" | "append_range" | "reserve" | "resize" | "keys" | "values" | "entries"
         | "trim_start" | "trim_end" | "strip_prefix" | "strip_suffix" | "to_lower" | "to_upper"
         | "to_lowercase" | "to_uppercase" | "replace" | "repeat" | "join" | "chars" | "bytes"
@@ -482,12 +482,12 @@ pure fn effect_is_alloc_known_builtin_method(mname Text) Bool {
         | "write_byte" | "write_bytes" | "drain" | "split_off" | "copy_from")
 }
 
-pure fn effect_is_pure_syntax_static_ctor(mod_nm Text, ty_nm Text, mname Text) Bool {
+pure fn effect_is_pure_syntax_static_ctor(mod_nm Text, ty_nm Text, mname Text) bool {
     mod_nm.match("syntax" | "sx") && ty_nm.match("ExprId" | "StmtId" | "TypeId" | "DeclId" | "PatId" | "Span")
         && mname.match("none" | "zero" | "dummy" | "from" | "new")
 }
 
-pure fn effect_is_pure_scalar_static_call(ty_nm Text, mname Text) Bool {
+pure fn effect_is_pure_scalar_static_call(ty_nm Text, mname Text) bool {
     canonical_prim_type_name(ty_nm).match(
         "Float" | "Float32" | "Float64" | "Float16" | "BFloat16"
         | "Int" | "Int64" | "Int32" | "Int16" | "Int8" | "ISize"
@@ -501,7 +501,7 @@ pure fn effect_is_pure_scalar_static_call(ty_nm Text, mname Text) Bool {
     )
 }
 
-pure fn effect_is_simd_vec_ty(ty_nm Text) Bool {
+pure fn effect_is_simd_vec_ty(ty_nm Text) bool {
     ty_nm.match(
         "Float32x4" | "Float32x8" | "Float64x2" | "Float64x4"
         | "Int32x4" | "Int64x2" | "Int64x4" | "UInt8x16" | "V128"
@@ -509,7 +509,7 @@ pure fn effect_is_simd_vec_ty(ty_nm Text) Bool {
 }
 
 /// Pure zero-heap static constructors on built-in SIMD vector types (returns `(matched, may_trap)`).
-pure fn effect_classify_simd_static_call(ty_nm Text, mname Text) (Bool, Bool) {
+pure fn effect_classify_simd_static_call(ty_nm Text, mname Text) (bool, bool) {
     if !effect_is_simd_vec_ty(ty_nm) { return (false, false) }
     if mname.match("new" | "splat" | "from_halves" | "from_u64x2") { return (true, false) }
     if mname.match("load" | "load_bytes" | "load_text" | "store") { return (true, true) }
@@ -517,7 +517,7 @@ pure fn effect_classify_simd_static_call(ty_nm Text, mname Text) (Bool, Bool) {
 }
 
 /// Pure zero-heap instance ops on built-in SIMD vector types (returns `(matched, may_trap)`).
-pure fn effect_classify_simd_instance_call(ty_nm Text, mname Text) (Bool, Bool) {
+pure fn effect_classify_simd_instance_call(ty_nm Text, mname Text) (bool, bool) {
     if !effect_is_simd_vec_ty(ty_nm) { return (false, false) }
     if mname.match(
         "add" | "sub" | "mul" | "div" | "min" | "max" | "fma" | "select" | "reduce_sum" | "dot"
@@ -549,7 +549,7 @@ pure fn effect_simd_instance_ret_ty(rhead Text, mname Text) Text {
     ""
 }
 
-pure fn effect_is_pure_syntax_parser_call(mod_nm Text, ty_nm Text, mname Text) Bool {
+pure fn effect_is_pure_syntax_parser_call(mod_nm Text, ty_nm Text, mname Text) bool {
     mod_nm.match("syntax" | "sx") && ty_nm == "Parser"
         && mname.match("parse_source" | "parse_source_with_recovery" | "parse_expr_source"
         | "parse_quote_items_source" | "parse_quote_expr_source" | "parse_quote_arms_source"
@@ -607,16 +607,16 @@ impl EffectAnalyzer {
     pure fn apply_call_effects(
         self,
         arena syntax.AstArena,
-        callee_idx Int,
+        callee_idx int,
         call_args List[syntax.ExprId],
         call_arg_names List[Text],
-        has_self Bool,
-        caller_fn_idx Int,
-        has_l0 Bool,
-        in_wrapping Bool,
+        has_self bool,
+        caller_fn_idx int,
+        has_l0 bool,
+        in_wrapping bool,
         inout env EffectEnv,
         outer_decls List[Text],
-        depth Int
+        depth int
     ) ExprEffectRes {
         var res = ExprEffectRes.empty()
         if callee_idx < 0 || callee_idx >= self.summaries.len() {
@@ -732,7 +732,7 @@ impl EffectAnalyzer {
         arena syntax.AstArena,
         scrut_eid syntax.ExprId,
         pat_id syntax.PatId,
-        fn_idx Int,
+        fn_idx int,
         outer_env EffectEnv,
         inout arm_env EffectEnv,
         inout arm_decls List[Text]
@@ -784,7 +784,7 @@ impl EffectAnalyzer {
 /// Strictly curated pure cross-package stdlib core/encoding trait methods (`!io`).
 /// NEVER includes `Reader`, `Writer`, `FileSystem`, `Console`, `Stream`, or arbitrary user traits!
 /// Local trait declarations ALWAYS take precedence via `find_trait_method_by_name`.
-pure fn effect_is_known_pure_cross_pkg_trait_method(short_trait Text, mname Text) Bool {
+pure fn effect_is_known_pure_cross_pkg_trait_method(short_trait Text, mname Text) bool {
     if short_trait == "Serialize" { return mname == "serialize" }
     if short_trait == "Deserialize" { return mname == "deserialize" }
     if short_trait == "Serializer" {
@@ -855,7 +855,7 @@ pure fn effect_is_known_pure_cross_pkg_trait_method(short_trait Text, mname Text
 
 /// Pure cross-package stdlib module calls (`!io`, conservative `heap_alloc = true`).
 /// NEVER whitelists `io`, `fs`, `net`, `os`, `process`, `env`, `sys_*`, or `http_stream_*`.
-pure fn effect_is_pure_cross_pkg_mod_call(mod_nm Text, fn_nm Text) Bool {
+pure fn effect_is_pure_cross_pkg_mod_call(mod_nm Text, fn_nm Text) bool {
     (mod_nm == "serde" && fn_nm == "serde_err")
         || (mod_nm == "text" && fn_nm.match("from_int" | "from_float" | "from_f32" | "from_byte" | "join_text"))
         || (mod_nm == "base64" && fn_nm.match("encode" | "decode" | "base64_encode" | "base64_decode"))
@@ -873,7 +873,7 @@ pure fn effect_is_pure_cross_pkg_mod_call(mod_nm Text, fn_nm Text) Bool {
 }
 
 /// Pure zero-heap stdlib intrinsics (`!io`, `!heap_alloc`).
-pure fn effect_is_pure_std_extra_zero_heap(cname Text) Bool {
+pure fn effect_is_pure_std_extra_zero_heap(cname Text) bool {
     cname.match(
         "slice_len" | "bytes_eq_range" | "bytes_eq_text_range" | "bytes_ptr"
         | "weak_is_alive" | "is_utf8_cont" | "frozen_is_immortal"
@@ -883,12 +883,12 @@ pure fn effect_is_pure_std_extra_zero_heap(cname Text) Bool {
 }
 
 /// Pure zero-heap potentially-trapping intrinsics (`!io`, `!heap_alloc`, `may_trap = true`).
-pure fn effect_is_pure_std_extra_trap(cname Text) Bool {
+pure fn effect_is_pure_std_extra_trap(cname Text) bool {
     cname.match("slice_get" | "ptr_add" | "ptr_read" | "ptr_write")
 }
 
 /// Pure heap-allocating stdlib intrinsics (`!io`, `heap_alloc = true`).
-pure fn effect_is_pure_std_extra_heap(cname Text) Bool {
+pure fn effect_is_pure_std_extra_heap(cname Text) bool {
     cname.match(
         "byte_to_text" | "bytes_slice_to_text" | "list_clear" | "list_pop_shrink" | "list_extend"
         | "weak_upgrade" | "base64_encode" | "base64_decode" | "sha1_digest" | "sha256_bytes" | "sha256_hex"
@@ -897,7 +897,7 @@ pure fn effect_is_pure_std_extra_heap(cname Text) Bool {
 }
 
 /// True iff `analyze_builtin_method` handles `(recv_head, mname)` without hitting its fail-closed `EffectMask.all()`.
-pure fn effect_is_recognized_builtin_method(recv_head Text, mname Text) Bool {
+pure fn effect_is_recognized_builtin_method(recv_head Text, mname Text) bool {
     if effect_is_allocating_method(mname)
         || mname.match("unwrap" | "expect")
         || effect_is_combinator_method(mname)
@@ -957,12 +957,12 @@ impl EffectAnalyzer {
         al LocalFnAlias,
         call_args List[syntax.ExprId],
         call_arg_names List[Text],
-        fn_idx Int,
-        has_l0 Bool,
-        in_wrapping Bool,
+        fn_idx int,
+        has_l0 bool,
+        in_wrapping bool,
         inout env EffectEnv,
         outer_decls List[Text],
-        depth Int
+        depth int
     ) ExprEffectRes {
         var res = ExprEffectRes.empty()
         match al.kind {
@@ -1069,7 +1069,7 @@ impl EffectAnalyzer {
     }
 }
 
-pure fn effect_is_pure_builtin_method(mname Text) Bool {
+pure fn effect_is_pure_builtin_method(mname Text) bool {
     mname.match("len" | "is_empty" | "is_some" | "is_none" | "is_ok" | "is_err" | "tag" | "raw" | "byte_at" |
         "starts_with" | "ends_with" | "contains" | "wrapping_add" | "wrapping_sub" | "wrapping_mul" | "wrapping_neg" |
         "wrapping_as" | "saturating_add" | "saturating_sub" | "unwrap_or" | "is_finite" | "is_nan" | "total_cmp" |
@@ -1078,15 +1078,15 @@ pure fn effect_is_pure_builtin_method(mname Text) Bool {
         "read_volatile" | "write" | "write_volatile" | "as_ptr" | "add" | "offset_of")
 }
 
-pure fn effect_is_upper_ascii(b Int) Bool {
+pure fn effect_is_upper_ascii(b int) bool {
     b >= 65 && b <= 90
 }
 
-pure fn effect_is_ident_start(b Int) Bool {
+pure fn effect_is_ident_start(b int) bool {
     (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == b'_'
 }
 
-pure fn effect_is_ident_cont(b Int) Bool {
+pure fn effect_is_ident_cont(b int) bool {
     effect_is_ident_start(b) || (b >= 48 && b <= 57)
 }
 
@@ -1100,7 +1100,7 @@ impl Resolver {
         if mod_name == "math" && arg_tys.len() == 1 {
             let a0t = self.types.get(arg_tys[0])
             if fn_name.match("sqrt_nonnegative_float" | "sqrt" | "math_sqrt" | "fabs" | "trunc" | "rint") {
-                return Some(if a0t.name == "Float32" { arg_tys[0] } else { self.types.ty_float() })
+                return Some(if canonical_prim_type_name(a0t.name) == "Float32" { arg_tys[0] } else { self.types.ty_float() })
             }
             if fn_name.match("abs" | "floor" | "ceil") {
                 return Some(
@@ -1228,40 +1228,40 @@ impl Resolver {
 
 /// Returns `true` iff `name` refers to a built-in IO stdlib module (`io`/`fs`/`net`/`os`/`process`)
 /// and is NOT shadowed by a local variable, outer declaration, or typed binding in scope.
-pure fn effect_is_unshadowed_io_mod(name Text, env EffectEnv, outer_decls List[Text]) Bool {
+pure fn effect_is_unshadowed_io_mod(name Text, env EffectEnv, outer_decls List[Text]) bool {
     name.match("io" | "fs" | "net" | "os" | "process")
         && !list_has_text(env.scope_vars, name)
         && !list_has_text(outer_decls, name)
         && env.lookup_var_ty(name).is_empty()
 }
 
-pure fn effect_is_builder_or_wire_static_call(recv Text, mname Text) Bool {
+pure fn effect_is_builder_or_wire_static_call(recv Text, mname Text) bool {
     (recv == "TextBuilder" && effect_is_text_builder_method(mname))
         || (recv == "WireSerializer" && effect_is_wire_serializer_method(mname))
 }
 
-pure fn effect_is_builder_or_wire_inst_call(recv_head Text, mname Text) Bool {
+pure fn effect_is_builder_or_wire_inst_call(recv_head Text, mname Text) bool {
     (effect_is_text_builder_ty(recv_head) && effect_is_text_builder_method(mname))
         || (effect_is_wire_serializer_ty(recv_head) && effect_is_wire_serializer_method(mname))
 }
 
-pure fn effect_is_ptr_instance_extra(recv_head Text, mname Text) Bool {
+pure fn effect_is_ptr_instance_extra(recv_head Text, mname Text) bool {
     recv_head.match("Ptr" | "MutPtr" | "CStr")
         && mname.match("offset" | "sub" | "is_null" | "as_int" | "addr")
 }
 
-pure fn effect_is_atomic_instance_method(recv_head Text, mname Text) Bool {
+pure fn effect_is_atomic_instance_method(recv_head Text, mname Text) bool {
     recv_head == "AtomicInt"
         && mname.match("load" | "store" | "fetch_add" | "fetch_sub" | "cas" | "compare_exchange" | "swap")
 }
 
-pure fn effect_is_zero_heap_builtin_free_call(cname Text) Bool {
+pure fn effect_is_zero_heap_builtin_free_call(cname Text) bool {
     cname.match("len" | "Some" | "None" | "Ok" | "Err" | "is_finite" | "abs" | "min" | "max" | "is_prime")
         || effect_is_zero_heap_atomic_intrinsic(cname)
         || effect_is_pure_std_zero_heap_intrinsic(cname)
 }
 
-pure fn effect_is_heap_builtin_free_call(cname Text) Bool {
+pure fn effect_is_heap_builtin_free_call(cname Text) bool {
     cname.match(
         "alloc" | "atomic_new" | "List" | "Bytes" | "push" | "list_filled"
         | "buf_new" | "buf_push_byte" | "buf_push_int" | "buf_push_str" | "buf_push_text" | "buf_finish"

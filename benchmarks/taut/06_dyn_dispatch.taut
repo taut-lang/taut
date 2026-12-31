@@ -1,39 +1,39 @@
 // Benchmark 06: 5,000,000 Dynamic Interface Vtable Dispatches (`List[dyn Op]`)
 
 pub trait Op {
-    pure fn apply(self, x Int) Int
+    pure fn apply(self, x int) int
 }
 
-pub record AddOp   { k Int }
-pub record XorOp   { k Int }
-pub record MulOp   { k Int }
-pub record ShiftOp { k Int }
+pub record AddOp   { k int }
+pub record XorOp   { k int }
+pub record MulOp   { k int }
+pub record ShiftOp { k int }
 
 impl Op for AddOp {
-    pub pure fn apply(self, x Int) Int {
+    pub pure fn apply(self, x int) int {
         x.wrapping_add(self.k) & 9223372036854775807
     }
 }
 
 impl Op for XorOp {
-    pub pure fn apply(self, x Int) Int {
+    pub pure fn apply(self, x int) int {
         (x ^ self.k) & 9223372036854775807
     }
 }
 
 impl Op for MulOp {
-    pub pure fn apply(self, x Int) Int {
+    pub pure fn apply(self, x int) int {
         x.wrapping_mul(self.k) & 9223372036854775807
     }
 }
 
 impl Op for ShiftOp {
-    pub pure fn apply(self, x Int) Int {
+    pub pure fn apply(self, x int) int {
         (x ^ (x >> self.k)) & 9223372036854775807
     }
 }
 
-pub fn main() Int {
+pub fn main() int {
     var ops List[dyn Op] = []
     ops = push(ops, AddOp { k = 17 })
     ops = push(ops, XorOp { k = 2654435761 })

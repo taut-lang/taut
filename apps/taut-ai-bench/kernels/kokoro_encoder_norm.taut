@@ -16,20 +16,20 @@ import taut_ai.kernels.{GpuParams}
 //     `p0 = T, p1 = dim (128)`
 @gpu.kernel
 pub fn k_albert_embed_f32(
-    word_emb List[Float32],
-    pos_emb List[Float32],
-    tok_type_emb List[Float32],
-    tok_ids List[Int32],
-    inout out List[Float32],
+    word_emb List[f32],
+    pos_emb List[f32],
+    tok_type_emb List[f32],
+    tok_ids List[i32],
+    inout out List[f32],
     p GpuParams,
 ) {
     let idx = gpu_global_id_x()
-    let seq_len = p.p0.as(Int)
-    let dim = p.p1.as(Int)
+    let seq_len = p.p0.as(int)
+    let dim = p.p1.as(int)
     if dim > 0 && idx < seq_len * dim {
         let pos = idx / dim
         let d = idx - pos * dim
-        let tid = tok_ids[pos].as(Int)
+        let tid = tok_ids[pos].as(int)
         out[idx] = word_emb[tid * dim + d] + pos_emb[pos * dim + d] + tok_type_emb[d]
     }
 }
@@ -38,18 +38,18 @@ pub fn k_albert_embed_f32(
 //     `p0 = T, p1 = dim (512)`
 @gpu.kernel
 pub fn k_embed_f32(
-    emb List[Float32],
-    tok_ids List[Int32],
-    inout out List[Float32],
+    emb List[f32],
+    tok_ids List[i32],
+    inout out List[f32],
     p GpuParams,
 ) {
     let idx = gpu_global_id_x()
-    let seq_len = p.p0.as(Int)
-    let dim = p.p1.as(Int)
+    let seq_len = p.p0.as(int)
+    let dim = p.p1.as(int)
     if dim > 0 && idx < seq_len * dim {
         let pos = idx / dim
         let d = idx - pos * dim
-        let tid = tok_ids[pos].as(Int)
+        let tid = tok_ids[pos].as(int)
         out[idx] = emb[tid * dim + d]
     }
 }
@@ -61,9 +61,9 @@ pub fn k_embed_f32(
 //     `gb[0..dim-1] = gamma, gb[dim..2*dim-1] = beta`, `p0 = rows, p1 = dim, f0 = eps (1e-5)`
 @gpu.kernel
 pub fn k_adalayernorm_f32(
-    x List[Float32],
-    gb List[Float32],
-    inout out List[Float32],
+    x List[f32],
+    gb List[f32],
+    inout out List[f32],
     p GpuParams,
 ) {
     var sh = gpu_shared_f32(16)
@@ -71,10 +71,10 @@ pub fn k_adalayernorm_f32(
     let tid = gpu_local_id_x()
     let lane = gpu_lane_id()
     let sg = gpu_simdgroup_id()
-    let dim = p.p1.as(Int)
-    if row < (p.p0.as(Int)) && dim > 0 {
+    let dim = p.p1.as(int)
+    if row < (p.p0.as(int)) && dim > 0 {
         let base = row * dim
-        var s1 Float32 = 0.0
+        var s1 f32 = 0.0
         var i = tid
         while i < dim {
             s1 += x[base + i]
@@ -86,13 +86,13 @@ pub fn k_adalayernorm_f32(
         if sg == 0 {
             let v = if lane < 8 { sh[lane] } else { 0.0 }
             let tot = gpu_simd_sum(v)
-            if lane == 0 { sh[8] = tot / (dim.as(Float32)) }
+            if lane == 0 { sh[8] = tot / (dim.as(f32)) }
         }
         gpu_barrier()
         let mean = sh[8]
         gpu_barrier()
 
-        var s2 Float32 = 0.0
+        var s2 f32 = 0.0
         var j = tid
         while j < dim {
             let diff = x[base + j] - mean
@@ -105,7 +105,7 @@ pub fn k_adalayernorm_f32(
         if sg == 0 {
             let v = if lane < 8 { sh[lane] } else { 0.0 }
             let tot = gpu_simd_sum(v)
-            if lane == 0 { sh[9] = gpu_rsqrt(tot / (dim.as(Float32)) + p.f0) }
+            if lane == 0 { sh[9] = gpu_rsqrt(tot / (dim.as(f32)) + p.f0) }
         }
         gpu_barrier()
         let inv = sh[9]
@@ -121,9 +121,9 @@ pub fn k_adalayernorm_f32(
 
 // 33. ALBERT `gelu_new` (tanh approximation) in exact FP32
 @gpu.kernel
-pub fn k_gelu_tanh_f32(x List[Float32], inout out List[Float32], p GpuParams) {
+pub fn k_gelu_tanh_f32(x List[f32], inout out List[f32], p GpuParams) {
     let i = gpu_global_id_x()
-    if i < (p.p0.as(Int)) {
+    if i < (p.p0.as(int)) {
         let v = x[i]
         let raw_in = 0.7978845608f32 * (v + 0.044715f32 * v * v * v)
         let inner = if raw_in > 12.0f32 { 12.0f32 } else if raw_in < -12.0f32 { -12.0f32 } else { raw_in }
@@ -133,9 +133,9 @@ pub fn k_gelu_tanh_f32(x List[Float32], inout out List[Float32], p GpuParams) {
 
 // 34. LeakyReLU FP32 (`p0 = n, f0 = negative_slope`) — supports in-place!
 @gpu.kernel
-pub fn k_leaky_relu_f32(x List[Float32], inout out List[Float32], p GpuParams) {
+pub fn k_leaky_relu_f32(x List[f32], inout out List[f32], p GpuParams) {
     let i = gpu_global_id_x()
-    if i < (p.p0.as(Int)) {
+    if i < (p.p0.as(int)) {
         let v = x[i]
         out[i] = if v >= 0.0 { v } else { v * p.f0 }
     }
@@ -145,15 +145,15 @@ pub fn k_leaky_relu_f32(x List[Float32], inout out List[Float32], p GpuParams) {
 //     `p0 = T, p1 = Cx, p2 = Cs`
 @gpu.kernel
 pub fn k_concat_style_f32(
-    x List[Float32],
-    style List[Float32],
-    inout out List[Float32],
+    x List[f32],
+    style List[f32],
+    inout out List[f32],
     p GpuParams,
 ) {
     let idx = gpu_global_id_x()
-    let t_len = p.p0.as(Int)
-    let cx = p.p1.as(Int)
-    let cs = p.p2.as(Int)
+    let t_len = p.p0.as(int)
+    let cx = p.p1.as(int)
+    let cs = p.p2.as(int)
     let ct = cx + cs
     if ct > 0 && idx < t_len * ct {
         let t = idx / ct
@@ -166,19 +166,19 @@ pub fn k_concat_style_f32(
 //     `p0 = T, p1 = ca, p2 = cb, p3 = cc, p4 = cd (0 if 3-way)`
 @gpu.kernel
 pub fn k_concat4_f32(
-    a List[Float32],
-    b List[Float32],
-    c_buf List[Float32],
-    d_buf List[Float32],
-    inout out List[Float32],
+    a List[f32],
+    b List[f32],
+    c_buf List[f32],
+    d_buf List[f32],
+    inout out List[f32],
     p GpuParams,
 ) {
     let idx = gpu_global_id_x()
-    let t_len = p.p0.as(Int)
-    let ca = p.p1.as(Int)
-    let cb = p.p2.as(Int)
-    let cc = p.p3.as(Int)
-    let cd = p.p4.as(Int)
+    let t_len = p.p0.as(int)
+    let ca = p.p1.as(int)
+    let cb = p.p2.as(int)
+    let cc = p.p3.as(int)
+    let cd = p.p4.as(int)
     let ct = ca + cb + cc + cd
     if ct > 0 && idx < t_len * ct {
         let t = idx / ct
@@ -198,18 +198,18 @@ pub fn k_concat4_f32(
 // 37. Alignment Row Gather: `out[t, c] = src[idx_map[t], c]` (`p0 = T_out, p1 = C`)
 @gpu.kernel
 pub fn k_gather_rows_f32(
-    src List[Float32],
-    idx_map List[Int32],
-    inout out List[Float32],
+    src List[f32],
+    idx_map List[i32],
+    inout out List[f32],
     p GpuParams,
 ) {
     let idx = gpu_global_id_x()
-    let t_out = p.p0.as(Int)
-    let c_dim = p.p1.as(Int)
+    let t_out = p.p0.as(int)
+    let c_dim = p.p1.as(int)
     if c_dim > 0 && idx < t_out * c_dim {
         let t = idx / c_dim
         let c = idx - t * c_dim
-        let src_row = idx_map[t].as(Int)
+        let src_row = idx_map[t].as(int)
         out[idx] = src[src_row * c_dim + c]
     }
 }
@@ -217,13 +217,13 @@ pub fn k_gather_rows_f32(
 // 38. Duration Sigmoid Sum: `out[t] = (sum_{j=0..max_dur-1} sigmoid(logits[t, j])) * inv_speed`
 //     `p0 = T_txt, p1 = max_dur (50), f0 = inv_speed`
 @gpu.kernel
-pub fn k_dur_sigmoid_sum_f32(logits List[Float32], inout out List[Float32], p GpuParams) {
+pub fn k_dur_sigmoid_sum_f32(logits List[f32], inout out List[f32], p GpuParams) {
     let t = gpu_global_id_x()
-    let t_len = p.p0.as(Int)
-    let max_dur = p.p1.as(Int)
+    let t_len = p.p0.as(int)
+    let max_dur = p.p1.as(int)
     if t < t_len {
         let base = t * max_dur
-        var sum Float32 = 0.0
+        var sum f32 = 0.0
         var j = 0
         while j < max_dur {
             let v = logits[base + j]
@@ -238,24 +238,24 @@ pub fn k_dur_sigmoid_sum_f32(logits List[Float32], inout out List[Float32], p Gp
 // 39. 3-Way Average / Scaled Sum: `out[i] = (a[i] + b[i] + c[i]) * f0`
 @gpu.kernel
 pub fn k_add3_scale_f32(
-    a List[Float32],
-    b List[Float32],
-    c_buf List[Float32],
-    inout out List[Float32],
+    a List[f32],
+    b List[f32],
+    c_buf List[f32],
+    inout out List[f32],
     p GpuParams,
 ) {
     let i = gpu_global_id_x()
-    if i < (p.p0.as(Int)) {
+    if i < (p.p0.as(int)) {
         out[i] = (a[i] + b[i] + c_buf[i]) * p.f0
     }
 }
 
 // 40. ReflectionPad1d((1, 0)): prepends `x[1, c]` at `t = 0` (`p0 = T_in, p1 = C`)
 @gpu.kernel
-pub fn k_reflect_pad_left1_f32(x List[Float32], inout out List[Float32], p GpuParams) {
+pub fn k_reflect_pad_left1_f32(x List[f32], inout out List[f32], p GpuParams) {
     let idx = gpu_global_id_x()
-    let t_in = p.p0.as(Int)
-    let c_dim = p.p1.as(Int)
+    let t_in = p.p0.as(int)
+    let c_dim = p.p1.as(int)
     let t_out = t_in + 1
     if c_dim > 0 && idx < t_out * c_dim {
         let t = idx / c_dim
@@ -271,10 +271,10 @@ pub fn k_reflect_pad_left1_f32(x List[Float32], inout out List[Float32], p GpuPa
 //     `p0 = M, p1 = N, p2 = K, p3 = has_bias (0/1), p4 = add_out (0/1)`
 @gpu.kernel
 pub fn k_gemm_f32(
-    x List[Float32],
-    w List[Float32],
-    bias List[Float32],
-    inout out List[Float32],
+    x List[f32],
+    w List[f32],
+    bias List[f32],
+    inout out List[f32],
     p GpuParams,
 ) {
     var sa = gpu_shared_f32(512) // 32 x 16
@@ -284,16 +284,16 @@ pub fn k_gemm_f32(
     let tx = tid & 15   // 0..15 (cols)
     let m0 = gpu_group_id_y() * 32
     let n0 = gpu_group_id_x() * 32
-    let m_dim = p.p0.as(Int)
-    let n_dim = p.p1.as(Int)
-    let k_dim = p.p2.as(Int)
-    let has_b = (p.p3.as(Int)) != 0
-    let add_o = (p.p4.as(Int)) != 0
+    let m_dim = p.p0.as(int)
+    let n_dim = p.p1.as(int)
+    let k_dim = p.p2.as(int)
+    let has_b = (p.p3.as(int)) != 0
+    let add_o = (p.p4.as(int)) != 0
 
-    var c00 Float32 = 0.0
-    var c01 Float32 = 0.0
-    var c10 Float32 = 0.0
-    var c11 Float32 = 0.0
+    var c00 f32 = 0.0
+    var c01 f32 = 0.0
+    var c10 f32 = 0.0
+    var c11 f32 = 0.0
 
     let r_a0 = m0 + ty
     let r_a1 = m0 + ty + 16
@@ -369,18 +369,18 @@ pub fn k_gemm_f32(
 //     Dispatch: grid=(2, 1, 1), tg=(256, 1, 1) | `p0 = T`
 @gpu.kernel
 pub fn k_bilstm_recur_f32(
-    x_proj List[Float32],
-    w_hh_t List[Float32],
-    inout out List[Float32],
+    x_proj List[f32],
+    w_hh_t List[f32],
+    inout out List[f32],
     p GpuParams,
 ) {
     var sh_h = gpu_shared_f32(256)
     let dir = gpu_group_id_x()
     let tid = gpu_local_id_x()
-    let t_len = p.p0.as(Int)
+    let t_len = p.p0.as(int)
 
     sh_h[tid] = 0.0
-    var c_val Float32 = 0.0
+    var c_val f32 = 0.0
     gpu_barrier()
 
     let xp_dir_base = dir * t_len * 1024
@@ -456,20 +456,20 @@ pub fn k_bilstm_recur_f32(
 //     `p0 = T, p1 = C, f0 = eps (1e-5)` -> writes `stats[0..C-1] = mean`, `stats[C..2*C-1] = inv_std`
 @gpu.kernel
 pub fn k_adain_stats_f32(
-    x List[Float32],
-    inout stats List[Float32],
+    x List[f32],
+    inout stats List[f32],
     p GpuParams,
 ) {
     var sh = gpu_shared_f32(256) // 8 rows x 32 lanes
     let tid = gpu_local_id_x()
     let row = tid >> 5   // 0..7
     let lane = tid & 31  // 0..31
-    let t_len = p.p0.as(Int)
-    let c_dim = p.p1.as(Int)
+    let t_len = p.p0.as(int)
+    let c_dim = p.p1.as(int)
     let c = gpu_group_id_x() * 32 + lane
 
     if t_len > 0 {
-        var s1 Float32 = 0.0
+        var s1 f32 = 0.0
         if c < c_dim {
             var t = row
             while t < t_len {
@@ -483,13 +483,13 @@ pub fn k_adain_stats_f32(
         if row == 0 {
             let tot = (sh[lane] + sh[32 + lane] + sh[64 + lane] + sh[96 + lane]) +
             (sh[128 + lane] + sh[160 + lane] + sh[192 + lane] + sh[224 + lane])
-            sh[lane] = tot / (t_len.as(Float32))
+            sh[lane] = tot / (t_len.as(f32))
         }
         gpu_barrier()
         let mean = sh[lane]
         gpu_barrier()
 
-        var s2 Float32 = 0.0
+        var s2 f32 = 0.0
         if c < c_dim {
             var t2 = row
             while t2 < t_len {
@@ -504,7 +504,7 @@ pub fn k_adain_stats_f32(
         if row == 0 && c < c_dim {
             let tot2 = (sh[lane] + sh[32 + lane] + sh[64 + lane] + sh[96 + lane]) +
             (sh[128 + lane] + sh[160 + lane] + sh[192 + lane] + sh[224 + lane])
-            let inv_std = gpu_rsqrt(tot2 / (t_len.as(Float32)) + p.f0)
+            let inv_std = gpu_rsqrt(tot2 / (t_len.as(f32)) + p.f0)
             stats[c] = mean
             stats[c_dim + c] = inv_std
         }
@@ -515,15 +515,15 @@ pub fn k_adain_stats_f32(
 //     `p0 = T, p1 = C, f0 = slope (0.2)`
 @gpu.kernel
 pub fn k_adain_lrelu_f32(
-    x List[Float32],
-    stats List[Float32],
-    gb List[Float32],
-    inout out List[Float32],
+    x List[f32],
+    stats List[f32],
+    gb List[f32],
+    inout out List[f32],
     p GpuParams,
 ) {
     let idx = gpu_global_id_x()
-    let t_len = p.p0.as(Int)
-    let c_dim = p.p1.as(Int)
+    let t_len = p.p0.as(int)
+    let c_dim = p.p1.as(int)
     if c_dim > 0 && idx < t_len * c_dim {
         let c = idx - (idx / c_dim) * c_dim
         let norm = (x[idx] - stats[c]) * stats[c_dim + c]
@@ -536,23 +536,23 @@ pub fn k_adain_lrelu_f32(
 //      `p0 = T, p1 = C, p2 = pad, p3 = T_pad_total`
 @gpu.kernel
 @gpu.specialize(
-    k_adain_snake_pad_f16 = [Float16, true],
-    k_adain_snake_f32 = [Float32, false],
+    k_adain_snake_pad_f16 = [f16, true],
+    k_adain_snake_f32 = [f32, false],
 )
-pub fn k_adain_snake_impl[OutT, const HAS_PAD Bool](
-    x List[Float32],
-    stats List[Float32],
-    gb List[Float32],
-    alpha List[Float32],
+pub fn k_adain_snake_impl[OutT, const HAS_PAD bool](
+    x List[f32],
+    stats List[f32],
+    gb List[f32],
+    alpha List[f32],
     inout out List[OutT],
     p GpuParams,
 ) {
     let idx = gpu_global_id_x()
-    let t_len = p.p0.as(Int)
-    let c_dim = p.p1.as(Int)
+    let t_len = p.p0.as(int)
+    let c_dim = p.p1.as(int)
     if HAS_PAD {
-        let pad = p.p2.as(Int)
-        let t_pad_tot = p.p3.as(Int)
+        let pad = p.p2.as(int)
+        let t_pad_tot = p.p3.as(int)
         if c_dim > 0 && idx < t_pad_tot * c_dim {
             let tp = idx / c_dim
             let c = idx - tp * c_dim

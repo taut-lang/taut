@@ -9,7 +9,7 @@ import std.os.io
 
 attr lean_model(pin Text)
 
-pub fn assert_true(cond Bool, msg Text)
+pub fn assert_true(cond bool, msg Text)
     ensures cond
 {
     if !cond {
@@ -20,7 +20,7 @@ pub fn assert_true(cond Bool, msg Text)
     }
 }
 
-pub fn assert_false(cond Bool, msg Text)
+pub fn assert_false(cond bool, msg Text)
     ensures !cond
 {
     if cond {
@@ -51,7 +51,7 @@ pub fn assert_ne[T ops.Eq](actual T, unexpected T, label Text) {
     }
 }
 
-pub fn assert_eq_int(actual Int, expected Int, label Text)
+pub fn assert_eq_int(actual int, expected int, label Text)
     ensures actual == expected
 {
     if actual != expected {
@@ -79,7 +79,7 @@ pub fn assert_eq_text(actual Text, expected Text, label Text)
     }
 }
 
-pub fn assert_approx_eq(actual Float, expected Float, eps Float, label Text)
+pub fn assert_approx_eq(actual float, expected float, eps float, label Text)
     ensures is_finite(eps)
 {
     if !is_finite(eps) {

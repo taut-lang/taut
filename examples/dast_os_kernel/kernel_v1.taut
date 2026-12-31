@@ -4,14 +4,14 @@
 import std.sync
 import taut_evolve.evolve
 
-pub alias Epoch    = Int64 where self >= 0
-pub alias BranchId = Int64 where self >= 1
+pub alias Epoch    = i64 where self >= 0
+pub alias BranchId = i64 where self >= 1
 
 @evolve.schema("dast.AttemptBudget")
 @evolve.supports_cap("reconcile", "fenced_epoch_v1")
 @evolve.supports_cap("reconcile", "branch_turn_dag")
 pub record AttemptBudget {
-    @evolve.field(1) amount Int64 where self >= 0
+    @evolve.field(1) amount i64 where self >= 0
 }
 
 @evolve.schema("dast.AgentSession")

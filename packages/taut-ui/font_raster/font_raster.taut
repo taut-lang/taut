@@ -6,12 +6,12 @@ import std.core as types
 import std.verify
 import taut_ui.scene
 
-pub const GLYPH_CELL_W types.Positive[Int] = 5
-pub const GLYPH_CELL_H types.Positive[Int] = 7
-pub const GLYPH_PAD_X  types.Positive[Int] = 1
+pub const GLYPH_CELL_W types.Positive[int] = 5
+pub const GLYPH_CELL_H types.Positive[int] = 7
+pub const GLYPH_PAD_X  types.Positive[int] = 1
 
 /// Deterministic 5-bit row bitmask for crisp built-in 5x7 ASCII font (rows 0..6).
-pub pure fn bitmap_5x7_row(cp Int, row Int where self >= 0 && self < 7) Int
+pub pure fn bitmap_5x7_row(cp int, row int where self >= 0 && self < 7) int
     ensures result >= 0 && result <= 31
 {
     if cp == 32 {
@@ -48,14 +48,14 @@ pub pure fn bitmap_5x7_row(cp Int, row Int where self >= 0 && self < 7) Int
 }
 
 pub record GlyphAtlasBuffer {
-    pub atlas_w types.Positive[Int]
-    pub atlas_h types.Positive[Int]
+    pub atlas_w types.Positive[int]
+    pub atlas_h types.Positive[int]
     pub packer  scene.GlyphAtlasPacker
-    pub pixels  List[Int]
+    pub pixels  List[int]
 }
 
 @verify.lean("proofs/lean4/Tier2PackagesSoundness.lean#thm_glyph_atlas_buffer_new_contract")
-pub pure fn glyph_atlas_buffer_new(atlas_w types.Positive[Int], atlas_h types.Positive[Int]) GlyphAtlasBuffer
+pub pure fn glyph_atlas_buffer_new(atlas_w types.Positive[int], atlas_h types.Positive[int]) GlyphAtlasBuffer
     ensures result.atlas_w == atlas_w && result.atlas_h == atlas_h && result.pixels.len() == atlas_w * atlas_h
 {
     let px = List.filled(atlas_w * atlas_h, 0)
@@ -68,15 +68,15 @@ pub pure fn glyph_atlas_buffer_new(atlas_w types.Positive[Int], atlas_h types.Po
 }
 
 pub record GlyphQuad {
-    pub codepoint Int
-    pub x         Float
-    pub y         Float
-    pub w         Float
-    pub h         Float
-    pub u0        Float
-    pub v0        Float
-    pub u1        Float
-    pub v1        Float
+    pub codepoint int
+    pub x         float
+    pub y         float
+    pub w         float
+    pub h         float
+    pub u0        float
+    pub v0        float
+    pub u1        float
+    pub v1        float
 }
 
 pub record TextRasterResult {
@@ -85,7 +85,7 @@ pub record TextRasterResult {
 }
 
 /// Looks up an already-packed glyph rect in `packer.glyphs`.
-pub pure fn find_packed_glyph(glyphs List[scene.GlyphAtlasRect], cp Int) Option[scene.GlyphAtlasRect] {
+pub pure fn find_packed_glyph(glyphs List[scene.GlyphAtlasRect], cp int) Option[scene.GlyphAtlasRect] {
     var i = 0
     while i < glyphs.len() {
         if glyphs[i].codepoint == cp {
@@ -98,13 +98,13 @@ pub pure fn find_packed_glyph(glyphs List[scene.GlyphAtlasRect], cp Int) Option[
 
 /// Blits a single 5x7 glyph bitmap into `pixels` at `(gx, gy)` with compile-time bounds safety.
 pub pure fn blit_glyph_5x7(
-    pixels List[Int],
-    atlas_w types.Positive[Int],
-    atlas_h types.Positive[Int],
-    gx types.NonNegative[Int],
-    gy types.NonNegative[Int],
-    cp Int,
-) List[Int]
+    pixels List[int],
+    atlas_w types.Positive[int],
+    atlas_h types.Positive[int],
+    gx types.NonNegative[int],
+    gy types.NonNegative[int],
+    cp int,
+) List[int]
     requires pixels.len() == atlas_w * atlas_h && gx + 5 <= atlas_w && gy + 7 <= atlas_h
     ensures result.len() == atlas_w * atlas_h
 {
@@ -129,13 +129,13 @@ pub pure fn blit_glyph_5x7(
 
 @verify.lean("proofs/lean4/Tier2PackagesSoundness.lean#thm_maybe_blit_glyph_5x7_contract")
 pub pure fn maybe_blit_glyph_5x7(
-    pixels List[Int],
-    atlas_w types.Positive[Int],
-    atlas_h types.Positive[Int],
-    gx types.NonNegative[Int],
-    gy types.NonNegative[Int],
-    cp Int,
-) List[Int]
+    pixels List[int],
+    atlas_w types.Positive[int],
+    atlas_h types.Positive[int],
+    gx types.NonNegative[int],
+    gy types.NonNegative[int],
+    cp int,
+) List[int]
     requires pixels.len() == atlas_w * atlas_h
     ensures result.len() == atlas_w * atlas_h
 {
@@ -151,9 +151,9 @@ pub pure fn maybe_blit_glyph_5x7(
 pub pure fn rasterize_text_run(
     atlas GlyphAtlasBuffer,
     text Text,
-    origin_x Float,
-    origin_y Float,
-    scale Float,
+    origin_x float,
+    origin_y float,
+    scale float,
 ) Result[TextRasterResult, Text]
     requires atlas.pixels.len() == atlas.atlas_w * atlas.atlas_h && scale > 0.0
 {
@@ -166,15 +166,15 @@ pub pure fn rasterize_text_run(
     let raw = text.to_bytes()
     let n = raw.len()
     var pen_x = origin_x
-    let advance = ((GLYPH_CELL_W + GLYPH_PAD_X).as(Float)) * scale
-    let gw_f = (GLYPH_CELL_W.as(Float)) * scale
-    let gh_f = (GLYPH_CELL_H.as(Float)) * scale
-    let aw_f = (aw.as(Float))
-    let ah_f = (ah.as(Float))
+    let advance = ((GLYPH_CELL_W + GLYPH_PAD_X).as(float)) * scale
+    let gw_f = (GLYPH_CELL_W.as(float)) * scale
+    let gh_f = (GLYPH_CELL_H.as(float)) * scale
+    let aw_f = (aw.as(float))
+    let ah_f = (ah.as(float))
 
     var i = 0
     while i < n {
-        let cp = raw[i].as(Int)
+        let cp = raw[i].as(int)
         var maybe_rect = find_packed_glyph(cur_packer.glyphs, cp)
         match maybe_rect {
             Some(rect) => {
@@ -184,10 +184,10 @@ pub pure fn rasterize_text_run(
                         y = origin_y,
                         w = gw_f,
                         h = gh_f,
-                        u0 = (rect.x.as(Float)) / aw_f,
-                        v0 = (rect.y.as(Float)) / ah_f,
-                        u1 = ((rect.x + rect.w).as(Float)) / aw_f,
-                        v1 = ((rect.y + rect.h).as(Float)) / ah_f,
+                        u0 = (rect.x.as(float)) / aw_f,
+                        v0 = (rect.y.as(float)) / ah_f,
+                        u1 = ((rect.x + rect.w).as(float)) / aw_f,
+                        v1 = ((rect.y + rect.h).as(float)) / ah_f,
                 })
             }
             None => {
@@ -204,10 +204,10 @@ pub pure fn rasterize_text_run(
                                 y = origin_y,
                                 w = gw_f,
                                 h = gh_f,
-                                u0 = (rect.x.as(Float)) / aw_f,
-                                v0 = (rect.y.as(Float)) / ah_f,
-                                u1 = ((rect.x + rect.w).as(Float)) / aw_f,
-                                v1 = ((rect.y + rect.h).as(Float)) / ah_f,
+                                u0 = (rect.x.as(float)) / aw_f,
+                                v0 = (rect.y.as(float)) / ah_f,
+                                u1 = ((rect.x + rect.w).as(float)) / aw_f,
+                                v1 = ((rect.y + rect.h).as(float)) / ah_f,
                         })
                     }
                 }

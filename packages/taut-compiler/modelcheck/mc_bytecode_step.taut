@@ -14,12 +14,12 @@ impl McBytecodeCompiler {
     pure fn compile_scalar_pat_test(
         self,
         pid syntax.PatId,
-        scrut_slot Int,
+        scrut_slot int,
         scrut_ty CompileValType,
         inout chunk McBytecodeChunk,
         inout locals List[CompileLocal],
-        scope_lvl Int,
-        depth Int
+        scope_lvl int,
+        depth int
     ) Result[List[BcPc], Text] {
         if depth > 32 {
             return Err("pattern nesting depth exceeded 32")
@@ -123,8 +123,8 @@ impl McBytecodeCompiler {
         e syntax.ExprNode,
         inout chunk McBytecodeChunk,
         inout locals List[CompileLocal],
-        scope_lvl Int,
-        depth Int,
+        scope_lvl int,
+        depth int,
         inlining List[Text]
     ) Result[CompileValType, Text] {
         let an = e.arms.len()
@@ -192,10 +192,10 @@ impl McBytecodeCompiler {
         s syntax.StmtNode,
         inout chunk McBytecodeChunk,
         inout locals List[CompileLocal],
-        scope_lvl Int,
-        depth Int,
+        scope_lvl int,
+        depth int,
         inlining List[Text]
-    ) Result[Bool, Text] {
+    ) Result[bool, Text] {
         let lhs_e = match self.get_expr(s.lhs) {
             Some(x) => x
             None => { return Err("missing assignment lhs") }
@@ -252,8 +252,8 @@ impl McBytecodeCompiler {
         stmts List[syntax.StmtId],
         inout chunk McBytecodeChunk,
         inout locals List[CompileLocal],
-        scope_lvl Int,
-        depth Int,
+        scope_lvl int,
+        depth int,
         inlining List[Text]
     ) Result[CompileValType, Text] {
         let n = stmts.len()
@@ -324,10 +324,10 @@ impl McBytecodeCompiler {
         rec_eid syntax.ExprId,
         inout chunk McBytecodeChunk,
         inout locals List[CompileLocal],
-        scope_lvl Int,
-        depth Int,
+        scope_lvl int,
+        depth int,
         inlining List[Text]
-    ) Result[Bool, Text] {
+    ) Result[bool, Text] {
         let re = match self.get_expr(rec_eid) {
             Some(x) => x
             None => { return Err("missing record expr in step") }
@@ -427,8 +427,8 @@ impl McBytecodeCompiler {
         pid syntax.PatId,
         inout chunk McBytecodeChunk,
         inout locals List[CompileLocal],
-        scope_lvl Int
-    ) Result[List[(BcPc, Bool)], Text] {
+        scope_lvl int
+    ) Result[List[(BcPc, bool)], Text] {
         // Each fail entry is `(addr, patch_aux)` where `patch_aux == true` for `OpJmpIfEvTagNe`
         let p = match self.get_pat(pid) {
             Some(x) => x
@@ -449,7 +449,7 @@ impl McBytecodeCompiler {
                     return Err("event variant `" ++ p.name ++ "` payload arity mismatch")
                 }
                 let j_ne = chunk.emit(McBytecodeOp.OpJmpIfEvTagNe, vidx, 0)
-                var fails List[(BcPc, Bool)] = [(j_ne, true)]
+                var fails List[(BcPc, bool)] = [(j_ne, true)]
                 let pn = p.sub_pats.len()
                 var pi = 0
                 while pi < pn && pi < meta.payload_kinds.len()
@@ -536,7 +536,7 @@ impl McBytecodeCompiler {
         }
     }
 
-    pure fn patch_ev_fails(inout chunk McBytecodeChunk, fails List[(BcPc, Bool)], target Int) {
+    pure fn patch_ev_fails(inout chunk McBytecodeChunk, fails List[(BcPc, bool)], target int) {
         let n = fails.len()
         var i = 0
         while i < n
@@ -555,10 +555,10 @@ impl McBytecodeCompiler {
         eid syntax.ExprId,
         inout chunk McBytecodeChunk,
         inout locals List[CompileLocal],
-        scope_lvl Int,
-        depth Int,
+        scope_lvl int,
+        depth int,
         inlining List[Text]
-    ) Result[Bool, Text] {
+    ) Result[bool, Text] {
         if depth > 48 {
             return Err("step expression nesting depth exceeded 48")
         }
@@ -727,10 +727,10 @@ impl McBytecodeCompiler {
         stmts List[syntax.StmtId],
         inout chunk McBytecodeChunk,
         inout locals List[CompileLocal],
-        scope_lvl Int,
-        depth Int,
+        scope_lvl int,
+        depth int,
         inlining List[Text]
-    ) Result[Bool, Text] {
+    ) Result[bool, Text] {
         let n = stmts.len()
         var i = 0
         while i < n

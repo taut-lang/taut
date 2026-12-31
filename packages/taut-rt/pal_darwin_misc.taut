@@ -11,7 +11,7 @@ import std.mem
 
 @target(os = "macos")
 @mem.no_heap
-pub pure fn darwin_fstatat_flags(flags Int) Int32
+pub pure fn darwin_fstatat_flags(flags int) i32
     ensures result == 0i32 || result == 32i32
 {
     // AT_SYMLINK_NOFOLLOW = 0x20 (32) on macOS arm64 & x86_64
@@ -20,7 +20,7 @@ pub pure fn darwin_fstatat_flags(flags Int) Int32
 
 @target(os = "macos")
 @mem.no_heap
-pub pure fn darwin_stat_ftype(mode Int) Int
+pub pure fn darwin_stat_ftype(mode int) int
     ensures 0 <= result && result <= 3
 {
     let mt = mode & 61440
@@ -33,7 +33,7 @@ pub pure fn darwin_stat_ftype(mode Int) Int
 
 @target(os = "macos")
 @mem.no_heap
-pub fn pal_http_is_windows() Int
+pub fn pal_http_is_windows() int
     ensures result == 0
 {
     0
@@ -47,14 +47,14 @@ pub fn pal_http_popen_read(cmd CStr) FileStreamPtr {
 
 @target(os = "macos")
 @mem.no_heap
-pub fn pal_http_temp_dir(dst MutPtr[UInt8], cap Int) Int {
+pub fn pal_http_temp_dir(dst MutPtr[u8], cap int) int {
     if cap < 5 { return 0 }
     unsafe {
         ptr_write(dst, 47u8) // '/'
-        ptr_write((dst.as(Int) + 1).as(MutPtr[UInt8]), 116u8) // 't'
-        ptr_write((dst.as(Int) + 2).as(MutPtr[UInt8]), 109u8) // 'm'
-        ptr_write((dst.as(Int) + 3).as(MutPtr[UInt8]), 112u8) // 'p'
-        ptr_write((dst.as(Int) + 4).as(MutPtr[UInt8]), 0u8)
+        ptr_write((dst.as(int) + 1).as(MutPtr[u8]), 116u8) // 't'
+        ptr_write((dst.as(int) + 2).as(MutPtr[u8]), 109u8) // 'm'
+        ptr_write((dst.as(int) + 3).as(MutPtr[u8]), 112u8) // 'p'
+        ptr_write((dst.as(int) + 4).as(MutPtr[u8]), 0u8)
     }
     4
 }
@@ -64,7 +64,7 @@ pub fn pal_http_temp_dir(dst MutPtr[UInt8], cap Int) Int {
 // =========================================================================
 
 @target(os = "macos")
-extern "C" fn arc4random_buf(buf MutPtr[CVoid], nbytes USize)
+extern "C" fn arc4random_buf(buf MutPtr[CVoid], nbytes usize)
 
 @target(os = "macos")
 extern "C" fn _NSGetArgc() Ptr[CInt]
@@ -74,9 +74,9 @@ extern "C" fn _NSGetArgv() Ptr[Ptr[CStr]]
 
 @target(os = "macos")
 @mem.no_heap
-pub fn pal_random_bytes(dst MutPtr[UInt8], n Int, out_err MutPtr[Int]) Int {
+pub fn pal_random_bytes(dst MutPtr[u8], n int, out_err MutPtr[int]) int {
     unsafe {
-        arc4random_buf(dst.as(MutPtr[CVoid]), n.as!(USize))
+        arc4random_buf(dst.as(MutPtr[CVoid]), n.as!(usize))
         ptr_write(out_err, 0)
     }
     1
@@ -84,13 +84,13 @@ pub fn pal_random_bytes(dst MutPtr[UInt8], n Int, out_err MutPtr[Int]) Int {
 
 @target(os = "macos")
 @mem.no_heap
-pub fn pal_args_fallback(out_argc MutPtr[Int], out_argv MutPtr[Int]) Int {
+pub fn pal_args_fallback(out_argc MutPtr[int], out_argv MutPtr[int]) int {
     unsafe {
         let ap = _NSGetArgc()
         let av = _NSGetArgv()
-        if (ap.as(Int)) != 0 && (av.as(Int)) != 0 {
-            let c = ptr_read(ap).as(Int)
-            let v = ptr_read(av).as(Int)
+        if (ap.as(int)) != 0 && (av.as(int)) != 0 {
+            let c = ptr_read(ap).as(int)
+            let v = ptr_read(av).as(int)
             if c > 0 && v != 0 {
                 ptr_write(out_argc, c)
                 ptr_write(out_argv, v)

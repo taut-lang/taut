@@ -5,7 +5,7 @@ import std.text
 import taut_compiler.syntax
 
 impl HighMirPccExporter {
-    pure fn count_ifs(s Text) Int {
+    pure fn count_ifs(s Text) int {
         var c = 0
         var i = 0
         while i + 3 <= s.len() {
@@ -17,7 +17,7 @@ impl HighMirPccExporter {
         c
     }
 
-    pure fn emit_if_split_omega(body_b text.TextBuilder, n_ifs Int) {
+    pure fn emit_if_split_omega(body_b text.TextBuilder, n_ifs int) {
         if n_ifs <= 0 {
             body_b.push_line("  omega")
         } else if n_ifs == 1 {
@@ -36,7 +36,7 @@ impl HighMirPccExporter {
     pure fn emit_tdiv_proof_hints(
         b text.TextBuilder,
         tdivs List[PccTdivSite],
-        rewrite_to_ediv Bool
+        rewrite_to_ediv bool
     ) {
         var i = 0
         while i < len(tdivs) {
@@ -94,9 +94,9 @@ impl HighMirPccExporter {
     pure fn build_initial_env(f MirFunc) SymMirEnv {
         var vals List[Text] = []
         var vp List[Text] = []
-        var vhp List[Bool] = []
-        var lptr List[Int] = []
-        var cptr List[Int] = []
+        var vhp List[bool] = []
+        var lptr List[int] = []
+        var cptr List[int] = []
         var locs List[Text] = []
         var li = 0
         while li < len(f.locals) {
@@ -121,7 +121,7 @@ impl HighMirPccExporter {
         env
     }
 
-    pure fn emit_param_binders(f MirFunc, b text.TextBuilder, include_list_hyps Bool) (List[Text], List[Text], Text) {
+    pure fn emit_param_binders(f MirFunc, b text.TextBuilder, include_list_hyps bool) (List[Text], List[Text], Text) {
         var pnames List[Text] = []
         var list_params List[Text] = []
         let call_b = text.TextBuilder.new()
@@ -210,10 +210,10 @@ impl HighMirPccExporter {
         lspec MirLoopSpec,
         req_props List[Text],
         ens_props List[Text],
-        ens_lines List[Int],
+        ens_lines List[int],
         body_b text.TextBuilder,
         eval_b text.TextBuilder
-    ) Result[Bool, PccExportError] {
+    ) Result[bool, PccExportError] {
         // Case 1 -> Case 2 honest fail-closed boundary: loop without `invariant` is rejected cleanly!
         if len(lspec.invariant_ids) == 0 {
             return Err(PccExportError {
@@ -252,7 +252,7 @@ impl HighMirPccExporter {
         discard self.sym_exec_block_insts(f, MirBlockId.entry(), pre_env, "True", [], pre_vcs, pre_tdivs)?
 
         // 2. Collect mutable loop-carried locals
-        var mut_lids List[Int] = []
+        var mut_lids List[int] = []
         var li = 0
         while li < len(f.locals) {
             if f.locals[li].is_mut && !f.locals[li].is_inout {
@@ -641,7 +641,7 @@ impl HighMirPccExporter {
         self,
         f MirFunc,
         lean_fn Text,
-        mut_lids List[Int],
+        mut_lids List[int],
         init_locals List[Text],
         loop_cond Text,
         body_paths List[LoopStepPath],
@@ -780,10 +780,10 @@ impl HighMirPccExporter {
         d syntax.DeclNode,
         req_props List[Text],
         ens_props List[Text],
-        ens_lines List[Int],
+        ens_lines List[int],
         body_b text.TextBuilder,
         eval_b text.TextBuilder
-    ) Result[Bool, PccExportError] {
+    ) Result[bool, PccExportError] {
         let lean_fn = pcc_sanitize_ident(f.name)
         var inout_idx = -1
         var inout_name = ""
@@ -1078,7 +1078,7 @@ impl HighMirPccExporter {
             // Translate `requires` & `ensures` clauses (fail-closed on any untranslatable clause!)
             var req_props List[Text] = []
             var ens_props List[Text] = []
-            var ens_lines List[Int] = []
+            var ens_lines List[int] = []
             var ci = 0
             while ci < len(d.clauses) {
                 let cid = d.clauses[ci]

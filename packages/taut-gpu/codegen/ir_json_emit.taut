@@ -3,7 +3,7 @@
 import std.encoding.json
 import std.verify
 
-pure fn gpu_expr_to_json(k GpuKernel, eidx ExprIdx, depth Int) json.JsonValue {
+pure fn gpu_expr_to_json(k GpuKernel, eidx ExprIdx, depth int) json.JsonValue {
     if depth < 0 || depth > 64 {
         return json.JsonValue.object()
     }
@@ -84,7 +84,7 @@ pure fn gpu_expr_to_json(k GpuKernel, eidx ExprIdx, depth Int) json.JsonValue {
 }
 
 @verify.lean("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_gpu_codegen_emit_contract")
-pure fn gpu_stmts_to_json(k GpuKernel, sids List[StmtIdx], depth Int) json.JsonValue {
+pure fn gpu_stmts_to_json(k GpuKernel, sids List[StmtIdx], depth int) json.JsonValue {
     var arr = json.JsonValue.array()
     if depth < 0 || depth > 64 {
         return arr

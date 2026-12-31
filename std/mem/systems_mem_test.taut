@@ -7,7 +7,7 @@
 
 @no_heap
 @no_cow
-fn volatile_mmio_toggle(reg Volatile[Int], mask Int) Int {
+fn volatile_mmio_toggle(reg Volatile[int], mask int) int {
     let prev = reg.read()
     reg.write(prev ^ mask)
     reg.read()
@@ -15,12 +15,12 @@ fn volatile_mmio_toggle(reg Volatile[Int], mask Int) Int {
 
 @no_heap
 @no_cow
-fn span_sum_bytes(sp Span[UInt8]) Int {
+fn span_sum_bytes(sp Span[u8]) int {
     var acc = 0
     var i = 0
     let n = sp.len()
     while i < n {
-        acc = acc.wrapping_add(sp.get_byte(i).as(Int))
+        acc = acc.wrapping_add(sp.get_byte(i).as(int))
         i += 1
     }
     acc
@@ -182,7 +182,7 @@ fn test_alloc_scope_and_with_bump_scope() {
     var sum = 0
     var i = 0
     while i < 32 {
-        var tmp List[Int] = [i, i + 1, i + 2, i + 3]
+        var tmp List[int] = [i, i + 1, i + 2, i + 3]
         tmp.push(i + 4)
         sum += tmp[4]
         i += 1
@@ -230,7 +230,7 @@ fn test_alloc_scope_and_with_bump_scope() {
                     var acc = 0
                     var j = 0
                     while j < 40 {
-                        var xs List[Int] = [0, j, j]
+                        var xs List[int] = [0, j, j]
                         xs.push(j * 2)
                         acc += xs[3]
                         j += 1
@@ -246,7 +246,7 @@ fn test_alloc_scope_and_with_bump_scope() {
                     var acc = 0
                     var j = 0
                     while j < 40 {
-                        var xs List[Int] = [1, j, 1 + j]
+                        var xs List[int] = [1, j, 1 + j]
                         xs.push(j * 2)
                         acc += xs[3]
                         j += 1
@@ -262,7 +262,7 @@ fn test_alloc_scope_and_with_bump_scope() {
                     var acc = 0
                     var j = 0
                     while j < 40 {
-                        var xs List[Int] = [2, j, 2 + j]
+                        var xs List[int] = [2, j, 2 + j]
                         xs.push(j * 2)
                         acc += xs[3]
                         j += 1
@@ -278,7 +278,7 @@ fn test_alloc_scope_and_with_bump_scope() {
                     var acc = 0
                     var j = 0
                     while j < 40 {
-                        var xs List[Int] = [3, j, 3 + j]
+                        var xs List[int] = [3, j, 3 + j]
                         xs.push(j * 2)
                         acc += xs[3]
                         j += 1
@@ -297,14 +297,14 @@ fn test_alloc_scope_and_with_bump_scope() {
 @test
 fn test_span_and_mut_span_zero_rc() {
     // Empty spans
-    let es = Span[UInt8].empty()
+    let es = Span[u8].empty()
     assert es.len() == 0 && es.is_empty() && es.addr() == 0
-    let em = MutSpan[UInt8].empty()
+    let em = MutSpan[u8].empty()
     assert em.len() == 0 && em.is_empty() && em.addr() == 0
 
     // Safe non-owning byte span over Bytes
     let payload = text_to_bytes("ABCDEFGH")
-    let sp = Span[UInt8].from_bytes(payload)
+    let sp = Span[u8].from_bytes(payload)
     assert sp.len() == 8 && !sp.is_empty() && sp.addr() != 0
     if sp.len == 8 {
         assert sp.get_byte(0) == 65u8
@@ -323,14 +323,14 @@ fn test_span_and_mut_span_zero_rc() {
 
     // MutSpan[UInt8] in-place mutation + zero-copy downgrade to Span[UInt8]
     let raw_bytes = unsafe { raw_alloc(16) }
-    assert (raw_bytes.as(Int)) != 0
-    var mbs = unsafe { MutSpan[UInt8].from_raw(raw_bytes, 16) }
+    assert (raw_bytes.as(int)) != 0
+    var mbs = unsafe { MutSpan[u8].from_raw(raw_bytes, 16) }
     if mbs.len == 16 {
         var i = 0
         while i < 16
             invariant mbs.len == 16
         {
-            mbs.set_byte(i, (i * 3 + 1).as(UInt8))
+            mbs.set_byte(i, (i * 3 + 1).as(u8))
             i += 1
         }
         let msub = mbs.subspan(4, 4)
@@ -346,8 +346,8 @@ fn test_span_and_mut_span_zero_rc() {
 
     // Typed MutSpan[Int] verifying Ptr[T].add scales by sizeof(Int) == 8
     let raw_ints = unsafe { raw_alloc(4 * 8) }
-    assert (raw_ints.as(Int)) != 0
-    var mis = unsafe { MutSpan[Int].from_raw(raw_ints.as(MutPtr[Int]), 4) }
+    assert (raw_ints.as(int)) != 0
+    var mis = unsafe { MutSpan[int].from_raw(raw_ints.as(MutPtr[int]), 4) }
     if mis.len == 4 {
         unsafe {
             mis.set(0, 1001)
@@ -370,21 +370,21 @@ fn test_span_and_mut_span_zero_rc() {
 fn test_volatile_mmio_reads_writes_and_updates() {
     // 64-bit MMIO register backed by aligned raw memory
     let buf64 = unsafe { raw_alloc(8) }
-    assert (buf64.as(Int)) != 0
-    let reg64 = Volatile[Int].from_ptr(buf64.as(MutPtr[Int]))
+    assert (buf64.as(int)) != 0
+    let reg64 = Volatile[int].from_ptr(buf64.as(MutPtr[int]))
     assert !reg64.is_null()
-    assert reg64.addr() == (buf64.as(Int))
+    assert reg64.addr() == (buf64.as(int))
     reg64.write(0x1122334455667788)
     assert reg64.read() == 0x1122334455667788
 
     // Read-modify-write via update()
-    reg64.update(|x Int| { x | 0xFF })
+    reg64.update(|x int| { x | 0xFF })
     assert reg64.read() == 0x11223344556677FF
 
     // Verified @mem.no_heap @mem.no_cow MMIO helper via Volatile.at(addr)
-    let addr64 = buf64.as(Int)
+    let addr64 = buf64.as(int)
     if addr64 != 0 {
-        let reg_at = unsafe { Volatile[Int].at(addr64) }
+        let reg_at = unsafe { Volatile[int].at(addr64) }
         let toggled = volatile_mmio_toggle(reg_at, 0xFF)
         assert toggled == 0x1122334455667700
         assert reg64.read() == 0x1122334455667700
@@ -395,20 +395,20 @@ fn test_volatile_mmio_reads_writes_and_updates() {
 
     // 32-bit & 8-bit width-exact volatile MMIO registers
     let buf32 = unsafe { raw_alloc(4) }
-    assert (buf32.as(Int)) != 0
-    let reg32 = Volatile[UInt32].from_ptr(buf32.as(MutPtr[UInt32]))
+    assert (buf32.as(int)) != 0
+    let reg32 = Volatile[u32].from_ptr(buf32.as(MutPtr[u32]))
     reg32.write(0xCAFEBABEu32)
     assert reg32.read() == 0xCAFEBABEu32
-    reg32.update(|v UInt32| { v ^ 0x0000FFFFu32 })
+    reg32.update(|v u32| { v ^ 0x0000FFFFu32 })
     assert reg32.read() == 0xCAFE4541u32
     unsafe { discard raw_free(buf32, 4) }
 
     let buf8 = unsafe { raw_alloc(1) }
-    assert (buf8.as(Int)) != 0
-    let reg8 = Volatile[UInt8].from_ptr(buf8.as(MutPtr[UInt8]))
+    assert (buf8.as(int)) != 0
+    let reg8 = Volatile[u8].from_ptr(buf8.as(MutPtr[u8]))
     reg8.write(0xA5u8)
     assert reg8.read() == 0xA5u8
-    reg8.update(|v UInt8| { v | 0x0Au8 })
+    reg8.update(|v u8| { v | 0x0Au8 })
     assert reg8.read() == 0xAFu8
     unsafe { discard raw_free(buf8, 1) }
 }

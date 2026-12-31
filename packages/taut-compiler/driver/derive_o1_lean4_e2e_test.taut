@@ -32,7 +32,7 @@ fn find_repo_proofs_lean4_dir() Text {
 
 pure fn build_e2e_op64_wide20_source() Text {
     let tb = text.TextBuilder.new()
-    tb.push("@ffi.repr(UInt8)\n@derive(Eq, Ord, Hash, FromRepr, Name, Display)\npub enum Op64 {\n")
+    tb.push("@ffi.repr(u8)\n@derive(Eq, Ord, Hash, FromRepr, Name, Display)\npub enum Op64 {\n")
     var i = 0
     while i < 64 {
         tb.push("    Op")
@@ -53,7 +53,7 @@ pure fn build_e2e_op64_wide20_source() Text {
     }
     tb.push("}\n\n")
     tb.push(
-        "pub pure fn trans_op(x Op64, y Op64, z Op64) Bool\n"
+        "pub pure fn trans_op(x Op64, y Op64, z Op64) bool\n"
         ++ "    requires x == y\n"
         ++ "    requires y == z\n"
         ++ "    ensures result == true\n"

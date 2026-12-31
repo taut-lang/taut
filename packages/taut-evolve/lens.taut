@@ -12,31 +12,31 @@
 
 /// Schema V1: core account state with invariant `schema_tag == 1`, `id >= 1`, `balance_cents >= 0`.
 pub record AccountV1 {
-    schema_tag    Int
-    id            Int
-    balance_cents Int
+    schema_tag    int
+    id            int
+    balance_cents int
     where schema_tag == 1 && id >= 1 && balance_cents >= 0
 }
 
 /// Schema V2: adds `tier` (`0..=5`) and `flags` (`>= 0`) while retaining V1 fields.
 pub record AccountV2 {
-    schema_tag    Int
-    id            Int
-    balance_cents Int
-    tier          Int
-    flags         Int
+    schema_tag    int
+    id            int
+    balance_cents int
+    tier          int
+    flags         int
     where schema_tag == 2 && id >= 1 && balance_cents >= 0 && tier >= 0 && tier <= 5 && flags >= 0
 }
 
 /// Schema V3: adds `region_code` (`>= 1`) and `audit_seq` (`>= 0`) while retaining V2 fields.
 pub record AccountV3 {
-    schema_tag    Int
-    id            Int
-    balance_cents Int
-    tier          Int
-    flags         Int
-    region_code   Int
-    audit_seq     Int
+    schema_tag    int
+    id            int
+    balance_cents int
+    tier          int
+    flags         int
+    region_code   int
+    audit_seq     int
     where schema_tag == 3
         && id >= 1
         && balance_cents >= 0
@@ -49,20 +49,20 @@ pub record AccountV3 {
 
 /// Sidecar archive storing V2-only fields during a temporary rollback to V1.
 pub record AccountV2Archive {
-    tier  Int
-    flags Int
+    tier  int
+    flags int
     where tier >= 0 && tier <= 5 && flags >= 0
 }
 
 impl AccountV1 {
-    pub pure fn new(id Int, balance_cents Int) AccountV1
+    pub pure fn new(id int, balance_cents int) AccountV1
         requires id >= 1 && balance_cents >= 0
         ensures result.schema_tag == 1 && result.id == id && result.balance_cents == balance_cents
     {
         AccountV1 { schema_tag = 1, id, balance_cents }
     }
 
-    pub pure fn equals(self, other AccountV1) Bool
+    pub pure fn equals(self, other AccountV1) bool
         ensures result == (self.schema_tag == other.schema_tag
         && self.id == other.id
         && self.balance_cents == other.balance_cents)
@@ -74,7 +74,7 @@ impl AccountV1 {
 }
 
 impl AccountV2 {
-    pub pure fn new(id Int, balance_cents Int, tier Int, flags Int) AccountV2
+    pub pure fn new(id int, balance_cents int, tier int, flags int) AccountV2
         requires id >= 1 && balance_cents >= 0 && tier >= 0 && tier <= 5 && flags >= 0
         ensures result.schema_tag == 2
         ensures result.id == id && result.balance_cents == balance_cents
@@ -83,7 +83,7 @@ impl AccountV2 {
         AccountV2 { schema_tag = 2, id, balance_cents, tier, flags }
     }
 
-    pub pure fn equals(self, other AccountV2) Bool
+    pub pure fn equals(self, other AccountV2) bool
         ensures result == (self.schema_tag == other.schema_tag
         && self.id == other.id
         && self.balance_cents == other.balance_cents
@@ -100,12 +100,12 @@ impl AccountV2 {
 
 impl AccountV3 {
     pub pure fn new(
-        id Int,
-        balance_cents Int,
-        tier Int,
-        flags Int,
-        region_code Int,
-        audit_seq Int
+        id int,
+        balance_cents int,
+        tier int,
+        flags int,
+        region_code int,
+        audit_seq int
     ) AccountV3
         requires id >= 1 && balance_cents >= 0
         requires tier >= 0 && tier <= 5 && flags >= 0
@@ -118,7 +118,7 @@ impl AccountV3 {
         AccountV3 { schema_tag = 3, id, balance_cents, tier, flags, region_code, audit_seq }
     }
 
-    pub pure fn equals(self, other AccountV3) Bool
+    pub pure fn equals(self, other AccountV3) bool
         ensures result == (self.schema_tag == other.schema_tag
         && self.id == other.id
         && self.balance_cents == other.balance_cents
@@ -143,13 +143,13 @@ impl AccountV3 {
 
 /// Bidirectional lens between `AccountV2` (source) and `AccountV1` (view), with defaults for cold upgrade.
 pub record AccountV2Lens {
-    default_tier  Int
-    default_flags Int
+    default_tier  int
+    default_flags int
     where default_tier >= 0 && default_tier <= 5 && default_flags >= 0
 }
 
 impl AccountV2Lens {
-    pub pure fn new(default_tier Int, default_flags Int) AccountV2Lens
+    pub pure fn new(default_tier int, default_flags int) AccountV2Lens
         requires default_tier >= 0 && default_tier <= 5 && default_flags >= 0
         ensures result.default_tier == default_tier && result.default_flags == default_flags
     {
@@ -219,13 +219,13 @@ impl AccountV2Lens {
 
 /// Bidirectional lens between `AccountV3` (source) and `AccountV2` (view).
 pub record AccountV3Lens {
-    default_region_code Int
-    default_audit_seq   Int
+    default_region_code int
+    default_audit_seq   int
     where default_region_code >= 1 && default_audit_seq >= 0
 }
 
 impl AccountV3Lens {
-    pub pure fn new(default_region_code Int, default_audit_seq Int) AccountV3Lens
+    pub pure fn new(default_region_code int, default_audit_seq int) AccountV3Lens
         requires default_region_code >= 1 && default_audit_seq >= 0
         ensures result.default_region_code == default_region_code
         ensures result.default_audit_seq == default_audit_seq
@@ -338,14 +338,14 @@ impl ComposedAccountLens {
 
 impl AccountV2Lens {
     /// Law 1 (`GetPut`) for `AccountV2Lens`: `put(s, get(s)) == s`.
-    pub ghost pure fn theorem_v2_lens_get_put(self, s AccountV2) Bool
+    pub ghost pure fn theorem_v2_lens_get_put(self, s AccountV2) bool
         ensures result
     {
         self.put(s, self.get(s)).equals(s)
     }
 
     /// Law 2 (`PutGet`) for `AccountV2Lens`: `get(put(s, v)) == v`.
-    pub ghost pure fn theorem_v2_lens_put_get(self, s AccountV2, v AccountV1) Bool
+    pub ghost pure fn theorem_v2_lens_put_get(self, s AccountV2, v AccountV1) bool
         ensures result
     {
         self.get(self.put(s, v)).equals(v)
@@ -357,21 +357,21 @@ impl AccountV2Lens {
         s AccountV2,
         v1 AccountV1,
         v2 AccountV1
-    ) Bool
+    ) bool
         ensures result
     {
         self.put(self.put(s, v1), v2).equals(self.put(s, v2))
     }
 
     /// Upgrade round-trip for `AccountV2Lens`: `get(upgrade(v)) == v`.
-    pub ghost pure fn theorem_v2_lens_upgrade_roundtrip(self, v AccountV1) Bool
+    pub ghost pure fn theorem_v2_lens_upgrade_roundtrip(self, v AccountV1) bool
         ensures result
     {
         self.get(self.upgrade(v)).equals(v)
     }
 
     /// Archive-backed rollback + re-upgrade is 100% lossless: `reup(down(s), arch(s)) == s`.
-    pub ghost pure fn theorem_v2_archive_reup_lossless(self, s AccountV2) Bool
+    pub ghost pure fn theorem_v2_archive_reup_lossless(self, s AccountV2) bool
         ensures result
     {
         let v1 = self.get(s)
@@ -382,14 +382,14 @@ impl AccountV2Lens {
 
 impl AccountV3Lens {
     /// Law 1 (`GetPut`) for `AccountV3Lens`: `put(s, get(s)) == s`.
-    pub ghost pure fn theorem_v3_lens_get_put(self, s AccountV3) Bool
+    pub ghost pure fn theorem_v3_lens_get_put(self, s AccountV3) bool
         ensures result
     {
         self.put(s, self.get(s)).equals(s)
     }
 
     /// Law 2 (`PutGet`) for `AccountV3Lens`: `get(put(s, v)) == v`.
-    pub ghost pure fn theorem_v3_lens_put_get(self, s AccountV3, v AccountV2) Bool
+    pub ghost pure fn theorem_v3_lens_put_get(self, s AccountV3, v AccountV2) bool
         ensures result
     {
         self.get(self.put(s, v)).equals(v)
@@ -401,7 +401,7 @@ impl AccountV3Lens {
         s AccountV3,
         v1 AccountV2,
         v2 AccountV2
-    ) Bool
+    ) bool
         ensures result
     {
         self.put(self.put(s, v1), v2).equals(self.put(s, v2))
@@ -410,7 +410,7 @@ impl AccountV3Lens {
 
 impl ComposedAccountLens {
     /// Composition Preservation — Law 1 (`GetPut`): `(outer ∘ inner).put(s, (outer ∘ inner).get(s)) == s`.
-    pub ghost pure fn theorem_composed_lens_get_put(self, s AccountV3) Bool
+    pub ghost pure fn theorem_composed_lens_get_put(self, s AccountV3) bool
         ensures result
     {
         self.put(s, self.get(s)).equals(s)
@@ -421,7 +421,7 @@ impl ComposedAccountLens {
         self,
         s AccountV3,
         v AccountV1
-    ) Bool
+    ) bool
         ensures result
     {
         self.get(self.put(s, v)).equals(v)
@@ -433,7 +433,7 @@ impl ComposedAccountLens {
         s AccountV3,
         v1 AccountV1,
         v2 AccountV1
-    ) Bool
+    ) bool
         ensures result
     {
         self.put(self.put(s, v1), v2).equals(self.put(s, v2))
@@ -443,7 +443,7 @@ impl ComposedAccountLens {
     pub ghost pure fn theorem_composed_lens_upgrade_roundtrip(
         self,
         v AccountV1
-    ) Bool
+    ) bool
         ensures result
     {
         self.get(self.upgrade(v)).equals(v)
@@ -455,34 +455,34 @@ impl ComposedAccountLens {
 // =========================================================================
 
 pub record Coord2 {
-    x Int
-    y Int
+    x int
+    y int
 }
 
 pub record Coord3 {
-    x Int
-    y Int
-    z Int
+    x int
+    y int
+    z int
 }
 
 impl Coord2 {
-    pub pure fn new(x Int, y Int) Coord2 {
+    pub pure fn new(x int, y int) Coord2 {
         Coord2 { x, y }
     }
 
-    pub pure fn equals(self, other Coord2) Bool
+    pub pure fn equals(self, other Coord2) bool
         ensures result == (self.x == other.x && self.y == other.y)
     {
         self.x == other.x && self.y == other.y
     }
 
-    pub pure fn get_x(self) Int
+    pub pure fn get_x(self) int
         ensures result == self.x
     {
         self.x
     }
 
-    pub pure fn put_x(self, nx Int) Coord2
+    pub pure fn put_x(self, nx int) Coord2
         ensures result.x == nx && result.y == self.y
     {
         Coord2 { x = nx, y = self.y }
@@ -490,11 +490,11 @@ impl Coord2 {
 }
 
 impl Coord3 {
-    pub pure fn new(x Int, y Int, z Int) Coord3 {
+    pub pure fn new(x int, y int, z int) Coord3 {
         Coord3 { x, y, z }
     }
 
-    pub pure fn equals(self, other Coord3) Bool
+    pub pure fn equals(self, other Coord3) bool
         ensures result == (self.x == other.x && self.y == other.y && self.z == other.z)
     {
         self.x == other.x && self.y == other.y && self.z == other.z
@@ -513,13 +513,13 @@ impl Coord3 {
     }
 
     /// Composed lens `Coord3 <-> Int` via `Coord3 <-> Coord2` ∘ `Coord2 <-> Int`.
-    pub pure fn get_x_composed(self) Int
+    pub pure fn get_x_composed(self) int
         ensures result == self.x
     {
         self.get_xy().get_x()
     }
 
-    pub pure fn put_x_composed(self, nx Int) Coord3
+    pub pure fn put_x_composed(self, nx int) Coord3
         ensures result.x == nx && result.y == self.y && result.z == self.z
     {
         let xy = self.get_xy()
@@ -528,7 +528,7 @@ impl Coord3 {
     }
 
     /// Proves all three well-behaved lens laws (`GetPut`, `PutGet`, `PutPut`) for composed `Coord3 <-> Int`.
-    pub ghost pure fn theorem_coord_composed_lens_laws(self, v1 Int, v2 Int) Bool
+    pub ghost pure fn theorem_coord_composed_lens_laws(self, v1 Int, v2 Int) bool
         ensures result
     {
         let gx = self.get_x_composed()

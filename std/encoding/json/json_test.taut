@@ -7,16 +7,16 @@ import std.encoding.wire
 import std.ffi
 
 @derive(Eq, Json)
-pub type AttemptSeq = Int where self >= 1
+pub type AttemptSeq = int where self >= 1
 
 @derive(Eq, Json)
-pub type MicroUSD = Int where 0 <= self && self <= 1000000
+pub type MicroUSD = int where 0 <= self && self <= 1000000
 
 @derive(Eq, Json)
 pub type UntrustedPayload = Text
 
 @derive(Eq, Json)
-pub type EnumOnlyScore = Int where 1 <= self && self <= 100
+pub type EnumOnlyScore = int where 1 <= self && self <= 100
 
 @derive(Eq, Json)
 pub type CustomInherentTag = Text
@@ -30,14 +30,14 @@ impl CustomInherentTag {
     }
 }
 
-pub alias MinTen = Int where self >= 10
-pub alias MaxFifty = Int where self <= 50
+pub alias MinTen = int where self >= 10
+pub alias MaxFifty = int where self <= 50
 
 @derive(Eq, ToJson, FromJson, JsonSchema)
 pub record BoundedNumericRecord {
-    pub small_i8   Int8
-    pub small_u16  UInt16
-    pub capped_u8  UInt8 where self <= 100
+    pub small_i8   i8
+    pub small_u16  u16
+    pub capped_u8  u8 where self <= 100
     pub floor_kept MinTen where self >= 0
     pub ceil_kept  MaxFifty where self <= 100
     pub custom_tag CustomInherentTag
@@ -54,14 +54,14 @@ pub enum DualPathStatus {
 @serde.rename_all("camelCase")
 @derive(Eq, ToJson, FromJson, Serialize, Deserialize, JsonSchema)
 pub record DualPathRecord {
-    pub job_id        Int
+    pub job_id        int
     @serde.rename("explicit_name")
     pub internal_name Text
     @serde.rename("")
-    pub empty_key     Int
+    pub empty_key     int
     pub status        DualPathStatus
     @serde.skip
-    pub is_admin      Bool = false
+    pub is_admin      bool = false
     @serde.skip
     pub secret_note   Option[Text]
     @serde.skip
@@ -75,14 +75,14 @@ pub record DualPathRecord {
 @derive(Eq, ToJson, FromJson, Serialize, Deserialize, JsonSchema)
 pub enum DualMultiEvent {
     Noop
-    PingCode(UInt8)
-    TransferPair(Int, Text)
-    AuditTuple(UInt8, Option[Text], List[Int])
+    PingCode(u8)
+    TransferPair(int, Text)
+    AuditTuple(u8, Option[Text], List[int])
 }
 
 @derive(Eq, ToJson, FromJson, Serialize, Deserialize, JsonSchema)
 pub record EmptyDefaultRec {
-    pub x Int = 1
+    pub x int = 1
 }
 
 @serde.tag("kind")
@@ -108,8 +108,8 @@ pub record RefinedStreamRecord {
 
 @derive(Eq, ToJson, FromJson, JsonSchema)
 pub record Map {
-    pub width  Int
-    pub height Int
+    pub width  int
+    pub height int
 }
 
 @derive(Eq, ToJson, FromJson, JsonSchema)
@@ -118,7 +118,7 @@ pub record LevelScene {
     pub board Map
 }
 
-@ffi.repr(UInt8)
+@ffi.repr(u8)
 @serde.untagged_str
 @serde.rename_all("snake_case")
 @derive(Eq, ToJson, FromJson, JsonSchema)
@@ -128,7 +128,7 @@ pub enum WireStatus {
     FailedHard = 2
 }
 
-@ffi.repr(UInt8)
+@ffi.repr(u8)
 @derive(Eq, ToJson, FromJson, JsonSchema)
 pub enum TaggedReprCode {
     OkCode    = 0
@@ -140,7 +140,7 @@ pub enum TaskOutcome {
     Queued
     Started(AttemptSeq)
     CompletedOk(AttemptSeq, MicroUSD)
-    Audited(AttemptSeq, Option[UntrustedPayload], List[Int])
+    Audited(AttemptSeq, Option[UntrustedPayload], List[int])
 }
 
 @serde.tag("kind")
@@ -148,13 +148,13 @@ pub enum TaskOutcome {
 @derive(Eq, ToJson, FromJson, JsonSchema)
 pub enum DispatchEvent {
     Queued
-    HTTPServer(Int)
+    HTTPServer(int)
     BatchResult(AttemptSeq, MicroUSD, WireStatus)
 }
 
 @derive(Eq, ToJson, FromJson, JsonSchema)
 pub enum StandaloneDistinctEnum {
-    Scored(EnumOnlyScore, Int)
+    Scored(EnumOnlyScore, int)
 }
 
 @serde.untagged_str
@@ -200,8 +200,8 @@ pub enum PascalKind {
 @serde.rename_all("camelCase")
 @derive(Eq, ToJson, FromJson, JsonSchema)
 pub record CamelRecord {
-    pub user_id         Int
-    pub max_retry_count Int
+    pub user_id         int
+    pub max_retry_count int
     @serde.rename("explicit_key")
     pub custom_field    Text
     @serde.skip_if_none
@@ -212,28 +212,28 @@ pub record CamelRecord {
 @derive(Eq, ToJson, FromJson, JsonSchema)
 pub record SnakeRecord {
     pub FirstName Text
-    pub HTTPPort  Int
+    pub HTTPPort  int
 }
 
 @serde.rename_all("SCREAMING_SNAKE_CASE")
 @derive(Eq, ToJson, FromJson, JsonSchema)
 pub record ScreamingRecord {
     pub api_key     Text
-    pub retry_limit Int
+    pub retry_limit int
 }
 
 @serde.rename_all("kebab-case")
 @derive(Eq, ToJson, FromJson, JsonSchema)
 pub record KebabRecord {
     pub content_type Text
-    pub max_age      Int
+    pub max_age      int
 }
 
 @serde.rename_all("PascalCase")
 @derive(Eq, ToJson, FromJson, JsonSchema)
 pub record PascalRecord {
-    pub order_id    Int
-    pub total_cents Int
+    pub order_id    int
+    pub total_cents int
 }
 
 @serde.rename_all("camelCase")
@@ -244,7 +244,7 @@ pub record PaymentEnvelope {
     pub raw_body    UntrustedPayload
     pub wire_status WireStatus
     pub repr_code   TaggedReprCode
-    pub priority    UInt8
+    pub priority    u8
     pub outcome     TaskOutcome
     @serde.skip_if_none
     pub bonus_usd   Option[MicroUSD] = None
@@ -673,7 +673,7 @@ fn test_json_derive_distinct_and_ffi_repr_compatibility() {
         raw_body = UntrustedPayload.from("payload-xyz"),
         wire_status = WireStatus.Ready,
         repr_code = TaggedReprCode.RetryCode,
-        priority = 7.as(UInt8),
+        priority = 7.as(u8),
         outcome = TaskOutcome.CompletedOk(AttemptSeq.from(2), MicroUSD.from(125000)),
         bonus_usd = Some(MicroUSD.from(1000)),
     }
@@ -910,7 +910,7 @@ fn test_json_streaming_serde_parity_skip_and_empty_rename() {
         Err(_) => false
     }
 
-    let e1 = DualMultiEvent.PingCode(42.as(UInt8))
+    let e1 = DualMultiEvent.PingCode(42.as(u8))
     assert encode(e1) == to_json_string(e1)
     assert to_json_string(e1) == "{\"kind\":\"ping_code\",\"value\":42}"
     assert match from_json_string[DualMultiEvent]("{\"kind\":\"ping_code\",\"value\":42}") {
@@ -926,7 +926,7 @@ fn test_json_streaming_serde_parity_skip_and_empty_rename() {
         Err(_) => false
     }
 
-    let e3 = DualMultiEvent.AuditTuple(7.as(UInt8), None, [1, 2, 3])
+    let e3 = DualMultiEvent.AuditTuple(7.as(u8), None, [1, 2, 3])
     assert encode(e3) == to_json_string(e3)
     assert to_json_string(e3) == "{\"kind\":\"audit_tuple\",\"values\":[7,null,[1,2,3]]}"
     assert match from_json_string[DualMultiEvent]("{\"kind\":\"audit_tuple\",\"values\":[7,null,[1,2,3]]}") {
@@ -1045,12 +1045,12 @@ fn test_json_streaming_payload_before_tag_and_container_refinements() {
         Ok(v) => v == p_pair
         Err(_) => false
     }
-    let p_ping = DualMultiEvent.PingCode(42.as(UInt8))
+    let p_ping = DualMultiEvent.PingCode(42.as(u8))
     assert match from_json_string[DualMultiEvent]("{\"value\":42,\"kind\":\"ping_code\"}") {
         Ok(v) => v == p_ping
         Err(_) => false
     }
-    let p_audit = DualMultiEvent.AuditTuple(7.as(UInt8), None, [1, 2, 3])
+    let p_audit = DualMultiEvent.AuditTuple(7.as(u8), None, [1, 2, 3])
     assert match from_json_string[DualMultiEvent]("{\"values\":[7,null,[1,2,3]],\"kind\":\"audit_tuple\"}") {
         Ok(v) => v == p_audit
         Err(_) => false
@@ -1358,7 +1358,7 @@ fn test_json_streaming_payload_before_tag_and_container_refinements() {
 @serde.rename_all("camelCase")
 @derive(ToJson, FromJson, JsonSchema)
 record GenericEnvelope[T] {
-    request_id Int
+    request_id int
     payload    T
     extra_opt  Option[T]
     item_list  List[T]
@@ -1366,12 +1366,12 @@ record GenericEnvelope[T] {
 
 @derive(ToJson, FromJson, JsonSchema)
 record GenericOuterReply {
-    envelope GenericEnvelope[Int]
+    envelope GenericEnvelope[int]
 }
 
 @test
 fn test_json_derive_generic_record_schema_and_roundtrip() {
-    let sch_int = GenericEnvelope[Int].json_schema()
+    let sch_int = GenericEnvelope[int].json_schema()
     let props_int = match sch_int.get("properties") {
         Some(p) => p
         None => JNull
@@ -1411,7 +1411,7 @@ fn test_json_derive_generic_record_schema_and_roundtrip() {
     }
     let wire_s = encode(env)
     assert wire_s == "{\"requestId\":7,\"payload\":42,\"extraOpt\":9,\"itemList\":[1,2]}"
-    assert match decode[GenericEnvelope[Int]](wire_s) {
+    assert match decode[GenericEnvelope[int]](wire_s) {
         Ok(v) => v.request_id == 7 && v.payload == 42 && v.extra_opt == Some(9) && len(v.item_list) == 2
         Err(_) => false
     }
@@ -1467,7 +1467,7 @@ fn test_json_derive_generic_skip_if_none_option_json_value_preserves_some_jnull(
     }
 
     // Ordinary `Option[Int]` STILL decodes `"payload": null` -> `None`!
-    assert match decode[GenericSkipOptBox[Int]]("{\"payload\":null}") {
+    assert match decode[GenericSkipOptBox[int]]("{\"payload\":null}") {
         Ok(v) => match v.payload {
             None => true
             Some(_) => false
@@ -1504,7 +1504,7 @@ fn test_json_derive_generic_skip_if_none_option_json_value_preserves_some_jnull(
         Ok(None) => true
         _ => false
     }
-    assert match Option[Int].from_json(JNull) {
+    assert match Option[int].from_json(JNull) {
         Ok(None) => true
         _ => false
     }

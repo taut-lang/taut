@@ -20,14 +20,14 @@ pub enum SbfRej {
 }
 
 pub record SbfState {
-    mem_x Int
-    mem_y Int
-    sb0_x Int
-    sb1_y Int
-    pc0 Int
-    pc1 Int
-    r0 Int
-    r1 Int
+    mem_x int
+    mem_y int
+    sb0_x int
+    sb1_y int
+    pc0 int
+    pc1 int
+    r0 int
+    r1 int
     where 0 <= mem_x && mem_x <= 1 && 0 <= mem_y && mem_y <= 1
         && -1 <= sb0_x && sb0_x <= 1 && -1 <= sb1_y && sb1_y <= 1
         && 0 <= pc0 && pc0 <= 3 && 0 <= pc1 && pc1 <= 3
@@ -42,7 +42,7 @@ pub pure fn sbf_evs(_s SbfState) List[SbfEv] {
     [T0StoreX, T0Fence, T0LoadY, T1StoreY, T1Fence, T1LoadX, Drain0, Drain1]
 }
 
-pub pure fn inv_sbf_sc(s SbfState) Bool {
+pub pure fn inv_sbf_sc(s SbfState) bool {
     !(s.pc0 == 3 && s.pc1 == 3 && s.r0 == 0 && s.r1 == 0)
 }
 
@@ -71,4 +71,4 @@ impl StateMachine for SbfState {
     }
 }
 
-pub fn main() Int { 0 }
+pub fn main() int { 0 }

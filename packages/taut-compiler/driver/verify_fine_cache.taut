@@ -28,20 +28,20 @@ pub record FnModuleBinding {
 }
 
 pub record VerifyFineCacheStats {
-    pub is_target_dependent      Bool
+    pub is_target_dependent      bool
     pub target_key               Text
-    pub pkg_tautmeta_hit         Bool
-    pub fn_cache_hits            Int
-    pub fn_cache_misses          Int
-    pub corrupt_rejects          Int
-    pub fns_verified             Int
-    pub watchdog_budget_exceeded Bool
-    pub watchdog_flagged_fns     Int
+    pub pkg_tautmeta_hit         bool
+    pub fn_cache_hits            int
+    pub fn_cache_misses          int
+    pub corrupt_rejects          int
+    pub fns_verified             int
+    pub watchdog_budget_exceeded bool
+    pub watchdog_flagged_fns     int
     pub watchdog_advisory        Text
 }
 
 impl VerifyFineCacheStats {
-    pub pure fn empty(is_target_dep Bool, target_key Text) VerifyFineCacheStats {
+    pub pure fn empty(is_target_dep bool, target_key Text) VerifyFineCacheStats {
         VerifyFineCacheStats {
             is_target_dependent = is_target_dep
             target_key = target_key
@@ -80,11 +80,11 @@ impl VerifyFineCacheStats {
 
 record TautMetaCacheRecord {
     target_key         Text
-    is_target_dep      Bool
-    l0_proofs          Int
-    farkas_certified   Int
-    bv_certified       Int
-    clauses_proved     Int
+    is_target_dep      bool
+    l0_proofs          int
+    farkas_certified   int
+    bv_certified       int
+    clauses_proved     int
     fn_seeds           List[tv.CachedFnProofSeed]
     fn_modules         List[Text]
     proved_sites       List[tv.ProvedSiteEntry]
@@ -216,7 +216,7 @@ impl VerifyFineCache {
         crypto.crypto_sha256_hex(b.finish())
     }
 
-    pure fn find_text_idx(xs List[Text], key Text) Int {
+    pure fn find_text_idx(xs List[Text], key Text) int {
         var i = 0
         while i < xs.len() {
             if xs[i] == key { return i }
@@ -318,8 +318,8 @@ impl VerifyFineCache {
 
     pure fn fn_cache_key(
         target_key Text,
-        strict_overflow Bool,
-        max_z3_per_fn Int,
+        strict_overflow bool,
+        max_z3_per_fn int,
         ext_dep_sha Text,
         embed_sha Text,
         fn_name Text,
@@ -336,8 +336,8 @@ impl VerifyFineCache {
 
     pure fn pkg_tautmeta_key(
         target_key Text,
-        strict_overflow Bool,
-        max_z3_per_fn Int,
+        strict_overflow bool,
+        max_z3_per_fn int,
         ext_dep_sha Text,
         embed_sha Text,
         exp_src_sha Text
@@ -519,7 +519,7 @@ impl VerifyFineCache {
     pure fn find_seed_at_or_scan(
         seeds List[tv.CachedFnProofSeed],
         fn_name Text,
-        inout cursor Int
+        inout cursor int
     ) Option[tv.CachedFnProofSeed] {
         if cursor >= 0 && cursor < seeds.len() && seeds[cursor].fn_name == fn_name {
             let s = seeds[cursor]
@@ -544,7 +544,7 @@ impl VerifyFineCache {
         tm_rec TautMetaCacheRecord,
         fn_mod_map List[FnModuleBinding],
         default_module Text,
-        want_profile Bool,
+        want_profile bool,
         inout stats VerifyFineCacheStats,
         inout prof VerifyProfileReport
     ) Option[tv.VerifyReport]
@@ -661,7 +661,7 @@ impl VerifyFineCache {
     /// per-function profiling (`--profile-slow-fns` / `--profile-json`).
     /// Zero profiling overhead when profiling flags are disabled; strictly fail-closed on cache misses,
     /// corrupt seals, target mismatches, or upstream interface/type mutations!
-    pure fn program_imports_lean(arena syntax.AstArena, prog syntax.ProgramNode) Bool {
+    pure fn program_imports_lean(arena syntax.AstArena, prog syntax.ProgramNode) bool {
         var i = 0
         while i < prog.decls.len() {
             let did = prog.decls[i]
@@ -855,7 +855,7 @@ impl VerifyFineCache {
         prev_bundle_opt Option[TautMetaBinBundle],
         fn_mod_map List[FnModuleBinding],
         default_module Text,
-        want_profile Bool,
+        want_profile bool,
         sorry_taint tv.SorryTaintReport,
         inout stats VerifyFineCacheStats,
         inout prof VerifyProfileReport
@@ -974,11 +974,11 @@ impl VerifyFineCache {
         ext_dep_sha Text,
         embed_sha Text,
         fns_dir Text,
-        inout fns_dir_ready Bool,
+        inout fns_dir_ready bool,
         prev_bundle_opt Option[TautMetaBinBundle],
         fn_mod_map List[FnModuleBinding],
         default_module Text,
-        want_profile Bool,
+        want_profile bool,
         sorry_taint tv.SorryTaintReport,
         run_t0 time.Instant,
         inout wd tv.VerifyWatchdog,
@@ -988,8 +988,8 @@ impl VerifyFineCache {
         inout saved_seeds List[tv.CachedFnProofSeed],
         inout saved_mods List[Text],
         par_batch_opt Option[ParallelShardBatch],
-        order_idx Int,
-        inout any_par_mismatch Bool
+        order_idx int,
+        inout any_par_mismatch bool
     )
         ensures saved_seeds.len() >= old(saved_seeds.len()) && saved_mods.len() >= old(saved_mods.len())
         && prof.entries.len() >= old(prof.entries.len())
@@ -1196,7 +1196,7 @@ impl VerifyFineCache {
     }
 
     /// Emits `--profile-json <path>` and/or prints the `--profile-slow-fns [N]` table.
-    pub fn emit_profile_outputs(prof VerifyProfileReport, opts CompileOptions) Result[Bool, Text]
+    pub fn emit_profile_outputs(prof VerifyProfileReport, opts CompileOptions) Result[bool, Text]
         ensures match result { Ok(_) => true, Err(_) => opts.profile_json_path.len() > 0 }
     {
         if !opts.profile_json_path.is_empty() {

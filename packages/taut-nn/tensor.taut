@@ -17,9 +17,9 @@ pub import taut_nn.finite.{
     matmul_bound_fits_target, classify_non_finite_f64, classify_for_target_fmt,
 }
 
-pub alias Dim          = Int   where self >= 1
-pub alias PosFloat     = Float where is_finite(self) && self > 0.0
-pub alias UnitInterval = Float where is_finite(self) && self >= 0.0 && self <= 1.0
+pub alias Dim          = int   where self >= 1
+pub alias PosFloat     = float where is_finite(self) && self > 0.0
+pub alias UnitInterval = float where is_finite(self) && self >= 0.0 && self <= 1.0
 
 attr lean_model(pin Text)
 
@@ -28,22 +28,22 @@ attr lean_model(pin Text)
 // =========================================================================
 
 @verify.lean("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_nn_abs_contract")
-pub pure fn nn_abs(x Float) Float {
+pub pure fn nn_abs(x float) float {
     if x < 0.0 { 0.0 - x } else { x }
 }
 
 @verify.lean("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_nn_min_contract")
-pub pure fn nn_min(a Float, b Float) Float {
+pub pure fn nn_min(a float, b float) float {
     if a < b { a } else { b }
 }
 
 @verify.lean("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_nn_max_contract")
-pub pure fn nn_max(a Float, b Float) Float {
+pub pure fn nn_max(a float, b float) float {
     if a > b { a } else { b }
 }
 
 @verify.lean("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_nn_sqrt_contract")
-pub pure fn nn_sqrt(x Float) Float {
+pub pure fn nn_sqrt(x float) float {
     if !is_finite(x) || x <= 0.0 { return 0.0 }
     var s = x
     var scale = 1.0
@@ -77,7 +77,7 @@ pub pure fn nn_sqrt(x Float) Float {
 }
 
 @verify.lean("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_nn_exp_contract")
-pub pure fn nn_exp(x Float) Float {
+pub pure fn nn_exp(x float) float {
     if !is_finite(x) {
         return if x > 0.0 { 235385266837019985.0 } else { 0.0 }
     }
@@ -85,8 +85,8 @@ pub pure fn nn_exp(x Float) Float {
     let ln2 = 0.6931471805599453
     let inv_ln2 = 1.4426950408889634
     let kf = xc * inv_ln2
-    let k = if kf >= 0.0 { ((kf + 0.5).as!(Int)) } else { ((kf - 0.5).as!(Int)) }
-    let r = xc - (k.as(Float)) * ln2
+    let k = if kf >= 0.0 { ((kf + 0.5).as!(int)) } else { ((kf - 0.5).as!(int)) }
+    let r = xc - (k.as(float)) * ln2
     // Degree-10 Horner Taylor polynomial on |r| <= 0.347 (accuracy < 1e-13)
     var p = 1.0 + r / 10.0
     p = 1.0 + r * p / 9.0
@@ -119,7 +119,7 @@ pub pure fn nn_exp(x Float) Float {
 }
 
 @verify.lean("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_nn_ln_contract")
-pub pure fn nn_ln(x Float) Float {
+pub pure fn nn_ln(x float) float {
     if !is_finite(x) { return 0.0 }
     let xc = if x < 0.000000000001 { 0.000000000001 } else { x }
     var m = xc
@@ -154,11 +154,11 @@ pub pure fn nn_ln(x Float) Float {
     sum += term / 9.0
     term = term * y2
     sum += term / 11.0
-    2.0 * sum + (k.as(Float)) * 0.6931471805599453
+    2.0 * sum + (k.as(float)) * 0.6931471805599453
 }
 
 @verify.lean("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_nn_tanh_contract")
-pub pure fn nn_tanh(x Float) Float {
+pub pure fn nn_tanh(x float) float {
     if !is_finite(x) {
         return if x > 0.0 { 1.0 } else if x < 0.0 { -1.0 } else { 0.0 }
     }
@@ -175,11 +175,11 @@ pub pure fn nn_tanh(x Float) Float {
 
 /// Deterministic LCG pseudo-random initializer in `[-scale, scale]` for reproducible neural weights.
 @verify.lean("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_nn_det_weight_contract")
-pub pure fn nn_det_weight(seed Int, idx Int, scale Float) Float {
+pub pure fn nn_det_weight(seed int, idx int, scale float) float {
     let mixed = wrapping { seed * 1103515245 + idx * 12345 + 98765 }
     let pos = mixed & 9223372036854775807
     let h = (pos % 20001) - 10000
-    ((h.as(Float)) / 10000.0) * scale
+    ((h.as(float)) / 10000.0) * scale
 }
 
 // =========================================================================
@@ -187,14 +187,14 @@ pub pure fn nn_det_weight(seed Int, idx Int, scale Float) Float {
 // =========================================================================
 
 pub record AdamWParamState {
-    m    List[Float]
-    v    List[Float]
-    step Int
+    m    List[float]
+    v    List[float]
+    step int
 }
 
-pub pure fn adamw_state_new(n Int) AdamWParamState {
-    var m List[Float] = []
-    var v List[Float] = []
+pub pure fn adamw_state_new(n int) AdamWParamState {
+    var m List[float] = []
+    var v List[float] = []
     var i = 0
     while i < n {
         m.push(0.0)
@@ -204,7 +204,7 @@ pub pure fn adamw_state_new(n Int) AdamWParamState {
     AdamWParamState { m, v, step = 0 }
 }
 
-pure fn nn_pow_f(base Float, exp_i Int) Float {
+pure fn nn_pow_f(base float, exp_i int) float {
     let lim = if exp_i > 4096 { 4096 } else if exp_i < 0 { 0 } else { exp_i }
     var r = 1.0
     var i = 0
@@ -219,8 +219,8 @@ pure fn nn_pow_f(base Float, exp_i Int) Float {
 
 /// Verified SGD parameter step with optional weight decay (`p = p * (1 - lr * wd) - lr * grad`).
 pub pure fn sgd_step(
-    inout param List[Float],
-    grad List[Float],
+    inout param List[float],
+    grad List[float],
     lr PosFloat,
     weight_decay types.NonNegFloat,
 )
@@ -240,7 +240,7 @@ pub pure fn sgd_step(
 
 /// 256-bit `Float32x8` SIMD FMA dot product over packed `List[Float32]` vectors (zero heap allocs in AOT).
 @verify.lean("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_nn_dot_f32_simd_contract")
-pub pure fn dot_f32_simd(a List[Float32], b List[Float32]) Float32 {
+pub pure fn dot_f32_simd(a List[f32], b List[f32]) f32 {
     let na = a.len()
     let nb = b.len()
     let n = if na < nb { na } else { nb }
@@ -264,8 +264,8 @@ pub pure fn dot_f32_simd(a List[Float32], b List[Float32]) Float32 {
 
 /// Verified decoupled AdamW parameter step (`eps: PosFloat` statically proves denominator `> 0.0`).
 pub pure fn adamw_step(
-    inout param List[Float],
-    grad List[Float],
+    inout param List[float],
+    grad List[float],
     inout st AdamWParamState,
     lr PosFloat,
     beta1 UnitInterval,

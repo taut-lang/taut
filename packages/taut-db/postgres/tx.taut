@@ -6,7 +6,7 @@ import std.core as ops
 
 impl PgTx {
     @lean_model("proofs/lean4/Tier2PackagesSoundness.lean#thm_pg_tx_lifecycle_contract")
-    fn check_active_gen(inout self, cli PgClient) Result[Bool, PgError] {
+    fn check_active_gen(inout self, cli PgClient) Result[bool, PgError] {
         if cli.fd != self.conn_fd || self.tx_gen <= 0 || atomic_load(cli.active_tx_gen, 2) != self.tx_gen {
             return Err(PgError.TxStateError("PgTx generation token does not match active PgClient transaction"))
         }
@@ -39,7 +39,7 @@ impl PgTx {
         inout cli PgClient,
         sql Text,
         params List[PgValue],
-        binary_results Bool
+        binary_results bool
     ) Result[List[PgTypedRow], PgError] {
         discard self.check_active_gen(cli)?
         cli.query_typed(sql, params, binary_results)
@@ -50,7 +50,7 @@ impl PgTx {
     /// If the transaction previously entered `FailedTx` (`'E'`), automatically issues `ROLLBACK`
     /// to restore the connection cleanly and returns `Err(TxStateError)`.
     @lean_model("proofs/lean4/Tier2PackagesSoundness.lean#thm_pg_tx_lifecycle_contract")
-    pub fn commit(self, inout cli PgClient) Result[Bool, PgError] {
+    pub fn commit(self, inout cli PgClient) Result[bool, PgError] {
         if cli.fd != self.conn_fd || self.tx_gen <= 0 || atomic_load(cli.active_tx_gen, 2) != self.tx_gen {
             return Err(PgError.TxStateError("PgTx.commit called with stale or mismatched PgClient transaction"))
         }
@@ -70,7 +70,7 @@ impl PgTx {
     /// Rolls back the transaction and consumes `self` (`@linear` E0821).
     /// Validates `tx_gen == cli.active_tx_gen` before issuing any wire command.
     @lean_model("proofs/lean4/Tier2PackagesSoundness.lean#thm_pg_tx_lifecycle_contract")
-    pub fn rollback(self, inout cli PgClient) Result[Bool, PgError] {
+    pub fn rollback(self, inout cli PgClient) Result[bool, PgError] {
         if cli.fd != self.conn_fd || self.tx_gen <= 0 || atomic_load(cli.active_tx_gen, 2) != self.tx_gen {
             return Err(PgError.TxStateError("PgTx.rollback called with stale or mismatched PgClient transaction"))
         }
@@ -87,7 +87,7 @@ impl PgTx {
 /// Uses `pg_encode_ssl_request()` and returns `Ok(true)` if the server replied `'S'`
 /// (ready to wrap `fd` with `std/net/tls.taut` `TlsStream`), or `Ok(false)` on `'N'`.
 @lean_model("proofs/lean4/Tier2PackagesSoundness.lean#thm_pg_client_io_contract")
-pub fn pg_negotiate_ssl(fd Int) Result[Bool, Text] {
+pub fn pg_negotiate_ssl(fd int) Result[bool, Text] {
     let req = pg_encode_ssl_request()
     let n = net_write(fd, req)
     if n < 8 {
@@ -97,7 +97,7 @@ pub fn pg_negotiate_ssl(fd Int) Result[Bool, Text] {
     if resp.len() < 1 {
         return Err("postgres SSLRequest EOF")
     }
-    let tag = bytes_get(resp, 0).as(Int)
+    let tag = bytes_get(resp, 0).as(int)
     if tag == 83 { // 'S'
         Ok(true)
     } else if tag == 78 { // 'N'

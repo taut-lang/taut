@@ -11,7 +11,7 @@ import std.text
 // ============================================================================
 
 /// Returns true iff record `rec_name` contains at least one 16-byte `V128` SIMD field.
-pure fn mir_record_has_v128(m MirModule, rec_name Text) Bool {
+pure fn mir_record_has_v128(m MirModule, rec_name Text) bool {
     if rec_name.is_empty() { return false }
     let ridx = m.find_record(rec_name)
     if ridx < 0 || ridx >= m.records.len() { return false }
@@ -26,7 +26,7 @@ pure fn mir_record_has_v128(m MirModule, rec_name Text) Bool {
 
 /// Computes exact byte offset from record base (`32B` header) for field `fidx`.
 /// Returns `32 + fidx * 8` identically for all non-V128 records; aligns 16-byte `V128` fields to 16B.
-pure fn mir_record_field_byte_offset(m MirModule, rec_name Text, fidx Int) Int {
+pure fn mir_record_field_byte_offset(m MirModule, rec_name Text, fidx int) int {
     if !mir_record_has_v128(m, rec_name) {
         return 32 + fidx * 8
     }
@@ -50,7 +50,7 @@ pure fn mir_record_field_byte_offset(m MirModule, rec_name Text, fidx Int) Int {
 }
 
 /// Computes total allocation size in bytes (including `32B` RC header) for record `rec_name`.
-pure fn mir_record_total_bytes(m MirModule, rec_name Text, nf Int) Int {
+pure fn mir_record_total_bytes(m MirModule, rec_name Text, nf int) int {
     if !mir_record_has_v128(m, rec_name) {
         let slots = if nf > 0 { nf } else { 1 }
         return 32 + slots * 8
@@ -77,7 +77,7 @@ pure fn mir_record_total_bytes(m MirModule, rec_name Text, nf Int) Int {
 }
 
 /// Resolves `OpCopy` chains up to 8 hops to the underlying defining `MirValId`.
-pure fn mir_resolve_copy_val(f MirFunc, v MirValId, def_b List[Int], def_i List[Int]) MirValId {
+pure fn mir_resolve_copy_val(f MirFunc, v MirValId, def_b List[int], def_i List[int]) MirValId {
     var cur = v
     var step = 0
     while step < 8 && cur.is_some() {
@@ -97,7 +97,7 @@ pure fn mir_resolve_copy_val(f MirFunc, v MirValId, def_b List[Int], def_i List[
 }
 
 /// Returns true iff all fields of `OpAllocRecord` `ins` are non-RC POD values (scalars / V128).
-pure fn mir_alloc_rec_is_pod(m MirModule, ins MirInst) Bool {
+pure fn mir_alloc_rec_is_pod(m MirModule, ins MirInst) bool {
     let ridx = m.find_record(ins.imm_str)
     if ridx < 0 || ridx >= m.records.len() { return false }
     let ftys = m.records[ridx].field_tys
@@ -111,7 +111,7 @@ pure fn mir_alloc_rec_is_pod(m MirModule, ins MirInst) Bool {
 }
 
 /// Counts total SSA uses of each `MirValId` across all blocks & terminators in `f`.
-pure fn mir_count_val_uses(f MirFunc) List[Int] {
+pure fn mir_count_val_uses(f MirFunc) List[int] {
     let cap = if f.next_val >= 0 { mir_inc(f.next_val) } else { 1 }
     var uses = List.filled(cap, 0)
     var bi = 0
@@ -154,7 +154,7 @@ pure fn mir_count_val_uses(f MirFunc) List[Int] {
 }
 
 /// Returns `true` iff `ty` is a small (`1..8` fields) POD record with zero RC-managed fields.
-pure fn mir_ty_is_pod_record(m MirModule, ty MirType) Bool {
+pure fn mir_ty_is_pod_record(m MirModule, ty MirType) bool {
     if ty.kind.tag() != MirTypeKind.MtRecord.tag() { return false }
     let ridx = m.find_record(ty.name)
     if ridx < 0 || ridx >= m.records.len() { return false }
@@ -374,7 +374,7 @@ pure fn mir_sroa_pod_records(m MirModule, inout f MirFunc) {
                             bi2 = mir_inc(bi2)
                         }
                         if ok_loc && has_st {
-                            var flids List[Int] = []
+                            var flids List[int] = []
                             fi = 0
                             while fi < nf {
                                 let new_lid = f.locals.len()
@@ -502,17 +502,17 @@ pure fn mir_sroa_pod_records(m MirModule, inout f MirFunc) {
 pure fn mir_match_const_simd_lane(
     f MirFunc,
     v MirValId,
-    expected_lane Int,
-    want_i32 Bool,
-    const_has List[Bool],
-    const_vals List[Int],
-    def_b List[Int],
-    def_i List[Int]
+    expected_lane int,
+    want_i32 bool,
+    const_has List[bool],
+    const_vals List[int],
+    def_b List[int],
+    def_i List[int]
 ) MirValId {
     let rv = mir_resolve_copy_val(f, v, def_b, def_i)
     match vec_def_inst(f, def_b, def_i, rv.raw()) {
         Some(ins) => {
-            let exp_k = if want_i32 { MirIntrinKind.MiSimdI32x4Lane.tag().as(Int) } else { MirIntrinKind.MiSimdF32x4Lane.tag().as(Int) }
+            let exp_k = if want_i32 { MirIntrinKind.MiSimdI32x4Lane.tag().as(int) } else { MirIntrinKind.MiSimdF32x4Lane.tag().as(int) }
             if ins.op.tag() == MirOpKind.OpIntrin.tag() && ins.imm_int == exp_k && ins.args.len() == 2
                 && vec_bool_at(const_has, ins.args[1].raw())
                 && vec_int_at(const_vals, ins.args[1].raw(), -1) == expected_lane {
@@ -529,12 +529,12 @@ pure fn mir_match_const_simd_lane(
 pure fn mir_same_v128_src_in_block(
     f MirFunc,
     blk MirBlock,
-    bi Int,
+    bi int,
     a MirValId,
     b MirValId,
-    def_b List[Int],
-    def_i List[Int]
-) Bool {
+    def_b List[int],
+    def_i List[int]
+) bool {
     if !a.is_some() || !b.is_some() { return false }
     if a.raw() == b.raw() { return true }
     if !vec_same_local_load(f, def_b, def_i, a.raw(), b.raw()) { return false }
@@ -559,13 +559,13 @@ pure fn mir_same_v128_src_in_block(
 pure fn mir_peephole_pack_4_f32_group(
     inout f MirFunc,
     blk MirBlock,
-    bi Int,
+    bi int,
     inout out List[MirInst],
     vs List[MirValId],
-    const_has List[Bool],
-    const_vals List[Int],
-    def_b List[Int],
-    def_i List[Int]
+    const_has List[bool],
+    const_vals List[int],
+    def_b List[int],
+    def_i List[int]
 ) MirValId {
     if vs.len() != 4 { return MirValId.none() }
     let r0 = mir_resolve_copy_val(f, vs[0], def_b, def_i)
@@ -640,7 +640,7 @@ pure fn mir_peephole_pack_4_f32_group(
 }
 
 /// Fast O(N) pre-scan: returns `true` iff `f` contains any `OpIntrin` or `Float32x4`/`Int32x4` value.
-pure fn mir_fn_has_any_simd_v128(f MirFunc) Bool {
+pure fn mir_fn_has_any_simd_v128(f MirFunc) bool {
     var bi = 0
     while bi < f.blocks.len() {
         var ii = 0
@@ -712,8 +712,8 @@ pure fn mir_peephole_f32x4_ops(inout f MirFunc) {
                             ) {
                                 break
                             } else if jins.op.tag() == MirOpKind.OpIntrin.tag()
-                                && (jins.imm_int == MirIntrinKind.MiSimdF32x4Load.tag().as(Int)
-                                || jins.imm_int == MirIntrinKind.MiSimdF32x4Store.tag().as(Int)) {
+                                && (jins.imm_int == MirIntrinKind.MiSimdF32x4Load.tag().as(int)
+                                || jins.imm_int == MirIntrinKind.MiSimdF32x4Store.tag().as(int)) {
                                 break
                             }
                             j = mir_inc(j)
@@ -743,8 +743,8 @@ pure fn mir_peephole_f32x4_ops(inout f MirFunc) {
             var ins = blk.insts[i]
             // Mark constant-lane `0..3` `Lane` extracts and `Float32 -> Int32` truncs non-trapping for DCE
             if ins.op.tag() == MirOpKind.OpIntrin.tag() && ins.args.len() == 2
-                && (ins.imm_int == MirIntrinKind.MiSimdF32x4Lane.tag().as(Int)
-                || ins.imm_int == MirIntrinKind.MiSimdI32x4Lane.tag().as(Int))
+                && (ins.imm_int == MirIntrinKind.MiSimdF32x4Lane.tag().as(int)
+                || ins.imm_int == MirIntrinKind.MiSimdI32x4Lane.tag().as(int))
                 && vec_bool_at(const_has, ins.args[1].raw()) {
                 let lv_c = vec_int_at(const_vals, ins.args[1].raw(), -1)
                 if lv_c >= 0 && lv_c < 4 { ins.proved_safe = true }
@@ -769,7 +769,7 @@ pure fn mir_peephole_f32x4_ops(inout f MirFunc) {
                 i = mir_inc(i); continue
             }
             if ins.op.tag() == MirOpKind.OpIntrin.tag()
-                && ins.imm_int == MirIntrinKind.MiSimdI32x4New.tag().as(Int) && ins.args.len() == 4 {
+                && ins.imm_int == MirIntrinKind.MiSimdI32x4New.tag().as(int) && ins.args.len() == 4 {
                 var src_v = MirValId.none()
                 var ok_cvt = true
                 var q = 0
@@ -810,7 +810,7 @@ pure fn mir_peephole_f32x4_ops(inout f MirFunc) {
                 }
             }
             if ins.op.tag() == MirOpKind.OpIntrin.tag()
-                && ins.imm_int == MirIntrinKind.MiSimdF32x4New.tag().as(Int) && ins.args.len() == 4 {
+                && ins.imm_int == MirIntrinKind.MiSimdF32x4New.tag().as(int) && ins.args.len() == 4 {
                 // Pattern 3: `Float32x4.new(Float32.from_bits(b.lane(0..3)[.wrapping_as(UInt32)]))`
                 var src_b = MirValId.none()
                 var ok_bits = true
@@ -904,7 +904,7 @@ pure fn mir_peephole_f32x4_ops(inout f MirFunc) {
                             && !mir_f32_lists_provably_disjoint(f, sk.a0, ld_arr, def_b, def_i) {
                             ok_ld = false
                         } else if sk.op.tag() == MirOpKind.OpIntrin.tag()
-                            && sk.imm_int == MirIntrinKind.MiSimdF32x4Store.tag().as(Int)
+                            && sk.imm_int == MirIntrinKind.MiSimdF32x4Store.tag().as(int)
                             && sk.args.len() >= 1
                             && !mir_f32_lists_provably_disjoint(f, sk.args[0], ld_arr, def_b, def_i) {
                             ok_ld = false
@@ -931,7 +931,7 @@ pure fn mir_peephole_f32x4_ops(inout f MirFunc) {
                     match vec_def_inst(f, def_b, def_i, rq.raw()) {
                         Some(si) => {
                             if si.op.tag() == MirOpKind.OpIntrin.tag()
-                                && si.imm_int == MirIntrinKind.MiF32SelectGt.tag().as(Int)
+                                && si.imm_int == MirIntrinKind.MiF32SelectGt.tag().as(int)
                                 && si.args.len() == 4 {
                                 ga.push(si.args[0]); gb.push(si.args[1]); gt.push(si.args[2]); gf.push(si.args[3])
                             } else { ok_sel = false }
@@ -977,7 +977,7 @@ pure fn mir_peephole_f32x4_ops(inout f MirFunc) {
 /// Total exhaustive whitelist of MIR operations permitted on a loop-hoisted uniquely-owned
 /// `List` / `Bytes` container value (strictly as `a0`, never `a1`/`args`/terminator).
 /// Zero closed-enum `_ =>` wildcards (`H22`).
-pure fn mir_op_safe_for_hoisted_cow_container(op MirOpKind) Bool {
+pure fn mir_op_safe_for_hoisted_cow_container(op MirOpKind) bool {
     match op {
         MirOpKind.OpListLen | MirOpKind.OpBytesLen | MirOpKind.OpListGet | MirOpKind.OpBytesGet
             | MirOpKind.OpListSet | MirOpKind.OpBytesSet | MirOpKind.OpListPush | MirOpKind.OpListPop
@@ -1003,7 +1003,7 @@ pure fn mir_op_safe_for_hoisted_cow_container(op MirOpKind) Bool {
     }
 }
 
-pure fn mir_op_safe_for_hoisted_record_field(op MirOpKind) Bool {
+pure fn mir_op_safe_for_hoisted_record_field(op MirOpKind) bool {
     match op {
         MirOpKind.OpListLen | MirOpKind.OpBytesLen | MirOpKind.OpListGet | MirOpKind.OpBytesGet
             | MirOpKind.OpListSet | MirOpKind.OpBytesSet => true
@@ -1029,18 +1029,18 @@ pure fn mir_op_safe_for_hoisted_record_field(op MirOpKind) Bool {
     }
 }
 
-pure fn mir_is_cow_hoistable_container_ty(ty MirType) Bool {
+pure fn mir_is_cow_hoistable_container_ty(ty MirType) bool {
     ty.kind.tag() == MirTypeKind.MtList.tag()
         || (ty.kind.tag() == MirTypeKind.MtBytes.tag() && ty.name != "TextBuilder")
 }
 
-pure fn mir_is_cow_hoistable_record_ty(ty MirType) Bool {
+pure fn mir_is_cow_hoistable_record_ty(ty MirType) bool {
     ty.kind.tag() == MirTypeKind.MtRecord.tag() || ty.kind.tag() == MirTypeKind.MtTuple.tag()
 }
 
 // ============================================================================
 
-pure fn mir_op_is_heap_alloc(op MirOpKind) Bool {
+pure fn mir_op_is_heap_alloc(op MirOpKind) bool {
     match op {
         MirOpKind.OpAllocRecord | MirOpKind.OpEnumNew | MirOpKind.OpListNew | MirOpKind.OpListFilled
             | MirOpKind.OpListPush | MirOpKind.OpBytesNew | MirOpKind.OpBytesPush | MirOpKind.OpTextConcat
@@ -1066,7 +1066,7 @@ pure fn mir_op_is_heap_alloc(op MirOpKind) Bool {
     }
 }
 
-pure fn mir_fn_has_heap_alloc(f MirFunc) Bool {
+pure fn mir_fn_has_heap_alloc(f MirFunc) bool {
     var bi = 0
     while bi < f.blocks.len() {
         var ii = 0

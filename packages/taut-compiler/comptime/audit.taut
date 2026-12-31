@@ -8,7 +8,7 @@
 import std.text
 import taut_compiler.syntax
 
-pure fn list_contains_name(xs List[Text], name Text) Bool {
+pure fn list_contains_name(xs List[Text], name Text) bool {
     var i = 0
     while i < len(xs) {
         if xs[i] == name {
@@ -19,7 +19,7 @@ pure fn list_contains_name(xs List[Text], name Text) Bool {
     false
 }
 
-pure fn collect_pat_binders(arena syntax.AstArena, pid syntax.PatId, inout out List[Text], depth Int) {
+pure fn collect_pat_binders(arena syntax.AstArena, pid syntax.PatId, inout out List[Text], depth int) {
     if !pid.is_some() || depth > MAX_AST_DEPTH {
         return
     }
@@ -75,7 +75,7 @@ pure fn collect_for_binders(raw_name Text, inout out List[Text]) {
     }
 }
 
-pure fn trim_locals_to(locals List[Text], target_len Int) List[Text] {
+pure fn trim_locals_to(locals List[Text], target_len int) List[Text] {
     var out List[Text] = []
     var i = 0
     while i < target_len && i < len(locals) {
@@ -94,8 +94,8 @@ impl ComptimeExpander {
         ctx ComptimeContext,
         m ExpandedModule,
         tid syntax.TypeId,
-        depth Int
-    ) Result[Bool, ComptimeError] {
+        depth int
+    ) Result[bool, ComptimeError] {
         if depth > MAX_AST_DEPTH {
             return Err(ComptimeError.budget_exceeded("type audit depth exceeded", syntax.Span.zero()))
         }
@@ -127,8 +127,8 @@ impl ComptimeExpander {
         m ExpandedModule,
         eid syntax.ExprId,
         locals List[Text],
-        depth Int
-    ) Result[Bool, ComptimeError] {
+        depth int
+    ) Result[bool, ComptimeError] {
         if depth > MAX_AST_DEPTH {
             return Err(ComptimeError.budget_exceeded("comptime-record audit depth exceeded", syntax.Span.zero()))
         }
@@ -223,8 +223,8 @@ impl ComptimeExpander {
         m ExpandedModule,
         stmts List[syntax.StmtId],
         base_locals List[Text],
-        depth Int
-    ) Result[Bool, ComptimeError] {
+        depth int
+    ) Result[bool, ComptimeError] {
         if depth > MAX_AST_DEPTH {
             return Err(ComptimeError.budget_exceeded("comptime-record stmt audit depth exceeded", syntax.Span.zero()))
         }
@@ -278,8 +278,8 @@ impl ComptimeExpander {
         ctx ComptimeContext,
         m ExpandedModule,
         did syntax.DeclId,
-        depth Int
-    ) Result[Bool, ComptimeError] {
+        depth int
+    ) Result[bool, ComptimeError] {
         if depth > MAX_AST_DEPTH {
             return Err(ComptimeError.budget_exceeded("comptime-record decl audit depth exceeded", syntax.Span.zero()))
         }
@@ -424,7 +424,7 @@ impl ComptimeExpander {
     // Pass 6: Shadow-Aware Cross-Package Export Verifier (`P0 #2`, `P0-5`)
     // ========================================================================
 
-    pure fn is_loaded_pkg(modules List[ExpandedModule], pkg Text) Bool {
+    pure fn is_loaded_pkg(modules List[ExpandedModule], pkg Text) bool {
         var i = 0
         while i < len(modules) {
             if modules[i].pkg_name == pkg {
@@ -439,7 +439,7 @@ impl ComptimeExpander {
         ctx ComptimeContext,
         modules List[ExpandedModule],
         m ExpandedModule
-    ) Result[Bool, ComptimeError] {
+    ) Result[bool, ComptimeError] {
         var has_loaded_imp = false
         var hi = 0
         while hi < len(m.imports) {
@@ -465,8 +465,8 @@ impl ComptimeExpander {
         modules List[ExpandedModule],
         m ExpandedModule,
         did syntax.DeclId,
-        depth Int
-    ) Result[Bool, ComptimeError] {
+        depth int
+    ) Result[bool, ComptimeError] {
         if !did.is_some() {
             return Ok(true)
         }
@@ -523,8 +523,8 @@ impl ComptimeExpander {
         m ExpandedModule,
         stmts List[syntax.StmtId],
         base_locals List[Text],
-        depth Int
-    ) Result[Bool, ComptimeError] {
+        depth int
+    ) Result[bool, ComptimeError] {
         if depth > MAX_AST_DEPTH {
             return Err(ComptimeError.budget_exceeded("cross-pkg stmt audit depth exceeded", syntax.Span.zero()))
         }
@@ -577,8 +577,8 @@ impl ComptimeExpander {
         m ExpandedModule,
         eid syntax.ExprId,
         locals List[Text],
-        depth Int
-    ) Result[Bool, ComptimeError] {
+        depth int
+    ) Result[bool, ComptimeError] {
         if !eid.is_some() {
             return Ok(true)
         }
@@ -654,7 +654,7 @@ impl ComptimeExpander {
 pub pure fn assert_post_expansion_closed(
     arena syntax.AstArena,
     decls List[syntax.DeclId]
-) Result[Bool, ComptimeError]
+) Result[bool, ComptimeError]
     ensures match result { Ok(_) => true, Err(_) => len(decls) > 0 }
 {
     if len(decls) == 0 {
@@ -673,8 +673,8 @@ pure fn check_decl_closed_gp(
     arena syntax.AstArena,
     did syntax.DeclId,
     outer_gp List[Text],
-    depth Int
-) Result[Bool, ComptimeError] {
+    depth int
+) Result[bool, ComptimeError] {
     if !did.is_some() {
         return Ok(true)
     }
@@ -828,8 +828,8 @@ pure fn check_type_closed_gp(
     arena syntax.AstArena,
     tid syntax.TypeId,
     gparams List[Text],
-    depth Int
-) Result[Bool, ComptimeError] {
+    depth int
+) Result[bool, ComptimeError] {
     if !tid.is_some() {
         return Ok(true)
     }
@@ -857,8 +857,8 @@ pure fn check_pat_closed_gp(
     arena syntax.AstArena,
     pid syntax.PatId,
     gparams List[Text],
-    depth Int
-) Result[Bool, ComptimeError] {
+    depth int
+) Result[bool, ComptimeError] {
     if !pid.is_some() {
         return Ok(true)
     }
@@ -889,8 +889,8 @@ pure fn check_stmt_closed_gp(
     arena syntax.AstArena,
     sid syntax.StmtId,
     gparams List[Text],
-    depth Int
-) Result[Bool, ComptimeError] {
+    depth int
+) Result[bool, ComptimeError] {
     if !sid.is_some() {
         return Ok(true)
     }
@@ -926,8 +926,8 @@ pure fn check_expr_closed_gp(
     arena syntax.AstArena,
     eid syntax.ExprId,
     gparams List[Text],
-    depth Int
-) Result[Bool, ComptimeError] {
+    depth int
+) Result[bool, ComptimeError] {
     if !eid.is_some() {
         return Ok(true)
     }
@@ -1006,7 +1006,7 @@ pure fn check_expr_closed_gp(
 /// Uses strictly exhaustive matches (`@deny(wildcard_match)`) over closed AST enums so adding
 /// any new AST variant forces a compile-time audit here.
 @deny(wildcard_match)
-pub pure fn arena_needs_comptime_expansion(arena syntax.AstArena) Bool
+pub pure fn arena_needs_comptime_expansion(arena syntax.AstArena) bool
     ensures (len(arena.decls) == 0 && len(arena.stmts) == 0 && len(arena.exprs) == 0 && len(arena.types) == 0 && len(arena.pats) == 0) => !result
 {
     if len(arena.decls) == 0 && len(arena.stmts) == 0 && len(arena.exprs) == 0 && len(arena.types) == 0
@@ -1018,7 +1018,7 @@ pub pure fn arena_needs_comptime_expansion(arena syntax.AstArena) Bool
 }
 
 @deny(wildcard_match)
-pure fn arena_needs_comptime_expansion_scan(arena syntax.AstArena) Bool {
+pure fn arena_needs_comptime_expansion_scan(arena syntax.AstArena) bool {
     var di = 0
     while di < len(arena.decls) {
         let d = arena.decls[di]

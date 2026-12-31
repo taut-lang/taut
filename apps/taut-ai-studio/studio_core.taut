@@ -15,15 +15,15 @@ import std.os.net
 // 1. Formally Verified AI Service Refinement Types & OpenAI DTOs
 // =========================================================================
 
-pub alias MaxTokensPts    = Int where self >= 1 && self <= 2048
-pub alias StepCountPts    = Int where self >= 1 && self <= 12
-pub alias PromptTokensPts = Int where self >= 0 && self <= 1048576
+pub alias MaxTokensPts    = int where self >= 1 && self <= 2048
+pub alias StepCountPts    = int where self >= 1 && self <= 12
+pub alias PromptTokensPts = int where self >= 0 && self <= 1048576
 
 /// Formally verified token-budget conservation state (`generated_tokens <= max_tokens`).
 pub record InferenceBudget {
     max_tokens       MaxTokensPts
     prompt_tokens    PromptTokensPts
-    generated_tokens types.NonNegative[Int]
+    generated_tokens types.NonNegative[int]
     where generated_tokens <= max_tokens
 }
 
@@ -34,20 +34,20 @@ impl InferenceBudget {
         InferenceBudget { max_tokens, prompt_tokens, generated_tokens = 0 }
     }
 
-    pub pure fn remaining(self) types.NonNegative[Int]
+    pub pure fn remaining(self) types.NonNegative[int]
         ensures result == self.max_tokens - self.generated_tokens && result >= 0
     {
         self.max_tokens - self.generated_tokens
     }
 
-    pub pure fn total_tokens(self) types.NonNegative[Int]
+    pub pure fn total_tokens(self) types.NonNegative[int]
         ensures result == self.prompt_tokens + self.generated_tokens
     {
         self.prompt_tokens + self.generated_tokens
     }
 }
 
-pub pure fn clamp_max_tokens(raw_max Int) MaxTokensPts
+pub pure fn clamp_max_tokens(raw_max int) MaxTokensPts
     ensures 1 <= result && result <= 2048
     ensures raw_max < 1 => result == 1
     ensures raw_max > 2048 => result == 2048
@@ -55,7 +55,7 @@ pub pure fn clamp_max_tokens(raw_max Int) MaxTokensPts
     if raw_max < 1 { 1 } else if raw_max > 2048 { 2048 } else { raw_max }
 }
 
-pub pure fn clamp_image_dim(raw Int) ImageDim
+pub pure fn clamp_image_dim(raw int) ImageDim
     ensures 64 <= result && result <= 512
     ensures raw < 64 => result == 64
     ensures raw > 512 => result == 512
@@ -63,7 +63,7 @@ pub pure fn clamp_image_dim(raw Int) ImageDim
     if raw < 64 { 64 } else if raw > 512 { 512 } else { raw }
 }
 
-pub pure fn clamp_step_count(raw Int) StepCountPts
+pub pure fn clamp_step_count(raw int) StepCountPts
     ensures 1 <= result && result <= 12
     ensures raw < 1 => result == 1
     ensures raw > 12 => result == 12
@@ -74,7 +74,7 @@ pub pure fn clamp_step_count(raw Int) StepCountPts
 pub pure fn compute_total_tokens(
     prompt_toks PromptTokensPts,
     gen_toks MaxTokensPts,
-) types.Positive[Int]
+) types.Positive[int]
     ensures result == prompt_toks + gen_toks && result >= prompt_toks && result >= gen_toks
 {
     prompt_toks + gen_toks
@@ -91,7 +91,7 @@ pub record ChatRequest {
     model      Text
     prompt     Text
     max_tokens MaxTokensPts
-    stream     Bool
+    stream     bool
 }
 
 @derive(Deserialize)
@@ -118,7 +118,7 @@ record StudioSseDelta {
 
 @derive(Serialize)
 record StudioSseChoice {
-    index         Int
+    index         int
     delta         StudioSseDelta
     finish_reason Option[Text] = None
 }
@@ -133,10 +133,10 @@ record StudioSseChunk {
 
 @derive(Serialize)
 record StudioSseDoneUsage {
-    prompt_tokens     Int
-    completion_tokens Int
-    ttft_ms           Int
-    tok_per_sec       Float
+    prompt_tokens     int
+    completion_tokens int
+    ttft_ms           int
+    tok_per_sec       float
 }
 
 @derive(Serialize)
@@ -156,22 +156,22 @@ record StudioChatMsg {
 
 @derive(Serialize)
 record StudioChatChoice {
-    index         Int
+    index         int
     message       StudioChatMsg
     finish_reason Text
 }
 
 @derive(Serialize)
 record StudioChatUsage {
-    prompt_tokens     Int
-    completion_tokens Int
-    total_tokens      Int
+    prompt_tokens     int
+    completion_tokens int
+    total_tokens      int
 }
 
 @derive(Serialize)
 record StudioChatTelemetry {
-    ttft_ms     Int
-    tok_per_sec Float
+    ttft_ms     int
+    tok_per_sec float
 }
 
 @derive(Serialize)
@@ -187,19 +187,19 @@ record StudioChatResp {
 @derive(Serialize)
 record StudioDiffusionReq {
     prompt    Text
-    width     Int
-    height    Int
-    steps     Int
+    width     int
+    height    int
+    steps     int
     save_path Text
 }
 
 @derive(Serialize)
 record StudioImageResp {
-    created Int
+    created int
     backend Text
-    width   Int
-    height  Int
-    bytes   Int
+    width   int
+    height  int
+    bytes   int
     data    List[ImageGenItem]
 }
 
@@ -209,7 +209,7 @@ record StudioImageResp {
 
 /// Extracts user prompt from EITHER OpenAI `{"messages":[{"role":"user","content":"..."}]}`
 /// OR simplified `{"prompt":"..."}` requests, plus `max_tokens` (clamped 1..2048) and `stream`.
-pub pure fn parse_chat_payload(body Text) (Text, Text, MaxTokensPts, Bool, Text) {
+pub pure fn parse_chat_payload(body Text) (Text, Text, MaxTokensPts, bool, Text) {
     let jv = match json.JsonValue.parse(body) {
         Ok(v) => v
         Err(_) => { return ("", "", 128, false, "invalid JSON") }
@@ -225,7 +225,7 @@ pub pure fn parse_chat_payload(body Text) (Text, Text, MaxTokensPts, Bool, Text)
     match jv.get("messages") {
         Some(arr_v) => {
             let n_msgs = arr_v.len()
-            var i types.NonNegative[Int] = 0
+            var i types.NonNegative[int] = 0
             while i < n_msgs {
                 match arr_v.at(i) {
                     Some(item) => {
@@ -257,7 +257,7 @@ pub pure fn format_chat_template(sys_msg Text, user_msg Text) Text {
     "<|eot_id|><|start_header_id|>assistant<|end_header_id|>\n\n"
 }
 
-pub pure fn is_stop_piece(tok Int, eos Int, piece Text) Bool {
+pub pure fn is_stop_piece(tok int, eos int, piece Text) bool {
     tok == eos || piece == "<|eot_id|>" || piece == "<|eom_id|>" ||
     piece == "<|end_of_text|>" || piece == "<|im_end|>" ||
     piece == "<|endoftext|>" || piece == "<end_of_turn>" || piece == "</s>"
@@ -280,10 +280,10 @@ pub pure fn format_sse_delta_chunk(req_id Text, model Text, piece Text) Text {
 pub pure fn format_sse_done_chunk(
     req_id Text,
     model Text,
-    prompt_toks Int,
-    gen_toks Int,
-    ttft_ms Int,
-    tps_x10 Int
+    prompt_toks int,
+    gen_toks int,
+    ttft_ms int,
+    tps_x10 int
 ) Text {
     let payload = json.to_json_string(StudioSseDoneChunk {
             id = req_id,
@@ -298,7 +298,7 @@ pub pure fn format_sse_done_chunk(
                 prompt_tokens = prompt_toks,
                 completion_tokens = gen_toks,
                 ttft_ms,
-                tok_per_sec = (tps_x10.as(Float)) / 10.0,
+                tok_per_sec = (tps_x10.as(float)) / 10.0,
             },
     })
     f"data: {payload}\n\ndata: [DONE]\n\n"
@@ -308,10 +308,10 @@ pub pure fn format_chat_completion_json(
     req_id Text,
     model Text,
     content Text,
-    prompt_toks Int,
-    gen_toks Int,
-    ttft_ms Int,
-    tps_x10 Int,
+    prompt_toks int,
+    gen_toks int,
+    ttft_ms int,
+    tps_x10 int,
 ) Text {
     json.to_json_string(StudioChatResp {
             id = req_id,
@@ -329,7 +329,7 @@ pub pure fn format_chat_completion_json(
             },
             telemetry = StudioChatTelemetry {
                 ttft_ms,
-                tok_per_sec = (tps_x10.as(Float)) / 10.0,
+                tok_per_sec = (tps_x10.as(float)) / 10.0,
             },
     })
 }
@@ -426,7 +426,7 @@ pub pure fn generate_native_image_json(prompt Text, width ImageDim, height Image
 // 3. Full Interactive AI Studio Web UI (Streaming LLM Chat + Image Studio!)
 // =========================================================================
 
-pub pure fn studio_ui_html(llm_name Text, has_diffusion Bool) Text {
+pub pure fn studio_ui_html(llm_name Text, has_diffusion bool) Text {
     let diff_badge = if has_diffusion { "MPS SD-Turbo (512px) + Native PBR" } else { "Native Taut PBR Raytracer" }
     "<!doctype html><html lang=\"zh-CN\"><head><meta charset=\"utf-8\"/><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"/>" ++
     "<title>Taut AI Studio · 本地 Metal LLM + AI 图像生成工作台</title>" ++

@@ -32,7 +32,7 @@ tautc check --cache-dir .taut-cache --target wasm32-unknown-unknown <entry.taut>
 ### 1. `@verify.checkfree` Bounds- & Overflow-Elided Loop
 ```taut
 @verify.checkfree
-pub pure fn sum_prefix(xs List[Int]) Int
+pub pure fn sum_prefix(xs List[int]) int
     ensures result >= 0 && result <= 1000000
 {
     var i = 0
@@ -55,7 +55,7 @@ pub pure fn sum_prefix(xs List[Int]) Int
 ```taut
 import std.text
 
-pub pure fn join_csv_ints(xs List[Int]) Text {
+pub pure fn join_csv_ints(xs List[int]) Text {
     let b = text.TextBuilder.new()
     var i = 0
     while i < len(xs) {
@@ -69,8 +69,8 @@ pub pure fn join_csv_ints(xs List[Int]) Text {
 }
 
 @verify.checkfree
-pub pure fn fnv1a_byte(h0 Wrapping[UInt32], b UInt8) Wrapping[UInt32] {
-    let bw = Wrapping.new(b.as(UInt32))
+pub pure fn fnv1a_byte(h0 Wrapping[u32], b u8) Wrapping[u32] {
+    let bw = Wrapping.new(b.as(u32))
     (h0 ^ bw) * 16777619
 }
 ```
@@ -80,13 +80,13 @@ pub pure fn fnv1a_byte(h0 Wrapping[UInt32], b UInt8) Wrapping[UInt32] {
 import std.mem
 
 pub record Stats {
-    pub count Int
-    pub total Int
+    pub count int
+    pub total int
 }
 
 impl Stats {
     @mem.no_cow
-    pub fn record_sample(inout self, v Int)
+    pub fn record_sample(inout self, v int)
         requires self.count >= 0 && self.count < 1000000
         requires self.total >= 0 && self.total <= 1000000000
         requires v >= 0 && v <= 1000

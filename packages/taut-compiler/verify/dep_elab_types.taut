@@ -8,7 +8,7 @@ import std.text
 import taut_compiler.syntax
 
 /// Evaluates a constant integer expression (including `-N`, `a + b`, `a - b`, `a * b`).
-pure fn eval_const_int_expr(arena syntax.AstArena, eid syntax.ExprId, depth Int) Option[Int] {
+pure fn eval_const_int_expr(arena syntax.AstArena, eid syntax.ExprId, depth int) Option[int] {
     if depth > 16 {
         return None
     }
@@ -55,7 +55,7 @@ pure fn eval_const_int_expr(arena syntax.AstArena, eid syntax.ExprId, depth Int)
 }
 
 /// Parses a decimal/hex/binary/octal integer literal string (with optional `_` separators and leading `-`).
-pub pure fn parse_int_lit(raw Text) Option[Int]
+pub pure fn parse_int_lit(raw Text) Option[int]
     ensures match result {
     Some(_) => raw.len() > 0
     None => true
@@ -101,11 +101,11 @@ pub pure fn parse_int_lit(raw Text) Option[Int]
             break
         }
         let d = if ch >= b'0' && ch <= b'9' {
-            (ch.as(Int)) - (b'0'.as(Int))
+            (ch.as(int)) - (b'0'.as(int))
         } else if base == 16 && ch >= b'a' && ch <= b'f' {
-            10 + ((ch.as(Int)) - (b'a'.as(Int)))
+            10 + ((ch.as(int)) - (b'a'.as(int)))
         } else if base == 16 && ch >= b'A' && ch <= b'F' {
-            10 + ((ch.as(Int)) - (b'A'.as(Int)))
+            10 + ((ch.as(int)) - (b'A'.as(int)))
         } else {
             -1
         }
@@ -156,12 +156,12 @@ pub pure fn parse_int_lit(raw Text) Option[Int]
 pub record DepKernelCertRecord {
     pub fn_name       Text
     pub goal_text     Text
-    pub ens_line      Int
+    pub ens_line      int
     pub used_deps     List[Text]
     pub bundle_json   Text
     pub bundle_sha256 Text
-    pub decl_count    Int
-    pub replayed_ok   Bool
+    pub decl_count    int
+    pub replayed_ok   bool
     pub error_detail  Text
 }
 
@@ -169,19 +169,19 @@ pub record DepKernelCertRecord {
 /// (e.g., missing dependency lemma call, false conclusion, or `sorry()` hole).
 pub record DepArmFailure {
     pub fn_name    Text
-    pub arm_index  Int
+    pub arm_index  int
     pub arm_label  Text
-    pub edge_index Int
-    pub line       Int
-    pub col        Int
+    pub edge_index int
+    pub line       int
+    pub col        int
     pub reason     Text
 }
 
 /// Aggregated result of running `DepKernelElabReplayer` across a compilation unit.
 pub record DepElabReport {
     pub certs             List[DepKernelCertRecord]
-    pub replayed_certs    Int
-    pub replayed_theorems Int
+    pub replayed_certs    int
+    pub replayed_theorems int
     pub arm_failures      List[DepArmFailure]
 }
 
@@ -206,14 +206,14 @@ impl DepElabReport {
         None
     }
 
-    pub pure fn has_replayed_cert(self, fn_name Text) Bool {
+    pub pure fn has_replayed_cert(self, fn_name Text) bool {
         match self.find_cert(fn_name) {
             Some(c) => c.replayed_ok
             None => false
         }
     }
 
-    pub pure fn find_arm_failure(self, fn_name Text, arm_idx Int) Option[DepArmFailure] {
+    pub pure fn find_arm_failure(self, fn_name Text, arm_idx int) Option[DepArmFailure] {
         var i = 0
         while i < self.arm_failures.len() {
             let f = self.arm_failures[i]
@@ -231,8 +231,8 @@ record DepElabCtorInfo {
     ctor_name     Text
     short_name    Text
     field_tys     List[Text]
-    rec_positions List[Int]
-    ctor_index    Int
+    rec_positions List[int]
+    ctor_index    int
 }
 
 record DepElabFnInfo {
@@ -240,7 +240,7 @@ record DepElabFnInfo {
     param_names List[Text]
     param_tys   List[Text]
     ret_ty      Text
-    is_theorem  Bool
+    is_theorem  bool
     eq_ty       Text
 }
 
@@ -256,7 +256,7 @@ pure fn dep_match_arm_for_ctor(
     arena syntax.AstArena,
     arms List[syntax.MatchArmNode],
     ci DepElabCtorInfo
-) Option[(Int, syntax.MatchArmNode, List[Text])] {
+) Option[(int, syntax.MatchArmNode, List[Text])] {
     var ai = 0
     while ai < arms.len() {
         let arm = arms[ai]
@@ -452,11 +452,11 @@ pure fn push_json_escaped(b text.TextBuilder, s Text) {
 pure fn build_verify_report_impl(
     diags List[Diag],
     warnings List[Text],
-    all_clauses_ok Bool,
+    all_clauses_ok bool,
     l0 L0Verifier,
     dep_rep DepElabReport,
     p2_certs List[ProofStepCertRecord],
-    p2_replayed Int,
+    p2_replayed int,
     sorry_taint SorryTaintReport,
     p3_rep DepP3Report,
     hir VerifiedHir

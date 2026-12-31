@@ -2,17 +2,17 @@
 // Provenance: Clean-room Taut port inspired by Apache-2.0 sosy-lab/sv-benchmarks bitvector.
 // License: MIT
 
-pub alias U5 = Int where 0 <= self && self <= 31
-pub alias U7 = Int where 0 <= self && self <= 127
-pub alias U3 = Int where 0 <= self && self <= 7
+pub alias U5 = int where 0 <= self && self <= 31
+pub alias U7 = int where 0 <= self && self <= 127
+pub alias U3 = int where 0 <= self && self <= 7
 
-pub pure fn bv_pack_roundtrip(hi U7, mid U5, lo U3, flag Bool) UInt32
-    ensures (((result.as(Int)) >> 31) & 1) == (flag.as(Int))
-    ensures (((result.as(Int)) >> 24) & 127) == hi
-    ensures (((result.as(Int)) >> 8) & 31) == mid
-    ensures ((result.as(Int)) & 7) == lo
+pub pure fn bv_pack_roundtrip(hi U7, mid U5, lo U3, flag bool) u32
+    ensures (((result.as(int)) >> 31) & 1) == (flag.as(int))
+    ensures (((result.as(int)) >> 24) & 127) == hi
+    ensures (((result.as(int)) >> 8) & 31) == mid
+    ensures ((result.as(int)) & 7) == lo
 {
-    pack_bits[UInt32](
+    pack_bits[u32](
         31: flag,
         30..24: hi,
         12..8: mid,
@@ -20,11 +20,11 @@ pub pure fn bv_pack_roundtrip(hi U7, mid U5, lo U3, flag Bool) UInt32
     )
 }
 
-pub fn main() Int {
+pub fn main() int {
     let w = bv_pack_roundtrip(99, 17, 5, true)
-    assert (((w.as(Int)) >> 31) & 1) == 1
-    assert (((w.as(Int)) >> 24) & 127) == 99
-    assert (((w.as(Int)) >> 8) & 31) == 17
-    assert ((w.as(Int)) & 7) == 5
+    assert (((w.as(int)) >> 31) & 1) == 1
+    assert (((w.as(int)) >> 24) & 127) == 99
+    assert (((w.as(int)) >> 8) & 31) == 17
+    assert ((w.as(int)) & 7) == 5
     0
 }

@@ -5,7 +5,7 @@
 import std.text
 
 impl KbcFnBuf {
-    pure fn ptr_off_32(inout self, ptr_v Int, off Int) Int {
+    pure fn ptr_off_32(inout self, ptr_v int, off int) int {
         if off == 0 {
             return ptr_v
         }
@@ -13,22 +13,22 @@ impl KbcFnBuf {
         self.emit(K_OP_PTR_ADD, K_FLAG_NONE, K_TY_PTR, 0, ptr_v, ov, MK_A0_A1_VID)
     }
 
-    pure fn load_off_32(inout self, ptr_v Int, off Int, kty Int, al Int) Int {
+    pure fn load_off_32(inout self, ptr_v int, off int, kty int, al int) int {
         let p = self.ptr_off_32(ptr_v, off)
         self.emit(K_OP_LOAD, K_FLAG_NONE, kty, al, p, 0, MK_A0_VID)
     }
 
-    pure fn store_off_32(inout self, ptr_v Int, off Int, val Int, al Int) {
+    pure fn store_off_32(inout self, ptr_v int, off int, val int, al int) {
         let p = self.ptr_off_32(ptr_v, off)
         discard self.emit(K_OP_STORE, K_FLAG_NONE, K_TY_VOID, al, p, val, MK_A0_A1_VID)
     }
 
-    pure fn icmp_imm_32(inout self, pred Int, lhs Int, imm Int) Int {
+    pure fn icmp_imm_32(inout self, pred int, lhs int, imm int) int {
         let c = self.const_int(K_TY_I32, imm)
         self.emit(K_OP_ICMP, K_FLAG_NONE, K_TY_I1, pred, lhs, c, MK_A0_A1_VID)
     }
 
-    pure fn coerce_to_i32_mir(inout self, vid Int, vty Int, mty MirType) Int {
+    pure fn coerce_to_i32_mir(inout self, vid int, vty int, mty MirType) int {
         if vty == K_TY_I32 {
             vid
         } else if vty == K_TY_I8 || vty == K_TY_I16 {
@@ -46,7 +46,7 @@ impl KbcFnBuf {
         }
     }
 
-    pure fn coerce_from_i32(inout self, vid Int, target_ty Int, signed Bool) Int {
+    pure fn coerce_from_i32(inout self, vid int, target_ty int, signed bool) int {
         if target_ty == K_TY_I32 || target_ty == K_TY_VOID {
             vid
         } else if target_ty.match(K_TY_I1 | K_TY_I8 | K_TY_I16) {
@@ -63,7 +63,7 @@ impl KbcFnBuf {
     }
 
     /// Native 32-bit value coercion keeping all `<= 32`-bit conversions strictly within 32-bit KBC types.
-    pure fn coerce_val_mir_32(inout self, vid Int, from_ty Int, from_mty MirType, to_ty Int) Int {
+    pure fn coerce_val_mir_32(inout self, vid int, from_ty int, from_mty MirType, to_ty int) int {
         if from_ty == to_ty || to_ty == K_TY_VOID {
             return vid
         }
@@ -80,7 +80,7 @@ impl KbcFnBuf {
         self.coerce_from_i32(as32, to_ty, from_mty.kind.is_signed_int())
     }
 
-    pure fn coerce_val_for_width(inout self, vid Int, from_ty Int, from_mty MirType, to_ty Int, is_32 Bool) Int {
+    pure fn coerce_val_for_width(inout self, vid int, from_ty int, from_mty MirType, to_ty int, is_32 bool) int {
         if is_32 {
             self.coerce_val_mir_32(vid, from_ty, from_mty, to_ty)
         } else {
@@ -92,13 +92,13 @@ impl KbcFnBuf {
     pure fn coerce_block_args_32(
         inout self,
         mf MirFunc,
-        target_bb Int,
+        target_bb int,
         args List[MirValId],
-        m2k List[Int],
-        m2k_ty List[Int],
+        m2k List[int],
+        m2k_ty List[int],
         m2k_mty List[MirType]
-    ) List[Int] {
-        var out List[Int] = []
+    ) List[int] {
+        var out List[int] = []
         var i = 0
         while i < args.len() {
             let v = kbc_map_v(m2k, args[i].raw())
@@ -117,13 +117,13 @@ impl KbcFnBuf {
     }
 
     /// Returns address of immortal 32-bit `.rodata` unit-enum singleton `t` (`16`-byte stride, `K_TY_I32` offset).
-    pure fn emit_unit_enum_addr_32(inout self, blob_idx Int, tag Int) Int {
+    pure fn emit_unit_enum_addr_32(inout self, blob_idx int, tag int) int {
         let tbl_p = self.emit(K_OP_SYM_ADDR, K_FLAG_NONE, K_TY_PTR, blob_idx, 0, 0, MK_RAW)
         self.ptr_off_32(tbl_p, wrapping { tag * 16 })
     }
 
     /// Writes the compact 16-byte 32-bit KBC object header `{ rc, meta, mask_lo, w3 }` at `ptr_v` (`4 x i32`, align 4).
-    pure fn emit_rc_hdr16_val(inout self, ptr_v Int, rc_init Int, meta Int, mlo Int, w3 Int) {
+    pure fn emit_rc_hdr16_val(inout self, ptr_v int, rc_init int, meta int, mlo int, w3 int) {
         let rv = self.const_int(K_TY_I32, rc_init)
         let mv = self.const_int(K_TY_I32, meta)
         let lv = self.const_int(K_TY_I32, mlo)
@@ -139,11 +139,11 @@ impl KbcFnBuf {
         inout self,
         m MirModule,
         pod_ty MirType,
-        dst_p Int,
-        src_p Int,
-        slots Int,
-        stride Int,
-        is_enum Bool
+        dst_p int,
+        src_p int,
+        slots int,
+        stride int,
+        is_enum bool
     ) {
         let imm_rc = self.const_int(K_TY_I32, -1)
         let meta = self.load_off_32(src_p, 4, K_TY_I32, 4)
@@ -201,12 +201,12 @@ impl KbcFnBuf {
         m MirModule,
         cname Text,
         args List[MirValId],
-        m2k List[Int],
-        m2k_ty List[Int],
+        m2k List[int],
+        m2k_ty List[int],
         m2k_mty List[MirType],
-        is_32 Bool,
-        unit_enum_blob Int
-    ) Result[Int, Text] {
+        is_32 bool,
+        unit_enum_blob int
+    ) Result[int, Text] {
         let bname = mir_intrinsic_blob_name(cname)
         if !bname.is_empty() {
             let Some(bidx) = m.find_data_blob(bname) else {
@@ -300,7 +300,7 @@ impl KbcFnBuf {
         Ok(self.emit(K_OP_LOAD, flags, mem_ty, mem_al, addr_p, 0, MK_A0_VID))
     }
 
-    pure fn emit_checked_int_binop_32(inout self, op MirOpKind, meta MirIntMeta, v0 Int, v1 Int) Result[Int, Text] {
+    pure fn emit_checked_int_binop_32(inout self, op MirOpKind, meta MirIntMeta, v0 int, v1 int) Result[int, Text] {
         let pflag = kbc_checked_or_proved_flag(meta, "emit_checked_int_binop_32")?
         let kty = kbc_width_ty(meta.width, "emit_checked_int_binop_32")?
         let bits = kbc_width_bits(meta.width, "emit_checked_int_binop_32")?
@@ -361,12 +361,12 @@ impl KbcFnBuf {
     pure fn emit_checked_div_rem_32(
         inout self,
         meta MirIntMeta,
-        v0 Int,
-        v1 Int,
-        u_op Int,
-        s_op Int,
+        v0 int,
+        v1 int,
+        u_op int,
+        s_op int,
         ctx Text
-    ) Result[Int, Text] {
+    ) Result[int, Text] {
         let pflag = kbc_checked_or_proved_flag(meta, ctx)?
         let wty = kbc_width_ty(meta.width, ctx)?
         let signed = kbc_sign_is_signed(meta.sign, ctx)?
@@ -389,7 +389,7 @@ impl KbcFnBuf {
         Ok(self.coerce_from_i32(raw, wty, true))
     }
 
-    pure fn emit_int_cast_checked_32(inout self, a0 Int, a0_ty Int, a0_mty MirType, dst_ty MirType, kty Int) Int {
+    pure fn emit_int_cast_checked_32(inout self, a0 int, a0_ty int, a0_mty MirType, dst_ty MirType, kty int) int {
         let v0 = self.coerce_to_i32_mir(a0, a0_ty, a0_mty)
         let s_signed = a0_mty.kind.is_signed_int()
         let s_bits = a0_mty.kind.int_bits()
@@ -421,10 +421,10 @@ impl KbcFnBuf {
         inout self,
         mf MirFunc,
         tm MirTerm,
-        m2k List[Int],
-        m2k_ty List[Int],
+        m2k List[int],
+        m2k_ty List[int],
         m2k_mty List[MirType]
-    ) Result[Bool, Text] {
+    ) Result[bool, Text] {
         if !tm.cond.is_some() {
             return Err("KBC32 emit fail-closed: TermSwitch missing scrutinee")
         }
@@ -485,18 +485,18 @@ impl KbcFnBuf {
         m MirModule,
         mf MirFunc,
         ins MirInst,
-        m2k List[Int],
-        m2k_ty List[Int],
+        m2k List[int],
+        m2k_ty List[int],
         m2k_mty List[MirType],
-        loc_slots List[Int],
-        loc_pod_bufs List[Int],
-        loc_pod_slots List[Int],
-        site_slot Int,
-        site_eslots Int,
-        fn_sret_slots List[Int],
-        fn_to_kbc List[Int],
+        loc_slots List[int],
+        loc_pod_bufs List[int],
+        loc_pod_slots List[int],
+        site_slot int,
+        site_eslots int,
+        fn_sret_slots List[int],
+        fn_to_kbc List[int],
         rt KbcRtSyms
-    ) Result[(Int, Int), Text]
+    ) Result[(int, int), Text]
         ensures match result { Ok(_) => !mf.is_extern, Err(_) => true }
     {
         if mf.is_extern {
@@ -931,7 +931,7 @@ impl KbcFnBuf {
                     return Err("freestanding32 fail-closed: unmapped callee `" ++ callee.name ++ "`")
                 }
                 let callee_sret = if cidx < fn_sret_slots.len() { fn_sret_slots[cidx] } else { 0 }
-                var cargs List[Int] = []
+                var cargs List[int] = []
                 if callee_sret > 0 {
                     if site_slot < 0 {
                         return Err("freestanding32 fail-closed: missing SRET stack slot for `" ++ callee.name ++ "`")
@@ -1008,12 +1008,12 @@ impl KbcEmitter {
     {
         let n = buf.len()
         if n < 20 { return Err("truncated .kbc buffer (< 20 bytes)") }
-        let magic = (buf[0].as(Int)) | ((buf[1].as(Int)) << 8) | ((buf[2].as(Int)) << 16) | ((buf[3].as(Int)) << 24)
+        let magic = (buf[0].as(int)) | ((buf[1].as(int)) << 8) | ((buf[2].as(int)) << 16) | ((buf[3].as(int)) << 24)
         if magic != KBC_MAGIC_VAL { return Err("invalid .kbc magic (expected KBC\\0)") }
-        let ver = (buf[4].as(Int)) | ((buf[5].as(Int)) << 8) | ((buf[6].as(Int)) << 16) | ((buf[7].as(Int)) << 24)
+        let ver = (buf[4].as(int)) | ((buf[5].as(int)) << 8) | ((buf[6].as(int)) << 16) | ((buf[7].as(int)) << 24)
         if ver != KBC_VERSION_VAL { return Err("unsupported .kbc version") }
-        let flags = (buf[8].as(Int)) | ((buf[9].as(Int)) << 8) | ((buf[10].as(Int)) << 16) | ((buf[11].as(Int)) << 24)
-        let fn_count = (buf[12].as(Int)) | ((buf[13].as(Int)) << 8) | ((buf[14].as(Int)) << 16) | ((buf[15].as(Int)) << 24)
+        let flags = (buf[8].as(int)) | ((buf[9].as(int)) << 8) | ((buf[10].as(int)) << 16) | ((buf[11].as(int)) << 24)
+        let fn_count = (buf[12].as(int)) | ((buf[13].as(int)) << 8) | ((buf[14].as(int)) << 16) | ((buf[15].as(int)) << 24)
         if fn_count < 0 || fn_count > 1048576 || n < kbc_header_min_bytes(fn_count) {
             return Err("invalid .kbc function count for module byte size")
         }
@@ -1023,7 +1023,7 @@ impl KbcEmitter {
 
 /// Returns `true` for compiler-intercepted hardware SIMD/AES/CLMUL/bitop/FP extern declarations
 /// (lowered directly to `MirOpKind.OpIntrin` so they never link against external symbols).
-pure fn mir_is_hw_intrin_extern(name Text) Bool {
+pure fn mir_is_hw_intrin_extern(name Text) bool {
     name.match(
         "__mir_aes_enc" | "__mir_aes_enc_last" | "__mir_aes_dec" | "__mir_aes_dec_last" | "__mir_aes_imc"
         | "__mir_clmul_lo" | "__mir_clmul_hi" | "__mir_v128_load" | "__mir_v128_store"
@@ -1037,7 +1037,7 @@ pure fn mir_is_hw_intrin_extern(name Text) Bool {
 
 /// Scans `mf` for compile-time constant integer SSA values (through `OpCopy`) so `KbcEmitter`
 /// can lower constant-lane vector extraction & constant-byte `cmpeq_mask16` with 0 stack spills.
-pure fn mir_collect_const_ints(mf MirFunc) (List[Bool], List[Int]) {
+pure fn mir_collect_const_ints(mf MirFunc) (List[bool], List[int]) {
     let cap = if mf.next_val >= 0 { mir_inc(mf.next_val) } else { 1 }
     var has_c = List.filled(cap, false)
     var val_c = List.filled(cap, 0)
@@ -1073,11 +1073,11 @@ pure fn mir_collect_const_ints(mf MirFunc) (List[Bool], List[Int]) {
 /// (single `fsqrt + fcmp + fcsel` on AArch64, zero `bl` call, bit-exact IEEE-754 for `<= 0.0`, `-0.0`, `-Inf`, `NaN`).
 pure fn kbc_emit_fsqrt_nonneg_intrin(
     inout fb KbcFnBuf,
-    is_f32 Bool,
-    v0 Int,
-    t0 Int,
+    is_f32 bool,
+    v0 int,
+    t0 int,
     mt0 MirType
-) Int {
+) int {
     let fty = if is_f32 { K_TY_F32 } else { K_TY_F64 }
     let xmty = if is_f32 { MirType.float32() } else { MirType.float64() }
     let xv = kbc_coerce_to_float_kty(fb, v0, t0, mt0, fty)
@@ -1093,11 +1093,11 @@ pure fn mir_txt_emit_alloc_record(
     rt KbcRtSyms,
     ins MirInst,
     inout fb KbcFnBuf,
-    m2k List[Int],
-    m2k_ty List[Int],
+    m2k List[int],
+    m2k_ty List[int],
     m2k_mty List[MirType],
-    stack_slots List[Int]
-) Result[Int, Text] {
+    stack_slots List[int]
+) Result[int, Text] {
     let nf = ins.args.len()
     if nf > 128 {
         return Err("KBC emit fail-closed: record field count exceeds 128")
@@ -1175,18 +1175,18 @@ pure fn mir_txt_emit_alloc_record(
                 discard fb.emit_call(rt.text_rc_inc_idx, K_TY_VOID, [fvp])
                 let wslot = (f_boff - 32) / 8
                 if wslot >= 0 && wslot < 64 {
-                    tmask_lo = tmask_lo | (1u64 << wslot.as(UInt64))
+                    tmask_lo = tmask_lo | (1u64 << wslot.as(u64))
                 } else if wslot >= 64 && wslot < 128 {
-                    tmask_hi = tmask_hi | (1u64 << (wslot - 64).as(UInt64))
+                    tmask_hi = tmask_hi | (1u64 << (wslot - 64).as(u64))
                 }
             } else if promo_slot < 0 && (fv_mty.is_rc_managed() || def_rc) {
                 let fvp = fb.emit(K_OP_BITCAST, K_FLAG_NONE, K_TY_PTR, 0, fv, 0, MK_A0_VID)
                 discard fb.emit_call(rt.rc_inc_idx, K_TY_VOID, [fvp])
                 let wslot = (f_boff - 32) / 8
                 if wslot >= 0 && wslot < 64 {
-                    mask_lo = mask_lo | (1u64 << wslot.as(UInt64))
+                    mask_lo = mask_lo | (1u64 << wslot.as(u64))
                 } else if wslot >= 64 && wslot < 128 {
-                    mask_hi = mask_hi | (1u64 << (wslot - 64).as(UInt64))
+                    mask_hi = mask_hi | (1u64 << (wslot - 64).as(u64))
                 }
             }
             discard fb.emit(K_OP_STORE, K_FLAG_NONE, K_TY_VOID, 8, fptr, fv, MK_A0_A1_VID)
@@ -1200,14 +1200,14 @@ pure fn mir_txt_emit_alloc_record(
         let off_t1 = fb.const_int(K_TY_I64, tot_bytes + 8)
         let tm_lo_p = fb.emit(K_OP_PTR_ADD, K_FLAG_NONE, K_TY_PTR, 0, ptr_v, off_t0, MK_A0_A1_VID)
         let tm_hi_p = fb.emit(K_OP_PTR_ADD, K_FLAG_NONE, K_TY_PTR, 0, ptr_v, off_t1, MK_A0_A1_VID)
-        let v_tlo = fb.const_int(K_TY_I64, tmask_lo.wrapping_as(Int))
-        let v_thi = fb.const_int(K_TY_I64, tmask_hi.wrapping_as(Int))
+        let v_tlo = fb.const_int(K_TY_I64, tmask_lo.wrapping_as(int))
+        let v_thi = fb.const_int(K_TY_I64, tmask_hi.wrapping_as(int))
         discard fb.emit(K_OP_STORE, K_FLAG_NONE, K_TY_VOID, 8, tm_lo_p, v_tlo, MK_A0_A1_VID)
         discard fb.emit(K_OP_STORE, K_FLAG_NONE, K_TY_VOID, 8, tm_hi_p, v_thi, MK_A0_A1_VID)
         hdr_nf | KBC_OBJ_FLAG_HAS_TEXT_MASK
     } else {
         hdr_nf
     }
-    fb.emit_rc_hdr32_val(ptr_v, rc_init, hdr_meta, mask_lo.wrapping_as(Int), mask_hi.wrapping_as(Int))
+    fb.emit_rc_hdr32_val(ptr_v, rc_init, hdr_meta, mask_lo.wrapping_as(int), mask_hi.wrapping_as(int))
     Ok(ptr_v)
 }

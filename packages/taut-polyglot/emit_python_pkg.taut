@@ -3,7 +3,7 @@
 
 import std.text
 
-pure fn py_type_hint_rec(ty AbiType, mod AbiModule, depth Int) Text {
+pure fn py_type_hint_rec(ty AbiType, mod AbiModule, depth int) Text {
     if depth >= 32 { return "int" }
     match ty.kind {
         TyVoid => "None"

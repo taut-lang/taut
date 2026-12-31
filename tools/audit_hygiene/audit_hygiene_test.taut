@@ -26,7 +26,7 @@ fn write_fixture(root Text, rel Text, content Text) {
     }
 }
 
-pure fn has_error_prefix(errors List[Text], prefix Text) Bool {
+pure fn has_error_prefix(errors List[Text], prefix Text) bool {
     var i = 0
     while i < errors.len()
         invariant 0 <= i && i <= errors.len()

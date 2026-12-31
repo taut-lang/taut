@@ -6,7 +6,7 @@ import std.encoding.json
 import std.text
 
 pub record ReceiptAxiomAuditor {
-    pub strict Bool
+    pub strict bool
 }
 
 impl ReceiptAxiomAuditor {
@@ -99,7 +99,7 @@ impl ReceiptAxiomAuditor {
         root json.JsonValue,
         entries List[LayerCoverageRecord],
         receipt_verdict ReceiptVerdict,
-        strict Bool
+        strict bool
     ) CheckResult
         ensures result.checks >= 0
     {
@@ -200,7 +200,7 @@ impl ReceiptAxiomAuditor {
         pv json.JsonValue,
         es List[LayerCoverageRecord],
         rv ReceiptVerdict,
-        strict Bool
+        strict bool
     ) CheckResult {
         let eps = match PropertyEndpoint.parse_list(pv) {
             Ok(xs) => xs
@@ -264,7 +264,7 @@ impl ReceiptAxiomAuditor {
     pure fn check_coverage_mode_stamp(
         root json.JsonValue,
         receipt_verdict ReceiptVerdict,
-        strict Bool
+        strict bool
     ) CheckResult {
         let has_mode = root.get("coverage_mode").is_some()
         let has_cert = root.get("full_coverage_certified").is_some()

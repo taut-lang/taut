@@ -12,9 +12,9 @@ import taut_compiler_driver.spec
 
 fn p5a_driver_write_lean_pkg(
     pkg_dir Text,
-    tamper_bundle_sha Bool,
-    inject_sorry Bool,
-    inject_custom_axiom Bool
+    tamper_bundle_sha bool,
+    inject_sorry bool,
+    inject_custom_axiom bool
 ) (Text, Text, Text) {
     testing.assert_true(fs.mkdir_all(pkg_dir ++ "/stubs"), "mkdir stubs dir")
     let base_ndjson = "{\"meta\":{\"format\":{\"version\":\"3.1.0\"}}}\n"
@@ -221,7 +221,7 @@ pub fn test_p4_p1_p2_p3_offline_replay_and_verify_proofs_parity() {
     let exp_file = work ++ "/parity_mod.taut"
     let exp_dir = work ++ "/parity_bundle"
     let exp_src = """
-pub pure fn safe_bump(x Int) Int
+pub pure fn safe_bump(x int) int
     requires x >= 0 && x <= 1000
     ensures result == x + 1
 {
@@ -296,7 +296,7 @@ import std.proof
 import lean.my_arith
 
 @verify.opaque
-pub pure fn secret_op(n Int) Int
+pub pure fn secret_op(n int) int
     requires n >= 0
     ensures result >= 0
 {
@@ -319,14 +319,14 @@ proof fn thm_uses_lean_by(k Int)
     }
 }
 
-pub pure fn runtime_inc(x Int) Int
+pub pure fn runtime_inc(x int) int
     requires x >= 0 && x <= 100
     ensures result == x + 1
 {
     x + 1
 }
 
-pub fn main() Int { 0 }
+pub fn main() int { 0 }
 """
     testing.assert_true(fs.write(main_file, pos_src).is_ok(), "write main.taut")
     var opts = CompileOptions.default()
@@ -385,7 +385,7 @@ pub fn main() Int { 0 }
     let bc_dir = work ++ "/case_bad_conc"
     testing.assert_true(fs.mkdir_all(bc_dir), "mkdir case_bad_conc")
     let bad_conc = bc_dir ++ "/bad_conc.taut"
-    let bad_conc_src = "import std.proof\nimport lean.my_arith\n@verify.opaque\npub pure fn secret_op(n Int) Int { n }\nproof fn bad(n Int) requires n >= 0 ensures secret_op(n) == n + 1 { my_arith.opaque_id(n) }\n"
+    let bad_conc_src = "import std.proof\nimport lean.my_arith\n@verify.opaque\npub pure fn secret_op(n int) int { n }\nproof fn bad(n Int) requires n >= 0 ensures secret_op(n) == n + 1 { my_arith.opaque_id(n) }\n"
     testing.assert_true(fs.write(bad_conc, bad_conc_src).is_ok(), "write bad_conc")
     match CompilerPipeline.check_file_with_receipt(bad_conc, opts) {
         Err(_) => {}
@@ -396,7 +396,7 @@ pub fn main() Int { 0 }
     let ord_dir = work ++ "/case_ord"
     testing.assert_true(fs.mkdir_all(ord_dir), "mkdir case_ord")
     let ord_file = ord_dir ++ "/ordinary.taut"
-    let ord_src = "pub pure fn add1(x Int) Int\n    requires x >= 0 && x <= 100\n    ensures result == x + 1\n{\n    x + 1\n}\n"
+    let ord_src = "pub pure fn add1(x int) int\n    requires x >= 0 && x <= 100\n    ensures result == x + 1\n{\n    x + 1\n}\n"
     testing.assert_true(fs.write(ord_file, ord_src).is_ok(), "write ord_file")
     match CompilerPipeline.check_file_with_receipt(ord_file, opts) {
         Err(e) => testing.assert_true(false, "ordinary file failed: " ++ e)

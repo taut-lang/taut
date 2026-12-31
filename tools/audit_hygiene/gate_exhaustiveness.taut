@@ -3,7 +3,7 @@
 import std.collections
 import std.ffi
 
-@ffi.repr(UInt8)
+@ffi.repr(u8)
 enum ScanTokKind {
     Ident = 0
     Num = 1
@@ -25,13 +25,13 @@ enum ScanTokKind {
 
 record ScanTok {
     kind  ScanTokKind
-    start Int
-    end   Int
-    line  Int
+    start int
+    end   int
+    line  int
 }
 
 impl ScanTok {
-    pure fn new(kind ScanTokKind, start Int, end Int, line Int) ScanTok {
+    pure fn new(kind ScanTokKind, start int, end int, line int) ScanTok {
         ScanTok { kind, start, end, line }
     }
 
@@ -44,7 +44,7 @@ impl ScanTok {
         }
     }
 
-    pure fn is_ident_eq(self, raw Text, lit Text) Bool {
+    pure fn is_ident_eq(self, raw Text, lit Text) bool {
         if self.kind.tag() != ScanTokKind.Ident.tag() {
             return false
         }
@@ -64,7 +64,7 @@ impl ScanTok {
 }
 
 pub record ExhaustivenessGate {
-    pub unit Int
+    pub unit int
 }
 
 impl ExhaustivenessGate {
@@ -86,7 +86,7 @@ impl ExhaustivenessGate {
         s
     }
 
-    pure fn is_unqual_compiler_variant(name Text) Bool {
+    pure fn is_unqual_compiler_variant(name Text) bool {
         let n = name.len()
         if n < 3 {
             return false
@@ -120,7 +120,7 @@ impl ExhaustivenessGate {
         false
     }
 
-    pure fn has_wildcard_allow_comment(line Text) Bool {
+    pure fn has_wildcard_allow_comment(line Text) bool {
         let Some(cpos) = line.find("//") else {
             return false
         }
@@ -306,7 +306,7 @@ impl ExhaustivenessGate {
         toks
     }
 
-    pub pure fn skip_string_lit(raw Text, start Int, inout line Int) Int {
+    pub pure fn skip_string_lit(raw Text, start int, inout line int) int {
         let n = raw.len()
         if start < 0 || start >= n {
             return n
@@ -343,7 +343,7 @@ impl ExhaustivenessGate {
         i
     }
 
-    pure fn punct_kind(ch Int) ScanTokKind {
+    pure fn punct_kind(ch int) ScanTokKind {
         match ch {
             123 => ScanTokKind.LBrace
             125 => ScanTokKind.RBrace
@@ -359,7 +359,7 @@ impl ExhaustivenessGate {
         }
     }
 
-    pure fn extract_arm_pattern(raw Text, toks List[ScanTok], seg_start Int, arrow_idx Int) List[ScanTok] {
+    pure fn extract_arm_pattern(raw Text, toks List[ScanTok], seg_start int, arrow_idx int) List[ScanTok] {
         let ntoks = toks.len()
         var end = if arrow_idx > ntoks { ntoks } else { arrow_idx }
         var pdepth = 0
@@ -448,11 +448,11 @@ impl ExhaustivenessGate {
         raw Text,
         arms List[List[ScanTok]],
         toks List[ScanTok],
-        scrut_start Int,
-        scrut_end Int,
+        scrut_start int,
+        scrut_end int,
         enum_names collections.Set[Text],
         enum_typed_vars collections.Set[Text]
-    ) Bool {
+    ) bool {
         var ai = 0
         while ai < arms.len()
             invariant 0 <= ai && ai <= arms.len()
@@ -494,7 +494,8 @@ impl ExhaustivenessGate {
                 si += 1
             }
             if !has_tag {
-                if scrut_end - scrut_start == 1 && toks[scrut_start].kind.tag() == ScanTokKind.Ident.tag() {
+                if scrut_end - scrut_start == 1 && scrut_start >= 0 && scrut_start < toks.len()
+                    && toks[scrut_start].kind.tag() == ScanTokKind.Ident.tag() {
                     if enum_typed_vars.contains(toks[scrut_start].text(raw)) {
                         return true
                     }
@@ -507,7 +508,7 @@ impl ExhaustivenessGate {
         false
     }
 
-    pure fn find_match_brace(toks List[ScanTok], match_idx Int, is_postfix Bool) Int {
+    pure fn find_match_brace(toks List[ScanTok], match_idx int, is_postfix bool) int {
         let ntoks = toks.len()
         if match_idx < 0 || match_idx >= ntoks {
             return -1
@@ -536,7 +537,7 @@ impl ExhaustivenessGate {
         -1
     }
 
-    pure fn collect_match_arms(raw Text, toks List[ScanTok], brace_idx Int) List[List[ScanTok]] {
+    pure fn collect_match_arms(raw Text, toks List[ScanTok], brace_idx int) List[List[ScanTok]] {
         var arms List[List[ScanTok]] = []
         let ntoks = toks.len()
         if brace_idx < 0 || brace_idx >= ntoks {

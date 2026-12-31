@@ -20,10 +20,10 @@ import taut_verify_pure as tv
 // ============================================================================
 
 pub record ThreeSurfaceOptions {
-    pub run_pcc_lean       Bool
-    pub run_adequacy_audit Bool
-    pub strict_coverage    Bool
-    pub mir_verified       Bool
+    pub run_pcc_lean       bool
+    pub run_adequacy_audit bool
+    pub strict_coverage    bool
+    pub mir_verified       bool
     pub lock_file          Option[SpecLockFile]
     pub requirements       List[ExpectedRequirement]
     pub extra_unknown_gaps List[Text]
@@ -54,7 +54,7 @@ impl ThreeSurfaceOptions {
         }
     }
 
-    pub pure fn with_adequacy(self, enabled Bool) ThreeSurfaceOptions
+    pub pure fn with_adequacy(self, enabled bool) ThreeSurfaceOptions
         ensures result.run_adequacy_audit == enabled
     {
         var o = self
@@ -62,7 +62,7 @@ impl ThreeSurfaceOptions {
         o
     }
 
-    pub pure fn with_pcc_lean(self, enabled Bool) ThreeSurfaceOptions
+    pub pure fn with_pcc_lean(self, enabled bool) ThreeSurfaceOptions
         ensures result.run_pcc_lean == enabled
     {
         var o = self
@@ -94,8 +94,8 @@ pub record ObligationBindingRecord {
     pub target_spec_sha256 Text
     pub spec_cone_sha256   Text
     pub checker_layer      taut_kernel.CheckerLayerKind
-    pub accepted           Bool
-    pub lock_verified      Bool
+    pub accepted           bool
+    pub lock_verified      bool
 }
 
 impl ObligationBindingRecord {
@@ -119,21 +119,21 @@ pub record ThreeSurfaceReceiptResult {
     pub base_verdict                        taut_kernel.ReceiptVerdict
     pub overall_adequacy_verdict            taut_kernel.SurfaceAdequacyVerdict
     pub surface_a_verdict                   taut_kernel.CoverageVerdict
-    pub surface_a_all_green                 Bool
+    pub surface_a_all_green                 bool
     pub surface_a_layers                    List[Text]
     pub surface_a_backends                  List[Text]
     pub surface_a_axioms                    List[Text]
-    pub surface_a_zero_sorry                Bool
-    pub surface_a_expected                  Int
-    pub surface_a_accepted                  Int
-    pub surface_a_failed                    Int
-    pub surface_a_unproved                  Int
-    pub surface_b_all_bound                 Bool
-    pub surface_b_spec_unchanged_since_lock Bool
-    pub surface_b_spec_adequacy_audited     Bool
+    pub surface_a_zero_sorry                bool
+    pub surface_a_expected                  int
+    pub surface_a_accepted                  int
+    pub surface_a_failed                    int
+    pub surface_a_unproved                  int
+    pub surface_b_all_bound                 bool
+    pub surface_b_spec_unchanged_since_lock bool
+    pub surface_b_spec_adequacy_audited     bool
     pub surface_b_lock_sha256               Text
     pub surface_b_obligations               List[ObligationBindingRecord]
-    pub surface_c_adequacy_audited          Bool
+    pub surface_c_adequacy_audited          bool
     pub surface_c_verdict                   taut_kernel.SurfaceAdequacyVerdict
     pub surface_c_targets                   List[TargetSurfaceC]
     pub audit_report                        taut_kernel.AuditReport
@@ -269,7 +269,7 @@ impl ThreeSurfaceReceiptEmitter {
         src Text,
         parsed syntax.ParseOutput,
         fn_name Text
-    ) (List[Text], List[Text], List[Text], List[Text], Bool) {
+    ) (List[Text], List[Text], List[Text], List[Text], bool) {
         var reqs List[Text] = []
         var enss List[Text] = []
         var whrs List[Text] = []
@@ -517,7 +517,7 @@ impl ThreeSurfaceReceiptEmitter {
         // --- Surface B: Explicit Per-Obligation Spec Bindings ---
         var obls List[ObligationBindingRecord] = []
         var ord_fns List[Text] = []
-        var ord_cnts List[Int] = []
+        var ord_cnts List[int] = []
         var ci = 0
         while ci < rep.clause_outcomes.len() {
             let co = rep.clause_outcomes[ci]
@@ -918,7 +918,7 @@ impl ThreeSurfaceReceiptEmitter {
     }
 
     /// Fail-closed verification of any Three-Surface receipt via `taut_kernel.ReceiptAuditor`.
-    pub pure fn verify_receipt(receipt_json Text, strict Bool) taut_kernel.AuditReport
+    pub pure fn verify_receipt(receipt_json Text, strict bool) taut_kernel.AuditReport
         ensures receipt_json.len() == 0 => result.total == 0
     {
         if receipt_json.len() == 0 {

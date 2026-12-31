@@ -12,7 +12,7 @@ impl ComptimeEvaluator {
         inout self,
         val_id CtValId,
         sp syntax.Span,
-        depth Int
+        depth int
     ) Result[syntax.ExprId, ComptimeError] {
         if depth > MAX_AST_DEPTH {
             return Err(ComptimeError.budget_exceeded("AST quotation depth limit exceeded", sp))
@@ -237,7 +237,7 @@ impl ComptimeEvaluator {
 
     /// Evaluates an `unquote*` operand in the enclosing quoting scope (`quote_entry_rt`), never shadowed
     /// by quoted runtime locals or generated function params (R5-3, R6-4, R7-2).
-    pure fn eval_unquote_arg(inout self, eid syntax.ExprId, inout env CtEnv, depth Int) CtFlow {
+    pure fn eval_unquote_arg(inout self, eid syntax.ExprId, inout env CtEnv, depth int) CtFlow {
         let saved_rt = self.runtime_locals
         let saved_sd = self.rt_shadow_depth
         if self.in_quote {
@@ -256,7 +256,7 @@ impl ComptimeEvaluator {
         raw_name Text,
         inout env CtEnv,
         sp syntax.Span,
-        depth Int
+        depth int
     ) Result[Text, ComptimeError] {
         let prefix = "__unquote_ident__("
         if !raw_name.starts_with(prefix) || !raw_name.ends_with(")") {
@@ -296,7 +296,7 @@ impl ComptimeEvaluator {
         raw_name Text,
         inout env CtEnv,
         sp syntax.Span,
-        depth Int
+        depth int
     ) Result[Text, ComptimeError] {
         let marker = "__unquote_ident__("
         if !raw_name.contains(marker) {
@@ -362,7 +362,7 @@ impl ComptimeEvaluator {
     }
 
     /// Evaluates an `ExQuote` AST node (`quote expr`, `quote items`, `quote match_arms`, `quote args`).
-    pure fn eval_quote_expr_node(inout self, e syntax.ExprNode, inout env CtEnv, depth Int) CtFlow {
+    pure fn eval_quote_expr_node(inout self, e syntax.ExprNode, inout env CtEnv, depth int) CtFlow {
         let prev_q = self.in_quote
         let prev_qrt = self.quote_entry_rt
         self.in_quote = true
@@ -373,7 +373,7 @@ impl ComptimeEvaluator {
         res
     }
 
-    pure fn eval_quote_expr_node_inner(inout self, e syntax.ExprNode, inout env CtEnv, depth Int) CtFlow {
+    pure fn eval_quote_expr_node_inner(inout self, e syntax.ExprNode, inout env CtEnv, depth int) CtFlow {
         if depth > MAX_EVAL_DEPTH {
             return CtFlow.fail(ComptimeError.budget_exceeded("comptime quote depth exceeded limit", e.span))
         }
@@ -560,7 +560,7 @@ impl ComptimeEvaluator {
         inout self,
         tid syntax.TypeId,
         inout env CtEnv,
-        depth Int
+        depth int
     ) Result[syntax.TypeId, ComptimeError] {
         if !tid.is_some() {
             return Ok(tid)
@@ -674,7 +674,7 @@ impl ComptimeEvaluator {
         inout self,
         pid syntax.PatId,
         inout env CtEnv,
-        depth Int
+        depth int
     ) Result[syntax.PatId, ComptimeError] {
         if !pid.is_some() {
             return Ok(pid)
@@ -782,7 +782,7 @@ impl ComptimeEvaluator {
         arg_names List[Text],
         inout out_names List[Text],
         inout env CtEnv,
-        depth Int
+        depth int
     ) Result[List[syntax.ExprId], ComptimeError] {
         var out List[syntax.ExprId] = []
         var i = 0
@@ -873,9 +873,9 @@ impl ComptimeEvaluator {
         inout env CtEnv,
         pat syntax.PatId,
         raw_name Text,
-        idx Int,
+        idx int,
         item CtValId,
-        depth Int
+        depth int
     ) {
         if pat.is_some() {
             discard self.match_pattern(pat, item, env, ct_step_inc(depth))
@@ -904,7 +904,7 @@ impl ComptimeEvaluator {
         inout self,
         for_sid syntax.StmtId,
         inout env CtEnv,
-        depth Int
+        depth int
     ) Result[List[syntax.ExprId], ComptimeError] {
         let fs = match self.ctx.get_stmt(for_sid) {
             Some(s) => s
@@ -961,7 +961,7 @@ impl ComptimeEvaluator {
         inout self,
         ce syntax.ExprNode,
         inout env CtEnv,
-        depth Int
+        depth int
     ) Result[List[syntax.ExprId], ComptimeError] {
         let selected = self.select_comptime_branch_stmts(ce, env, depth)?
         var out List[syntax.ExprId] = []
@@ -986,7 +986,7 @@ impl ComptimeEvaluator {
         inout self,
         ce syntax.ExprNode,
         inout env CtEnv,
-        depth Int
+        depth int
     ) Result[List[syntax.StmtId], ComptimeError] {
         if depth > MAX_AST_DEPTH {
             return Err(ComptimeError.budget_exceeded("comptime branch nesting limit exceeded", ce.span))
@@ -1065,7 +1065,7 @@ impl ComptimeEvaluator {
         Ok(ce.stmts)
     }
 
-    pure fn is_direct_compile_error_call(self, eid syntax.ExprId) Bool {
+    pure fn is_direct_compile_error_call(self, eid syntax.ExprId) bool {
         match self.ctx.get_expr(eid) {
             Some(e) => {
                 if e.kind.tag() == syntax.ExprKind.ExCall.tag() {
@@ -1085,7 +1085,7 @@ impl ComptimeEvaluator {
         inout self,
         if_eid syntax.ExprId,
         inout env CtEnv,
-        depth Int
+        depth int
     ) Result[List[syntax.StmtId], ComptimeError] {
         if !if_eid.is_some() || depth > MAX_AST_DEPTH {
             return Ok([])
@@ -1147,7 +1147,7 @@ impl ComptimeEvaluator {
         arm_stmts List[syntax.StmtId],
         sp syntax.Span,
         inout env CtEnv,
-        depth Int
+        depth int
     ) Result[List[syntax.StmtId], ComptimeError] {
         var cloned List[syntax.StmtId] = []
         var si = 0
@@ -1233,7 +1233,7 @@ impl ComptimeEvaluator {
         body_eid syntax.ExprId,
         sp syntax.Span,
         inout env CtEnv,
-        depth Int
+        depth int
     ) Result[List[syntax.StmtId], ComptimeError] {
         let src_copy = self.ctx.arena
         let cbe = AstCloner.clone_expr(src_copy, self.ctx.arena, body_eid, 0)?
@@ -1317,7 +1317,7 @@ impl ComptimeEvaluator {
         inout self,
         ce_id syntax.ExprId,
         inout env CtEnv,
-        depth Int
+        depth int
     ) Result[List[syntax.DeclId], ComptimeError] {
         let ce = match self.ctx.get_expr(ce_id) {
             Some(x) => x
@@ -1368,7 +1368,7 @@ impl ComptimeEvaluator {
         inout self,
         stmts List[syntax.StmtId],
         inout env CtEnv,
-        depth Int
+        depth int
     ) Result[List[syntax.DeclId], ComptimeError] {
         var out List[syntax.DeclId] = []
         var i = 0

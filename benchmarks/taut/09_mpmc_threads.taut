@@ -3,7 +3,7 @@ import std.mem
 import std.sync
 
 @mem.no_heap
-pub pure fn worker_mix(seed Int, iters Int) Int {
+pub pure fn worker_mix(seed int, iters int) int {
     var x = seed
     var acc = 0
     var i = 0
@@ -19,8 +19,8 @@ pub pure fn worker_mix(seed Int, iters Int) Int {
     acc
 }
 
-pub fn main() Int {
-    let ch = Channel[Int].new()
+pub fn main() int {
+    let ch = Channel[int].new()
     let iters = 25000000
     let t0 = sync.thread_start(|| {
         ch.send(worker_mix(100000007, iters))

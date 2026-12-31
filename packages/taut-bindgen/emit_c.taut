@@ -18,7 +18,7 @@ impl AbiType {
     }
 }
 
-pure fn c99_needs_space_before_ident(ty AbiType) Bool {
+pure fn c99_needs_space_before_ident(ty AbiType) bool {
     !(ty.is_cstr() || ty.is_ptr())
 }
 

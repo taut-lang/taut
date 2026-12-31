@@ -9,87 +9,87 @@ import std.verify
 attr lean_model(pin Text)
 
 /// CPython Buffer Protocol flags (PEP 3118 / Stable ABI).
-pub const PY_BUF_SIMPLE   Int = 0
-pub const PY_BUF_WRITABLE Int = 1
-pub const PY_BUF_FORMAT   Int = 4
+pub const PY_BUF_SIMPLE   int = 0
+pub const PY_BUF_WRITABLE int = 1
+pub const PY_BUF_FORMAT   int = 4
 
 /// CPython `PyMethodDef.ml_flags` calling-convention flags (frozen across Python 3.x).
-pub const METH_VARARGS Int = 1
-pub const METH_NOARGS  Int = 4
-pub const METH_O       Int = 8
+pub const METH_VARARGS int = 1
+pub const METH_NOARGS  int = 4
+pub const METH_O       int = 8
 
 /// CPython exception kind tags for `tpy_err_set_string`.
-pub const PY_ERR_VALUE   Int = 1
-pub const PY_ERR_TYPE    Int = 2
-pub const PY_ERR_RUNTIME Int = 3
+pub const PY_ERR_VALUE   int = 1
+pub const PY_ERR_TYPE    int = 2
+pub const PY_ERR_RUNTIME int = 3
 
 /// Zero-cost nominal handle for a live CPython PEP 3118 `Py_buffer` view (`0usize` = null).
 @derive(Eq)
-pub type PyBufViewHandle = USize
+pub type PyBufViewHandle = usize
 
 /// Zero-cost nominal handle for an in-construction CPython `PyMethodDef` table (`0usize` = null).
 @derive(Eq)
-pub type PyMethodTableHandle = USize
+pub type PyMethodTableHandle = usize
 
 @ffi.c_src("cpython_abi.c")
 extern "C" {
-    fn tpy_init(init_interpreter Int) Int
-    fn tpy_is_initialized() Int
-    fn tpy_is_embedded() Int
-    fn tpy_version_cstr(out_len MutPtr[Int]) Ptr[UInt8]
-    fn tpy_gil_ensure() Int
-    fn tpy_gil_release(state Int)
-    fn tpy_incref(obj Ptr[UInt8])
-    fn tpy_decref(obj Ptr[UInt8])
-    fn tpy_err_occurred() Int
+    fn tpy_init(init_interpreter int) int
+    fn tpy_is_initialized() int
+    fn tpy_is_embedded() int
+    fn tpy_version_cstr(out_len MutPtr[int]) Ptr[u8]
+    fn tpy_gil_ensure() int
+    fn tpy_gil_release(state int)
+    fn tpy_incref(obj Ptr[u8])
+    fn tpy_decref(obj Ptr[u8])
+    fn tpy_err_occurred() int
     fn tpy_err_clear()
-    fn tpy_err_set_string(kind Int, msg Ptr[UInt8]) Ptr[UInt8]
-    fn tpy_none() Ptr[UInt8]
-    fn tpy_from_int(v Int) Ptr[UInt8]
-    fn tpy_from_float(v Float) Ptr[UInt8]
-    fn tpy_from_bool(b Int) Ptr[UInt8]
-    fn tpy_from_utf8(ptr Ptr[UInt8], nbytes Int) Ptr[UInt8]
-    fn tpy_list_new() Ptr[UInt8]
-    fn tpy_list_append(lst Ptr[UInt8], item Ptr[UInt8]) Int
-    fn tpy_dict_new() Ptr[UInt8]
-    fn tpy_to_int(obj Ptr[UInt8], out_ok MutPtr[Int]) Int
-    fn tpy_to_float(obj Ptr[UInt8], out_ok MutPtr[Int]) Float
-    fn tpy_to_bool(obj Ptr[UInt8], out_ok MutPtr[Int]) Int
-    fn tpy_obj_str(obj Ptr[UInt8]) Ptr[UInt8]
-    fn tpy_unicode_utf8(py_str_obj Ptr[UInt8], out_len MutPtr[Int]) Ptr[UInt8]
-    fn tpy_len(obj Ptr[UInt8]) Int
-    fn tpy_import_module(name Ptr[UInt8]) Ptr[UInt8]
-    fn tpy_exec(code Ptr[UInt8]) Int
-    fn tpy_eval(expr Ptr[UInt8]) Ptr[UInt8]
-    fn tpy_getattr(obj Ptr[UInt8], name Ptr[UInt8]) Ptr[UInt8]
-    fn tpy_setattr(obj Ptr[UInt8], name Ptr[UInt8], val Ptr[UInt8]) Int
-    fn tpy_getitem(obj Ptr[UInt8], key Ptr[UInt8]) Ptr[UInt8]
-    fn tpy_setitem(obj Ptr[UInt8], key Ptr[UInt8], val Ptr[UInt8]) Int
-    fn tpy_call_n(callable Ptr[UInt8], raw_args Ptr[Int], nargs Int) Ptr[UInt8]
-    fn tpy_tuple_size(tup Ptr[UInt8]) Int
-    fn tpy_tuple_get_borrowed(tup Ptr[UInt8], idx Int) Ptr[UInt8]
+    fn tpy_err_set_string(kind int, msg Ptr[u8]) Ptr[u8]
+    fn tpy_none() Ptr[u8]
+    fn tpy_from_int(v int) Ptr[u8]
+    fn tpy_from_float(v float) Ptr[u8]
+    fn tpy_from_bool(b int) Ptr[u8]
+    fn tpy_from_utf8(ptr Ptr[u8], nbytes int) Ptr[u8]
+    fn tpy_list_new() Ptr[u8]
+    fn tpy_list_append(lst Ptr[u8], item Ptr[u8]) int
+    fn tpy_dict_new() Ptr[u8]
+    fn tpy_to_int(obj Ptr[u8], out_ok MutPtr[int]) int
+    fn tpy_to_float(obj Ptr[u8], out_ok MutPtr[int]) float
+    fn tpy_to_bool(obj Ptr[u8], out_ok MutPtr[int]) int
+    fn tpy_obj_str(obj Ptr[u8]) Ptr[u8]
+    fn tpy_unicode_utf8(py_str_obj Ptr[u8], out_len MutPtr[int]) Ptr[u8]
+    fn tpy_len(obj Ptr[u8]) int
+    fn tpy_import_module(name Ptr[u8]) Ptr[u8]
+    fn tpy_exec(code Ptr[u8]) int
+    fn tpy_eval(expr Ptr[u8]) Ptr[u8]
+    fn tpy_getattr(obj Ptr[u8], name Ptr[u8]) Ptr[u8]
+    fn tpy_setattr(obj Ptr[u8], name Ptr[u8], val Ptr[u8]) int
+    fn tpy_getitem(obj Ptr[u8], key Ptr[u8]) Ptr[u8]
+    fn tpy_setitem(obj Ptr[u8], key Ptr[u8], val Ptr[u8]) int
+    fn tpy_call_n(callable Ptr[u8], raw_args Ptr[int], nargs int) Ptr[u8]
+    fn tpy_tuple_size(tup Ptr[u8]) int
+    fn tpy_tuple_get_borrowed(tup Ptr[u8], idx int) Ptr[u8]
     fn tpy_buf_acquire(
-        obj Ptr[UInt8],
-        writable Int,
+        obj Ptr[u8],
+        writable int,
         out_data_ptr MutPtr[MutPtr[CVoid]],
-        out_byte_len MutPtr[Int],
-        out_itemsize MutPtr[Int],
-        out_readonly MutPtr[Int]
+        out_byte_len MutPtr[int],
+        out_itemsize MutPtr[int],
+        out_readonly MutPtr[int]
     ) PyBufViewHandle
     fn tpy_buf_release(view_handle PyBufViewHandle)
-    fn tpy_method_table_new(cap Int) PyMethodTableHandle
+    fn tpy_method_table_new(cap int) PyMethodTableHandle
     fn tpy_method_table_add(
         table_handle PyMethodTableHandle,
-        name Ptr[UInt8],
+        name Ptr[u8],
         fn_ptr Ptr[CVoid],
-        flags Int,
-        doc Ptr[UInt8]
-    ) Int
+        flags int,
+        doc Ptr[u8]
+    ) int
     fn tpy_module_create_from_table(
-        mod_name Ptr[UInt8],
-        mod_doc Ptr[UInt8],
+        mod_name Ptr[u8],
+        mod_doc Ptr[u8],
         table_handle PyMethodTableHandle
-    ) Ptr[UInt8]
+    ) Ptr[u8]
 }
 
 // =========================================================================
@@ -100,7 +100,7 @@ extern "C" {
 /// Uses linear constant divisors for standard PEP 3118 scalar widths so L0 and all Z3 versions
 /// (including Ubuntu `z3 4.8.12`) discharge every postcondition strictly in linear arithmetic (`QF_LIA`).
 @verify.lean("proofs/lean4/Tier2PackagesSoundness.lean#thm_py_buf_elem_count_contract")
-pub pure fn py_buf_elem_count(byte_len Int, elem_bytes Int) Int
+pub pure fn py_buf_elem_count(byte_len int, elem_bytes int) int
     requires byte_len >= 0
     requires elem_bytes == 1 || elem_bytes == 2 || elem_bytes == 4 || elem_bytes == 8 || elem_bytes == 16
     ensures result >= 0
@@ -126,7 +126,7 @@ pub pure fn py_buf_elem_count(byte_len Int, elem_bytes Int) Int
 
 /// Computes the verified byte offset for element `idx` of width `elem_bytes` inside `byte_len`.
 @verify.lean("proofs/lean4/Tier2PackagesSoundness.lean#thm_py_buf_byte_offset_contract")
-pub pure fn py_buf_byte_offset(idx Int, elem_bytes Int, byte_len Int) Int
+pub pure fn py_buf_byte_offset(idx int, elem_bytes int, byte_len int) int
     requires idx >= 0
     requires elem_bytes == 1 || elem_bytes == 2 || elem_bytes == 4 || elem_bytes == 8 || elem_bytes == 16
     requires byte_len >= 0
@@ -148,14 +148,14 @@ pub pure fn py_buf_byte_offset(idx Int, elem_bytes Int, byte_len Int) Int
 }
 
 /// Validates whether a CPython `PyMethodDef` flag mask is one of the supported calling conventions.
-pub pure fn is_valid_py_method_flags(flags Int) Bool
+pub pure fn is_valid_py_method_flags(flags int) bool
     ensures result == (flags == METH_VARARGS || flags == METH_NOARGS || flags == METH_O)
 {
     flags == METH_VARARGS || flags == METH_NOARGS || flags == METH_O
 }
 
 /// Proves element-stride bounds safety for `UInt8`, `Int32`/`Float32`, and `Int64`/`Float64` zero-copy buffer indexing.
-pub ghost pure fn theorem_py_buffer_stride_bounds(byte_len Int, elem_bytes Int, idx Int) Bool
+pub ghost pure fn theorem_py_buffer_stride_bounds(byte_len Int, elem_bytes Int, idx Int) bool
     requires 0 <= byte_len && byte_len <= 1073741824
     requires elem_bytes == 1 || elem_bytes == 4 || elem_bytes == 8
     requires 0 <= idx && idx < py_buf_elem_count(byte_len, elem_bytes)
@@ -173,7 +173,7 @@ pub ghost pure fn theorem_py_buffer_stride_bounds(byte_len Int, elem_bytes Int, 
 
 /// Copies a valid C UTF-8 byte range `(ptr, nbytes)` into an owned Taut `Text` without calling
 /// any internal runtime symbol (`H4` & `H10` compliant).
-pub fn py_copy_utf8_to_text(ptr Ptr[UInt8], nbytes Int) Text
+pub fn py_copy_utf8_to_text(ptr Ptr[u8], nbytes int) Text
     requires nbytes >= 0
 {
     if ptr.is_null() || nbytes <= 0 {
@@ -184,7 +184,7 @@ pub fn py_copy_utf8_to_text(ptr Ptr[UInt8], nbytes Int) Text
     while i < nbytes
         invariant 0 <= i && i <= nbytes
     {
-        let byte_val = unsafe { ptr.add(i).read() }.as(Int)
+        let byte_val = unsafe { ptr.add(i).read() }.as(int)
         b.push_byte(byte_val)
         i += 1
     }

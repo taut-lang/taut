@@ -5,11 +5,11 @@ import std.os.fs
 import std.os.path
 
 pub record RuntimeGates {
-    pub unit Int
+    pub unit int
 }
 
 impl RuntimeGates {
-    pure fn find_fn_brace_start(src Text, fn_name Text) Option[Int] {
+    pure fn find_fn_brace_start(src Text, fn_name Text) Option[int] {
         let n = src.len()
         let fn_len = fn_name.len()
         var pos = 0

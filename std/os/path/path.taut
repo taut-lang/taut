@@ -4,7 +4,7 @@
 import std.core as types
 import std.text
 
-pub pure fn is_safe_rel_path(path Text) Bool
+pub pure fn is_safe_rel_path(path Text) bool
     ensures len(path) != 0 || !result
 {
     let n = len(path)
@@ -23,7 +23,7 @@ pub pure fn is_safe_rel_path(path Text) Bool
 pub alias SafeRelPath = Text where is_safe_rel_path(self)
 
 impl SafeRelPath {
-    pub pure fn is_valid(raw Text) Bool
+    pub pure fn is_valid(raw Text) bool
         ensures len(raw) != 0 || !result
     {
         if len(raw) == 0 {
@@ -47,7 +47,7 @@ pub record Path {
 }
 
 impl Path {
-    pub pure fn is_absolute(p Text) Bool
+    pub pure fn is_absolute(p Text) bool
         ensures len(p) != 0 || !result
     {
         if len(p) == 0 {

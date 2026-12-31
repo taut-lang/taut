@@ -22,17 +22,17 @@ pub record FnDepMeta {
     pub owner_type          Text
     pub short_name          Text
     pub decl_id             syntax.DeclId
-    pub line                Int
-    pub is_pub              Bool
-    pub is_pure             Bool
-    pub is_opaque           Bool
-    pub is_ghost            Bool
-    pub is_proof            Bool
-    pub is_test             Bool
-    pub has_ensures         Bool
-    pub has_sorry           Bool
-    pub is_uncacheable      Bool
-    pub has_dynamic_call    Bool
+    pub line                int
+    pub is_pub              bool
+    pub is_pure             bool
+    pub is_opaque           bool
+    pub is_ghost            bool
+    pub is_proof            bool
+    pub is_test             bool
+    pub has_ensures         bool
+    pub has_sorry           bool
+    pub is_uncacheable      bool
+    pub has_dynamic_call    bool
     pub own_body_text       Text
     pub iface_text          Text
     pub callee_deps         List[Text]
@@ -141,7 +141,7 @@ impl FnDepAnalyzer {
         if last_dot >= 0 && st < n { raw[st..n] } else { raw }
     }
 
-    pure fn is_builtin_type_head(nm Text) Bool {
+    pure fn is_builtin_type_head(nm Text) bool {
         canonical_prim_type_name(nm).match(
             "Int" | "Int8" | "Int16" | "Int32" | "Int64" | "UInt8" | "Byte"
             | "UInt16" | "UInt32" | "UInt64" | "ISize" | "USize"
@@ -161,7 +161,7 @@ impl FnDepAnalyzer {
         tid syntax.TypeId,
         known_types List[Text],
         inout out_types List[Text],
-        depth Int
+        depth int
     ) {
         if !tid.is_some() || depth > 16 { return }
         let idx = tid.raw() - 1
@@ -228,8 +228,8 @@ impl FnDepAnalyzer {
         known_consts List[Text],
         inout out_callees List[Text],
         inout out_types List[Text],
-        inout has_dyn Bool,
-        depth Int
+        inout has_dyn bool,
+        depth int
     ) {
         if !pid.is_some() || depth > 24 { return }
         let idx = pid.raw() - 1
@@ -312,8 +312,8 @@ impl FnDepAnalyzer {
         known_consts List[Text],
         inout out_callees List[Text],
         inout out_types List[Text],
-        inout has_dyn Bool,
-        depth Int
+        inout has_dyn bool,
+        depth int
     ) {
         if !eid.is_some() || depth > 48 {
             if depth > 48 { has_dyn = true }
@@ -612,8 +612,8 @@ impl FnDepAnalyzer {
         known_consts List[Text],
         inout out_callees List[Text],
         inout out_types List[Text],
-        inout has_dyn Bool,
-        depth Int
+        inout has_dyn bool,
+        depth int
     ) {
         if depth > 48 {
             has_dyn = true
@@ -804,7 +804,7 @@ impl FnDepAnalyzer {
         }
         match FrameAnalyzer.find_summary(frames, qualified_fn) {
             Some(fs) => {
-                b.push("|frame="); b.push_int(fs.digest.wrapping_as(Int))
+                b.push("|frame="); b.push_int(fs.digest.wrapping_as(int))
                 b.push("|ro="); b.push(if fs.is_readonly { "1" } else { "0" })
                 b.push("|rn="); b.push(if fs.is_readnone { "1" } else { "0" })
             }

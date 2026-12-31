@@ -7,13 +7,13 @@ import std.mem
 
 attr lean_model(pin Text)
 
-extern "C" fn taut_net_tcp_connect_timeout(host_ptr Ptr[UInt8], host_len Int, port Int, timeout_ms Int) Int
-extern "C" fn taut_net_poll_readable(fd Int, timeout_ms Int) Int
-extern "C" fn taut_net_ignore_sigpipe() Int
-extern "C" fn taut_net_set_timeout(fd Int, recv_ms Int, send_ms Int) Int
-extern "C" fn taut_net_set_reuseport(fd Int, on Int) Int
-extern "C" fn taut_net_read_ptr(fd Int, dst MutPtr[UInt8], max_bytes Int) Int
-extern "C" fn taut_net_write_ptr(fd Int, src Ptr[UInt8], count Int) Int
+extern "C" fn taut_net_tcp_connect_timeout(host_ptr Ptr[u8], host_len int, port int, timeout_ms int) int
+extern "C" fn taut_net_poll_readable(fd int, timeout_ms int) int
+extern "C" fn taut_net_ignore_sigpipe() int
+extern "C" fn taut_net_set_timeout(fd int, recv_ms int, send_ms int) int
+extern "C" fn taut_net_set_reuseport(fd int, on int) int
+extern "C" fn taut_net_read_ptr(fd int, dst MutPtr[u8], max_bytes int) int
+extern "C" fn taut_net_write_ptr(fd int, src Ptr[u8], count int) int
 
 @target(os = "macos")
 extern "C" fn shutdown(fd CInt, how CInt) CInt
@@ -22,10 +22,10 @@ extern "C" fn shutdown(fd CInt, how CInt) CInt
 extern "C" fn shutdown(fd CInt, how CInt) CInt
 
 @target(os = "windows")
-extern "C" fn shutdown(s USize, how CInt) CInt
+extern "C" fn shutdown(s usize, how CInt) CInt
 
 @target(os = "macos")
-fn _os_net_shutdown_write(fd SocketFd) Bool {
+fn _os_net_shutdown_write(fd SocketFd) bool {
     let raw = fd.raw()
     if raw > 2147483647 {
         return false
@@ -35,7 +35,7 @@ fn _os_net_shutdown_write(fd SocketFd) Bool {
 }
 
 @target(os = "linux")
-fn _os_net_shutdown_write(fd SocketFd) Bool {
+fn _os_net_shutdown_write(fd SocketFd) bool {
     let raw = fd.raw()
     if raw > 2147483647 {
         return false
@@ -45,52 +45,52 @@ fn _os_net_shutdown_write(fd SocketFd) Bool {
 }
 
 @target(os = "windows")
-fn _os_net_shutdown_write(fd SocketFd) Bool {
+fn _os_net_shutdown_write(fd SocketFd) bool {
     // Winsock SD_SEND = 1
-    unsafe { shutdown(fd.raw().as(USize), 1i32) == 0i32 }
+    unsafe { shutdown(fd.raw().as(usize), 1i32) == 0i32 }
 }
 
-fn _os_net_tcp_connect_timeout_raw(host Text, port Int, timeout_ms Int) Int {
+fn _os_net_tcp_connect_timeout_raw(host Text, port int, timeout_ms int) int {
     if host.len() == 0 || port < 0 || port > 65535 { return -1 }
     unsafe { taut_net_tcp_connect_timeout(text_cstr_ptr(host), host.len(), port, timeout_ms) }
 }
 
-fn _os_net_poll_readable_raw(fd Int, timeout_ms Int) Int {
+fn _os_net_poll_readable_raw(fd int, timeout_ms int) int {
     if fd < 0 { return -1 }
     unsafe { taut_net_poll_readable(fd, timeout_ms) }
 }
 
-fn _os_net_set_timeout_raw(fd Int, recv_ms Int, send_ms Int) Bool {
+fn _os_net_set_timeout_raw(fd int, recv_ms int, send_ms int) bool {
     if fd < 0 { return false }
     unsafe { taut_net_set_timeout(fd, recv_ms, send_ms) != 0 }
 }
 
-fn _os_net_set_reuseport_raw(fd Int, on Bool) Bool {
+fn _os_net_set_reuseport_raw(fd int, on bool) bool {
     if fd < 0 { return false }
     unsafe { taut_net_set_reuseport(fd, if on { 1 } else { 0 }) != 0 }
 }
 
-fn _os_net_read_span_raw(fd Int, dst mem.MutSpan[UInt8]) Int {
+fn _os_net_read_span_raw(fd int, dst mem.MutSpan[u8]) int {
     let cap = dst.len()
     if fd < 0 || cap <= 0 { return 0 }
     unsafe { taut_net_read_ptr(fd, dst.as_mut_ptr(), cap) }
 }
 
-fn _os_net_write_span_raw(fd Int, src mem.Span[UInt8]) Int {
+fn _os_net_write_span_raw(fd int, src mem.Span[u8]) int {
     let count = src.len()
     if fd < 0 || count <= 0 { return 0 }
     unsafe { taut_net_write_ptr(fd, src.as_ptr(), count) }
 }
 
-fn _os_net_read_bytes_raw(fd Int, inout dst Bytes, lim Int) Int
+fn _os_net_read_bytes_raw(fd int, inout dst Bytes, lim int) int
     requires lim >= 0
 {
     if fd < 0 || lim <= 0 || lim > dst.len() { return 0 }
     dst[0] = 0u8
-    unsafe { taut_net_read_ptr(fd, bytes_ptr(dst).as(MutPtr[UInt8]), lim) }
+    unsafe { taut_net_read_ptr(fd, bytes_ptr(dst).as(MutPtr[u8]), lim) }
 }
 
-fn _os_net_write_bytes_range_raw(fd Int, src Bytes, off Int, lim Int) Int
+fn _os_net_write_bytes_range_raw(fd int, src Bytes, off int, lim int) int
     requires off >= 0 && lim >= 0
 {
     let slen = src.len()
@@ -100,14 +100,14 @@ fn _os_net_write_bytes_range_raw(fd Int, src Bytes, off Int, lim Int) Int
 
 /// Valid non-negative OS socket descriptor (`>= 0`), nominally distinct from file descriptors and bare `Int`.
 @derive(Eq, Ord, Hash, Display)
-pub type SocketFd = Int where self >= 0
+pub type SocketFd = int where self >= 0
 
 /// Valid TCP/UDP network port (`0..=65535`), nominally distinct from bare `Int`.
 @derive(Eq, Ord, Hash, Display)
-pub type Port = Int where self >= 0 && self <= 65535
+pub type Port = int where self >= 0 && self <= 65535
 
 impl SocketFd {
-    pub pure fn is_valid(self) Bool
+    pub pure fn is_valid(self) bool
         ensures result == (self.raw() >= 0)
     {
         self.raw() >= 0
@@ -115,13 +115,13 @@ impl SocketFd {
 }
 
 impl Port {
-    pub pure fn is_ephemeral(self) Bool
+    pub pure fn is_ephemeral(self) bool
         ensures result == (self.raw() == 0)
     {
         self.raw() == 0
     }
 
-    pub pure fn is_privileged(self) Bool
+    pub pure fn is_privileged(self) bool
         ensures result == (self.raw() > 0 && self.raw() < 1024)
     {
         self.raw() > 0 && self.raw() < 1024
@@ -132,7 +132,7 @@ impl Port {
 pub enum NetError {
     Closed
     WouldBlock
-    IoError(Int)
+    IoError(int)
 }
 
 pure fn net_error_to_io_error(e NetError) io.IoError {
@@ -144,19 +144,19 @@ pure fn net_error_to_io_error(e NetError) io.IoError {
 }
 
 pub record TcpStream {
-    fd         Int
+    fd         int
     open_state AtomicInt
 }
 
 pub record TcpListener {
-    fd         Int
+    fd         int
     open_state AtomicInt
 }
 
-pub fn tcp_listen(addr Text) Result[TcpListener, Int]
+pub fn tcp_listen(addr Text) Result[TcpListener, int]
     ensures match result { Ok(l) => l.fd >= 0, Err(e) => e < 0 }
 {
-    let fd Int = net_tcp_listen(addr)
+    let fd int = net_tcp_listen(addr)
     if fd < 0 {
         Err(fd)
     } else {
@@ -164,10 +164,10 @@ pub fn tcp_listen(addr Text) Result[TcpListener, Int]
     }
 }
 
-pub fn tcp_connect(addr Text) Result[TcpStream, Int]
+pub fn tcp_connect(addr Text) Result[TcpStream, int]
     ensures match result { Ok(s) => s.fd >= 0, Err(e) => e < 0 }
 {
-    let fd Int = net_tcp_connect(addr)
+    let fd int = net_tcp_connect(addr)
     if fd < 0 {
         Err(fd)
     } else {
@@ -177,12 +177,12 @@ pub fn tcp_connect(addr Text) Result[TcpStream, Int]
 
 /// Connects to `host:port` with a bounded connect timeout in milliseconds (`timeout_ms < 0` waits indefinitely).
 /// Restores blocking mode on success and cleanly closes the socket on timeout or error.
-pub fn tcp_connect_timeout(host Text, port Int, timeout_ms Int) Result[TcpStream, Int]
+pub fn tcp_connect_timeout(host Text, port int, timeout_ms int) Result[TcpStream, int]
     ensures match result { Ok(s) => s.fd >= 0, Err(e) => e < 0 }
 {
     match TcpStream.connect_timeout(host, port, timeout_ms) {
         Ok(s) => {
-            let sfd Int = s.fd
+            let sfd int = s.fd
             if sfd >= 0 {
                 let was_open = atomic_swap(s.open_state, 0, 3)
                 Ok(TcpStream { fd = sfd, open_state = atomic_new(was_open) })
@@ -191,7 +191,7 @@ pub fn tcp_connect_timeout(host Text, port Int, timeout_ms Int) Result[TcpStream
             }
         }
         Err(e) => {
-            let err Int = e
+            let err int = e
             if err < 0 { Err(err) } else { Err(-1) }
         }
     }
@@ -199,7 +199,7 @@ pub fn tcp_connect_timeout(host Text, port Int, timeout_ms Int) Result[TcpStream
 
 /// Polls a raw socket descriptor for readability up to `timeout_ms` milliseconds
 /// (`1` = readable/EOF, `0` = timeout, `< 0` = error; handles POSIX `EINTR` transparently).
-pub fn poll_readable(fd Int, timeout_ms Int) Int
+pub fn poll_readable(fd int, timeout_ms int) int
     ensures fd >= 0 || result == -1
 {
     if fd < 0 { return -1 }
@@ -208,7 +208,7 @@ pub fn poll_readable(fd Int, timeout_ms Int) Int
 
 /// Polls a typed `SocketFd` for readability up to `timeout_ms` milliseconds.
 // lint_style:allow(S020) — ADR-0008 frozen Tier-1 API
-pub fn poll_socket_readable(fd SocketFd, timeout_ms Int) Int
+pub fn poll_socket_readable(fd SocketFd, timeout_ms int) int
     ensures result <= 1
 {
     let rc = _os_net_poll_readable_raw(fd.raw(), timeout_ms)
@@ -216,13 +216,13 @@ pub fn poll_socket_readable(fd SocketFd, timeout_ms Int) Int
 }
 
 /// Ignores process-wide `SIGPIPE` on POSIX platforms (no-op returning `true` on Windows).
-pub fn ignore_sigpipe() Bool {
+pub fn ignore_sigpipe() bool {
     unsafe { taut_net_ignore_sigpipe() == 0 }
 }
 
 /// Sends TCP `FIN` on the write half of a raw socket descriptor (`SHUT_WR` on POSIX, `SD_SEND` on Windows)
 /// while keeping the receive half open so inbound bytes can be drained cleanly (RFC 9112 §9.6).
-pub fn shutdown_write(fd Int) Bool
+pub fn shutdown_write(fd int) bool
     ensures !result || fd >= 0
 {
     if fd < 0 {
@@ -239,18 +239,18 @@ impl TcpListener {
         TcpListener { fd = -1, open_state = atomic_new(0) }
     }
 
-    pub fn is_open(self) Bool
+    pub fn is_open(self) bool
         ensures !result || self.fd >= 0
     {
         if self.fd < 0 { return false }
         atomic_load(self.open_state, 2) != 0
     }
 
-    pub fn local_port(self) Int
+    pub fn local_port(self) int
         ensures result >= -1 && result <= 65535
     {
         if self.fd < 0 || !self.is_open() { return -1 }
-        let p Int = net_tcp_local_port(self.fd)
+        let p int = net_tcp_local_port(self.fd)
         if p < 0 || p > 65535 { -1 } else { p }
     }
 
@@ -264,33 +264,33 @@ impl TcpListener {
         ensures match result { Some(p) => p.raw() >= 0 && p.raw() <= 65535, None => true }
     {
         if self.fd < 0 || !self.is_open() { return None }
-        let p Int = net_tcp_local_port(self.fd)
+        let p int = net_tcp_local_port(self.fd)
         if p >= 0 && p <= 65535 { Some(Port.from(p)) } else { None }
     }
 
-    pub fn accept(self) Result[TcpStream, Int]
+    pub fn accept(self) Result[TcpStream, int]
         ensures match result { Ok(s) => s.fd >= 0, Err(e) => e < 0 }
     {
         if self.fd < 0 || !self.is_open() { return Err(-1) }
-        let cfd Int = net_tcp_accept(self.fd)
+        let cfd int = net_tcp_accept(self.fd)
         if cfd < 0 { Err(cfd) } else { Ok(TcpStream { fd = cfd, open_state = atomic_new(1) }) }
     }
 
-    pub fn set_nonblocking(self, nb Bool) Bool
+    pub fn set_nonblocking(self, nb bool) bool
         ensures !result || self.fd >= 0
     {
         if self.fd < 0 || !self.is_open() { return false }
         net_set_nonblocking(self.fd, nb)
     }
 
-    pub fn poll_readable(self, timeout_ms Int) Int
+    pub fn poll_readable(self, timeout_ms int) int
         ensures self.fd >= 0 || result == -1
     {
         if self.fd < 0 || !self.is_open() { return -1 }
         _os_net_poll_readable_raw(self.fd, timeout_ms)
     }
 
-    pub fn set_reuseport(self, on Bool) Bool
+    pub fn set_reuseport(self, on bool) bool
         ensures !result || self.fd >= 0
     {
         if self.fd < 0 || !self.is_open() { return false }
@@ -323,7 +323,7 @@ impl TcpStream {
     }
 
     /// Connects to `host:port` with a bounded connect timeout in milliseconds (`timeout_ms < 0` waits indefinitely).
-    pub fn connect_timeout(host Text, port Int, timeout_ms Int) Result[TcpStream, Int]
+    pub fn connect_timeout(host Text, port int, timeout_ms int) Result[TcpStream, int]
         ensures match result { Ok(s) => s.fd >= 0 && host.len() > 0 && port >= 0 && port <= 65535, Err(e) => e < 0 }
     {
         if host.len() == 0 || port < 0 || port > 65535 { return Err(-1) }
@@ -333,12 +333,12 @@ impl TcpStream {
     }
 
     /// Connects to `host:port` using a validated `Port` (`0..=65535`).
-    pub fn connect_port(host Text, port Port, timeout_ms Int) Result[TcpStream, Int]
+    pub fn connect_port(host Text, port Port, timeout_ms int) Result[TcpStream, int]
         ensures match result { Ok(s) => s.fd >= 0, Err(e) => e < 0 }
     {
         match TcpStream.connect_timeout(host, port.raw(), timeout_ms) {
             Ok(s) => {
-                let sfd Int = s.fd
+                let sfd int = s.fd
                 if sfd >= 0 {
                     let was_open = atomic_swap(s.open_state, 0, 3)
                     Ok(TcpStream { fd = sfd, open_state = atomic_new(was_open) })
@@ -347,13 +347,13 @@ impl TcpStream {
                 }
             }
             Err(e) => {
-                let err Int = e
+                let err int = e
                 if err < 0 { Err(err) } else { Err(-1) }
             }
         }
     }
 
-    pub fn is_open(self) Bool
+    pub fn is_open(self) bool
         ensures !result || self.fd >= 0
     {
         if self.fd < 0 {
@@ -372,7 +372,7 @@ impl TcpStream {
         }
     }
 
-    pub fn read(self, max_bytes Int) Bytes
+    pub fn read(self, max_bytes int) Bytes
         ensures self.fd >= 0 || result.len() == 0
         ensures max_bytes > 0 || result.len() == 0
     {
@@ -383,7 +383,7 @@ impl TcpStream {
         net_read(self.fd, max_bytes)
     }
 
-    pub fn read_text(self, max_bytes Int) Text
+    pub fn read_text(self, max_bytes int) Text
         ensures self.fd >= 0 || result.len() == 0
         ensures max_bytes > 0 || result.len() == 0
     {
@@ -398,25 +398,25 @@ impl TcpStream {
         net_read_text(self.fd, max_bytes)
     }
 
-    pub fn write(self, data Bytes) Int
+    pub fn write(self, data Bytes) int
         ensures result >= -2
     {
         if self.fd < 0 || !self.is_open() { return -1 }
-        let n Int = net_write(self.fd, data)
+        let n int = net_write(self.fd, data)
         if n < -2 { -1 } else { n }
     }
 
-    pub fn write_text(self, s Text) Int
+    pub fn write_text(self, s Text) int
         ensures result >= -2
     {
         if self.fd < 0 || !self.is_open() { return -1 }
-        let n Int = net_write_text(self.fd, s)
+        let n int = net_write_text(self.fd, s)
         if n < -2 { -1 } else { n }
     }
 
     /// Zero-allocation receive directly into `dst` (`mem.MutSpan[UInt8]`), avoiding intermediate `Bytes`.
     /// Returns bytes received (`0` on peer EOF or empty span), or `Err(NetError)`.
-    pub fn read_into(self, inout dst mem.MutSpan[UInt8]) Result[Int, NetError]
+    pub fn read_into(self, inout dst mem.MutSpan[u8]) Result[int, NetError]
         ensures dst.len == old(dst.len)
         ensures match result { Ok(n) => n >= 0 && n <= dst.len, Err(_) => true }
     {
@@ -434,7 +434,7 @@ impl TcpStream {
 
     /// Zero-allocation send directly from `src` (`mem.Span[UInt8]`), avoiding intermediate `Bytes`.
     /// Returns bytes written (`>= 0`), or `Err(NetError)`.
-    pub fn write_span(self, src mem.Span[UInt8]) Result[Int, NetError]
+    pub fn write_span(self, src mem.Span[u8]) Result[int, NetError]
         ensures match result { Ok(n) => n >= 0 && n <= src.len, Err(_) => true }
     {
         if !self.is_open() { return Err(NetError.Closed) }
@@ -447,21 +447,21 @@ impl TcpStream {
         Ok(n)
     }
 
-    pub fn set_nonblocking(self, nb Bool) Bool
+    pub fn set_nonblocking(self, nb bool) bool
         ensures !result || self.fd >= 0
     {
         if self.fd < 0 || !self.is_open() { return false }
         net_set_nonblocking(self.fd, nb)
     }
 
-    pub fn set_nodelay(self, on Bool) Bool
+    pub fn set_nodelay(self, on bool) bool
         ensures !result || self.fd >= 0
     {
         if self.fd < 0 || !self.is_open() { return false }
         net_set_nodelay(self.fd, on)
     }
 
-    pub fn poll_readable(self, timeout_ms Int) Int
+    pub fn poll_readable(self, timeout_ms int) int
         ensures self.fd >= 0 || result == -1
     {
         if self.fd < 0 || !self.is_open() { return -1 }
@@ -469,7 +469,7 @@ impl TcpStream {
     }
 
     /// Sets socket receive/send timeouts in milliseconds (`< 0` leaves that direction unchanged, `0` disables timeout).
-    pub fn set_timeout(self, recv_ms Int, send_ms Int) Bool
+    pub fn set_timeout(self, recv_ms int, send_ms int) bool
         ensures !result || self.fd >= 0
     {
         if self.fd < 0 || !self.is_open() { return false }
@@ -478,7 +478,7 @@ impl TcpStream {
 
     /// Sends TCP `FIN` on the write half (`SHUT_WR` / `SD_SEND`) while keeping the receive half open
     /// so buffered peer data can be drained before `.close()` (RFC 9112 §9.6).
-    pub fn shutdown_write(self) Bool
+    pub fn shutdown_write(self) bool
         ensures !result || self.fd >= 0
     {
         if self.fd < 0 || !self.is_open() { return false }
@@ -504,7 +504,7 @@ impl TcpStream {
 }
 
 impl ops.ByteReader for TcpStream {
-    fn read_bytes(self, max_bytes Int) Bytes
+    fn read_bytes(self, max_bytes int) Bytes
         ensures self.fd >= 0 || result.len() == 0
         ensures max_bytes > 0 || result.len() == 0
     {
@@ -517,10 +517,10 @@ impl ops.ByteReader for TcpStream {
 }
 
 impl ops.ByteWriter for TcpStream {
-    fn write_bytes(self, data Bytes) Int
+    fn write_bytes(self, data Bytes) int
         ensures result >= -2
     {
-        let n Int = self.write(data)
+        let n int = self.write(data)
         if n < -2 {
             return -1
         }
@@ -533,7 +533,7 @@ impl ops.ByteWriter for TcpStream {
 /// enabling direct generic composition with `std.io.{read_exact, write_all, copy_all, BufWriter, LimitReader}`
 /// with deterministic RAII `Drop` automatic close.
 pub record TcpIo {
-    fd         Int
+    fd         int
     open_state AtomicInt
 }
 
@@ -552,7 +552,7 @@ impl TcpIo {
         TcpStream { fd = self.fd, open_state = atomic_new(was_open) }
     }
 
-    pub fn is_open(self) Bool
+    pub fn is_open(self) bool
         ensures !result || self.fd >= 0
     {
         if self.fd < 0 {
@@ -570,7 +570,7 @@ impl TcpIo {
 }
 
 impl io.Reader for TcpIo {
-    fn read(inout self, inout dst mem.MutSpan[UInt8]) Result[Int, io.IoError]
+    fn read(inout self, inout dst mem.MutSpan[u8]) Result[int, io.IoError]
         ensures match result { Ok(n) => n >= 0 && n <= dst.len, Err(_) => true }
     {
         if !self.is_open() { return Err(net_error_to_io_error(NetError.Closed)) }
@@ -587,7 +587,7 @@ impl io.Reader for TcpIo {
 }
 
 impl io.Writer for TcpIo {
-    fn write(inout self, src mem.Span[UInt8]) Result[Int, io.IoError]
+    fn write(inout self, src mem.Span[u8]) Result[int, io.IoError]
         ensures match result { Ok(n) => n >= 0 && n <= src.len, Err(_) => true }
     {
         if !self.is_open() { return Err(net_error_to_io_error(NetError.Closed)) }
@@ -638,14 +638,14 @@ impl ops.Drop for TcpStream {
 
 /// Real OS UDP Datagram Socket.
 pub record UdpSocket {
-    fd         Int
+    fd         int
     open_state AtomicInt
 }
 
-pub fn udp_bind(addr Text) Result[UdpSocket, Int]
+pub fn udp_bind(addr Text) Result[UdpSocket, int]
     ensures match result { Ok(s) => s.fd >= 0, Err(e) => e < 0 }
 {
-    let fd Int = net_udp_bind(addr)
+    let fd int = net_udp_bind(addr)
     if fd < 0 {
         Err(fd)
     } else {
@@ -654,18 +654,18 @@ pub fn udp_bind(addr Text) Result[UdpSocket, Int]
 }
 
 impl UdpSocket {
-    pub fn is_open(self) Bool
+    pub fn is_open(self) bool
         ensures !result || self.fd >= 0
     {
         if self.fd < 0 { return false }
         atomic_load(self.open_state, 2) != 0
     }
 
-    pub fn local_port(self) Int
+    pub fn local_port(self) int
         ensures result >= -1 && result <= 65535
     {
         if self.fd < 0 || !self.is_open() { return -1 }
-        let p Int = net_udp_local_port(self.fd)
+        let p int = net_udp_local_port(self.fd)
         if p < 0 || p > 65535 { -1 } else { p }
     }
 
@@ -679,48 +679,48 @@ impl UdpSocket {
         ensures match result { Some(p) => p.raw() >= 0 && p.raw() <= 65535, None => true }
     {
         if self.fd < 0 || !self.is_open() { return None }
-        let p Int = net_udp_local_port(self.fd)
+        let p int = net_udp_local_port(self.fd)
         if p >= 0 && p <= 65535 { Some(Port.from(p)) } else { None }
     }
 
-    pub fn send_to(self, data Bytes, addr Text) Int
+    pub fn send_to(self, data Bytes, addr Text) int
         ensures result >= -2
     {
         if self.fd < 0 || !self.is_open() { return -1 }
-        let n Int = net_udp_send_to(self.fd, data, addr)
+        let n int = net_udp_send_to(self.fd, data, addr)
         if n < -2 { -1 } else { n }
     }
 
     @lean_model("proofs/lean4/StdWave3Soundness.lean#udp_socket_recv_from_contract")
-    pub fn recv_from(self, max_bytes Int) (Bytes, Text) {
+    pub fn recv_from(self, max_bytes int) (Bytes, Text) {
         if self.fd < 0 || max_bytes <= 0 || !self.is_open() { return (Bytes.new(0), "") }
         let data = net_udp_recv_from(self.fd, max_bytes)
         let peer = net_udp_last_peer()
         (data, peer)
     }
 
-    pub fn set_nonblocking(self, nb Bool) Bool
+    pub fn set_nonblocking(self, nb bool) bool
         ensures !result || self.fd >= 0
     {
         if self.fd < 0 || !self.is_open() { return false }
         net_set_nonblocking(self.fd, nb)
     }
 
-    pub fn poll_readable(self, timeout_ms Int) Int
+    pub fn poll_readable(self, timeout_ms int) int
         ensures self.fd >= 0 || result == -1
     {
         if self.fd < 0 || !self.is_open() { return -1 }
         _os_net_poll_readable_raw(self.fd, timeout_ms)
     }
 
-    pub fn set_timeout(self, recv_ms Int, send_ms Int) Bool
+    pub fn set_timeout(self, recv_ms int, send_ms int) bool
         ensures !result || self.fd >= 0
     {
         if self.fd < 0 || !self.is_open() { return false }
         _os_net_set_timeout_raw(self.fd, recv_ms, send_ms)
     }
 
-    pub fn set_reuseport(self, on Bool) Bool
+    pub fn set_reuseport(self, on bool) bool
         ensures !result || self.fd >= 0
     {
         if self.fd < 0 || !self.is_open() { return false }
@@ -757,22 +757,22 @@ pub fn dns_lookup(host Text) List[Text]
 
 /// Unix Domain Stream Socket Listener & Stream (macOS/Linux).
 pub record UnixListener {
-    fd         Int
+    fd         int
     open_state AtomicInt
 }
 
 pub record UnixStream {
-    fd         Int
+    fd         int
     open_state AtomicInt
 }
 
-pub fn unix_listen(path Text) Result[UnixListener, Int]
+pub fn unix_listen(path Text) Result[UnixListener, int]
     ensures match result { Ok(l) => l.fd >= 0 && path.len() > 0, Err(e) => e < 0 }
 {
     if path.len() == 0 {
         return Err(-1)
     }
-    let fd Int = net_unix_listen(path)
+    let fd int = net_unix_listen(path)
     if fd < 0 {
         Err(fd)
     } else {
@@ -780,13 +780,13 @@ pub fn unix_listen(path Text) Result[UnixListener, Int]
     }
 }
 
-pub fn unix_connect(path Text) Result[UnixStream, Int]
+pub fn unix_connect(path Text) Result[UnixStream, int]
     ensures match result { Ok(s) => s.fd >= 0 && path.len() > 0, Err(e) => e < 0 }
 {
     if path.len() == 0 {
         return Err(-1)
     }
-    let fd Int = net_unix_connect(path)
+    let fd int = net_unix_connect(path)
     if fd < 0 {
         Err(fd)
     } else {
@@ -795,7 +795,7 @@ pub fn unix_connect(path Text) Result[UnixStream, Int]
 }
 
 impl UnixListener {
-    pub fn is_open(self) Bool
+    pub fn is_open(self) bool
         ensures !result || self.fd >= 0
     {
         if self.fd < 0 {
@@ -814,15 +814,15 @@ impl UnixListener {
         }
     }
 
-    pub fn accept(self) Result[UnixStream, Int]
+    pub fn accept(self) Result[UnixStream, int]
         ensures match result { Ok(s) => s.fd >= 0, Err(e) => e < 0 }
     {
         if self.fd < 0 || !self.is_open() { return Err(-1) }
-        let cfd Int = net_unix_accept(self.fd)
+        let cfd int = net_unix_accept(self.fd)
         if cfd < 0 { Err(cfd) } else { Ok(UnixStream { fd = cfd, open_state = atomic_new(1) }) }
     }
 
-    pub fn poll_readable(self, timeout_ms Int) Int
+    pub fn poll_readable(self, timeout_ms int) int
         ensures self.fd >= 0 || result == -1
     {
         if self.fd < 0 || !self.is_open() { return -1 }
@@ -848,7 +848,7 @@ impl ops.Drop for UnixListener {
 }
 
 impl UnixStream {
-    pub fn is_open(self) Bool
+    pub fn is_open(self) bool
         ensures !result || self.fd >= 0
     {
         if self.fd < 0 {
@@ -867,7 +867,7 @@ impl UnixStream {
         }
     }
 
-    pub fn read(self, max_bytes Int) Bytes
+    pub fn read(self, max_bytes int) Bytes
         ensures self.fd >= 0 || result.len() == 0
         ensures max_bytes > 0 || result.len() == 0
     {
@@ -878,16 +878,16 @@ impl UnixStream {
         net_read(self.fd, max_bytes)
     }
 
-    pub fn write(self, data Bytes) Int
+    pub fn write(self, data Bytes) int
         ensures result >= -2
     {
         if self.fd < 0 || !self.is_open() { return -1 }
-        let n Int = net_write(self.fd, data)
+        let n int = net_write(self.fd, data)
         if n < -2 { -1 } else { n }
     }
 
     /// Zero-allocation receive directly into `dst` (`mem.MutSpan[UInt8]`), avoiding intermediate `Bytes`.
-    pub fn read_into(self, inout dst mem.MutSpan[UInt8]) Result[Int, NetError]
+    pub fn read_into(self, inout dst mem.MutSpan[u8]) Result[int, NetError]
         ensures dst.len == old(dst.len)
         ensures match result { Ok(n) => n >= 0 && n <= dst.len, Err(_) => true }
     {
@@ -902,7 +902,7 @@ impl UnixStream {
     }
 
     /// Zero-allocation send directly from `src` (`mem.Span[UInt8]`), avoiding intermediate `Bytes`.
-    pub fn write_span(self, src mem.Span[UInt8]) Result[Int, NetError]
+    pub fn write_span(self, src mem.Span[u8]) Result[int, NetError]
         ensures match result { Ok(n) => n >= 0 && n <= src.len, Err(_) => true }
     {
         if !self.is_open() { return Err(NetError.Closed) }
@@ -915,7 +915,7 @@ impl UnixStream {
         Ok(n)
     }
 
-    pub fn poll_readable(self, timeout_ms Int) Int
+    pub fn poll_readable(self, timeout_ms int) int
         ensures self.fd >= 0 || result == -1
     {
         if self.fd < 0 { return -1 }
@@ -923,7 +923,7 @@ impl UnixStream {
         _os_net_poll_readable_raw(self.fd, timeout_ms)
     }
 
-    pub fn set_timeout(self, recv_ms Int, send_ms Int) Bool
+    pub fn set_timeout(self, recv_ms int, send_ms int) bool
         ensures !result || self.fd >= 0
     {
         if self.fd < 0 { return false }
@@ -949,7 +949,7 @@ impl UnixStream {
 }
 
 impl ops.ByteReader for UnixStream {
-    fn read_bytes(self, max_bytes Int) Bytes
+    fn read_bytes(self, max_bytes int) Bytes
         ensures self.fd >= 0 || result.len() == 0
         ensures max_bytes > 0 || result.len() == 0
     {
@@ -962,10 +962,10 @@ impl ops.ByteReader for UnixStream {
 }
 
 impl ops.ByteWriter for UnixStream {
-    fn write_bytes(self, data Bytes) Int
+    fn write_bytes(self, data Bytes) int
         ensures result >= -2
     {
-        let n Int = self.write(data)
+        let n int = self.write(data)
         if n < -2 {
             return -1
         }
@@ -978,7 +978,7 @@ impl ops.ByteWriter for UnixStream {
 /// enabling direct generic composition with `std.io.{read_exact, write_all, copy_all, BufWriter, LimitReader}`
 /// with deterministic RAII `Drop` automatic close.
 pub record UnixIo {
-    fd         Int
+    fd         int
     open_state AtomicInt
 }
 
@@ -997,7 +997,7 @@ impl UnixIo {
         UnixStream { fd = self.fd, open_state = atomic_new(was_open) }
     }
 
-    pub fn is_open(self) Bool
+    pub fn is_open(self) bool
         ensures !result || self.fd >= 0
     {
         if self.fd < 0 {
@@ -1015,7 +1015,7 @@ impl UnixIo {
 }
 
 impl io.Reader for UnixIo {
-    fn read(inout self, inout dst mem.MutSpan[UInt8]) Result[Int, io.IoError]
+    fn read(inout self, inout dst mem.MutSpan[u8]) Result[int, io.IoError]
         ensures match result { Ok(n) => n >= 0 && n <= dst.len, Err(_) => true }
     {
         if !self.is_open() { return Err(net_error_to_io_error(NetError.Closed)) }
@@ -1032,7 +1032,7 @@ impl io.Reader for UnixIo {
 }
 
 impl io.Writer for UnixIo {
-    fn write(inout self, src mem.Span[UInt8]) Result[Int, io.IoError]
+    fn write(inout self, src mem.Span[u8]) Result[int, io.IoError]
         ensures match result { Ok(n) => n >= 0 && n <= src.len, Err(_) => true }
     {
         if !self.is_open() { return Err(net_error_to_io_error(NetError.Closed)) }
@@ -1082,76 +1082,76 @@ impl ops.Drop for UnixStream {
 }
 
 @lean_model("proofs/lean4/StdWave3Soundness.lean#os_net_last_would_block_contract")
-pub fn last_would_block() Bool {
+pub fn last_would_block() bool {
     net_last_would_block()
 }
 
 @lean_model("proofs/lean4/StdWave3Soundness.lean#os_net_has_reuseport_lb_contract")
-pub fn has_reuseport_lb() Bool {
+pub fn has_reuseport_lb() bool {
     net_has_reuseport_lb()
 }
 
-pub fn raw_tcp_listen(addr Text) Int
+pub fn raw_tcp_listen(addr Text) int
     ensures result >= -1
 {
     if addr.len() == 0 { return -1 }
-    let fd Int = net_tcp_listen(addr)
+    let fd int = net_tcp_listen(addr)
     if fd < 0 { -1 } else { fd }
 }
 
-pub fn raw_tcp_local_port(fd Int) Int
+pub fn raw_tcp_local_port(fd int) int
     ensures result >= -1 && result <= 65535
 {
     if fd < 0 { return -1 }
-    let p Int = net_tcp_local_port(fd)
+    let p int = net_tcp_local_port(fd)
     if p < 0 || p > 65535 { -1 } else { p }
 }
 
-pub fn raw_tcp_accept(fd Int) Int
+pub fn raw_tcp_accept(fd int) int
     ensures result >= -1
 {
     if fd < 0 { return -1 }
-    let cfd Int = net_tcp_accept(fd)
+    let cfd int = net_tcp_accept(fd)
     if cfd < 0 { -1 } else { cfd }
 }
 
-pub fn raw_tcp_connect(addr Text) Int
+pub fn raw_tcp_connect(addr Text) int
     ensures result >= -1
 {
     if addr.len() == 0 { return -1 }
-    let fd Int = net_tcp_connect(addr)
+    let fd int = net_tcp_connect(addr)
     if fd < 0 { -1 } else { fd }
 }
 
-pub fn raw_tcp_connect_timeout(host Text, port Int, timeout_ms Int) Int
+pub fn raw_tcp_connect_timeout(host Text, port int, timeout_ms int) int
     ensures (host.len() > 0 && port >= 0 && port <= 65535) || result == -1
 {
     if host.len() == 0 || port < 0 || port > 65535 { return -1 }
     _os_net_tcp_connect_timeout_raw(host, port, timeout_ms)
 }
 
-pub fn raw_poll_readable(fd Int, timeout_ms Int) Int
+pub fn raw_poll_readable(fd int, timeout_ms int) int
     ensures fd >= 0 || result == -1
 {
     if fd < 0 { return -1 }
     _os_net_poll_readable_raw(fd, timeout_ms)
 }
 
-pub fn raw_set_timeout(fd Int, recv_ms Int, send_ms Int) Bool
+pub fn raw_set_timeout(fd int, recv_ms int, send_ms int) bool
     ensures !result || fd >= 0
 {
     if fd < 0 { return false }
     _os_net_set_timeout_raw(fd, recv_ms, send_ms)
 }
 
-pub fn raw_set_reuseport(fd Int, on Bool) Bool
+pub fn raw_set_reuseport(fd int, on bool) bool
     ensures !result || fd >= 0
 {
     if fd < 0 { return false }
     _os_net_set_reuseport_raw(fd, on)
 }
 
-pub fn raw_read(fd Int, max_bytes Int) Bytes
+pub fn raw_read(fd int, max_bytes int) Bytes
     ensures fd >= 0 || result.len() == 0
     ensures max_bytes > 0 || result.len() == 0
 {
@@ -1162,7 +1162,7 @@ pub fn raw_read(fd Int, max_bytes Int) Bytes
     net_read(fd, max_bytes)
 }
 
-pub fn raw_read_text(fd Int, max_bytes Int) Text
+pub fn raw_read_text(fd int, max_bytes int) Text
     ensures fd >= 0 || result.len() == 0
     ensures max_bytes > 0 || result.len() == 0
 {
@@ -1177,30 +1177,30 @@ pub fn raw_read_text(fd Int, max_bytes Int) Text
     net_read_text(fd, max_bytes)
 }
 
-pub fn raw_write(fd Int, data Bytes) Int
+pub fn raw_write(fd int, data Bytes) int
     ensures result >= -2
 {
     if fd < 0 { return -1 }
-    let n Int = net_write(fd, data)
+    let n int = net_write(fd, data)
     if n < -2 { -1 } else { n }
 }
 
-pub fn raw_write_text(fd Int, s Text) Int
+pub fn raw_write_text(fd int, s Text) int
     ensures result >= -2
 {
     if fd < 0 { return -1 }
-    let n Int = net_write_text(fd, s)
+    let n int = net_write_text(fd, s)
     if n < -2 { -1 } else { n }
 }
 
-pub fn raw_set_nonblocking(fd Int, nb Bool) Bool
+pub fn raw_set_nonblocking(fd int, nb bool) bool
     ensures !result || fd >= 0
 {
     if fd < 0 { return false }
     net_set_nonblocking(fd, nb)
 }
 
-pub fn raw_set_nodelay(fd Int, on Bool) Bool
+pub fn raw_set_nodelay(fd int, on bool) bool
     ensures !result || fd >= 0
 {
     if fd < 0 { return false }
@@ -1208,14 +1208,14 @@ pub fn raw_set_nodelay(fd Int, on Bool) Bool
 }
 
 @lean_model("proofs/lean4/StdWave3Soundness.lean#os_net_raw_close_contract")
-pub fn raw_close(fd Int) {
+pub fn raw_close(fd int) {
     if fd < 0 { return }
     discard net_close(fd)
 }
 
 /// Zero-allocation receive directly into uniquely-owned `dst[0..max_bytes]`.
 /// Returns bytes received (`>= 0`, `0` on EOF), `-2` on `EAGAIN`/`WouldBlock`, or `-1` on error.
-pub fn raw_read_into_bytes(fd Int, inout dst Bytes, max_bytes Int) Int
+pub fn raw_read_into_bytes(fd int, inout dst Bytes, max_bytes int) int
     requires max_bytes >= 0
     ensures (fd >= 0 && max_bytes > 0) || result == 0
 {
@@ -1229,7 +1229,7 @@ pub fn raw_read_into_bytes(fd Int, inout dst Bytes, max_bytes Int) Int
 
 /// Zero-allocation send directly from `src[off..off + count]`.
 /// Returns bytes written (`>= 0`), `-2` on `EAGAIN`/`WouldBlock`, or `-1` on error.
-pub fn raw_write_bytes_range(fd Int, src Bytes, off Int, count Int) Int
+pub fn raw_write_bytes_range(fd int, src Bytes, off int, count int) int
     requires off >= 0 && count >= 0
     ensures (fd >= 0 && count > 0 && off < src.len()) || result == 0
 {

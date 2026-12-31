@@ -5,7 +5,7 @@
 import std.verify
 
 @verify.checkfree
-pub pure fn binary_search_overflow_bug(lo Int, hi Int) Int
+pub pure fn binary_search_overflow_bug(lo int, hi int) int
     requires 0 <= lo && lo <= hi
     ensures result >= lo && result <= hi
 {

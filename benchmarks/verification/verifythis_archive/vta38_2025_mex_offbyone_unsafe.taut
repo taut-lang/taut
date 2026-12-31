@@ -2,12 +2,12 @@
 // Provenance: Single-fault mutant allocating `seen` of length `n` instead of `n + 1`!
 // License: MIT
 
-pub pure fn compute_mex_bad(xs List[Int]) Int
+pub pure fn compute_mex_bad(xs List[int]) int
     requires len(xs) <= 4096
     ensures 0 <= result && result <= len(xs)
 {
     let n = len(xs)
-    var seen List[Int] = []
+    var seen List[int] = []
     var k = 0
     while k < n
         invariant 0 <= k && k <= n && len(seen) == k

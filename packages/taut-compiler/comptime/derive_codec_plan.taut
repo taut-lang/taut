@@ -9,7 +9,7 @@ import std.text
 import taut_compiler.syntax
 
 /// Closed classifier of wire-encodable field / payload types (zero `_ =>` wildcards).
-@ffi.repr(UInt8)
+@ffi.repr(u8)
 @derive(EnumName)
 pub enum CodecFieldKind {
     CkBool = 0
@@ -64,7 +64,7 @@ impl CodecFieldKind {
         }
     }
 
-    pub pure fn fixed_byte_width(self) Int {
+    pub pure fn fixed_byte_width(self) int {
         match self {
             CodecFieldKind.CkBool | CodecFieldKind.CkU8 | CodecFieldKind.CkI8 => 1
             CodecFieldKind.CkU16 | CodecFieldKind.CkI16 => 2
@@ -77,17 +77,17 @@ impl CodecFieldKind {
 
     pub pure fn target_type_name(self) Text {
         match self {
-            CodecFieldKind.CkBool => "Bool"
-            CodecFieldKind.CkU8 => "UInt8"
-            CodecFieldKind.CkI8 => "Int8"
-            CodecFieldKind.CkU16 => "UInt16"
-            CodecFieldKind.CkI16 => "Int16"
-            CodecFieldKind.CkU32 => "UInt32"
-            CodecFieldKind.CkI32 => "Int32"
-            CodecFieldKind.CkU64 => "UInt64"
-            CodecFieldKind.CkI64 => "Int"
-            CodecFieldKind.CkF32 => "Float32"
-            CodecFieldKind.CkF64 => "Float64"
+            CodecFieldKind.CkBool => "bool"
+            CodecFieldKind.CkU8 => "u8"
+            CodecFieldKind.CkI8 => "i8"
+            CodecFieldKind.CkU16 => "u16"
+            CodecFieldKind.CkI16 => "i16"
+            CodecFieldKind.CkU32 => "u32"
+            CodecFieldKind.CkI32 => "i32"
+            CodecFieldKind.CkU64 => "u64"
+            CodecFieldKind.CkI64 => "int"
+            CodecFieldKind.CkF32 => "f32"
+            CodecFieldKind.CkF64 => "f64"
             CodecFieldKind.CkText => "Text"
             CodecFieldKind.CkBytes => "Bytes"
             CodecFieldKind.CkOption => "Option"
@@ -101,7 +101,7 @@ record CodecPlan {
     kind         CodecFieldKind
     type_name    Text
     inner_ty_str Text
-    min_bytes    Int
+    min_bytes    int
 }
 
 impl CodecPlan {
@@ -111,14 +111,14 @@ impl CodecPlan {
         CodecPlan { kind = kind, type_name = type_name, inner_ty_str = "", min_bytes = mb }
     }
 
-    pure fn has_nested_call(self) Bool {
+    pure fn has_nested_call(self) bool {
         self.kind.match(CodecFieldKind.CkNested | CodecFieldKind.CkOption | CodecFieldKind.CkList)
     }
 }
 
 impl BuiltinDeriveKit {
     /// Returns true iff declaration `d` carries `@derive(..., BinaryCodec, ...)`.
-    pure fn decl_has_binary_codec_derive(ctx ComptimeContext, d syntax.DeclNode) Bool {
+    pure fn decl_has_binary_codec_derive(ctx ComptimeContext, d syntax.DeclNode) bool {
         var ai = 0
         while ai < d.attrs.len() {
             if d.attrs[ai].path == "derive" {
@@ -141,7 +141,7 @@ impl BuiltinDeriveKit {
         ctx ComptimeContext,
         raw_ty Text,
         visited List[Text],
-        depth Int,
+        depth int,
         sp syntax.Span
     ) Result[CodecPlan, ComptimeError] {
         if depth > 16 {
@@ -309,7 +309,7 @@ impl BuiltinDeriveKit {
         inout arena syntax.AstArena,
         buf_nm Text,
         val_var Text,
-        n_bytes Int,
+        n_bytes int,
         inout stmts List[syntax.StmtId]
     ) {
         var bi = 0
@@ -323,7 +323,7 @@ impl BuiltinDeriveKit {
             }
             let mask_c = b.ex_int(arena, 255)
             let masked = b.ex_bin(arena, syntax.BinOpKind.BinBitAnd, "&", shifted, mask_c)
-            let u8_e = b.ex_cast(arena, masked, ".wrapping_as", "UInt8")
+            let u8_e = b.ex_cast(arena, masked, ".wrapping_as", "u8")
             let push_e = b.ex_ident_method(arena, buf_nm, "push", [u8_e])
             let p_st = b.st_expr(arena, push_e)
             stmts.push(p_st)
@@ -337,16 +337,16 @@ impl BuiltinDeriveKit {
         inout arena syntax.AstArena,
         bs_nm Text,
         cur_nm Text,
-        n_bytes Int
+        n_bytes int
     ) syntax.ExprId {
         let idx0 = b.ex_ident(arena, cur_nm)
         let ix0 = b.ex_ident_index(arena, bs_nm, idx0)
-        var acc = b.ex_cast(arena, ix0, ".as", "Int")
+        var acc = b.ex_cast(arena, ix0, ".as", "int")
         var bi = 1
         while bi < n_bytes {
             let off_i = b.ex_ident_add_int(arena, cur_nm, bi)
             let ix_i = b.ex_ident_index(arena, bs_nm, off_i)
-            let byte_i = b.ex_cast(arena, ix_i, ".as", "Int")
+            let byte_i = b.ex_cast(arena, ix_i, ".as", "int")
             let sh_amt = b.ex_int(arena, bi * 8)
             let shifted = b.ex_bin(arena, syntax.BinOpKind.BinShl, "<<", byte_i, sh_amt)
             acc = b.ex_bin(arena, syntax.BinOpKind.BinBitOr, "|", acc, shifted)
@@ -361,7 +361,7 @@ impl BuiltinDeriveKit {
         inout arena syntax.AstArena,
         blen_nm Text,
         cur_nm Text,
-        need_n Int,
+        need_n int,
         msg Text,
         inout stmts List[syntax.StmtId]
     ) {
@@ -405,21 +405,21 @@ impl BuiltinDeriveKit {
                 stmts.push(p_st)
             }
             CodecFieldKind.CkI8 => {
-                let u8_e = b.ex_cast(arena, val_expr, ".wrapping_as", "UInt8")
+                let u8_e = b.ex_cast(arena, val_expr, ".wrapping_as", "u8")
                 let push_e = b.ex_ident_method(arena, buf_nm, "push", [u8_e])
                 let p_st = b.st_expr(arena, push_e)
                 stmts.push(p_st)
             }
             CodecFieldKind.CkU16 | CodecFieldKind.CkI16 | CodecFieldKind.CkU32 | CodecFieldKind.CkI32 => {
                 let vnm = b.fresh_ident("ev")
-                let as_i = b.ex_cast(arena, val_expr, ".as", "Int")
+                let as_i = b.ex_cast(arena, val_expr, ".as", "int")
                 let lst = b.st_let(arena, vnm, syntax.TypeId.none(), as_i)
                 stmts.push(lst)
                 BuiltinDeriveKit.emit_push_le_int_bytes(b, arena, buf_nm, vnm, plan.kind.fixed_byte_width(), stmts)
             }
             CodecFieldKind.CkU64 => {
                 let vnm = b.fresh_ident("ev")
-                let as_i = b.ex_cast(arena, val_expr, ".wrapping_as", "Int")
+                let as_i = b.ex_cast(arena, val_expr, ".wrapping_as", "int")
                 let lst = b.st_let(arena, vnm, syntax.TypeId.none(), as_i)
                 stmts.push(lst)
                 BuiltinDeriveKit.emit_push_le_int_bytes(b, arena, buf_nm, vnm, 8, stmts)
@@ -433,7 +433,7 @@ impl BuiltinDeriveKit {
             CodecFieldKind.CkF32 => {
                 let vnm = b.fresh_ident("ef32")
                 let bits = b.ex_method(arena, val_expr, "to_bits", [])
-                let as_i = b.ex_cast(arena, bits, ".wrapping_as", "Int")
+                let as_i = b.ex_cast(arena, bits, ".wrapping_as", "int")
                 let lst = b.st_let(arena, vnm, syntax.TypeId.none(), as_i)
                 stmts.push(lst)
                 BuiltinDeriveKit.emit_push_le_int_bytes(b, arena, buf_nm, vnm, 4, stmts)
@@ -441,7 +441,7 @@ impl BuiltinDeriveKit {
             CodecFieldKind.CkF64 => {
                 let vnm = b.fresh_ident("ef64")
                 let bits = b.ex_method(arena, val_expr, "to_bits", [])
-                let as_i = b.ex_cast(arena, bits, ".wrapping_as", "Int")
+                let as_i = b.ex_cast(arena, bits, ".wrapping_as", "int")
                 let lst = b.st_let(arena, vnm, syntax.TypeId.none(), as_i)
                 stmts.push(lst)
                 BuiltinDeriveKit.emit_push_le_int_bytes(b, arena, buf_nm, vnm, 8, stmts)
@@ -477,7 +477,7 @@ impl BuiltinDeriveKit {
                 }
                 let idx_ref = b.ex_ident(arena, bi_nm)
                 let raw_ix = b.ex_ident_index(arena, bv_nm, idx_ref)
-                let elem_u8 = b.ex_cast(arena, raw_ix, ".wrapping_as", "UInt8")
+                let elem_u8 = b.ex_cast(arena, raw_ix, ".wrapping_as", "u8")
                 let push_e = b.ex_ident_method(arena, buf_nm, "push", [elem_u8])
                 let p_st = b.st_expr(arena, push_e)
                 let inc_st = b.st_inc_var(arena, bi_nm, 1)
@@ -590,9 +590,9 @@ impl BuiltinDeriveKit {
         start_len_opt Text,
         val_expr syntax.ExprId,
         plan CodecPlan,
-        depth Int,
+        depth int,
         inout stmts List[syntax.StmtId]
-    ) Result[Bool, ComptimeError] {
+    ) Result[bool, ComptimeError] {
         if depth > 16 {
             return Err(ComptimeError.budget_exceeded("BinaryCodec encode nesting limit exceeded", b.sp))
         }

@@ -4,18 +4,18 @@
 
 import std.os.io
 
-pub async fn xor_task_parity(a Bool, b Bool) Int {
+pub async fn xor_task_parity(a bool, b bool) int {
     let token = yield_val(1).await
     if a != b { token } else { 0 }
 }
 
-pub async fn two_step_pipeline(seed Int) Int {
+pub async fn two_step_pipeline(seed int) int {
     let first = yield_val(seed + 10).await
     let second = yield_val(first + 5).await
     second
 }
 
-pub fn main() Int {
+pub fn main() int {
     let r00 = block_on(xor_task_parity(false, false))
     let r01 = block_on(xor_task_parity(false, true))
     let r10 = block_on(xor_task_parity(true, false))

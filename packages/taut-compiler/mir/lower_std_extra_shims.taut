@@ -8,11 +8,16 @@ import std.text
 import taut_compiler.syntax
 
 impl AstLowerer {
-    /// Propagates value type argument `V` from `Map[K, V].new()` onto the lowered `MirValId`.
+    /// Propagates value type argument `V` from `Map[K, V].new()` or `T` from `Set[T].new()` onto `MirValId`.
     pure fn refine_map_new_val(inout self, static_name Text, type_args List[syntax.TypeId], sv MirValId) MirValId {
-        if static_name == "Map__new" && type_args.len() >= 2 && sv.raw() >= 0 && sv.raw() < self.val_tys.len() {
+        if (static_name == "Map__new" || static_name == "Map__with_capacity")
+            && type_args.len() >= 2 && sv.raw() >= 0 && sv.raw() < self.val_tys.len() {
             let vty = self.resolve_type_id(type_args[1], 0)
             self.val_tys[sv.raw()].elem_name = AstLowerer.mir_type_key(vty)
+        } else if (static_name == "Set__new" || static_name == "Set__with_capacity")
+            && type_args.len() >= 1 && sv.raw() >= 0 && sv.raw() < self.val_tys.len() {
+            let ety = self.resolve_type_id(type_args[0], 0)
+            self.val_tys[sv.raw()].elem_name = AstLowerer.mir_type_key(ety)
         }
         sv
     }
@@ -20,7 +25,7 @@ impl AstLowerer {
     /// Parses precompiled `.tautpkg` `SecPubSigs` bodyless stubs and registers their types & `extern`
     /// signatures BEFORE `parse_and_register_std_shims` and user `register_decls` without shifting
     /// any `VerifiedHir` `NodeId`/`ExprId`/`DeclId` in the user AST.
-    pure fn parse_and_register_precompiled_std_stubs(inout self, stub_src Text) Result[Bool, Text] {
+    pure fn parse_and_register_precompiled_std_stubs(inout self, stub_src Text) Result[bool, Text] {
         if stub_src.is_empty() { return Ok(false) }
         match syntax.Parser.parse_source(stub_src) {
             Err(e) => Err("precompiled .tautpkg stub parse failed: " ++ e.message)
@@ -54,22 +59,26 @@ pub pure fn std_shim_source_for_mod(mod_key Text) Text
     if mod_key == "std.random" { return std_shim_random_src() }
     if mod_key == "std.crypto" { return std_shim_crypto_src() }
     if mod_key == "std.os.io" {
-        return "extern \"C\" { fn __mir_os_write_fd(fd Int, s Text) Int }\n" ++ std_shim_io_src()
+        return "extern \"C\" { fn __mir_os_write_fd(fd int, s Text) int }\n" ++ std_shim_io_src()
     }
     if mod_key == "std.os.args" { return std_shim_args_src() }
     if mod_key == "std.os.env" { return std_shim_env_src() }
     if mod_key == "std.os.fs" {
-        return "extern \"C\" { fn __mir_os_write_fd(fd Int, s Text) Int }\n"
-            ++ "extern \"C\" { fn __mir_os_spawn_capture(prog Text, args List[Text], inout out_s Text, inout err_s Text) Int }\n"
+        return "extern \"C\" { fn __mir_os_write_fd(fd int, s Text) int }\n"
+            ++ "extern \"C\" { fn __mir_os_spawn_capture(prog Text, args List[Text], inout out_s Text, inout err_s Text) int }\n"
             ++ std_shim_fs_src()
     }
     if mod_key == "std.os.process" {
-        return "extern \"C\" { fn __mir_os_spawn_capture(prog Text, args List[Text], inout out_s Text, inout err_s Text) Int }\n"
+        return "extern \"C\" { fn __mir_os_spawn_capture(prog Text, args List[Text], inout out_s Text, inout err_s Text) int }\n"
             ++ std_shim_process_src()
     }
-    if mod_key == "std.time" { return "extern \"C\" { fn __mir_os_now_ns() Int }\n" ++ std_shim_time_src() }
-    if mod_key == "std.sync" { return "extern \"C\" { fn __mir_os_now_ns() Int }\n" ++ std_shim_sync_src() }
+    if mod_key == "std.time" { return "extern \"C\" { fn __mir_os_now_ns() int }\n" ++ std_shim_time_src() }
+    if mod_key == "std.sync" { return "extern \"C\" { fn __mir_os_now_ns() int }\n" ++ std_shim_sync_src() }
     if mod_key == "std.math" { return std_shim_math_src(true, false) }
+    if mod_key == "std.os.path" { return std_shim_path_src() }
+    if mod_key == "std.testing" {
+        return "extern \"C\" { fn __mir_os_write_fd(fd int, s Text) int }\n" ++ std_shim_testing_src()
+    }
     ""
 }
 
@@ -81,14 +90,14 @@ pure fn std_shim_collections_fast_src() Text
     b.push(
         "pub record Map {\n"
         ++ "    pub keys       List[Text]\n"
-        ++ "    pub vals_i     List[Int]\n"
+        ++ "    pub vals_i     List[int]\n"
         ++ "    pub vals_p     List[Bytes]\n"
         ++ "    pub vals_t     List[Text]\n"
-        ++ "    pub ht_slots   List[Int]\n"
-        ++ "    pub live_cnt   Int\n"
-        ++ "    pub used_slots Int\n"
+        ++ "    pub ht_slots   List[int]\n"
+        ++ "    pub live_cnt   int\n"
+        ++ "    pub used_slots int\n"
         ++ "}\n"
-        ++ "pure fn __hm_hash_text(s Text) Int {\n"
+        ++ "pure fn __hm_hash_text(s Text) int {\n"
         ++ "    let n = s.len()\n"
         ++ "    var h = 1469598103934665603\n"
         ++ "    var i = 0\n"
@@ -99,7 +108,7 @@ pure fn std_shim_collections_fast_src() Text
         ++ "    h = wrapping { h ^ (h >> 33) }\n"
         ++ "    h & 9223372036854775807\n"
         ++ "}\n"
-        ++ "pure fn __hm_find_slot(keys List[Text], slots List[Int], k Text) Int {\n"
+        ++ "pure fn __hm_find_slot(keys List[Text], slots List[int], k Text) int {\n"
         ++ "    let cap = len(slots)\n"
         ++ "    if cap == 0 { return -1 }\n"
         ++ "    let mask = cap - 1\n"
@@ -114,7 +123,9 @@ pure fn std_shim_collections_fast_src() Text
         ++ "    }\n"
         ++ "    -1\n"
         ++ "}\n"
-        ++ "pure fn __hm_rehash(keys List[Text], slots List[Int], new_cap Int) List[Int] {\n"
+    )
+    b.push(
+        "pure fn __hm_rehash(keys List[Text], slots List[int], new_cap int) List[int] {\n"
         ++ "    var ns = List.filled(new_cap, -1)\n"
         ++ "    let mask = new_cap - 1\n"
         ++ "    let old_cap = len(slots)\n"
@@ -130,7 +141,9 @@ pure fn std_shim_collections_fast_src() Text
         ++ "    }\n"
         ++ "    ns\n"
         ++ "}\n"
-        ++ "pure fn __hm_insert_slot(keys List[Text], inout slots List[Int], k Text, new_entry_idx Int, inout live_cnt Int, inout used_slots Int) Int {\n"
+    )
+    b.push(
+        "pure fn __hm_insert_slot(keys List[Text], inout slots List[int], k Text, new_entry_idx int, inout live_cnt int, inout used_slots int) int {\n"
         ++ "    var cap = len(slots)\n"
         ++ "    if cap == 0 {\n"
         ++ "        slots = List.filled(16, -1)\n"
@@ -170,8 +183,9 @@ pure fn std_shim_collections_fast_src() Text
         ++ "    pub pure fn new() Map {\n"
         ++ "        Map { keys = [], vals_i = [], vals_p = [], vals_t = [], ht_slots = [], live_cnt = 0, used_slots = 0 }\n"
         ++ "    }\n"
-        ++ "    pub pure fn len(self) Int { self.live_cnt }\n"
-        ++ "    pub pure fn is_empty(self) Bool { self.live_cnt == 0 }\n"
+        ++ "    pub pure fn with_capacity(n int) Map { Map.new() }\n"
+        ++ "    pub pure fn len(self) int { self.live_cnt }\n"
+        ++ "    pub pure fn is_empty(self) bool { self.live_cnt == 0 }\n"
         ++ "    pub pure fn keys(self) List[Text] {\n"
         ++ "        var out List[Text] = []\n"
         ++ "        var i = 0\n"
@@ -182,8 +196,8 @@ pure fn std_shim_collections_fast_src() Text
         ++ "        }\n"
         ++ "        out\n"
         ++ "    }\n"
-        ++ "    pub pure fn values_i(self) List[Int] {\n"
-        ++ "        var out List[Int] = []\n"
+        ++ "    pub pure fn values_i(self) List[int] {\n"
+        ++ "        var out List[int] = []\n"
         ++ "        var i = 0\n"
         ++ "        while i < len(self.ht_slots) {\n"
         ++ "            let e = self.ht_slots[i]\n"
@@ -192,7 +206,9 @@ pure fn std_shim_collections_fast_src() Text
         ++ "        }\n"
         ++ "        out\n"
         ++ "    }\n"
-        ++ "    pub pure fn values_p(self) List[Bytes] {\n"
+    )
+    b.push(
+        "    pub pure fn values_p(self) List[Bytes] {\n"
         ++ "        var out List[Bytes] = []\n"
         ++ "        var i = 0\n"
         ++ "        while i < len(self.ht_slots) {\n"
@@ -212,13 +228,16 @@ pure fn std_shim_collections_fast_src() Text
         ++ "        }\n"
         ++ "        out\n"
         ++ "    }\n"
-        ++ "    pub pure fn values(self) List[Int] { self.values_i() }\n"
+        ++ "    pub pure fn values(self) List[int] { self.values_i() }\n"
         ++ "    pub pure fn clear(inout self) {\n"
         ++ "        self.keys = []; self.vals_i = []; self.vals_p = []; self.vals_t = []\n"
         ++ "        self.ht_slots = []; self.live_cnt = 0; self.used_slots = 0\n"
         ++ "    }\n"
-        ++ "    pub pure fn has(self, k Text) Bool { __hm_find_slot(self.keys, self.ht_slots, k) >= 0 }\n"
-        ++ "    pub pure fn get_i(self, k Text) Option[Int] {\n"
+        ++ "    pub pure fn has(self, k Text) bool { __hm_find_slot(self.keys, self.ht_slots, k) >= 0 }\n"
+        ++ "    pub pure fn contains_key(self, k Text) bool { self.has(k) }\n"
+    )
+    b.push(
+        "    pub pure fn get_i(self, k Text) Option[int] {\n"
         ++ "        let s = __hm_find_slot(self.keys, self.ht_slots, k)\n"
         ++ "        if s < 0 { return None }\n"
         ++ "        let e = self.ht_slots[s]\n"
@@ -236,7 +255,9 @@ pure fn std_shim_collections_fast_src() Text
         ++ "        let e = self.ht_slots[s]\n"
         ++ "        if e >= 0 && e < len(self.vals_t) { Some(self.vals_t[e]) } else { None }\n"
         ++ "    }\n"
-        ++ "    pub pure fn set_i(inout self, k Text, v Int) {\n"
+    )
+    b.push(
+        "    pub pure fn set_i(inout self, k Text, v int) {\n"
         ++ "        var ks = self.keys; var vs = self.vals_i; var sl = self.ht_slots\n"
         ++ "        var lc = self.live_cnt; var us = self.used_slots\n"
         ++ "        let ex = __hm_insert_slot(ks, sl, k, len(ks), lc, us)\n"
@@ -257,9 +278,9 @@ pure fn std_shim_collections_fast_src() Text
         ++ "        if ex >= 0 && ex < len(vs) { vs[ex] = v } else { ks.push(k); vs.push(v) }\n"
         ++ "        self.keys = ks; self.vals_t = vs; self.ht_slots = sl; self.live_cnt = lc; self.used_slots = us\n"
         ++ "    }\n"
-        ++ "    pub pure fn get(self, k Text) Option[Int] { self.get_i(k) }\n"
-        ++ "    pub pure fn set(inout self, k Text, v Int) { self.set_i(k, v) }\n"
-        ++ "    pub pure fn insert(inout self, k Text, v Int) { self.set_i(k, v) }\n"
+        ++ "    pub pure fn get(self, k Text) Option[int] { self.get_i(k) }\n"
+        ++ "    pub pure fn set(inout self, k Text, v int) { self.set_i(k, v) }\n"
+        ++ "    pub pure fn insert(inout self, k Text, v int) { self.set_i(k, v) }\n"
         ++ "    pub pure fn remove(inout self, k Text) {\n"
         ++ "        let s = __hm_find_slot(self.keys, self.ht_slots, k)\n"
         ++ "        if s < 0 { return }\n"
@@ -275,7 +296,7 @@ pure fn std_shim_collections_fast_src() Text
         ++ "}\n"
     )
     b.push(
-        "pure fn __algo_ins_sort(inout xs List[Int], lo Int, hi Int) {\n"
+        "pure fn __algo_ins_sort(inout xs List[int], lo int, hi int) {\n"
         ++ "    var i = lo + 1\n"
         ++ "    while i <= hi {\n"
         ++ "        let key = xs[i]\n"
@@ -288,7 +309,7 @@ pure fn std_shim_collections_fast_src() Text
         ++ "        i = i + 1\n"
         ++ "    }\n"
         ++ "}\n"
-        ++ "pure fn __algo_sift_down(inout xs List[Int], base Int, start Int, count Int) {\n"
+        ++ "pure fn __algo_sift_down(inout xs List[int], base int, start int, count int) {\n"
         ++ "    var root = start\n"
         ++ "    while root * 2 + 1 < count {\n"
         ++ "        var child = root * 2 + 1\n"
@@ -299,7 +320,7 @@ pure fn std_shim_collections_fast_src() Text
         ++ "        } else { return }\n"
         ++ "    }\n"
         ++ "}\n"
-        ++ "pure fn __algo_heapsort(inout xs List[Int], lo Int, hi Int) {\n"
+        ++ "pure fn __algo_heapsort(inout xs List[int], lo int, hi int) {\n"
         ++ "    let count = hi - lo + 1\n"
         ++ "    var start = (count - 2) / 2\n"
         ++ "    while start >= 0 {\n"
@@ -314,7 +335,9 @@ pure fn std_shim_collections_fast_src() Text
         ++ "        lim = lim - 1\n"
         ++ "    }\n"
         ++ "}\n"
-        ++ "pure fn __algo_qsort(inout xs List[Int], lo_in Int, hi_in Int, depth_in Int) {\n"
+    )
+    b.push(
+        "pure fn __algo_qsort(inout xs List[int], lo_in int, hi_in int, depth_in int) {\n"
         ++ "    var lo = lo_in; var hi = hi_in; var depth = depth_in\n"
         ++ "    while hi - lo > 24 {\n"
         ++ "        if depth <= 0 { __algo_heapsort(xs, lo, hi); return }\n"
@@ -342,12 +365,14 @@ pure fn std_shim_collections_fast_src() Text
         ++ "    }\n"
         ++ "    if hi > lo { __algo_ins_sort(xs, lo, hi) }\n"
         ++ "}\n"
-        ++ "pub pure fn sort(inout xs List[Int]) {\n"
+    )
+    b.push(
+        "pub pure fn sort(inout xs List[int]) {\n"
         ++ "    let n = len(xs)\n"
         ++ "    if n <= 1 { return }\n"
         ++ "    __algo_qsort(xs, 0, n - 1, 48)\n"
         ++ "}\n"
-        ++ "pub pure fn lower_bound(xs List[Int], target Int) Int {\n"
+        ++ "pub pure fn lower_bound(xs List[int], target int) int {\n"
         ++ "    var lo = 0\n"
         ++ "    var hi = len(xs)\n"
         ++ "    while lo < hi {\n"
@@ -356,26 +381,256 @@ pure fn std_shim_collections_fast_src() Text
         ++ "    }\n"
         ++ "    lo\n"
         ++ "}\n"
+        ++ "pub record Set {\n"
+        ++ "    pub m Map\n"
+        ++ "}\n"
+        ++ "impl Set {\n"
+        ++ "    pub pure fn new() Set { Set { m = Map.new() } }\n"
+        ++ "    pub pure fn with_capacity(n int) Set { Set { m = Map.new() } }\n"
+        ++ "    pub pure fn len(self) int { self.m.len() }\n"
+        ++ "    pub pure fn is_empty(self) bool { self.m.is_empty() }\n"
+        ++ "    pub pure fn clear(inout self) { var mm = self.m; mm.clear(); self.m = mm }\n"
+        ++ "    pub pure fn contains_t(self, item Text) bool { self.m.has(item) }\n"
+        ++ "    pub pure fn insert_t(inout self, item Text) bool {\n"
+        ++ "        var mm = self.m; let ex = mm.has(item); mm.set_i(item, 1); self.m = mm; !ex\n"
+        ++ "    }\n"
+        ++ "    pub pure fn remove_t(inout self, item Text) bool {\n"
+        ++ "        var mm = self.m; let ex = mm.has(item); if ex { mm.remove(item) }; self.m = mm; ex\n"
+        ++ "    }\n"
+        ++ "    pub pure fn items_t(self) List[Text] { self.m.keys() }\n"
+    )
+    b.push(
+        "    pub pure fn contains_i(self, item int) bool { self.m.has(item.to_text()) }\n"
+        ++ "    pub pure fn insert_i(inout self, item int) bool {\n"
+        ++ "        let k = item.to_text(); var mm = self.m; let ex = mm.has(k); mm.set_i(k, 1); self.m = mm; !ex\n"
+        ++ "    }\n"
+        ++ "    pub pure fn remove_i(inout self, item int) bool {\n"
+        ++ "        let k = item.to_text(); var mm = self.m; let ex = mm.has(k); if ex { mm.remove(k) }; self.m = mm; ex\n"
+        ++ "    }\n"
+        ++ "    pub pure fn items_i(self) List[int] {\n"
+        ++ "        var out List[int] = []; let ks = self.m.keys(); var i = 0\n"
+        ++ "        while i < len(ks) { match ks[i].parse_int() { Ok(v) => { out.push(v) }, Err(_) => {} }; i = i + 1 }\n"
+        ++ "        out\n"
+        ++ "    }\n"
+        ++ "    pub pure fn contains(self, item Text) bool { self.contains_t(item) }\n"
+        ++ "    pub pure fn has(self, item Text) bool { self.contains_t(item) }\n"
+        ++ "    pub pure fn insert(inout self, item Text) bool { self.insert_t(item) }\n"
+        ++ "    pub pure fn remove(inout self, item Text) bool { self.remove_t(item) }\n"
+        ++ "    pub pure fn items(self) List[Text] { self.items_t() }\n"
+        ++ "    pub pure fn from_list(xs List[Text]) Set {\n"
+        ++ "        var s = Set.new(); var i = 0\n"
+        ++ "        while i < len(xs) { discard s.insert_t(xs[i]); i = i + 1 }\n"
+        ++ "        s\n"
+        ++ "    }\n"
+        ++ "    pub pure fn extend(inout self, other Set) {\n"
+        ++ "        let xs = other.items_t(); var i = 0\n"
+        ++ "        while i < len(xs) { discard self.insert_t(xs[i]); i = i + 1 }\n"
+        ++ "    }\n"
+        ++ "}\n"
+    )
+    b.push(
+        "pure fn __algo_text_lt(a Text, b Text) bool {\n"
+        ++ "    let na = a.len(); let nb = b.len()\n"
+        ++ "    let lim = if na < nb { na } else { nb }\n"
+        ++ "    var i = 0\n"
+        ++ "    while i < lim {\n"
+        ++ "        let ca = a.byte_at(i); let cb = b.byte_at(i)\n"
+        ++ "        if ca != cb { return ca < cb }\n"
+        ++ "        i = i + 1\n"
+        ++ "    }\n"
+        ++ "    na < nb\n"
+        ++ "}\n"
+        ++ "pure fn __algo_ins_sort_t(inout xs List[Text], lo int, hi int) {\n"
+        ++ "    var i = lo + 1\n"
+        ++ "    while i <= hi {\n"
+        ++ "        let key = xs[i]; var j = i - 1\n"
+        ++ "        while j >= lo && __algo_text_lt(key, xs[j]) { xs[j + 1] = xs[j]; j = j - 1 }\n"
+        ++ "        xs[j + 1] = key; i = i + 1\n"
+        ++ "    }\n"
+        ++ "}\n"
+        ++ "pure fn __algo_qsort_t(inout xs List[Text], lo_in int, hi_in int, depth_in int) {\n"
+        ++ "    var lo = lo_in; var hi = hi_in; var depth = depth_in\n"
+        ++ "    while hi - lo > 16 {\n"
+        ++ "        if depth <= 0 { __algo_ins_sort_t(xs, lo, hi); return }\n"
+        ++ "        depth = depth - 1\n"
+        ++ "        let mid = lo + ((hi - lo) >> 1)\n"
+        ++ "        if __algo_text_lt(xs[mid], xs[lo]) { let t = xs[lo]; xs[lo] = xs[mid]; xs[mid] = t }\n"
+        ++ "        if __algo_text_lt(xs[hi], xs[lo]) { let t = xs[lo]; xs[lo] = xs[hi]; xs[hi] = t }\n"
+        ++ "        if __algo_text_lt(xs[hi], xs[mid]) { let t = xs[mid]; xs[mid] = xs[hi]; xs[hi] = t }\n"
+        ++ "        let pivot = xs[mid]; var i = lo; var j = hi\n"
+        ++ "        while true {\n"
+        ++ "            while __algo_text_lt(xs[i], pivot) { i = i + 1 }\n"
+        ++ "            while __algo_text_lt(pivot, xs[j]) { j = j - 1 }\n"
+        ++ "            if i >= j { break }\n"
+        ++ "            let t = xs[i]; xs[i] = xs[j]; xs[j] = t; i = i + 1; j = j - 1\n"
+        ++ "        }\n"
+        ++ "        if j - lo < hi - j { __algo_qsort_t(xs, lo, j, depth); lo = j + 1 } else { __algo_qsort_t(xs, j + 1, hi, depth); hi = j }\n"
+        ++ "    }\n"
+        ++ "    if hi > lo { __algo_ins_sort_t(xs, lo, hi) }\n"
+        ++ "}\n"
+        ++ "pub pure fn sort_text(inout xs List[Text]) {\n"
+        ++ "    let n = len(xs); if n <= 1 { return }\n"
+        ++ "    __algo_qsort_t(xs, 0, n - 1, 48)\n"
+        ++ "}\n"
     )
     b.finish()
+}
+
+/// Pure-Taut `std.os.path` shim (`Path` & `is_safe_rel_path`) matching `std/os/path/path.taut`.
+pure fn std_shim_path_src() Text
+    ensures result.len() >= 0
+{
+    let b = text.TextBuilder.new()
+    b.push(
+        "pub pure fn is_safe_rel_path(p Text) bool {\n"
+        ++ "    if p.len() == 0 { return false }\n"
+        ++ "    if p.starts_with(\"/\") { return false }\n"
+        ++ "    if p.contains(\"..\") { return false }\n"
+        ++ "    true\n"
+        ++ "}\n"
+        ++ "pub record Path { pub raw Text }\n"
+        ++ "impl Path {\n"
+        ++ "    pub pure fn is_absolute(p Text) bool { p.len() > 0 && p.starts_with(\"/\") }\n"
+        ++ "    pub pure fn join(base Text, rel Text) Text {\n"
+        ++ "        if rel.len() == 0 { return base }\n"
+        ++ "        if base.len() == 0 { return rel }\n"
+        ++ "        if rel == \".\" { return base }\n"
+        ++ "        if rel.starts_with(\"/\") { return rel }\n"
+        ++ "        if base.ends_with(\"/\") { return base ++ rel }\n"
+        ++ "        base ++ \"/\" ++ rel\n"
+        ++ "    }\n"
+        ++ "    pub pure fn parent(p Text) Text {\n"
+        ++ "        var end = p.len()\n"
+        ++ "        if end == 0 { return p }\n"
+        ++ "        while end > 1 && p.byte_at(end - 1) == 47 { end = end - 1 }\n"
+        ++ "        let trimmed = p[..end]\n"
+        ++ "        if trimmed == \"/\" { return \"/\" }\n"
+        ++ "        match trimmed.rfind(\"/\") {\n"
+        ++ "            None => \"\"\n"
+        ++ "            Some(pos) => if pos == 0 { \"/\" } else { trimmed[..pos] }\n"
+        ++ "        }\n"
+        ++ "    }\n"
+        ++ "    pub pure fn file_name(p Text) Text {\n"
+        ++ "        var end = p.len()\n"
+        ++ "        if end == 0 { return p }\n"
+        ++ "        while end > 1 && p.byte_at(end - 1) == 47 { end = end - 1 }\n"
+        ++ "        let trimmed = p[..end]\n"
+        ++ "        if trimmed == \"/\" { return \"\" }\n"
+        ++ "        match trimmed.rfind(\"/\") {\n"
+        ++ "            None => trimmed\n"
+        ++ "            Some(pos) => if pos < end { trimmed[pos + 1..end] } else { \"\" }\n"
+        ++ "        }\n"
+        ++ "    }\n"
+        ++ "    pub pure fn extension(p Text) Option[Text] {\n"
+        ++ "        if p.len() == 0 { return None }\n"
+        ++ "        let name = Path.file_name(p); let n = name.len()\n"
+        ++ "        match name.rfind(\".\") {\n"
+        ++ "            None => None\n"
+        ++ "            Some(dot) => if dot == 0 || n - dot <= 1 { None } else { Some(name[dot + 1..n]) }\n"
+        ++ "        }\n"
+        ++ "    }\n"
+    )
+    b.push(
+        "    pub pure fn file_stem(p Text) Text {\n"
+        ++ "        if p.len() == 0 { return p }\n"
+        ++ "        let name = Path.file_name(p)\n"
+        ++ "        match name.rfind(\".\") {\n"
+        ++ "            None => name\n"
+        ++ "            Some(dot) => if dot == 0 { name } else { name[..dot] }\n"
+        ++ "        }\n"
+        ++ "    }\n"
+        ++ "    pub pure fn with_extension(p Text, ext Text) Text {\n"
+        ++ "        if p.len() == 0 { return p }\n"
+        ++ "        let dir = Path.parent(p); let stem = Path.file_stem(p)\n"
+        ++ "        if stem.is_empty() { return p }\n"
+        ++ "        let next_name = if ext.is_empty() { stem } else { stem ++ \".\" ++ ext }\n"
+        ++ "        if dir.is_empty() { next_name } else { Path.join(dir, next_name) }\n"
+        ++ "    }\n"
+        ++ "    pub pure fn normalize(p Text) Text {\n"
+        ++ "        if p.len() == 1 { return p }\n"
+        ++ "        if p.is_empty() { return \".\" }\n"
+        ++ "        let abs = p.starts_with(\"/\"); let parts = p.split(\"/\")\n"
+        ++ "        var stk List[Text] = []; var i = 0\n"
+        ++ "        while i < len(parts) {\n"
+        ++ "            let seg = parts[i]\n"
+        ++ "            if seg == \"\" || seg == \".\" {\n"
+        ++ "            } else if seg == \"..\" {\n"
+        ++ "                let sl = len(stk)\n"
+        ++ "                if sl > 0 && stk[sl - 1] != \"..\" { discard stk.pop() } else if !abs { stk.push(\"..\") }\n"
+        ++ "            } else { stk.push(seg) }\n"
+        ++ "            i = i + 1\n"
+        ++ "        }\n"
+        ++ "        let jb = text.TextBuilder.new(); var j = 0\n"
+        ++ "        while j < len(stk) { if j > 0 { jb.push(\"/\") }; jb.push(stk[j]); j = j + 1 }\n"
+        ++ "        let joined = jb.finish()\n"
+        ++ "        if abs { if joined.len() == 0 { \"/\" } else { \"/\" ++ joined } } else { if joined.len() == 0 { \".\" } else { joined } }\n"
+        ++ "    }\n"
+        ++ "    pub pure fn shell_quote(s Text) Text { \"'\" ++ s.replace_all(\"'\", \"'\\\\''\") ++ \"'\" }\n"
+        ++ "}\n"
+    )
+    b.finish()
+}
+
+/// Pure-Taut `std.testing` assertion shim matching `std/testing/assert.taut`.
+pure fn std_shim_testing_src() Text
+    ensures result.len() >= 0
+{
+    "impl testing {\n"
+        ++ "    pub fn assert_true(cond bool, msg Text) {\n"
+        ++ "        if !cond { discard __mir_os_write_fd(1, \"ASSERTION FAILED: \" ++ msg ++ \"\\n\"); assert false }\n"
+        ++ "    }\n"
+        ++ "    pub fn assert_false(cond bool, msg Text) {\n"
+        ++ "        if cond { discard __mir_os_write_fd(1, \"ASSERTION FAILED (expected false): \" ++ msg ++ \"\\n\"); assert false }\n"
+        ++ "    }\n"
+        ++ "    pub fn assert_eq_int(actual int, expected int, label Text) {\n"
+        ++ "        if actual != expected {\n"
+        ++ "            discard __mir_os_write_fd(1, \"ASSERT_EQ_INT FAILED [\" ++ label ++ \"]: actual=\" ++ actual.to_text() ++ \", expected=\" ++ expected.to_text() ++ \"\\n\")\n"
+        ++ "            assert false\n"
+        ++ "        }\n"
+        ++ "    }\n"
+        ++ "    pub fn assert_ne_int(actual int, unexpected int, label Text) {\n"
+        ++ "        if actual == unexpected {\n"
+        ++ "            discard __mir_os_write_fd(1, \"ASSERT_NE_INT FAILED [\" ++ label ++ \"]\\n\")\n"
+        ++ "            assert false\n"
+        ++ "        }\n"
+        ++ "    }\n"
+        ++ "    pub fn assert_eq_text(actual Text, expected Text, label Text) {\n"
+        ++ "        if actual != expected {\n"
+        ++ "            discard __mir_os_write_fd(1, \"ASSERT_EQ_TEXT FAILED [\" ++ label ++ \"]: actual=`\" ++ actual ++ \"`, expected=`\" ++ expected ++ \"`\\n\")\n"
+        ++ "            assert false\n"
+        ++ "        }\n"
+        ++ "    }\n"
+        ++ "    pub fn assert_ne_text(actual Text, unexpected Text, label Text) {\n"
+        ++ "        if actual == unexpected {\n"
+        ++ "            discard __mir_os_write_fd(1, \"ASSERT_NE_TEXT FAILED [\" ++ label ++ \"]\\n\")\n"
+        ++ "            assert false\n"
+        ++ "        }\n"
+        ++ "    }\n"
+        ++ "    pub fn assert_contains_text(haystack Text, needle Text, label Text) {\n"
+        ++ "        if !haystack.contains(needle) {\n"
+        ++ "            discard __mir_os_write_fd(1, \"ASSERT_CONTAINS FAILED [\" ++ label ++ \"]\\n\")\n"
+        ++ "            assert false\n"
+        ++ "        }\n"
+        ++ "    }\n"
+        ++ "}\n"
 }
 
 /// Exact SplitMix64 `Rng` implementation matching `std/random/rng.taut` bit-for-bit.
 pure fn std_shim_random_src() Text {
     "pub record Rng {\n"
-        ++ "    pub state Int\n"
+        ++ "    pub state int\n"
         ++ "}\n"
-        ++ "pure fn __rng_splitmix_mix(s Int) Int {\n"
+        ++ "pure fn __rng_splitmix_mix(s int) int {\n"
         ++ "    var z = s\n"
         ++ "    z = wrapping { (z ^ ((z >> 30) & 17179869183)) * -4658895280553007687 }\n"
         ++ "    z = wrapping { (z ^ ((z >> 27) & 137438953471)) * -7723592293110705685 }\n"
         ++ "    z ^ ((z >> 31) & 8589934591)\n"
         ++ "}\n"
         ++ "impl Rng {\n"
-        ++ "    pub pure fn from_seed(seed Int) Rng {\n"
+        ++ "    pub pure fn from_seed(seed int) Rng {\n"
         ++ "        Rng { state = seed }\n"
         ++ "    }\n"
-        ++ "    pub pure fn next_int(inout self) Int {\n"
+        ++ "    pub pure fn next_int(inout self) int {\n"
         ++ "        let prev = self.state\n"
         ++ "        self.state = wrapping { prev - 7046029254386353131 }\n"
         ++ "        __rng_splitmix_mix(self.state)\n"
@@ -384,33 +639,67 @@ pure fn std_shim_random_src() Text {
 }
 
 /// Compact bodyless stubs (`SecPubSigs`) for built-in `std.*` modules when supplied by a verified `.tautpkg`.
-pub pure fn std_shim_stub_source_for_mod(mod_key Text) Text {
+pub pure fn std_shim_stub_source_for_mod(mod_key Text) Text
+    ensures result.len() >= 0
+{
     if mod_key == "std.collections" {
-        return "pub record Map {\n    pub keys List[Text]\n    pub vals_i List[Int]\n    pub vals_p List[Bytes]\n    pub vals_t List[Text]\n    pub ht_slots List[Int]\n    pub live_cnt Int\n    pub used_slots Int\n}\n"
+        let b = text.TextBuilder.new()
+        b.push(
+            "pub record Map {\n    pub keys List[Text]\n    pub vals_i List[int]\n    pub vals_p List[Bytes]\n    pub vals_t List[Text]\n    pub ht_slots List[int]\n    pub live_cnt int\n    pub used_slots int\n}\n"
             ++ "impl Map {\n"
             ++ "    pub pure fn new() Map {}\n"
-            ++ "    pub pure fn len(self) Int {}\n"
-            ++ "    pub pure fn is_empty(self) Bool {}\n"
+            ++ "    pub pure fn with_capacity(n int) Map {}\n"
+            ++ "    pub pure fn len(self) int {}\n"
+            ++ "    pub pure fn is_empty(self) bool {}\n"
             ++ "    pub pure fn keys(self) List[Text] {}\n"
-            ++ "    pub pure fn values_i(self) List[Int] {}\n"
+            ++ "    pub pure fn values_i(self) List[int] {}\n"
             ++ "    pub pure fn values_p(self) List[Bytes] {}\n"
             ++ "    pub pure fn values_t(self) List[Text] {}\n"
-            ++ "    pub pure fn values(self) List[Int] {}\n"
+            ++ "    pub pure fn values(self) List[int] {}\n"
             ++ "    pub pure fn clear(inout self) {}\n"
-            ++ "    pub pure fn has(self, k Text) Bool {}\n"
-            ++ "    pub pure fn get_i(self, k Text) Option[Int] {}\n"
+            ++ "    pub pure fn has(self, k Text) bool {}\n"
+            ++ "    pub pure fn contains_key(self, k Text) bool {}\n"
+            ++ "    pub pure fn get_i(self, k Text) Option[int] {}\n"
             ++ "    pub pure fn get_p(self, k Text) Option[Bytes] {}\n"
             ++ "    pub pure fn get_t(self, k Text) Option[Text] {}\n"
-            ++ "    pub pure fn set_i(inout self, k Text, v Int) {}\n"
+            ++ "    pub pure fn set_i(inout self, k Text, v int) {}\n"
             ++ "    pub pure fn set_p(inout self, k Text, v Bytes) {}\n"
             ++ "    pub pure fn set_t(inout self, k Text, v Text) {}\n"
-            ++ "    pub pure fn get(self, k Text) Option[Int] {}\n"
-            ++ "    pub pure fn set(inout self, k Text, v Int) {}\n"
-            ++ "    pub pure fn insert(inout self, k Text, v Int) {}\n"
+            ++ "    pub pure fn get(self, k Text) Option[int] {}\n"
+            ++ "    pub pure fn set(inout self, k Text, v int) {}\n"
+            ++ "    pub pure fn insert(inout self, k Text, v int) {}\n"
             ++ "    pub pure fn remove(inout self, k Text) {}\n"
             ++ "}\n"
-            ++ "pub pure fn sort(inout xs List[Int]) {}\n"
-            ++ "pub pure fn lower_bound(xs List[Int], target Int) Int {}\n"
+        )
+        b.push(
+            "pub record Set {\n    pub m Map\n}\n"
+            ++ "impl Set {\n"
+            ++ "    pub pure fn new() Set {}\n"
+            ++ "    pub pure fn with_capacity(n int) Set {}\n"
+            ++ "    pub pure fn len(self) int {}\n"
+            ++ "    pub pure fn is_empty(self) bool {}\n"
+            ++ "    pub pure fn clear(inout self) {}\n"
+            ++ "    pub pure fn contains_t(self, item Text) bool {}\n"
+            ++ "    pub pure fn insert_t(inout self, item Text) bool {}\n"
+            ++ "    pub pure fn remove_t(inout self, item Text) bool {}\n"
+            ++ "    pub pure fn items_t(self) List[Text] {}\n"
+            ++ "    pub pure fn contains_i(self, item int) bool {}\n"
+            ++ "    pub pure fn insert_i(inout self, item int) bool {}\n"
+            ++ "    pub pure fn remove_i(inout self, item int) bool {}\n"
+            ++ "    pub pure fn items_i(self) List[int] {}\n"
+            ++ "    pub pure fn contains(self, item Text) bool {}\n"
+            ++ "    pub pure fn has(self, item Text) bool {}\n"
+            ++ "    pub pure fn insert(inout self, item Text) bool {}\n"
+            ++ "    pub pure fn remove(inout self, item Text) bool {}\n"
+            ++ "    pub pure fn items(self) List[Text] {}\n"
+            ++ "    pub pure fn from_list(xs List[Text]) Set {}\n"
+            ++ "    pub pure fn extend(inout self, other Set) {}\n"
+            ++ "}\n"
+            ++ "pub pure fn sort(inout xs List[int]) {}\n"
+            ++ "pub pure fn sort_text(inout xs List[Text]) {}\n"
+            ++ "pub pure fn lower_bound(xs List[int], target int) int {}\n"
+        )
+        return b.finish()
     }
     if mod_key == "std.encoding.json" {
         return "pub record JsonEntry {\n    pub key Text\n    pub val JsonValue\n}\n"
@@ -419,8 +708,8 @@ pub pure fn std_shim_stub_source_for_mod(mod_key Text) Text {
             ++ "    pub pure fn entry_key(self) Text {}\n"
             ++ "    pub pure fn entry_val(self) JsonValue {}\n"
             ++ "}\n"
-            ++ "pub record JsonError {\n    pub pos Int\n    pub message Text\n}\n"
-            ++ "pub enum JsonValue {\n    JNull\n    JBool(Bool)\n    JInt(Int)\n    JFloat(Float)\n    JStr(Text)\n    JArr(List[JsonValue])\n    JObj(List[JsonEntry])\n}\n"
+            ++ "pub record JsonError {\n    pub pos int\n    pub message Text\n}\n"
+            ++ "pub enum JsonValue {\n    JNull\n    JBool(bool)\n    JInt(int)\n    JFloat(float)\n    JStr(Text)\n    JArr(List[JsonValue])\n    JObj(List[JsonEntry])\n}\n"
             ++ "pub pure fn parse(src Text) Result[JsonValue, JsonError] {}\n"
             ++ "impl JsonValue {\n"
             ++ "    pub pure fn null() JsonValue {}\n"
@@ -428,17 +717,17 @@ pub pure fn std_shim_stub_source_for_mod(mod_key Text) Text {
             ++ "    pub pure fn array() JsonValue {}\n"
             ++ "    pub pure fn parse(src Text) Result[JsonValue, JsonError] {}\n"
             ++ "    pub pure fn get(self, key Text) Option[JsonValue] {}\n"
-            ++ "    pub pure fn at(self, idx Int) Option[JsonValue] {}\n"
-            ++ "    pub pure fn len(self) Int {}\n"
-            ++ "    pub pure fn is_empty(self) Bool {}\n"
+            ++ "    pub pure fn at(self, idx int) Option[JsonValue] {}\n"
+            ++ "    pub pure fn len(self) int {}\n"
+            ++ "    pub pure fn is_empty(self) bool {}\n"
             ++ "    pub pure fn as_str(self) Option[Text] {}\n"
-            ++ "    pub pure fn as_int(self) Option[Int] {}\n"
-            ++ "    pub pure fn as_float(self) Option[Float] {}\n"
-            ++ "    pub pure fn as_bool(self) Option[Bool] {}\n"
+            ++ "    pub pure fn as_int(self) Option[int] {}\n"
+            ++ "    pub pure fn as_float(self) Option[float] {}\n"
+            ++ "    pub pure fn as_bool(self) Option[bool] {}\n"
             ++ "    pub pure fn get_str(self, key Text) Option[Text] {}\n"
-            ++ "    pub pure fn get_int(self, key Text) Option[Int] {}\n"
-            ++ "    pub pure fn get_float(self, key Text) Option[Float] {}\n"
-            ++ "    pub pure fn get_bool(self, key Text) Option[Bool] {}\n"
+            ++ "    pub pure fn get_int(self, key Text) Option[int] {}\n"
+            ++ "    pub pure fn get_float(self, key Text) Option[float] {}\n"
+            ++ "    pub pure fn get_bool(self, key Text) Option[bool] {}\n"
             ++ "    pub pure fn set(self, key Text, val JsonValue) JsonValue {}\n"
             ++ "    pub pure fn put(inout self, key Text, val JsonValue) {}\n"
             ++ "    pub pure fn push(self, item JsonValue) JsonValue {}\n"
@@ -448,36 +737,74 @@ pub pure fn std_shim_stub_source_for_mod(mod_key Text) Text {
             ++ "}\n"
     }
     if mod_key == "std.random" {
-        return "pub record Rng {\n    pub state Int\n}\n"
+        return "pub record Rng {\n    pub state int\n}\n"
             ++ "impl Rng {\n"
-            ++ "    pub pure fn from_seed(seed Int) Rng {}\n"
-            ++ "    pub pure fn next_int(inout self) Int {}\n"
+            ++ "    pub pure fn from_seed(seed int) Rng {}\n"
+            ++ "    pub pure fn next_int(inout self) int {}\n"
             ++ "}\n"
     }
     if mod_key == "std.text" {
         return "impl Text {\n"
             ++ "    pub pure fn trim(self) Text {}\n"
+            ++ "    pub pure fn trim_start(self) Text {}\n"
             ++ "    pub pure fn to_ascii_lower(self) Text {}\n"
             ++ "    pub pure fn to_ascii_upper(self) Text {}\n"
             ++ "    pub pure fn trim_end(self) Text {}\n"
-            ++ "    pub pure fn parse_int(self) Result[Int, Text] {}\n"
-            ++ "    pub pure fn find(self, needle Text) Option[Int] {}\n"
-            ++ "    pub pure fn rfind(self, needle Text) Option[Int] {}\n"
-            ++ "    pub pure fn contains(self, needle Text) Bool {}\n"
+            ++ "    pub pure fn parse_int(self) Result[int, Text] {}\n"
+            ++ "    pub pure fn find(self, needle Text) Option[int] {}\n"
+            ++ "    pub pure fn find_from(self, needle Text, start int) Option[int] {}\n"
+            ++ "    pub pure fn find_byte(self, target int) Option[int] {}\n"
+            ++ "    pub pure fn count_byte(self, target int) int {}\n"
+            ++ "    pub pure fn rfind(self, needle Text) Option[int] {}\n"
+            ++ "    pub pure fn contains(self, needle Text) bool {}\n"
             ++ "    pub pure fn strip_prefix(self, pfx Text) Option[Text] {}\n"
             ++ "    pub pure fn strip_suffix(self, sfx Text) Option[Text] {}\n"
             ++ "    pub pure fn split(self, sep Text) List[Text] {}\n"
             ++ "    pub pure fn lines(self) List[Text] {}\n"
+            ++ "    pub pure fn repeat(self, count int) Text {}\n"
+            ++ "    pub pure fn replace_first(self, target Text, rep Text) Text {}\n"
             ++ "    pub pure fn replace_all(self, from Text, to Text) Text {}\n"
+            ++ "}\n"
+            ++ "impl Bytes {\n"
+            ++ "    pub pure fn filled(n int, v int) Bytes {}\n"
+            ++ "    pub pure fn zeroed(n int) Bytes {}\n"
+            ++ "    pub pure fn write_u32_le(inout self, off int, val u32) {}\n"
+            ++ "}\n"
+            ++ "pub pure fn join_text(parts List[Text], sep Text) Text {}\n"
+    }
+    if mod_key == "std.os.path" {
+        return "pub pure fn is_safe_rel_path(p Text) bool {}\n"
+            ++ "pub record Path { pub raw Text }\n"
+            ++ "impl Path {\n"
+            ++ "    pub pure fn is_absolute(p Text) bool {}\n"
+            ++ "    pub pure fn join(base Text, rel Text) Text {}\n"
+            ++ "    pub pure fn parent(p Text) Text {}\n"
+            ++ "    pub pure fn file_name(p Text) Text {}\n"
+            ++ "    pub pure fn extension(p Text) Option[Text] {}\n"
+            ++ "    pub pure fn file_stem(p Text) Text {}\n"
+            ++ "    pub pure fn with_extension(p Text, ext Text) Text {}\n"
+            ++ "    pub pure fn normalize(p Text) Text {}\n"
+            ++ "    pub pure fn shell_quote(s Text) Text {}\n"
+            ++ "}\n"
+    }
+    if mod_key == "std.testing" {
+        return "impl testing {\n"
+            ++ "    pub fn assert_true(cond bool, msg Text) {}\n"
+            ++ "    pub fn assert_false(cond bool, msg Text) {}\n"
+            ++ "    pub fn assert_eq_int(actual int, expected int, label Text) {}\n"
+            ++ "    pub fn assert_ne_int(actual int, unexpected int, label Text) {}\n"
+            ++ "    pub fn assert_eq_text(actual Text, expected Text, label Text) {}\n"
+            ++ "    pub fn assert_ne_text(actual Text, unexpected Text, label Text) {}\n"
+            ++ "    pub fn assert_contains_text(haystack Text, needle Text, label Text) {}\n"
             ++ "}\n"
     }
     if mod_key == "std.crypto" {
         return "pub enum CryptoError {\n    InvalidKeyLength(Text)\n    LowOrderPoint(Text)\n    RngFailure(Text)\n    InvalidNonceLength(Text)\n    AuthenticationFailed(Text)\n    InvalidInput(Text)\n    InvalidSignature(Text)\n}\n"
             ++ "impl CryptoError {\n    pub pure fn message(self) Text {}\n}\n"
             ++ "impl crypto {\n"
-            ++ "    pub fn random_bytes(n Int) Result[Bytes, CryptoError] {}\n"
+            ++ "    pub fn random_bytes(n int) Result[Bytes, CryptoError] {}\n"
             ++ "    pub pure fn crypto_bytes_to_hex(data Bytes) Text {}\n"
-            ++ "    pub pure fn ct_eq(a Text, b Text) Bool {}\n"
+            ++ "    pub pure fn ct_eq(a Text, b Text) bool {}\n"
             ++ "    pub pure fn crypto_sha256_bytes(msg Bytes) Bytes {}\n"
             ++ "    pub pure fn crypto_sha256_hex(msg Text) Text {}\n"
             ++ "}\n"
@@ -489,11 +816,17 @@ pub pure fn std_shim_stub_source_for_mod(mod_key Text) Text {
 pub pure fn std_shim_extern_fns_for_mod(mod_key Text) List[Text] {
     if mod_key == "std.collections" {
         return [
-            "Map__new", "Map__len", "Map__is_empty", "Map__keys",
+            "Map__new", "Map__with_capacity", "Map__len", "Map__is_empty", "Map__keys",
             "Map__values_i", "Map__values_p", "Map__values_t", "Map__values",
-            "Map__clear", "Map__has", "Map__get_i", "Map__get_p", "Map__get_t",
+            "Map__clear", "Map__has", "Map__contains_key", "Map__get_i", "Map__get_p", "Map__get_t",
             "Map__set_i", "Map__set_p", "Map__set_t", "Map__get", "Map__set",
-            "Map__insert", "Map__remove", "sort", "lower_bound"
+            "Map__insert", "Map__remove",
+            "Set__new", "Set__with_capacity", "Set__len", "Set__is_empty", "Set__clear",
+            "Set__contains_t", "Set__insert_t", "Set__remove_t", "Set__items_t",
+            "Set__contains_i", "Set__insert_i", "Set__remove_i", "Set__items_i",
+            "Set__contains", "Set__has", "Set__insert", "Set__remove", "Set__items",
+            "Set__from_list", "Set__extend",
+            "sort", "sort_text", "lower_bound"
         ]
     }
     if mod_key == "std.encoding.json" {
@@ -512,10 +845,25 @@ pub pure fn std_shim_extern_fns_for_mod(mod_key Text) List[Text] {
     }
     if mod_key == "std.text" {
         return [
-            "Text__trim", "Text__to_ascii_lower", "Text__to_ascii_upper", "Text__trim_end",
-            "Text__parse_int", "Text__find", "Text__rfind", "Text__contains",
-            "Text__strip_prefix", "Text__strip_suffix", "Text__split", "Text__lines",
-            "Text__replace_all"
+            "Text__trim", "Text__trim_start", "Text__to_ascii_lower", "Text__to_ascii_upper", "Text__trim_end",
+            "Text__parse_int", "Text__find", "Text__find_from", "Text__find_byte", "Text__count_byte",
+            "Text__rfind", "Text__contains", "Text__strip_prefix", "Text__strip_suffix", "Text__split",
+            "Text__lines", "Text__repeat", "Text__replace_first", "Text__replace_all",
+            "Bytes__filled", "Bytes__zeroed", "Bytes__write_u32_le", "join_text"
+        ]
+    }
+    if mod_key == "std.os.path" {
+        return [
+            "is_safe_rel_path", "Path__is_absolute", "Path__join", "Path__parent",
+            "Path__file_name", "Path__extension", "Path__file_stem",
+            "Path__with_extension", "Path__normalize", "Path__shell_quote"
+        ]
+    }
+    if mod_key == "std.testing" {
+        return [
+            "testing__assert_true", "testing__assert_false", "testing__assert_eq_int",
+            "testing__assert_ne_int", "testing__assert_eq_text", "testing__assert_ne_text",
+            "testing__assert_contains_text"
         ]
     }
     if mod_key == "std.crypto" {

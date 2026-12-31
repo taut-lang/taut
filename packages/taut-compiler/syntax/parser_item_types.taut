@@ -1,7 +1,7 @@
 // packages/taut-compiler/syntax/parser_item_types.taut
 // Nominal type & trait/impl declarations: record, enum, union, trait, impl, and type alias.
 
-pure fn parse_bitfield_width(s Text) Int {
+pure fn parse_bitfield_width(s Text) int {
     let n = s.len()
     var acc = 0
     var i = 0
@@ -23,7 +23,7 @@ impl Parser {
         inout self,
         inout fields List[FieldNode],
         inout clauses List[ExprId]
-    ) Result[Bool, SyntaxError]
+    ) Result[bool, SyntaxError]
         ensures self.tokens.len() == old(self.tokens.len())
     {
         while !self.at_eof()
@@ -315,7 +315,7 @@ impl Parser {
         inout self,
         vis VisKind,
         attrs List[AttrNode],
-        is_ghost Bool,
+        is_ghost bool,
         start_sp Span
     ) Result[DeclId, SyntaxError]
         ensures self.tokens.len() == old(self.tokens.len())
@@ -366,7 +366,7 @@ impl Parser {
         inout self,
         inout variants List[VariantNode],
         inout clauses List[ExprId]
-    ) Result[Bool, SyntaxError]
+    ) Result[bool, SyntaxError]
         ensures self.tokens.len() == old(self.tokens.len())
     {
         while !self.at_eof()
@@ -1024,7 +1024,7 @@ impl Parser {
         inout self,
         vis VisKind,
         attrs List[AttrNode],
-        is_type_kw Bool,
+        is_type_kw bool,
         doc Text,
         start_sp Span
     ) Result[DeclId, SyntaxError]
@@ -1095,7 +1095,7 @@ impl Parser {
         inout self,
         vis VisKind,
         attrs List[AttrNode],
-        is_alias_kw Bool,
+        is_alias_kw bool,
         start_sp Span
     ) Result[DeclId, SyntaxError]
         ensures self.tokens.len() == old(self.tokens.len())

@@ -3,13 +3,13 @@
 // License: MIT
 
 pub record BrokenLedger {
-    checking Int
-    escrow Int
-    total Int
+    checking int
+    escrow int
+    total int
 } where checking >= 0 && escrow >= 0 && checking + escrow == total && total <= 1000000000
 
 impl BrokenLedger {
-    pub fn lock_leak(inout self, amount Int where self >= 1 && self <= 1000000) {
+    pub fn lock_leak(inout self, amount int where self >= 1 && self <= 1000000) {
         if amount <= self.checking {
             self.checking -= amount
             // BUG: mints +1 extra unit into escrow, breaking `checking + escrow == total`!

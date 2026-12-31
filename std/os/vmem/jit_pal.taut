@@ -112,37 +112,37 @@ pub pure fn host_libkova_ext() Text { "dll" }
 
 /// Returns the host Kova numeric `target_id` matching `kova/backend/pipeline/driver.taut`.
 @target(os = "macos", arch = "aarch64")
-pub pure fn host_kova_target_id() Int
+pub pure fn host_kova_target_id() int
     ensures result >= 1 && result <= 11
 { 1 }
 
 @target(os = "macos", arch = "x86_64")
-pub pure fn host_kova_target_id() Int
+pub pure fn host_kova_target_id() int
     ensures result >= 1 && result <= 11
 { 11 }
 
 @target(os = "linux", arch = "x86_64")
-pub pure fn host_kova_target_id() Int
+pub pure fn host_kova_target_id() int
     ensures result >= 1 && result <= 11
 { 5 }
 
 @target(os = "linux", arch = "aarch64")
-pub pure fn host_kova_target_id() Int
+pub pure fn host_kova_target_id() int
     ensures result >= 1 && result <= 11
 { 7 }
 
 @target(os = "linux", arch = "riscv64")
-pub pure fn host_kova_target_id() Int
+pub pure fn host_kova_target_id() int
     ensures result >= 1 && result <= 11
 { 9 }
 
 @target(os = "windows", arch = "x86_64")
-pub pure fn host_kova_target_id() Int
+pub pure fn host_kova_target_id() int
     ensures result >= 1 && result <= 11
 { 6 }
 
 @target(os = "windows", arch = "aarch64")
-pub pure fn host_kova_target_id() Int
+pub pure fn host_kova_target_id() int
     ensures result >= 1 && result <= 11
 { 10 }
 
@@ -150,11 +150,11 @@ pub pure fn host_kova_target_id() Int
 pub record VmemJitCompileOut {
     pub code     Bytes
     pub meta     Bytes
-    pub code_len Int
+    pub code_len int
     pub lib_path Text
 }
 
-fn _vmem_copy_bytes_prefix(src Bytes, count Int) Bytes
+fn _vmem_copy_bytes_prefix(src Bytes, count int) Bytes
     requires count >= 0
 {
     let n = if count > src.len() { src.len() } else { count }
@@ -163,7 +163,7 @@ fn _vmem_copy_bytes_prefix(src Bytes, count Int) Bytes
     }
     let out = bytes_filled(n, 0)
     unsafe {
-        discard raw_memcpy(bytes_ptr(out).as(MutPtr[UInt8]), bytes_ptr(src), n)
+        discard raw_memcpy(bytes_ptr(out).as(MutPtr[u8]), bytes_ptr(src), n)
     }
     out
 }
@@ -175,8 +175,8 @@ fn _vmem_copy_bytes_prefix(src Bytes, count Int) Bytes
 pub fn kova_jit_compile_kbc_candidates(
     kbc Bytes,
     candidates List[Text],
-    opt_level Int
-) Result[VmemJitCompileOut, Int]
+    opt_level int
+) Result[VmemJitCompileOut, int]
     ensures match result {
     Ok(o) => o.code_len > 0 && kbc.len() >= 20
     Err(e) => e < 0
@@ -208,7 +208,7 @@ pub fn kova_jit_compile_kbc_candidates(
             _vmem_dlclose_raw(h)
             continue
         }
-        let abi = unsafe { c_call_ptr(f_abi.as(Int)) }
+        let abi = unsafe { c_call_ptr(f_abi.as(int)) }
         if abi < 710 {
             _vmem_dlclose_raw(h)
             last_err = -6
@@ -224,14 +224,14 @@ pub fn kova_jit_compile_kbc_candidates(
             let meta_buf = bytes_filled(meta_cap, 0)
             let rc = unsafe {
                 c_call_ptr(
-                    f_jit.as(Int),
-                    bytes_ptr(kbc).as(Int),
+                    f_jit.as(int),
+                    bytes_ptr(kbc).as(int),
                     klen,
                     tid,
                     opt_level,
-                    bytes_ptr(code_buf).as(Int),
+                    bytes_ptr(code_buf).as(int),
                     code_cap,
-                    bytes_ptr(meta_buf).as(Int),
+                    bytes_ptr(meta_buf).as(int),
                     meta_cap
                 )
             }
@@ -274,14 +274,14 @@ pub fn kova_jit_compile_kbc_candidates(
 impl ExecCodeMem {
     /// Invokes a 2-argument C-ABI native function at `entry_off` inside this sealed W^X region.
     @mem.borrow
-    pub fn call_i64_2(self, entry_off Int, a0 Int, a1 Int) Result[Int, Int]
+    pub fn call_i64_2(self, entry_off int, a0 int, a1 int) Result[int, int]
         requires entry_off >= 0
         ensures match result { Ok(_) => entry_off < self.byte_len, Err(e) => e < 0 }
     {
         if self.base.is_null() || self.byte_len <= 0 || entry_off < 0 || entry_off >= self.byte_len {
             return Err(ERR_OUT_OF_BOUNDS)
         }
-        let fn_addr = unsafe { self.base.add(entry_off).as(Int) }
+        let fn_addr = unsafe { self.base.add(entry_off).as(int) }
         let rc = unsafe { c_call_ptr(fn_addr, a0, a1) }
         Ok(rc)
     }
@@ -291,17 +291,17 @@ impl ExecCodeMem {
     @mem.borrow
     pub fn call_mc_bfs_kernel(
         self,
-        entry_off Int,
-        inout data List[UInt64],
-        inout buckets List[Int],
-        inout depths List[Int],
-        inout parent_s List[Int],
-        inout parent_e List[Int],
-        inout next_row List[UInt64],
-        events List[Int],
-        inout edge_buf List[Int],
-        inout ctrl List[Int],
-    ) Result[Int, Int]
+        entry_off int,
+        inout data List[u64],
+        inout buckets List[int],
+        inout depths List[int],
+        inout parent_s List[int],
+        inout parent_e List[int],
+        inout next_row List[u64],
+        events List[int],
+        inout edge_buf List[int],
+        inout ctrl List[int],
+    ) Result[int, int]
         requires entry_off >= 0
         ensures match result { Ok(_) => entry_off < self.byte_len, Err(e) => e < 0 }
     {
@@ -324,18 +324,18 @@ impl ExecCodeMem {
         ctrl[0] = ctrl[0]
 
         var ptrs = List.filled(8, 0)
-        ptrs[0] = unsafe { list_data_ptr(data).as(Int) }
-        ptrs[1] = unsafe { list_data_ptr(buckets).as(Int) }
-        ptrs[2] = unsafe { list_data_ptr(depths).as(Int) }
-        ptrs[3] = unsafe { list_data_ptr(parent_s).as(Int) }
-        ptrs[4] = unsafe { list_data_ptr(parent_e).as(Int) }
-        ptrs[5] = unsafe { list_data_ptr(next_row).as(Int) }
-        ptrs[6] = unsafe { list_data_ptr(events).as(Int) }
-        ptrs[7] = unsafe { list_data_ptr(edge_buf).as(Int) }
+        ptrs[0] = unsafe { list_data_ptr(data).as(int) }
+        ptrs[1] = unsafe { list_data_ptr(buckets).as(int) }
+        ptrs[2] = unsafe { list_data_ptr(depths).as(int) }
+        ptrs[3] = unsafe { list_data_ptr(parent_s).as(int) }
+        ptrs[4] = unsafe { list_data_ptr(parent_e).as(int) }
+        ptrs[5] = unsafe { list_data_ptr(next_row).as(int) }
+        ptrs[6] = unsafe { list_data_ptr(events).as(int) }
+        ptrs[7] = unsafe { list_data_ptr(edge_buf).as(int) }
 
-        let fn_addr = unsafe { self.base.add(entry_off).as(Int) }
-        let ptrs_addr = unsafe { list_data_ptr(ptrs).as(Int) }
-        let ctrl_addr = unsafe { list_data_ptr(ctrl).as(Int) }
+        let fn_addr = unsafe { self.base.add(entry_off).as(int) }
+        let ptrs_addr = unsafe { list_data_ptr(ptrs).as(int) }
+        let ctrl_addr = unsafe { list_data_ptr(ctrl).as(int) }
         let rc = unsafe { c_call_ptr(fn_addr, ptrs_addr, ctrl_addr) }
         Ok(rc)
     }
@@ -348,17 +348,17 @@ impl ExecCodeMem {
 /// (`_vmem_unmap_raw`) before returning.
 pub fn run_mc_bfs_wx(
     code Bytes,
-    entry_off Int,
-    inout data List[UInt64],
-    inout buckets List[Int],
-    inout depths List[Int],
-    inout parent_s List[Int],
-    inout parent_e List[Int],
-    inout next_row List[UInt64],
-    events List[Int],
-    inout edge_buf List[Int],
-    inout ctrl List[Int],
-) Result[Int, Int]
+    entry_off int,
+    inout data List[u64],
+    inout buckets List[int],
+    inout depths List[int],
+    inout parent_s List[int],
+    inout parent_e List[int],
+    inout next_row List[u64],
+    events List[int],
+    inout edge_buf List[int],
+    inout ctrl List[int],
+) Result[int, int]
     requires entry_off >= 0
     ensures match result { Ok(_) => true, Err(e) => e < 0 }
 {
@@ -399,18 +399,18 @@ pub fn run_mc_bfs_wx(
     ctrl[0] = ctrl[0]
 
     var ptrs = List.filled(8, 0)
-    ptrs[0] = unsafe { list_data_ptr(data).as(Int) }
-    ptrs[1] = unsafe { list_data_ptr(buckets).as(Int) }
-    ptrs[2] = unsafe { list_data_ptr(depths).as(Int) }
-    ptrs[3] = unsafe { list_data_ptr(parent_s).as(Int) }
-    ptrs[4] = unsafe { list_data_ptr(parent_e).as(Int) }
-    ptrs[5] = unsafe { list_data_ptr(next_row).as(Int) }
-    ptrs[6] = unsafe { list_data_ptr(events).as(Int) }
-    ptrs[7] = unsafe { list_data_ptr(edge_buf).as(Int) }
+    ptrs[0] = unsafe { list_data_ptr(data).as(int) }
+    ptrs[1] = unsafe { list_data_ptr(buckets).as(int) }
+    ptrs[2] = unsafe { list_data_ptr(depths).as(int) }
+    ptrs[3] = unsafe { list_data_ptr(parent_s).as(int) }
+    ptrs[4] = unsafe { list_data_ptr(parent_e).as(int) }
+    ptrs[5] = unsafe { list_data_ptr(next_row).as(int) }
+    ptrs[6] = unsafe { list_data_ptr(events).as(int) }
+    ptrs[7] = unsafe { list_data_ptr(edge_buf).as(int) }
 
-    let fn_addr = unsafe { base.add(entry_off).as(Int) }
-    let ptrs_addr = unsafe { list_data_ptr(ptrs).as(Int) }
-    let ctrl_addr = unsafe { list_data_ptr(ctrl).as(Int) }
+    let fn_addr = unsafe { base.add(entry_off).as(int) }
+    let ptrs_addr = unsafe { list_data_ptr(ptrs).as(int) }
+    let ctrl_addr = unsafe { list_data_ptr(ctrl).as(int) }
     let rc = unsafe { c_call_ptr(fn_addr, ptrs_addr, ctrl_addr) }
     discard _vmem_unmap_raw(base, mapped)
     Ok(rc)

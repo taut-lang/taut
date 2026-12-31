@@ -10,34 +10,34 @@ pub import taut_gpu.attr as gpu
 @ffi.c_src("vulkan_shim.c")
 
 extern "C" {
-    fn tn_vk_init() Int
-    fn tn_vk_device_name_cstr() Ptr[UInt8]
-    fn tn_vk_info(field_id Int) Int
-    fn tn_vk_buf_create(data_ptr Ptr[UInt8], byte_len Int) Int
-    fn tn_vk_buf_read(handle Int, dst_ptr Ptr[UInt8], byte_len Int) Int
-    fn tn_vk_buf_free(handle Int) Int
-    fn tn_vk_pipe_create(spv_ptr Ptr[UInt8], spv_bytes Int, n_bindings Int, push_bytes Int) Int
+    fn tn_vk_init() int
+    fn tn_vk_device_name_cstr() Ptr[u8]
+    fn tn_vk_info(field_id int) int
+    fn tn_vk_buf_create(data_ptr Ptr[u8], byte_len int) int
+    fn tn_vk_buf_read(handle int, dst_ptr Ptr[u8], byte_len int) int
+    fn tn_vk_buf_free(handle int) int
+    fn tn_vk_pipe_create(spv_ptr Ptr[u8], spv_bytes int, n_bindings int, push_bytes int) int
     fn tn_vk_pipe_dispatch(
-        pipe_h Int,
-        bufs_ptr Ptr[UInt8],
-        n_bufs Int,
-        push_ptr Ptr[UInt8],
-        push_bytes Int,
-        gx Int,
-        gy Int,
-        gz Int
-    ) Int
-    fn tn_vk_pipe_free(pipe_h Int) Int
-    fn tn_vk_self_test() Int
+        pipe_h int,
+        bufs_ptr Ptr[u8],
+        n_bufs int,
+        push_ptr Ptr[u8],
+        push_bytes int,
+        gx int,
+        gy int,
+        gz int
+    ) int
+    fn tn_vk_pipe_free(pipe_h int) int
+    fn tn_vk_self_test() int
 }
 
 @linear
 pub record VkBuffer {
-    handle   Int
-    byte_len Int
+    handle   int
+    byte_len int
 }
 
-pub fn vk_init() Bool {
+pub fn vk_init() bool {
     unsafe { tn_vk_init() != 0 }
 }
 
@@ -45,22 +45,22 @@ pub fn vk_device_name() Text {
     unsafe { cstr_to_text(tn_vk_device_name_cstr()) }
 }
 
-pub fn vk_info(field_id Int) Int {
+pub fn vk_info(field_id int) int {
     unsafe { tn_vk_info(field_id) }
 }
 
-pub fn vk_self_test() Bool {
+pub fn vk_self_test() bool {
     unsafe { tn_vk_self_test() != 0 }
 }
 
 impl VkBuffer {
-    pub fn from_f32_list(xs List[Float32]) VkBuffer {
+    pub fn from_f32_list(xs List[f32]) VkBuffer {
         let nb = len(xs) * 4
         let h = unsafe { tn_vk_buf_create(list_data_ptr(xs), nb) }
         VkBuffer { handle = h, byte_len = nb }
     }
 
-    pub fn read_into_f32(inout self, inout out List[Float32]) Int {
+    pub fn read_into_f32(inout self, inout out List[f32]) int {
         unsafe { tn_vk_buf_read(self.handle, list_data_ptr(out), len(out) * 4) }
     }
 

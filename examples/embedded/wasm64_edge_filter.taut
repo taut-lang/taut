@@ -8,17 +8,17 @@
 import std.mem
 
 pub record TokenBucket {
-    tokens   Int
-    capacity Int
+    tokens   int
+    capacity int
 } where capacity > 0 && tokens >= 0 && tokens <= capacity
 
 impl TokenBucket {
-    pub pure fn new(cap Int where self > 0) TokenBucket {
+    pub pure fn new(cap int where self > 0) TokenBucket {
         TokenBucket { tokens = cap, capacity = cap }
     }
 
     @mem.no_heap
-    pub fn allow(inout self, cost Int) Bool
+    pub fn allow(inout self, cost int) bool
         requires cost > 0
     {
         if cost > self.tokens {
@@ -29,7 +29,7 @@ impl TokenBucket {
     }
 
     @mem.no_heap
-    pub fn refill(inout self, delta Int)
+    pub fn refill(inout self, delta int)
         requires delta >= 0
     {
         let next = self.tokens + delta
@@ -43,7 +43,7 @@ impl TokenBucket {
 
 /// Zero-heap deterministic streaming packet digest across `n` synthetic words.
 @mem.no_heap
-pub pure fn edge_packet_digest(seed Int, n Int where 0 <= self && self <= 4096) Int {
+pub pure fn edge_packet_digest(seed int, n int where 0 <= self && self <= 4096) int {
     var h = seed ^ 0x9e3779b9
     var i = 0
     while i < n {

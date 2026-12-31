@@ -7,41 +7,41 @@ import std.mem
 import std.verify
 
 @mem.no_heap
-extern "C" fn fmaf(a Float32, b Float32, c Float32) Float32
+extern "C" fn fmaf(a f32, b f32, c f32) f32
 @mem.no_heap
-extern "C" fn fma(a Float, b Float, c Float) Float
+extern "C" fn fma(a float, b float, c float) float
 
-const TAG_SIMD Int = 16
-const TAG_LIST_FLAT_4_SIMD Int = 19
+const TAG_SIMD int = 16
+const TAG_LIST_FLAT_4_SIMD int = 19
 
 @mem.no_heap
-fn rt_simd_alloc(byte_size Int) Int {
+fn rt_simd_alloc(byte_size int) int {
     let w = (byte_size + 7) / 8
     let words = if w < 1 { 1 } else { w }
-    unsafe { taut_rc_alloc_raw_abi(TAG_SIMD, byte_size.as(ISize), words).raw() }
+    unsafe { taut_rc_alloc_raw_abi(TAG_SIMD, byte_size.as(isize), words).raw() }
 }
 
 @inline
 @mem.no_heap
-pure fn rt_f32_min(x Float32, y Float32) Float32 {
+pure fn rt_f32_min(x f32, y f32) f32 {
     if x != x { y } else if y != y { x } else if x < y { x } else { y }
 }
 
 @inline
 @mem.no_heap
-pure fn rt_f32_max(x Float32, y Float32) Float32 {
+pure fn rt_f32_max(x f32, y f32) f32 {
     if x != x { y } else if y != y { x } else if x > y { x } else { y }
 }
 
 @inline
 @mem.no_heap
-pure fn rt_f64_min(x Float, y Float) Float {
+pure fn rt_f64_min(x float, y float) float {
     if x != x { y } else if y != y { x } else if x < y { x } else { y }
 }
 
 @inline
 @mem.no_heap
-pure fn rt_f64_max(x Float, y Float) Float {
+pure fn rt_f64_max(x float, y float) float {
     if x != x { y } else if y != y { x } else if x > y { x } else { y }
 }
 
@@ -50,13 +50,13 @@ pure fn rt_f64_max(x Float, y Float) Float {
 // =========================================================================
 
 @mem.no_heap
-pure fn rt_f32_bits_to_f16_exact(bits Int) Int
+pure fn rt_f32_bits_to_f16_exact(bits int) int
     ensures 0 <= result && result <= 65535
 {
-    let u = bits.wrapping_as(UInt64)
-    let sign = ((u >> 16) & 32768u64).as(Int)
-    let exp = ((u >> 23) & 255u64).as(Int)
-    let frac = (u & 8388607u64).as(Int)
+    let u = bits.wrapping_as(u64)
+    let sign = ((u >> 16) & 32768u64).as(int)
+    let exp = ((u >> 23) & 255u64).as(int)
+    let frac = (u & 8388607u64).as(int)
     let raw = if exp == 255 {
         if frac == 0 { sign | 31744 } else { sign | 32256 | (frac >> 13) }
     } else {
@@ -98,7 +98,7 @@ pure fn rt_f32_bits_to_f16_exact(bits Int) Int
 }
 
 @mem.no_heap
-pure fn rt_f16_bits_to_f32_exact(h Int) Int
+pure fn rt_f16_bits_to_f32_exact(h int) int
     ensures 0 <= result && result <= 4294967295
 {
     let sign = (h & 32768) << 16
@@ -143,7 +143,7 @@ pure fn rt_f16_bits_to_f32_exact(h Int) Int
 }
 
 @mem.no_heap
-pure fn rt_f32_bits_to_bf16_exact(bits Int) Int
+pure fn rt_f32_bits_to_bf16_exact(bits int) int
     ensures 0 <= result && result <= 65535
 {
     let b = bits & 4294967295
@@ -156,7 +156,7 @@ pure fn rt_f32_bits_to_bf16_exact(bits Int) Int
 }
 
 @mem.no_heap
-pure fn rt_bf16_bits_to_f32_exact(h Int) Int
+pure fn rt_bf16_bits_to_f32_exact(h int) int
     ensures 0 <= result && result <= 4294967295
 {
     ((h & 65535) << 16) & 4294967295
@@ -164,37 +164,37 @@ pure fn rt_bf16_bits_to_f32_exact(h Int) Int
 
 @mem.no_heap
 @ffi.export("taut_f64_to_f16")
-pub pure fn rt_f64_to_f16(bits Int) Int
+pub pure fn rt_f64_to_f16(bits int) int
     ensures 0 <= result && result <= 65535
 {
-    let f = f64_from_bits(bits).as!(Float32)
-    rt_f32_bits_to_f16_exact((f32_to_bits(f).as!(UInt32)).as(Int))
+    let f = f64_from_bits(bits).as!(f32)
+    rt_f32_bits_to_f16_exact((f32_to_bits(f).as!(u32)).as(int))
 }
 
 @mem.no_heap
 @ffi.export("taut_f16_to_f64")
 @verify.lean("proofs/lean4/TautRtRuntimeSoundness.lean#thm_core_f16_bf16_to_f64_total")
-pub pure fn rt_f16_to_f64(bits Int) Int {
+pub pure fn rt_f16_to_f64(bits int) int {
     let f32_b = rt_f16_bits_to_f32_exact(bits & 65535)
-    let d = (f32_from_bits(f32_b.as(UInt32))).as(Float)
+    let d = (f32_from_bits(f32_b.as(u32))).as(float)
     f64_to_bits(d)
 }
 
 @mem.no_heap
 @ffi.export("taut_f64_to_bf16")
-pub pure fn rt_f64_to_bf16(bits Int) Int
+pub pure fn rt_f64_to_bf16(bits int) int
     ensures 0 <= result && result <= 65535
 {
-    let f = f64_from_bits(bits).as!(Float32)
-    rt_f32_bits_to_bf16_exact((f32_to_bits(f).as!(UInt32)).as(Int))
+    let f = f64_from_bits(bits).as!(f32)
+    rt_f32_bits_to_bf16_exact((f32_to_bits(f).as!(u32)).as(int))
 }
 
 @mem.no_heap
 @ffi.export("taut_bf16_to_f64")
 @verify.lean("proofs/lean4/TautRtRuntimeSoundness.lean#thm_core_f16_bf16_to_f64_total")
-pub pure fn rt_bf16_to_f64(bits Int) Int {
+pub pure fn rt_bf16_to_f64(bits int) int {
     let f32_b = rt_bf16_bits_to_f32_exact(bits & 65535)
-    let d = (f32_from_bits(f32_b.as(UInt32))).as(Float)
+    let d = (f32_from_bits(f32_b.as(u32))).as(float)
     f64_to_bits(d)
 }
 
@@ -204,14 +204,14 @@ pub pure fn rt_bf16_to_f64(bits Int) Int {
 
 @mem.no_heap
 @ffi.export("taut_simd_f32x4_new")
-pub fn rt_simd_f32x4_new(a Int, b Int, c Int, d Int) Int {
+pub fn rt_simd_f32x4_new(a int, b int, c int, d int) int {
     let obj = rt_simd_alloc(16)
     if obj != 0 {
         unsafe {
-            ptr_write((obj + OFF_FIELDS).as(MutPtr[UInt32]), a.wrapping_as(UInt32))
-            ptr_write((obj + OFF_FIELDS + 4).as(MutPtr[UInt32]), b.wrapping_as(UInt32))
-            ptr_write((obj + OFF_FIELDS + 8).as(MutPtr[UInt32]), c.wrapping_as(UInt32))
-            ptr_write((obj + OFF_FIELDS + 12).as(MutPtr[UInt32]), d.wrapping_as(UInt32))
+            ptr_write((obj + OFF_FIELDS).as(MutPtr[u32]), a.wrapping_as(u32))
+            ptr_write((obj + OFF_FIELDS + 4).as(MutPtr[u32]), b.wrapping_as(u32))
+            ptr_write((obj + OFF_FIELDS + 8).as(MutPtr[u32]), c.wrapping_as(u32))
+            ptr_write((obj + OFF_FIELDS + 12).as(MutPtr[u32]), d.wrapping_as(u32))
         }
     }
     obj
@@ -220,27 +220,27 @@ pub fn rt_simd_f32x4_new(a Int, b Int, c Int, d Int) Int {
 @mem.no_heap
 @ffi.export("taut_simd_f32x4_splat")
 @lean_model("proofs/lean4/TautRtRuntimeSoundness.lean#thm_core_simd_vec_layout_aligned")
-pub fn rt_simd_f32x4_splat(v Int) Int {
+pub fn rt_simd_f32x4_splat(v int) int {
     rt_simd_f32x4_new(v, v, v, v)
 }
 
 @mem.no_heap
 @ffi.export("taut_simd_f32x4_lane")
-pub fn rt_simd_f32x4_lane(vec Int, idx Int) Int {
+pub fn rt_simd_f32x4_lane(vec int, idx int) int {
     if vec == 0 || idx < 0 || idx >= 4 { return 0 }
-    unsafe { (ptr_read((vec + OFF_FIELDS + idx * 4).as(Ptr[UInt32]))).as(Int) }
+    unsafe { (ptr_read((vec + OFF_FIELDS + idx * 4).as(Ptr[u32]))).as(int) }
 }
 
 @mem.no_heap
 @ffi.export("taut_simd_f32x4_binop")
-pub fn rt_simd_f32x4_binop(a Int, b Int, op Int) Int {
+pub fn rt_simd_f32x4_binop(a int, b int, op int) int {
     let out = rt_simd_alloc(16)
     if out == 0 { return 0 }
     var i = 0
     while i < 4 {
         let off = OFF_FIELDS + i * 4
-        let x = f32_from_bits(unsafe { ptr_read((a + off).as(Ptr[UInt32])) })
-        let y = f32_from_bits(unsafe { ptr_read((b + off).as(Ptr[UInt32])) })
+        let x = f32_from_bits(unsafe { ptr_read((a + off).as(Ptr[u32])) })
+        let y = f32_from_bits(unsafe { ptr_read((b + off).as(Ptr[u32])) })
         let r = match op {
             0 => x + y,
             1 => x - y,
@@ -249,7 +249,7 @@ pub fn rt_simd_f32x4_binop(a Int, b Int, op Int) Int {
             4 => rt_f32_min(x, y),
             _ => rt_f32_max(x, y),
         }
-        unsafe { ptr_write((out + off).as(MutPtr[UInt32]), f32_to_bits(r).as!(UInt32)) }
+        unsafe { ptr_write((out + off).as(MutPtr[u32]), f32_to_bits(r).as!(u32)) }
         i += 1
     }
     out
@@ -257,17 +257,17 @@ pub fn rt_simd_f32x4_binop(a Int, b Int, op Int) Int {
 
 @mem.no_heap
 @ffi.export("taut_simd_f32x4_fma")
-pub fn rt_simd_f32x4_fma(a Int, b Int, c Int) Int {
+pub fn rt_simd_f32x4_fma(a int, b int, c int) int {
     let out = rt_simd_alloc(16)
     if out == 0 { return 0 }
     var i = 0
     while i < 4 {
         let off = OFF_FIELDS + i * 4
-        let x = f32_from_bits(unsafe { ptr_read((a + off).as(Ptr[UInt32])) })
-        let y = f32_from_bits(unsafe { ptr_read((b + off).as(Ptr[UInt32])) })
-        let z = f32_from_bits(unsafe { ptr_read((c + off).as(Ptr[UInt32])) })
+        let x = f32_from_bits(unsafe { ptr_read((a + off).as(Ptr[u32])) })
+        let y = f32_from_bits(unsafe { ptr_read((b + off).as(Ptr[u32])) })
+        let z = f32_from_bits(unsafe { ptr_read((c + off).as(Ptr[u32])) })
         let r = unsafe { fmaf(x, y, z) }
-        unsafe { ptr_write((out + off).as(MutPtr[UInt32]), f32_to_bits(r).as!(UInt32)) }
+        unsafe { ptr_write((out + off).as(MutPtr[u32]), f32_to_bits(r).as!(u32)) }
         i += 1
     }
     out
@@ -275,58 +275,58 @@ pub fn rt_simd_f32x4_fma(a Int, b Int, c Int) Int {
 
 @mem.no_heap
 @ffi.export("taut_simd_f32x4_reduce_sum")
-pub fn rt_simd_f32x4_reduce_sum(v Int) Int {
+pub fn rt_simd_f32x4_reduce_sum(v int) int {
     if v == 0 { return 0 }
-    let f0 = f32_from_bits(unsafe { ptr_read((v + OFF_FIELDS).as(Ptr[UInt32])) })
-    let f1 = f32_from_bits(unsafe { ptr_read((v + OFF_FIELDS + 4).as(Ptr[UInt32])) })
-    let f2 = f32_from_bits(unsafe { ptr_read((v + OFF_FIELDS + 8).as(Ptr[UInt32])) })
-    let f3 = f32_from_bits(unsafe { ptr_read((v + OFF_FIELDS + 12).as(Ptr[UInt32])) })
-    (f32_to_bits(f0 + f1 + f2 + f3).as!(UInt32)).as(Int)
+    let f0 = f32_from_bits(unsafe { ptr_read((v + OFF_FIELDS).as(Ptr[u32])) })
+    let f1 = f32_from_bits(unsafe { ptr_read((v + OFF_FIELDS + 4).as(Ptr[u32])) })
+    let f2 = f32_from_bits(unsafe { ptr_read((v + OFF_FIELDS + 8).as(Ptr[u32])) })
+    let f3 = f32_from_bits(unsafe { ptr_read((v + OFF_FIELDS + 12).as(Ptr[u32])) })
+    (f32_to_bits(f0 + f1 + f2 + f3).as!(u32)).as(int)
 }
 
 @mem.no_heap
 @ffi.export("taut_simd_f32x4_dot")
-pub fn rt_simd_f32x4_dot(a Int, b Int) Int {
-    var s Float32 = 0.0f32
+pub fn rt_simd_f32x4_dot(a int, b int) int {
+    var s f32 = 0.0f32
     var i = 0
     while i < 4 {
         let off = OFF_FIELDS + i * 4
-        let x = f32_from_bits(unsafe { ptr_read((a + off).as(Ptr[UInt32])) })
-        let y = f32_from_bits(unsafe { ptr_read((b + off).as(Ptr[UInt32])) })
+        let x = f32_from_bits(unsafe { ptr_read((a + off).as(Ptr[u32])) })
+        let y = f32_from_bits(unsafe { ptr_read((b + off).as(Ptr[u32])) })
         s = s + x * y
         i += 1
     }
-    (f32_to_bits(s).as!(UInt32)).as(Int)
+    (f32_to_bits(s).as!(u32)).as(int)
 }
 
 @mem.no_heap
 @ffi.export("taut_simd_f32x4_load")
-pub fn rt_simd_f32x4_load(xs Int, off Int) Int {
+pub fn rt_simd_f32x4_load(xs int, off int) int {
     let out = rt_simd_alloc(16)
     if out == 0 { return 0 }
     unsafe {
-        ptr_write((out + OFF_FIELDS).as(MutPtr[Int]), 0)
-        ptr_write((out + OFF_FIELDS + 8).as(MutPtr[Int]), 0)
+        ptr_write((out + OFF_FIELDS).as(MutPtr[int]), 0)
+        ptr_write((out + OFF_FIELDS + 8).as(MutPtr[int]), 0)
     }
     if xs != 0 && off >= 0 {
-        let len = unsafe { ptr_read((xs + OFF_LEN).as(Ptr[Int])) }
+        let len = unsafe { ptr_read((xs + OFF_LEN).as(Ptr[int])) }
         if off < len {
             let rem = len - off
             let avail = if rem > 4 { 4 } else { rem }
-            let tag = unsafe { ptr_read((xs + OFF_TAG).as(Ptr[Int])) }
+            let tag = unsafe { ptr_read((xs + OFF_TAG).as(Ptr[int])) }
             if tag == TAG_LIST_FLAT_4_SIMD {
                 unsafe {
                     discard memcpy(
                         (out + OFF_FIELDS).as(MutPtr[CVoid]),
                         (xs + OFF_FIELDS + off * 4).as(Ptr[CVoid]),
-                        (avail * 4).as(USize),
+                        (avail * 4).as(usize),
                     )
                 }
             } else {
                 var i = 0
                 while i < avail {
-                    let w = unsafe { ptr_read((xs + OFF_FIELDS + (off + i) * 8).as(Ptr[Int])) }
-                    unsafe { ptr_write((out + OFF_FIELDS + i * 4).as(MutPtr[UInt32]), w.wrapping_as(UInt32)) }
+                    let w = unsafe { ptr_read((xs + OFF_FIELDS + (off + i) * 8).as(Ptr[int])) }
+                    unsafe { ptr_write((out + OFF_FIELDS + i * 4).as(MutPtr[u32]), w.wrapping_as(u32)) }
                     i += 1
                 }
             }
@@ -337,17 +337,17 @@ pub fn rt_simd_f32x4_load(xs Int, off Int) Int {
 
 @mem.no_heap
 @ffi.export("taut_simd_f32x4_select")
-pub fn rt_simd_f32x4_select(mask Int, a Int, b Int) Int {
+pub fn rt_simd_f32x4_select(mask int, a int, b int) int {
     let out = rt_simd_alloc(16)
     if out == 0 { return 0 }
-    let um = mask.wrapping_as(UInt64)
+    let um = mask.wrapping_as(u64)
     var i = 0
     while i < 4 {
         let off = OFF_FIELDS + i * 4
-        let pick = ((um >> (i.as(UInt64))) & 1u64) != 0u64
+        let pick = ((um >> (i.as(u64))) & 1u64) != 0u64
         let src = if pick { a } else { b }
-        let v = unsafe { ptr_read((src + off).as(Ptr[UInt32])) }
-        unsafe { ptr_write((out + off).as(MutPtr[UInt32]), v) }
+        let v = unsafe { ptr_read((src + off).as(Ptr[u32])) }
+        unsafe { ptr_write((out + off).as(MutPtr[u32]), v) }
         i += 1
     }
     out
@@ -359,14 +359,14 @@ pub fn rt_simd_f32x4_select(mask Int, a Int, b Int) Int {
 
 @mem.no_heap
 @ffi.export("taut_simd_f64x4_new")
-pub fn rt_simd_f64x4_new(a Int, b Int, c Int, d Int) Int {
+pub fn rt_simd_f64x4_new(a int, b int, c int, d int) int {
     let obj = rt_simd_alloc(32)
     if obj != 0 {
         unsafe {
-            ptr_write((obj + OFF_FIELDS).as(MutPtr[Int]), a)
-            ptr_write((obj + OFF_FIELDS + 8).as(MutPtr[Int]), b)
-            ptr_write((obj + OFF_FIELDS + 16).as(MutPtr[Int]), c)
-            ptr_write((obj + OFF_FIELDS + 24).as(MutPtr[Int]), d)
+            ptr_write((obj + OFF_FIELDS).as(MutPtr[int]), a)
+            ptr_write((obj + OFF_FIELDS + 8).as(MutPtr[int]), b)
+            ptr_write((obj + OFF_FIELDS + 16).as(MutPtr[int]), c)
+            ptr_write((obj + OFF_FIELDS + 24).as(MutPtr[int]), d)
         }
     }
     obj
@@ -375,27 +375,27 @@ pub fn rt_simd_f64x4_new(a Int, b Int, c Int, d Int) Int {
 @mem.no_heap
 @ffi.export("taut_simd_f64x4_splat")
 @lean_model("proofs/lean4/TautRtRuntimeSoundness.lean#thm_core_simd_vec_layout_aligned")
-pub fn rt_simd_f64x4_splat(v Int) Int {
+pub fn rt_simd_f64x4_splat(v int) int {
     rt_simd_f64x4_new(v, v, v, v)
 }
 
 @mem.no_heap
 @ffi.export("taut_simd_f64x4_lane")
-pub fn rt_simd_f64x4_lane(vec Int, idx Int) Int {
+pub fn rt_simd_f64x4_lane(vec int, idx int) int {
     if vec == 0 || idx < 0 || idx >= 4 { return 0 }
-    unsafe { ptr_read((vec + OFF_FIELDS + idx * 8).as(Ptr[Int])) }
+    unsafe { ptr_read((vec + OFF_FIELDS + idx * 8).as(Ptr[int])) }
 }
 
 @mem.no_heap
 @ffi.export("taut_simd_f64x4_binop")
-pub fn rt_simd_f64x4_binop(a Int, b Int, op Int) Int {
+pub fn rt_simd_f64x4_binop(a int, b int, op int) int {
     let out = rt_simd_alloc(32)
     if out == 0 { return 0 }
     var i = 0
     while i < 4 {
         let off = OFF_FIELDS + i * 8
-        let x = f64_from_bits(unsafe { ptr_read((a + off).as(Ptr[Int])) })
-        let y = f64_from_bits(unsafe { ptr_read((b + off).as(Ptr[Int])) })
+        let x = f64_from_bits(unsafe { ptr_read((a + off).as(Ptr[int])) })
+        let y = f64_from_bits(unsafe { ptr_read((b + off).as(Ptr[int])) })
         let r = match op {
             0 => x + y,
             1 => x - y,
@@ -404,7 +404,7 @@ pub fn rt_simd_f64x4_binop(a Int, b Int, op Int) Int {
             4 => rt_f64_min(x, y),
             _ => rt_f64_max(x, y),
         }
-        unsafe { ptr_write((out + off).as(MutPtr[Int]), f64_to_bits(r)) }
+        unsafe { ptr_write((out + off).as(MutPtr[int]), f64_to_bits(r)) }
         i += 1
     }
     out
@@ -412,17 +412,17 @@ pub fn rt_simd_f64x4_binop(a Int, b Int, op Int) Int {
 
 @mem.no_heap
 @ffi.export("taut_simd_f64x4_fma")
-pub fn rt_simd_f64x4_fma(a Int, b Int, c Int) Int {
+pub fn rt_simd_f64x4_fma(a int, b int, c int) int {
     let out = rt_simd_alloc(32)
     if out == 0 { return 0 }
     var i = 0
     while i < 4 {
         let off = OFF_FIELDS + i * 8
-        let x = f64_from_bits(unsafe { ptr_read((a + off).as(Ptr[Int])) })
-        let y = f64_from_bits(unsafe { ptr_read((b + off).as(Ptr[Int])) })
-        let z = f64_from_bits(unsafe { ptr_read((c + off).as(Ptr[Int])) })
+        let x = f64_from_bits(unsafe { ptr_read((a + off).as(Ptr[int])) })
+        let y = f64_from_bits(unsafe { ptr_read((b + off).as(Ptr[int])) })
+        let z = f64_from_bits(unsafe { ptr_read((c + off).as(Ptr[int])) })
         let r = unsafe { fma(x, y, z) }
-        unsafe { ptr_write((out + off).as(MutPtr[Int]), f64_to_bits(r)) }
+        unsafe { ptr_write((out + off).as(MutPtr[int]), f64_to_bits(r)) }
         i += 1
     }
     out
@@ -430,26 +430,26 @@ pub fn rt_simd_f64x4_fma(a Int, b Int, c Int) Int {
 
 @mem.no_heap
 @ffi.export("taut_simd_f64x4_reduce_sum")
-pub fn rt_simd_f64x4_reduce_sum(v Int) Int {
+pub fn rt_simd_f64x4_reduce_sum(v int) int {
     if v == 0 { return 0 }
-    let d0 = f64_from_bits(unsafe { ptr_read((v + OFF_FIELDS).as(Ptr[Int])) })
-    let d1 = f64_from_bits(unsafe { ptr_read((v + OFF_FIELDS + 8).as(Ptr[Int])) })
-    let d2 = f64_from_bits(unsafe { ptr_read((v + OFF_FIELDS + 16).as(Ptr[Int])) })
-    let d3 = f64_from_bits(unsafe { ptr_read((v + OFF_FIELDS + 24).as(Ptr[Int])) })
+    let d0 = f64_from_bits(unsafe { ptr_read((v + OFF_FIELDS).as(Ptr[int])) })
+    let d1 = f64_from_bits(unsafe { ptr_read((v + OFF_FIELDS + 8).as(Ptr[int])) })
+    let d2 = f64_from_bits(unsafe { ptr_read((v + OFF_FIELDS + 16).as(Ptr[int])) })
+    let d3 = f64_from_bits(unsafe { ptr_read((v + OFF_FIELDS + 24).as(Ptr[int])) })
     f64_to_bits(d0 + d1 + d2 + d3)
 }
 
 @mem.no_heap
 @ffi.export("taut_simd_f64x4_dot")
-pub fn rt_simd_f64x4_dot(a Int, b Int) Int {
-    let a0 = f64_from_bits(unsafe { ptr_read((a + OFF_FIELDS).as(Ptr[Int])) })
-    let a1 = f64_from_bits(unsafe { ptr_read((a + OFF_FIELDS + 8).as(Ptr[Int])) })
-    let a2 = f64_from_bits(unsafe { ptr_read((a + OFF_FIELDS + 16).as(Ptr[Int])) })
-    let a3 = f64_from_bits(unsafe { ptr_read((a + OFF_FIELDS + 24).as(Ptr[Int])) })
-    let b0 = f64_from_bits(unsafe { ptr_read((b + OFF_FIELDS).as(Ptr[Int])) })
-    let b1 = f64_from_bits(unsafe { ptr_read((b + OFF_FIELDS + 8).as(Ptr[Int])) })
-    let b2 = f64_from_bits(unsafe { ptr_read((b + OFF_FIELDS + 16).as(Ptr[Int])) })
-    let b3 = f64_from_bits(unsafe { ptr_read((b + OFF_FIELDS + 24).as(Ptr[Int])) })
+pub fn rt_simd_f64x4_dot(a int, b int) int {
+    let a0 = f64_from_bits(unsafe { ptr_read((a + OFF_FIELDS).as(Ptr[int])) })
+    let a1 = f64_from_bits(unsafe { ptr_read((a + OFF_FIELDS + 8).as(Ptr[int])) })
+    let a2 = f64_from_bits(unsafe { ptr_read((a + OFF_FIELDS + 16).as(Ptr[int])) })
+    let a3 = f64_from_bits(unsafe { ptr_read((a + OFF_FIELDS + 24).as(Ptr[int])) })
+    let b0 = f64_from_bits(unsafe { ptr_read((b + OFF_FIELDS).as(Ptr[int])) })
+    let b1 = f64_from_bits(unsafe { ptr_read((b + OFF_FIELDS + 8).as(Ptr[int])) })
+    let b2 = f64_from_bits(unsafe { ptr_read((b + OFF_FIELDS + 16).as(Ptr[int])) })
+    let b3 = f64_from_bits(unsafe { ptr_read((b + OFF_FIELDS + 24).as(Ptr[int])) })
     let s0 = unsafe { fma(a2, b2, a0 * b0) }
     let s1 = unsafe { fma(a3, b3, a1 * b1) }
     f64_to_bits(s0 + s1)
@@ -457,12 +457,12 @@ pub fn rt_simd_f64x4_dot(a Int, b Int) Int {
 
 @mem.no_heap
 @ffi.export("taut_simd_f64x4_load")
-pub fn rt_simd_f64x4_load(xs Int, off Int) Int {
+pub fn rt_simd_f64x4_load(xs int, off int) int {
     let out = rt_simd_alloc(32)
     if out == 0 { return 0 }
     unsafe { discard memset((out + OFF_FIELDS).as(MutPtr[CVoid]), 0i32, 32usize) }
     if xs != 0 && off >= 0 {
-        let len = unsafe { ptr_read((xs + OFF_LEN).as(Ptr[Int])) }
+        let len = unsafe { ptr_read((xs + OFF_LEN).as(Ptr[int])) }
         if off < len {
             let rem = len - off
             let avail = if rem > 4 { 4 } else { rem }
@@ -471,7 +471,7 @@ pub fn rt_simd_f64x4_load(xs Int, off Int) Int {
                     discard memcpy(
                         (out + OFF_FIELDS).as(MutPtr[CVoid]),
                         (xs + OFF_FIELDS + off * 8).as(Ptr[CVoid]),
-                        (avail * 8).as(USize),
+                        (avail * 8).as(usize),
                     )
                 }
             }
@@ -482,17 +482,17 @@ pub fn rt_simd_f64x4_load(xs Int, off Int) Int {
 
 @mem.no_heap
 @ffi.export("taut_simd_f64x4_select")
-pub fn rt_simd_f64x4_select(mask Int, a Int, b Int) Int {
+pub fn rt_simd_f64x4_select(mask int, a int, b int) int {
     let out = rt_simd_alloc(32)
     if out == 0 { return 0 }
-    let um = mask.wrapping_as(UInt64)
+    let um = mask.wrapping_as(u64)
     var i = 0
     while i < 4 {
         let off = OFF_FIELDS + i * 8
-        let pick = ((um >> (i.as(UInt64))) & 1u64) != 0u64
+        let pick = ((um >> (i.as(u64))) & 1u64) != 0u64
         let src = if pick { a } else { b }
-        let v = unsafe { ptr_read((src + off).as(Ptr[Int])) }
-        unsafe { ptr_write((out + off).as(MutPtr[Int]), v) }
+        let v = unsafe { ptr_read((src + off).as(Ptr[int])) }
+        unsafe { ptr_write((out + off).as(MutPtr[int]), v) }
         i += 1
     }
     out
@@ -505,40 +505,40 @@ pub fn rt_simd_f64x4_select(mask Int, a Int, b Int) Int {
 @mem.no_heap
 @ffi.export("taut_simd_i32x4_new")
 @lean_model("proofs/lean4/TautRtRuntimeSoundness.lean#thm_core_simd_vec_layout_aligned")
-pub fn rt_simd_i32x4_new(a Int, b Int, c Int, d Int) Int {
+pub fn rt_simd_i32x4_new(a int, b int, c int, d int) int {
     rt_simd_f32x4_new(a, b, c, d)
 }
 
 @mem.no_heap
 @ffi.export("taut_simd_i32x4_splat")
 @lean_model("proofs/lean4/TautRtRuntimeSoundness.lean#thm_core_simd_vec_layout_aligned")
-pub fn rt_simd_i32x4_splat(v Int) Int {
+pub fn rt_simd_i32x4_splat(v int) int {
     rt_simd_f32x4_new(v, v, v, v)
 }
 
 @mem.no_heap
 @ffi.export("taut_simd_i32x4_lane")
-pub fn rt_simd_i32x4_lane(vec Int, idx Int) Int {
+pub fn rt_simd_i32x4_lane(vec int, idx int) int {
     if vec == 0 || idx < 0 || idx >= 4 { return 0 }
-    unsafe { (ptr_read((vec + OFF_FIELDS + idx * 4).as(Ptr[Int32]))).as(Int) }
+    unsafe { (ptr_read((vec + OFF_FIELDS + idx * 4).as(Ptr[i32]))).as(int) }
 }
 
 @mem.no_heap
 @ffi.export("taut_simd_i32x4_binop")
-pub fn rt_simd_i32x4_binop(a Int, b Int, op Int) Int {
+pub fn rt_simd_i32x4_binop(a int, b int, op int) int {
     let out = rt_simd_alloc(16)
     if out == 0 { return 0 }
     var i = 0
     while i < 4 {
         let off = OFF_FIELDS + i * 4
-        let x = unsafe { ptr_read((a + off).as(Ptr[UInt32])) }.as(UInt64)
-        let y = unsafe { ptr_read((b + off).as(Ptr[UInt32])) }.as(UInt64)
+        let x = unsafe { ptr_read((a + off).as(Ptr[u32])) }.as(u64)
+        let y = unsafe { ptr_read((b + off).as(Ptr[u32])) }.as(u64)
         let r = match op {
             0 => x.wrapping_add(y),
             1 => x.wrapping_sub(y),
             _ => x.wrapping_mul(y),
         }
-        unsafe { ptr_write((out + off).as(MutPtr[UInt32]), r.wrapping_as(UInt32)) }
+        unsafe { ptr_write((out + off).as(MutPtr[u32]), r.wrapping_as(u32)) }
         i += 1
     }
     out
@@ -546,33 +546,33 @@ pub fn rt_simd_i32x4_binop(a Int, b Int, op Int) Int {
 
 @mem.no_heap
 @ffi.export("taut_simd_i32x4_reduce_sum")
-pub fn rt_simd_i32x4_reduce_sum(v Int) Int {
+pub fn rt_simd_i32x4_reduce_sum(v int) int {
     if v == 0 { return 0 }
-    let u0 = unsafe { ptr_read((v + OFF_FIELDS).as(Ptr[UInt32])) }.as(UInt64)
-    let u1 = unsafe { ptr_read((v + OFF_FIELDS + 4).as(Ptr[UInt32])) }.as(UInt64)
-    let u2 = unsafe { ptr_read((v + OFF_FIELDS + 8).as(Ptr[UInt32])) }.as(UInt64)
-    let u3 = unsafe { ptr_read((v + OFF_FIELDS + 12).as(Ptr[UInt32])) }.as(UInt64)
+    let u0 = unsafe { ptr_read((v + OFF_FIELDS).as(Ptr[u32])) }.as(u64)
+    let u1 = unsafe { ptr_read((v + OFF_FIELDS + 4).as(Ptr[u32])) }.as(u64)
+    let u2 = unsafe { ptr_read((v + OFF_FIELDS + 8).as(Ptr[u32])) }.as(u64)
+    let u3 = unsafe { ptr_read((v + OFF_FIELDS + 12).as(Ptr[u32])) }.as(u64)
     let sum = u0.wrapping_add(u1).wrapping_add(u2).wrapping_add(u3)
-    (sum.wrapping_as(Int32)).as(Int)
+    (sum.wrapping_as(i32)).as(int)
 }
 
 @mem.no_heap
 @ffi.export("taut_simd_i64x4_new")
 @lean_model("proofs/lean4/TautRtRuntimeSoundness.lean#thm_core_simd_vec_layout_aligned")
-pub fn rt_simd_i64x4_new(a Int, b Int, c Int, d Int) Int {
+pub fn rt_simd_i64x4_new(a int, b int, c int, d int) int {
     rt_simd_f64x4_new(a, b, c, d)
 }
 
 @mem.no_heap
 @ffi.export("taut_simd_i64x4_splat")
 @lean_model("proofs/lean4/TautRtRuntimeSoundness.lean#thm_core_simd_vec_layout_aligned")
-pub fn rt_simd_i64x4_splat(v Int) Int {
+pub fn rt_simd_i64x4_splat(v int) int {
     rt_simd_f64x4_new(v, v, v, v)
 }
 
 @mem.no_heap
 @ffi.export("taut_simd_i64x4_lane")
-pub fn rt_simd_i64x4_lane(vec Int, idx Int) Int
+pub fn rt_simd_i64x4_lane(vec int, idx int) int
     ensures (vec == 0 || idx < 0 || idx >= 4) => result == 0
 {
     if vec == 0 || idx < 0 || idx >= 4 { return 0 }
@@ -581,20 +581,20 @@ pub fn rt_simd_i64x4_lane(vec Int, idx Int) Int
 
 @mem.no_heap
 @ffi.export("taut_simd_i64x4_binop")
-pub fn rt_simd_i64x4_binop(a Int, b Int, op Int) Int {
+pub fn rt_simd_i64x4_binop(a int, b int, op int) int {
     let out = rt_simd_alloc(32)
     if out == 0 { return 0 }
     var i = 0
     while i < 4 {
         let off = OFF_FIELDS + i * 8
-        let x = unsafe { ptr_read((a + off).as(Ptr[Int])) }
-        let y = unsafe { ptr_read((b + off).as(Ptr[Int])) }
+        let x = unsafe { ptr_read((a + off).as(Ptr[int])) }
+        let y = unsafe { ptr_read((b + off).as(Ptr[int])) }
         let r = match op {
             0 => x.wrapping_add(y),
             1 => x.wrapping_sub(y),
             _ => x.wrapping_mul(y),
         }
-        unsafe { ptr_write((out + off).as(MutPtr[Int]), r) }
+        unsafe { ptr_write((out + off).as(MutPtr[int]), r) }
         i += 1
     }
     out
@@ -602,12 +602,12 @@ pub fn rt_simd_i64x4_binop(a Int, b Int, op Int) Int {
 
 @mem.no_heap
 @ffi.export("taut_simd_i64x4_reduce_sum")
-pub fn rt_simd_i64x4_reduce_sum(v Int) Int {
+pub fn rt_simd_i64x4_reduce_sum(v int) int {
     if v == 0 { return 0 }
-    let p0 = unsafe { ptr_read((v + OFF_FIELDS).as(Ptr[Int])) }
-    let p1 = unsafe { ptr_read((v + OFF_FIELDS + 8).as(Ptr[Int])) }
-    let p2 = unsafe { ptr_read((v + OFF_FIELDS + 16).as(Ptr[Int])) }
-    let p3 = unsafe { ptr_read((v + OFF_FIELDS + 24).as(Ptr[Int])) }
+    let p0 = unsafe { ptr_read((v + OFF_FIELDS).as(Ptr[int])) }
+    let p1 = unsafe { ptr_read((v + OFF_FIELDS + 8).as(Ptr[int])) }
+    let p2 = unsafe { ptr_read((v + OFF_FIELDS + 16).as(Ptr[int])) }
+    let p3 = unsafe { ptr_read((v + OFF_FIELDS + 24).as(Ptr[int])) }
     p0.wrapping_add(p1).wrapping_add(p2).wrapping_add(p3)
 }
 
@@ -617,47 +617,47 @@ pub fn rt_simd_i64x4_reduce_sum(v Int) Int {
 
 @mem.no_heap
 @ffi.export("taut_simd_u8x16_splat")
-pub fn rt_simd_u8x16_splat(v Int) Int {
+pub fn rt_simd_u8x16_splat(v int) int {
     let obj = rt_simd_alloc(16)
     if obj != 0 {
-        unsafe { discard memset((obj + OFF_FIELDS).as(MutPtr[CVoid]), (v & 255).as(Int32), 16usize) }
+        unsafe { discard memset((obj + OFF_FIELDS).as(MutPtr[CVoid]), (v & 255).as(i32), 16usize) }
     }
     obj
 }
 
 @mem.no_heap
 @ffi.export("taut_simd_u8x16_lane")
-pub fn rt_simd_u8x16_lane(vec Int, idx Int) Int {
+pub fn rt_simd_u8x16_lane(vec int, idx int) int {
     if vec == 0 || idx < 0 || idx >= 16 { return 0 }
-    unsafe { (ptr_read((vec + OFF_FIELDS + idx).as(Ptr[UInt8]))).as(Int) }
+    unsafe { (ptr_read((vec + OFF_FIELDS + idx).as(Ptr[u8]))).as(int) }
 }
 
 @mem.no_heap
 @ffi.export("taut_simd_u8x16_set_lane")
-pub fn rt_simd_u8x16_set_lane(vec Int, idx Int, val Int) Int {
+pub fn rt_simd_u8x16_set_lane(vec int, idx int, val int) int {
     let uniq = rt_rc_ensure_unique(ObjPtr.from(vec))
     if uniq != 0 && idx >= 0 && idx < 16 {
-        unsafe { ptr_write((uniq + OFF_FIELDS + idx).as(MutPtr[UInt8]), (val & 255).as(UInt8)) }
+        unsafe { ptr_write((uniq + OFF_FIELDS + idx).as(MutPtr[u8]), (val & 255).as(u8)) }
     }
     uniq
 }
 
 @mem.no_heap
 @ffi.export("taut_simd_u8x16_binop")
-pub fn rt_simd_u8x16_binop(a Int, b Int, op Int) Int {
+pub fn rt_simd_u8x16_binop(a int, b int, op int) int {
     let out = rt_simd_alloc(16)
     if out == 0 { return 0 }
     var i = 0
     while i < 16 {
         let off = OFF_FIELDS + i
-        let x = unsafe { ptr_read((a + off).as(Ptr[UInt8])) }.as(Int)
-        let y = unsafe { ptr_read((b + off).as(Ptr[UInt8])) }.as(Int)
+        let x = unsafe { ptr_read((a + off).as(Ptr[u8])) }.as(int)
+        let y = unsafe { ptr_read((b + off).as(Ptr[u8])) }.as(int)
         let r = match op {
             0 => (x + y) & 255,
             1 => (x - y) & 255,
             _ => (x ^ y) & 255,
         }
-        unsafe { ptr_write((out + off).as(MutPtr[UInt8]), r.as(UInt8)) }
+        unsafe { ptr_write((out + off).as(MutPtr[u8]), r.as(u8)) }
         i += 1
     }
     out
@@ -665,12 +665,12 @@ pub fn rt_simd_u8x16_binop(a Int, b Int, op Int) Int {
 
 @mem.no_heap
 @ffi.export("taut_simd_u8x16_reduce_sum")
-pub fn rt_simd_u8x16_reduce_sum(v Int) Int {
+pub fn rt_simd_u8x16_reduce_sum(v int) int {
     if v == 0 { return 0 }
     var s = 0
     var i = 0
     while i < 16 {
-        s = s + (unsafe { ptr_read((v + OFF_FIELDS + i).as(Ptr[UInt8])) }.as(Int))
+        s = s + (unsafe { ptr_read((v + OFF_FIELDS + i).as(Ptr[u8])) }.as(int))
         i += 1
     }
     s
@@ -678,16 +678,16 @@ pub fn rt_simd_u8x16_reduce_sum(v Int) Int {
 
 @mem.no_heap
 @ffi.export("taut_simd_bytes_cmpeq_mask16")
-pub fn rt_simd_bytes_cmpeq_mask16(buf Int, off Int, target Int) Int {
+pub fn rt_simd_bytes_cmpeq_mask16(buf int, off int, target int) int {
     if buf == 0 || off < 0 { return 0 }
-    let len = unsafe { ptr_read((buf + OFF_LEN).as(Ptr[Int])) }
+    let len = unsafe { ptr_read((buf + OFF_LEN).as(Ptr[int])) }
     if len <= 0 || off > len || (len - off) < 16 { return 0 }
-    let t = (target & 255).as(UInt8)
+    let t = (target & 255).as(u8)
     let base = buf + OFF_FIELDS + off
     var mask = 0
     var i = 0
     while i < 16 {
-        if unsafe { ptr_read((base + i).as(Ptr[UInt8])) } == t {
+        if unsafe { ptr_read((base + i).as(Ptr[u8])) } == t {
             mask = mask | (1 << i)
         }
         i += 1
@@ -697,16 +697,16 @@ pub fn rt_simd_bytes_cmpeq_mask16(buf Int, off Int, target Int) Int {
 
 @mem.no_heap
 @ffi.export("taut_simd_bytes_cmplt_mask16")
-pub fn rt_simd_bytes_cmplt_mask16(buf Int, off Int, bound Int) Int {
+pub fn rt_simd_bytes_cmplt_mask16(buf int, off int, bound int) int {
     if buf == 0 || off < 0 { return 0 }
-    let len = unsafe { ptr_read((buf + OFF_LEN).as(Ptr[Int])) }
+    let len = unsafe { ptr_read((buf + OFF_LEN).as(Ptr[int])) }
     if len <= 0 || off > len || (len - off) < 16 { return 0 }
-    let b = (bound & 255).as(UInt8)
+    let b = (bound & 255).as(u8)
     let base = buf + OFF_FIELDS + off
     var mask = 0
     var i = 0
     while i < 16 {
-        if unsafe { ptr_read((base + i).as(Ptr[UInt8])) } < b {
+        if unsafe { ptr_read((base + i).as(Ptr[u8])) } < b {
             mask = mask | (1 << i)
         }
         i += 1
@@ -716,16 +716,16 @@ pub fn rt_simd_bytes_cmplt_mask16(buf Int, off Int, bound Int) Int {
 
 @mem.no_heap
 @ffi.export("taut_simd_bytes_cmpgt_mask16")
-pub fn rt_simd_bytes_cmpgt_mask16(buf Int, off Int, bound Int) Int {
+pub fn rt_simd_bytes_cmpgt_mask16(buf int, off int, bound int) int {
     if buf == 0 || off < 0 { return 0 }
-    let len = unsafe { ptr_read((buf + OFF_LEN).as(Ptr[Int])) }
+    let len = unsafe { ptr_read((buf + OFF_LEN).as(Ptr[int])) }
     if len <= 0 || off > len || (len - off) < 16 { return 0 }
-    let b = (bound & 255).as(UInt8)
+    let b = (bound & 255).as(u8)
     let base = buf + OFF_FIELDS + off
     var mask = 0
     var i = 0
     while i < 16 {
-        if unsafe { ptr_read((base + i).as(Ptr[UInt8])) } > b {
+        if unsafe { ptr_read((base + i).as(Ptr[u8])) } > b {
             mask = mask | (1 << i)
         }
         i += 1
@@ -735,15 +735,15 @@ pub fn rt_simd_bytes_cmpgt_mask16(buf Int, off Int, bound Int) Int {
 
 @mem.no_heap
 @ffi.export("taut_simd_u8x16_load_bytes")
-pub fn rt_simd_u8x16_load_bytes(buf Int, off Int) Int {
+pub fn rt_simd_u8x16_load_bytes(buf int, off int) int {
     let out = rt_simd_alloc(16)
     if out == 0 { return 0 }
     unsafe {
-        ptr_write((out + OFF_FIELDS).as(MutPtr[Int]), 0)
-        ptr_write((out + OFF_FIELDS + 8).as(MutPtr[Int]), 0)
+        ptr_write((out + OFF_FIELDS).as(MutPtr[int]), 0)
+        ptr_write((out + OFF_FIELDS + 8).as(MutPtr[int]), 0)
     }
     if buf != 0 && off >= 0 {
-        let len = unsafe { ptr_read((buf + OFF_LEN).as(Ptr[Int])) }
+        let len = unsafe { ptr_read((buf + OFF_LEN).as(Ptr[int])) }
         if off < len {
             let rem = len - off
             let avail = if rem > 16 { 16 } else { rem }
@@ -752,7 +752,7 @@ pub fn rt_simd_u8x16_load_bytes(buf Int, off Int) Int {
                     discard memcpy(
                         (out + OFF_FIELDS).as(MutPtr[CVoid]),
                         (buf + OFF_FIELDS + off).as(Ptr[CVoid]),
-                        avail.as(USize),
+                        avail.as(usize),
                     )
                 }
             }
@@ -763,13 +763,13 @@ pub fn rt_simd_u8x16_load_bytes(buf Int, off Int) Int {
 
 @mem.no_heap
 @ffi.export("taut_simd_u8x16_cmpeq_mask")
-pub fn rt_simd_u8x16_cmpeq_mask(v Int, target Int) Int {
+pub fn rt_simd_u8x16_cmpeq_mask(v int, target int) int {
     if v == 0 { return 0 }
-    let t = (target & 255).as(UInt8)
+    let t = (target & 255).as(u8)
     var mask = 0
     var i = 0
     while i < 16 {
-        if unsafe { ptr_read((v + OFF_FIELDS + i).as(Ptr[UInt8])) } == t {
+        if unsafe { ptr_read((v + OFF_FIELDS + i).as(Ptr[u8])) } == t {
             mask = mask | (1 << i)
         }
         i += 1
@@ -779,13 +779,13 @@ pub fn rt_simd_u8x16_cmpeq_mask(v Int, target Int) Int {
 
 @mem.no_heap
 @ffi.export("taut_simd_u8x16_cmpeq_vec_mask")
-pub fn rt_simd_u8x16_cmpeq_vec_mask(a Int, b Int) Int {
+pub fn rt_simd_u8x16_cmpeq_vec_mask(a int, b int) int {
     if a == 0 || b == 0 { return 0 }
     var mask = 0
     var i = 0
     while i < 16 {
-        let x = unsafe { ptr_read((a + OFF_FIELDS + i).as(Ptr[UInt8])) }
-        let y = unsafe { ptr_read((b + OFF_FIELDS + i).as(Ptr[UInt8])) }
+        let x = unsafe { ptr_read((a + OFF_FIELDS + i).as(Ptr[u8])) }
+        let y = unsafe { ptr_read((b + OFF_FIELDS + i).as(Ptr[u8])) }
         if x == y { mask = mask | (1 << i) }
         i += 1
     }
@@ -794,13 +794,13 @@ pub fn rt_simd_u8x16_cmpeq_vec_mask(a Int, b Int) Int {
 
 @mem.no_heap
 @ffi.export("taut_simd_u8x16_cmplt_mask")
-pub fn rt_simd_u8x16_cmplt_mask(v Int, bound Int) Int {
+pub fn rt_simd_u8x16_cmplt_mask(v int, bound int) int {
     if v == 0 { return 0 }
-    let b = (bound & 255).as(UInt8)
+    let b = (bound & 255).as(u8)
     var mask = 0
     var i = 0
     while i < 16 {
-        if unsafe { ptr_read((v + OFF_FIELDS + i).as(Ptr[UInt8])) } < b {
+        if unsafe { ptr_read((v + OFF_FIELDS + i).as(Ptr[u8])) } < b {
             mask = mask | (1 << i)
         }
         i += 1
@@ -810,23 +810,23 @@ pub fn rt_simd_u8x16_cmplt_mask(v Int, bound Int) Int {
 
 @mem.no_heap
 @ffi.export("taut_simd_u8x16_shuffle")
-pub fn rt_simd_u8x16_shuffle(table Int, indices Int) Int {
+pub fn rt_simd_u8x16_shuffle(table int, indices int) int {
     let out = rt_simd_alloc(16)
     if out == 0 { return 0 }
     unsafe {
-        ptr_write((out + OFF_FIELDS).as(MutPtr[Int]), 0)
-        ptr_write((out + OFF_FIELDS + 8).as(MutPtr[Int]), 0)
+        ptr_write((out + OFF_FIELDS).as(MutPtr[int]), 0)
+        ptr_write((out + OFF_FIELDS + 8).as(MutPtr[int]), 0)
     }
     if table != 0 && indices != 0 {
         var i = 0
         while i < 16 {
-            let idx = unsafe { ptr_read((indices + OFF_FIELDS + i).as(Ptr[UInt8])) }.as(Int)
+            let idx = unsafe { ptr_read((indices + OFF_FIELDS + i).as(Ptr[u8])) }.as(int)
             let val = if idx < 16 {
-                unsafe { ptr_read((table + OFF_FIELDS + idx).as(Ptr[UInt8])) }
+                unsafe { ptr_read((table + OFF_FIELDS + idx).as(Ptr[u8])) }
             } else {
                 0u8
             }
-            unsafe { ptr_write((out + OFF_FIELDS + i).as(MutPtr[UInt8]), val) }
+            unsafe { ptr_write((out + OFF_FIELDS + i).as(MutPtr[u8]), val) }
             i += 1
         }
     }
@@ -839,13 +839,13 @@ pub fn rt_simd_u8x16_shuffle(table Int, indices Int) Int {
 
 @mem.no_heap
 @ffi.export("taut_simd_f32x8_splat")
-pub fn rt_simd_f32x8_splat(v Int) Int {
+pub fn rt_simd_f32x8_splat(v int) int {
     let out = rt_simd_alloc(32)
     if out != 0 {
-        let u = v.wrapping_as(UInt32)
+        let u = v.wrapping_as(u32)
         var i = 0
         while i < 8 {
-            unsafe { ptr_write((out + OFF_FIELDS + i * 4).as(MutPtr[UInt32]), u) }
+            unsafe { ptr_write((out + OFF_FIELDS + i * 4).as(MutPtr[u32]), u) }
             i += 1
         }
     }
@@ -854,7 +854,7 @@ pub fn rt_simd_f32x8_splat(v Int) Int {
 
 @mem.no_heap
 @ffi.export("taut_simd_f32x8_from_halves")
-pub fn rt_simd_f32x8_from_halves(lo Int, hi Int) Int {
+pub fn rt_simd_f32x8_from_halves(lo int, hi int) int {
     let out = rt_simd_alloc(32)
     if out != 0 {
         unsafe {
@@ -867,31 +867,31 @@ pub fn rt_simd_f32x8_from_halves(lo Int, hi Int) Int {
 
 @mem.no_heap
 @ffi.export("taut_simd_f32x8_load")
-pub fn rt_simd_f32x8_load(xs Int, off Int) Int {
+pub fn rt_simd_f32x8_load(xs int, off int) int {
     let out = rt_simd_alloc(32)
     if out == 0 { return 0 }
     unsafe { discard memset((out + OFF_FIELDS).as(MutPtr[CVoid]), 0i32, 32usize) }
     if xs != 0 && off >= 0 {
-        let len = unsafe { ptr_read((xs + OFF_LEN).as(Ptr[Int])) }
+        let len = unsafe { ptr_read((xs + OFF_LEN).as(Ptr[int])) }
         if off < len {
             let rem = len - off
             let avail = if rem > 8 { 8 } else { rem }
-            let tag = unsafe { ptr_read((xs + OFF_TAG).as(Ptr[Int])) }
+            let tag = unsafe { ptr_read((xs + OFF_TAG).as(Ptr[int])) }
             if tag == TAG_LIST_FLAT_4_SIMD {
                 if avail > 0 {
                     unsafe {
                         discard memcpy(
                             (out + OFF_FIELDS).as(MutPtr[CVoid]),
                             (xs + OFF_FIELDS + off * 4).as(Ptr[CVoid]),
-                            (avail * 4).as(USize),
+                            (avail * 4).as(usize),
                         )
                     }
                 }
             } else {
                 var i = 0
                 while i < avail {
-                    let w = unsafe { ptr_read((xs + OFF_FIELDS + (off + i) * 8).as(Ptr[Int])) }
-                    unsafe { ptr_write((out + OFF_FIELDS + i * 4).as(MutPtr[UInt32]), w.wrapping_as(UInt32)) }
+                    let w = unsafe { ptr_read((xs + OFF_FIELDS + (off + i) * 8).as(Ptr[int])) }
+                    unsafe { ptr_write((out + OFF_FIELDS + i * 4).as(MutPtr[u32]), w.wrapping_as(u32)) }
                     i += 1
                 }
             }
@@ -902,21 +902,21 @@ pub fn rt_simd_f32x8_load(xs Int, off Int) Int {
 
 @mem.no_heap
 @ffi.export("taut_simd_f32x8_lane")
-pub fn rt_simd_f32x8_lane(vec Int, idx Int) Int {
+pub fn rt_simd_f32x8_lane(vec int, idx int) int {
     if vec == 0 || idx < 0 || idx >= 8 { return 0 }
-    unsafe { (ptr_read((vec + OFF_FIELDS + idx * 4).as(Ptr[UInt32]))).as(Int) }
+    unsafe { (ptr_read((vec + OFF_FIELDS + idx * 4).as(Ptr[u32]))).as(int) }
 }
 
 @mem.no_heap
 @ffi.export("taut_simd_f32x8_binop")
-pub fn rt_simd_f32x8_binop(a Int, b Int, op Int) Int {
+pub fn rt_simd_f32x8_binop(a int, b int, op int) int {
     let out = rt_simd_alloc(32)
     if out == 0 { return 0 }
     var i = 0
     while i < 8 {
         let off = OFF_FIELDS + i * 4
-        let x = f32_from_bits(unsafe { ptr_read((a + off).as(Ptr[UInt32])) })
-        let y = f32_from_bits(unsafe { ptr_read((b + off).as(Ptr[UInt32])) })
+        let x = f32_from_bits(unsafe { ptr_read((a + off).as(Ptr[u32])) })
+        let y = f32_from_bits(unsafe { ptr_read((b + off).as(Ptr[u32])) })
         let r = match op {
             0 => x + y,
             1 => x - y,
@@ -925,7 +925,7 @@ pub fn rt_simd_f32x8_binop(a Int, b Int, op Int) Int {
             4 => rt_f32_min(x, y),
             _ => rt_f32_max(x, y),
         }
-        unsafe { ptr_write((out + off).as(MutPtr[UInt32]), f32_to_bits(r).as!(UInt32)) }
+        unsafe { ptr_write((out + off).as(MutPtr[u32]), f32_to_bits(r).as!(u32)) }
         i += 1
     }
     out
@@ -933,17 +933,17 @@ pub fn rt_simd_f32x8_binop(a Int, b Int, op Int) Int {
 
 @mem.no_heap
 @ffi.export("taut_simd_f32x8_fma")
-pub fn rt_simd_f32x8_fma(a Int, b Int, c Int) Int {
+pub fn rt_simd_f32x8_fma(a int, b int, c int) int {
     let out = rt_simd_alloc(32)
     if out == 0 { return 0 }
     var i = 0
     while i < 8 {
         let off = OFF_FIELDS + i * 4
-        let x = f32_from_bits(unsafe { ptr_read((a + off).as(Ptr[UInt32])) })
-        let y = f32_from_bits(unsafe { ptr_read((b + off).as(Ptr[UInt32])) })
-        let z = f32_from_bits(unsafe { ptr_read((c + off).as(Ptr[UInt32])) })
+        let x = f32_from_bits(unsafe { ptr_read((a + off).as(Ptr[u32])) })
+        let y = f32_from_bits(unsafe { ptr_read((b + off).as(Ptr[u32])) })
+        let z = f32_from_bits(unsafe { ptr_read((c + off).as(Ptr[u32])) })
         let r = unsafe { fmaf(x, y, z) }
-        unsafe { ptr_write((out + off).as(MutPtr[UInt32]), f32_to_bits(r).as!(UInt32)) }
+        unsafe { ptr_write((out + off).as(MutPtr[u32]), f32_to_bits(r).as!(u32)) }
         i += 1
     }
     out
@@ -951,46 +951,46 @@ pub fn rt_simd_f32x8_fma(a Int, b Int, c Int) Int {
 
 @mem.no_heap
 @ffi.export("taut_simd_f32x8_reduce_sum")
-pub fn rt_simd_f32x8_reduce_sum(v Int) Int {
+pub fn rt_simd_f32x8_reduce_sum(v int) int {
     if v == 0 { return 0 }
-    var s Float32 = 0.0f32
+    var s f32 = 0.0f32
     var i = 0
     while i < 8 {
-        let x = f32_from_bits(unsafe { ptr_read((v + OFF_FIELDS + i * 4).as(Ptr[UInt32])) })
+        let x = f32_from_bits(unsafe { ptr_read((v + OFF_FIELDS + i * 4).as(Ptr[u32])) })
         s = s + x
         i += 1
     }
-    (f32_to_bits(s).as!(UInt32)).as(Int)
+    (f32_to_bits(s).as!(u32)).as(int)
 }
 
 @mem.no_heap
 @ffi.export("taut_simd_f32x8_dot")
-pub fn rt_simd_f32x8_dot(a Int, b Int) Int {
-    var s Float32 = 0.0f32
+pub fn rt_simd_f32x8_dot(a int, b int) int {
+    var s f32 = 0.0f32
     var i = 0
     while i < 8 {
         let off = OFF_FIELDS + i * 4
-        let x = f32_from_bits(unsafe { ptr_read((a + off).as(Ptr[UInt32])) })
-        let y = f32_from_bits(unsafe { ptr_read((b + off).as(Ptr[UInt32])) })
+        let x = f32_from_bits(unsafe { ptr_read((a + off).as(Ptr[u32])) })
+        let y = f32_from_bits(unsafe { ptr_read((b + off).as(Ptr[u32])) })
         s = s + x * y
         i += 1
     }
-    (f32_to_bits(s).as!(UInt32)).as(Int)
+    (f32_to_bits(s).as!(u32)).as(int)
 }
 
 @mem.no_heap
 @ffi.export("taut_simd_f32x8_select")
-pub fn rt_simd_f32x8_select(mask Int, a Int, b Int) Int {
+pub fn rt_simd_f32x8_select(mask int, a int, b int) int {
     let out = rt_simd_alloc(32)
     if out == 0 { return 0 }
-    let um = mask.wrapping_as(UInt64)
+    let um = mask.wrapping_as(u64)
     var i = 0
     while i < 8 {
         let off = OFF_FIELDS + i * 4
-        let pick = ((um >> (i.as(UInt64))) & 1u64) != 0u64
+        let pick = ((um >> (i.as(u64))) & 1u64) != 0u64
         let src = if pick { a } else { b }
-        let v = unsafe { ptr_read((src + off).as(Ptr[UInt32])) }
-        unsafe { ptr_write((out + off).as(MutPtr[UInt32]), v) }
+        let v = unsafe { ptr_read((src + off).as(Ptr[u32])) }
+        unsafe { ptr_write((out + off).as(MutPtr[u32]), v) }
         i += 1
     }
     out

@@ -61,10 +61,10 @@ fn test_mvs_cow_p0_5_alias_repro_o0_o2_o3_and_kir() {
     }
     let alias_src = """
 pub record Counter {
-    pub value Int
+    pub value int
 }
 
-pub fn main() Int {
+pub fn main() int {
     var a = Counter { value = 7 }
     let b = a
     a.value = 42
@@ -100,21 +100,21 @@ fn test_mvs_cow_nested_records_chains_overwrite_and_self_assign_o0_o2() {
     }
     let src = """
 pub record Leaf {
-    pub v Int
-    pub tag Int
+    pub v int
+    pub tag int
 }
 
 pub record Mid {
     pub leaf Leaf
-    pub extra Int
+    pub extra int
 }
 
 pub record Top {
     pub mid Mid
-    pub id Int
+    pub id int
 }
 
-pub fn main() Int {
+pub fn main() int {
     // 1. 2-level & 3-level nested record field mutation preserves alias at every level
     var a = Top {
         mid = Mid {
@@ -173,18 +173,18 @@ fn test_mvs_cow_lists_bytes_nested_containers_and_textbuilder_o0_o2() {
 import std.text
 
 pub record Counter {
-    pub value Int
+    pub value int
 }
 
 pub record Holder {
-    pub xs List[Int]
+    pub xs List[int]
 }
 
 pub fn append_tb(tb text.TextBuilder, s Text) {
     tb.push(s)
 }
 
-pub fn main() Int {
+pub fn main() int {
     // 1. List[Int] copy + index write + compound assign + push + pop
     var a = [1, 2, 3]
     let b = a
@@ -273,7 +273,7 @@ fn test_mvs_cow_cross_call_inout_vs_by_value_and_methods_o0_o2() {
     }
     let src = """
 pub record Box {
-    pub value Int
+    pub value int
 }
 
 pub record Wrap {
@@ -281,11 +281,11 @@ pub record Wrap {
 }
 
 impl Box {
-    pub pure fn inc(inout self, d Int) {
+    pub pure fn inc(inout self, d int) {
         self.value = self.value + d
     }
 
-    pub pure fn get(self) Int {
+    pub pure fn get(self) int {
         self.value
     }
 }
@@ -298,25 +298,25 @@ pub pure fn forward_mut(inout r Box) {
     mut_box(r)
 }
 
-pub pure fn replace_box(inout r Box, nv Int) {
+pub pure fn replace_box(inout r Box, nv int) {
     r = Box { value = nv }
 }
 
-pub pure fn mut_int(inout x Int, d Int) {
+pub pure fn mut_int(inout x int, d int) {
     x = x + d
 }
 
-pub pure fn mut_u8(inout x UInt8) {
+pub pure fn mut_u8(inout x u8) {
     x = wrapping { x + 1u8 }
 }
 
-pub pure fn read_box_copy(r Box) Int {
+pub pure fn read_box_copy(r Box) int {
     var local = r
     local.value = 999
     local.value + r.value
 }
 
-pub fn main() Int {
+pub fn main() int {
     // 1. Cross-call `inout` mutation isolates aliased copy
     var a = Box { value = 7 }
     let b = a
@@ -389,25 +389,25 @@ fn test_mvs_cow_escaping_cfg_diamond_loops_and_early_returns_o0_o2() {
     }
     let src = """
 pub record Item {
-    pub v Int
+    pub v int
 }
 
 pub record Bag {
     pub item Item
 }
 
-pub pure fn make_item(v Int) Item {
+pub pure fn make_item(v int) Item {
     Item { v = v }
 }
 
-pub pure fn pick_branch(flag Bool, a Item, d Item) Int {
+pub pure fn pick_branch(flag bool, a Item, d Item) int {
     var x = a
     let b = if flag { x } else { d }
     x.v = 42
     b.v
 }
 
-pub pure fn try_chain(x Int) Result[Item, Int] {
+pub pure fn try_chain(x int) Result[Item, int] {
     var scratch = [Item { v = 1 }, Item { v = 2 }]
     if x < 0 {
         return Err(-1)
@@ -418,7 +418,7 @@ pub pure fn try_chain(x Int) Result[Item, Int] {
     Ok(un)
 }
 
-pub pure fn loop_stress(iters Int) Int {
+pub pure fn loop_stress(iters int) int {
     var acc = Item { v = 0 }
     var i = 0
     while i < iters {
@@ -448,7 +448,7 @@ pub pure fn loop_stress(iters Int) Int {
     acc.v
 }
 
-pub fn main() Int {
+pub fn main() int {
     // 1. Escaping copies inside Record, Option, Tuple, and List
     var orig = Item { v = 7 }
     let bag = Bag { item = orig }

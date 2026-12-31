@@ -2,14 +2,14 @@
 // Provenance: Clean-room MIT Taut port inspired by Berkeley TestFloat / IEEE-754-2019 special-value laws.
 // License: MIT
 
-pub pure fn safe_unit_scale(x Float64) Float64
+pub pure fn safe_unit_scale(x f64) f64
     requires x >= 0.0 && x <= 10.0
     ensures result >= 0.0 && result <= 20.0
 {
     x + x
 }
 
-pub fn main() Int {
+pub fn main() int {
     // 1. Signed zero equality: +0.0 == -0.0
     let pz = 0.0
     let nz = -0.0

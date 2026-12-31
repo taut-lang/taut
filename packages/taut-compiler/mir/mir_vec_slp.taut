@@ -17,7 +17,7 @@
 
 /// Attempts Pass 2 (B1 loop-invariant `MiSimdF32x4Load` hoisting + B2 fixed-offset `Float32x4`
 /// RMW accumulator promotion to SSA block params on a loop-guarded `do-while` loop) on `hdr_bi`.
-pure fn mir_try_hoist_one_v128_loop(inout f MirFunc, hdr_bi Int, preds List[Int]) Bool {
+pure fn mir_try_hoist_one_v128_loop(inout f MirFunc, hdr_bi int, preds List[int]) bool {
     let (ok_loop, _, body_bi, exit_bi) = mir_match_clean_2blk_loop(f, hdr_bi, preds)
     if !ok_loop || hdr_bi < 0 || hdr_bi >= f.blocks.len()
         || body_bi < 0 || body_bi >= f.blocks.len()
@@ -56,7 +56,7 @@ pure fn mir_try_hoist_one_v128_loop(inout f MirFunc, hdr_bi Int, preds List[Int]
     while ii < bn {
         let ins = bblk.insts[ii]
         if ins.op.tag() == MirOpKind.OpIntrin.tag()
-            && ins.imm_int == MirIntrinKind.MiSimdF32x4Load.tag().as(Int)
+            && ins.imm_int == MirIntrinKind.MiSimdF32x4Load.tag().as(int)
             && ins.proved_safe && ins.dst.is_some() && ins.args.len() == 2 {
             let arr = ins.args[0]
             let off_v = ins.args[1]
@@ -73,17 +73,17 @@ pure fn mir_try_hoist_one_v128_loop(inout f MirFunc, hdr_bi Int, preds List[Int]
     // --- B2: Identify promotable fixed-offset `(dst, const_off)` `Float32x4` RMW accumulator slots ---
     // Collect all candidate containers that appear in `MiSimdF32x4Store(dst, const_off, v)`
     var slot_dst List[MirValId] = []
-    var slot_off List[Int] = []
+    var slot_off List[int] = []
     var slot_guard List[MirCowGuard] = []
-    var slot_has_ld List[Bool] = []
-    var slot_has_st List[Bool] = []
+    var slot_has_ld List[bool] = []
+    var slot_has_st List[bool] = []
     var bad_dst List[MirValId] = []
 
     ii = 0
     while ii < bn {
         let ins = bblk.insts[ii]
         if ins.op.tag() == MirOpKind.OpIntrin.tag()
-            && ins.imm_int == MirIntrinKind.MiSimdF32x4Store.tag().as(Int)
+            && ins.imm_int == MirIntrinKind.MiSimdF32x4Store.tag().as(int)
             && ins.proved_safe && ins.cow_guard.match(MirCowGuard.CgGuarded | MirCowGuard.CgUnique)
             && ins.args.len() == 3 {
             let dst = ins.args[0]
@@ -121,7 +121,7 @@ pure fn mir_try_hoist_one_v128_loop(inout f MirFunc, hdr_bi Int, preds List[Int]
 
     // Validate every candidate container against ALL list reads/writes in `body_bi`:
     // fail closed if ANY potentially aliasing access is non-V128, non-const-offset, or overlaps `< 4` floats.
-    var valid_slots List[Int] = []
+    var valid_slots List[int] = []
     var si = 0
     while si < slot_dst.len() {
         let cdst = slot_dst[si]
@@ -161,8 +161,8 @@ pure fn mir_try_hoist_one_v128_loop(inout f MirFunc, hdr_bi Int, preds List[Int]
                 }
             } else if ins.op.tag() == MirOpKind.OpIntrin.tag() && ins.args.len() >= 2 {
                 let ik = ins.imm_int
-                if ik == MirIntrinKind.MiSimdF32x4Load.tag().as(Int)
-                    || ik == MirIntrinKind.MiSimdF32x4Store.tag().as(Int) {
+                if ik == MirIntrinKind.MiSimdF32x4Load.tag().as(int)
+                    || ik == MirIntrinKind.MiSimdF32x4Store.tag().as(int) {
                     let arr = ins.args[0]
                     if !mir_f32_lists_provably_disjoint(f, cdst, arr, def_b, def_i) {
                         if !mir_f32_lists_same_identity(f, cdst, arr, def_b, def_i) {
@@ -175,7 +175,7 @@ pure fn mir_try_hoist_one_v128_loop(inout f MirFunc, hdr_bi Int, preds List[Int]
                             } else {
                                 let c2 = vec_int_at(const_vals, ov.raw(), -1)
                                 if c2 == coff {
-                                    if ik == MirIntrinKind.MiSimdF32x4Load.tag().as(Int) {
+                                    if ik == MirIntrinKind.MiSimdF32x4Load.tag().as(int) {
                                         if !seen_st { seen_ld = true }
                                     } else {
                                         seen_st = true
@@ -312,8 +312,8 @@ pure fn mir_try_hoist_one_v128_loop(inout f MirFunc, hdr_bi Int, preds List[Int]
         var handled_b2 = false
         if ns > 0 && ins.op.tag() == MirOpKind.OpIntrin.tag() && ins.args.len() >= 2 {
             let ik = ins.imm_int
-            if ik == MirIntrinKind.MiSimdF32x4Load.tag().as(Int)
-                || ik == MirIntrinKind.MiSimdF32x4Store.tag().as(Int) {
+            if ik == MirIntrinKind.MiSimdF32x4Load.tag().as(int)
+                || ik == MirIntrinKind.MiSimdF32x4Store.tag().as(int) {
                 let ov = ins.args[1]
                 if ov.is_some() && vec_bool_at(const_has, ov.raw()) {
                     let c2 = vec_int_at(const_vals, ov.raw(), -1)
@@ -329,7 +329,7 @@ pure fn mir_try_hoist_one_v128_loop(inout f MirFunc, hdr_bi Int, preds List[Int]
                         vj = mir_inc(vj)
                     }
                     if match_vi >= 0 {
-                        if ik == MirIntrinKind.MiSimdF32x4Load.tag().as(Int) {
+                        if ik == MirIntrinKind.MiSimdF32x4Load.tag().as(int) {
                             if ins.dst.is_some() && ins.dst.raw() < orig_cap {
                                 vmap[ins.dst.raw()] = vec_val_at(cur_accs, match_vi).raw()
                             }
@@ -412,7 +412,7 @@ pure fn mir_hoist_loop_v128_loads_and_accums(inout f MirFunc) {
 // ============================================================================
 
 /// Attempts Pass 3 (4-lane SLP `Float32` accumulator loop vectorization) on `hdr_bi`.
-pure fn mir_try_slp_one_f32_accum_loop(inout f MirFunc, hdr_bi Int, preds List[Int]) Bool {
+pure fn mir_try_slp_one_f32_accum_loop(inout f MirFunc, hdr_bi int, preds List[int]) bool {
     let (ok_loop, pre_bi, body_bi, exit_bi) = mir_match_clean_2blk_loop(f, hdr_bi, preds)
     if !ok_loop || pre_bi < 0 || pre_bi >= f.blocks.len()
         || hdr_bi < 0 || hdr_bi >= f.blocks.len()
@@ -429,16 +429,16 @@ pure fn mir_try_slp_one_f32_accum_loop(inout f MirFunc, hdr_bi Int, preds List[I
     let (def_b, def_i) = mir_collect_def_inst_locs(f)
 
     // Collect all `l_j += w[col + j] * sc` matches in `body_bi`
-    var m_st List[Int] = []
-    var m_lid List[Int] = []
+    var m_st List[int] = []
+    var m_lid List[int] = []
     var m_w List[MirValId] = []
     var m_base List[MirValId] = []
-    var m_off List[Int] = []
+    var m_off List[int] = []
     var m_sc List[MirValId] = []
-    var m_ld List[Int] = []
-    var m_get List[Int] = []
-    var m_mul List[Int] = []
-    var m_add List[Int] = []
+    var m_ld List[int] = []
+    var m_get List[int] = []
+    var m_mul List[int] = []
+    var m_add List[int] = []
     var ii = 0
     while ii < bblk.insts.len() {
         let (ok, lid, wv, bv, off, scv, ld_i, get_i, mul_i, add_i) = mir_match_slp_accum_store(

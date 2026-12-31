@@ -11,6 +11,6 @@
 
 import taut_ai.server
 
-pub fn main() Int {
+pub fn main() int {
     server.serve_main()
 }

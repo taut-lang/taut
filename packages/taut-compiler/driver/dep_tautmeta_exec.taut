@@ -270,7 +270,7 @@ impl DepTautMetaCache {
         if !proj.is_ok() { return None }
         let entry_mod_key = proj.manifest.name.replace_all("-", "_")
         var inlined_mod_keys List[Text] = []
-        var mod_indices List[Int] = []
+        var mod_indices List[int] = []
         var sym_tbl = WsSymTable.new()
         var oi = 0
         while oi < proj.topo_order.len() {
@@ -401,7 +401,7 @@ impl DepTautMetaCache {
     }
 
     pure fn collect_dep_closure(
-        dep_idx Int,
+        dep_idx int,
         dep_units List[DepPkgUnit],
         done_keys List[Text],
         done_metas List[DepPkgTautMeta],
@@ -470,7 +470,7 @@ impl DepTautMetaCache {
         entry_file Text,
         audit_root Text,
         opts CompileOptions,
-        allow_unsealed_dep_raw Bool,
+        allow_unsealed_dep_raw bool,
         prefer_warm_whole_path Text
     ) Option[DepSummaryBundle]
         ensures match result { Some(_) => pdir.len() > 0, None => true }
@@ -525,7 +525,7 @@ impl DepTautMetaCache {
         var wi = 0
         while wi < waves.len() {
             let wave = waves[wi]
-            var miss_indices List[Int] = []
+            var miss_indices List[int] = []
             var miss_up_metas List[List[DepPkgTautMeta]] = []
             var miss_up_shas List[Text] = []
             var miss_dep_keys List[Text] = []
@@ -837,7 +837,7 @@ impl DepTautMetaCache {
 
     /// Launches parallel `tautc __verify-dep-meta` subprocesses for independent deps in the same DAG wave.
     fn run_wave_parallel_subprocess(
-        miss_indices List[Int],
+        miss_indices List[int],
         dep_units List[DepPkgUnit],
         miss_up_metas List[List[DepPkgTautMeta]],
         miss_up_shas List[Text],
@@ -847,7 +847,7 @@ impl DepTautMetaCache {
         pdir Text,
         opts CompileOptions,
         self_bin Text,
-        max_wave_jobs Int
+        max_wave_jobs int
     ) Option[List[DepPkgTautMeta]]
         ensures match result { Some(_) => miss_indices.len() > 0, None => true }
     {
@@ -969,7 +969,7 @@ impl DepTautMetaCache {
     }
 
     /// Internal worker CLI entrypoint: `tautc __verify-dep-meta <job.json>`.
-    pub fn run_dep_meta_worker_cli(argv List[Text]) Int
+    pub fn run_dep_meta_worker_cli(argv List[Text]) int
         ensures result >= 0
     {
         if argv.len() != 2 {
@@ -1059,7 +1059,7 @@ impl DepTautMetaCache {
             ""
         ) ?? return None
         if dsb.exp_spans.len() == 0 { return None }
-        var span_for_pfile List[Int] = []
+        var span_for_pfile List[int] = []
         var pi = 0
         while pi < pfiles.len() {
             let base_pf = loader.PathUtil.file_name(pfiles[pi])

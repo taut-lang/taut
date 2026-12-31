@@ -20,7 +20,7 @@ pub record ExpandedModule {
     pub attr_scope            List[AttrScopeEntry]
     pub decls                 List[syntax.DeclId]
     pub erased_comptime_decls List[syntax.DeclId]
-    pub stage2_generated      Int
+    pub stage2_generated      int
 }
 
 pub record ExpansionResult {
@@ -69,7 +69,7 @@ impl ExpansionResult {
 }
 
 pub record ComptimeExpander {
-    pub strict_closure Bool
+    pub strict_closure bool
 }
 
 impl ComptimeExpander {
@@ -332,7 +332,7 @@ impl ComptimeExpander {
         out
     }
 
-    pure fn rebuild_index(inout ctx ComptimeContext, modules List[ExpandedModule], preserve_stage2 Bool) {
+    pure fn rebuild_index(inout ctx ComptimeContext, modules List[ExpandedModule], preserve_stage2 bool) {
         let saved_exports = ctx.exports
         ctx.fn_decls = []
         ctx.method_decls = []
@@ -415,7 +415,7 @@ impl ComptimeExpander {
             }
             let pty = if mdecl.params[pi].ty.is_some() { ev.ctx.type_to_str(mdecl.params[pi].ty) } else { "" }
             let eval_eager = (mdecl.kind.tag() == syntax.DeclKind.DkFn.tag() && mdecl.is_comptime)
-                || pty.match("Text" | "Int" | "Bool" | "Float")
+                || ct_canonical_prim_name(pty).match("Text" | "Int" | "Bool" | "Float")
             let arg_val = if eval_eager {
                 var arg_env = CtEnv.new()
                 let af = ev.eval_expr(cloned_arg, arg_env, 0)
@@ -498,7 +498,7 @@ impl ComptimeExpander {
         inout ev ComptimeEvaluator,
         m ExpandedModule,
         mc syntax.ExprNode,
-        depth Int
+        depth int
     ) Result[syntax.ExprId, ComptimeError] {
         if depth > MAX_AST_DEPTH {
             return Err(ComptimeError.budget_exceeded("expression macro expansion depth exceeded", mc.span))
@@ -538,7 +538,7 @@ impl ComptimeExpander {
             cloned_arg_exprs.push(cloned_arg)
             let pty = if mdecl.params[pi].ty.is_some() { ev.ctx.type_to_str(mdecl.params[pi].ty) } else { "" }
             let eval_eager = (mdecl.kind.tag() == syntax.DeclKind.DkFn.tag() && mdecl.is_comptime)
-                || pty.match("Text" | "Int" | "Bool" | "Float")
+                || ct_canonical_prim_name(pty).match("Text" | "Int" | "Bool" | "Float")
             let arg_val = if eval_eager {
                 var arg_env = CtEnv.new()
                 let af = ev.eval_expr(cloned_arg, arg_env, 0)
@@ -649,8 +649,8 @@ impl ComptimeExpander {
         inout ev ComptimeEvaluator,
         m ExpandedModule,
         did syntax.DeclId,
-        depth Int
-    ) Result[Bool, ComptimeError] {
+        depth int
+    ) Result[bool, ComptimeError] {
         if depth > MAX_AST_DEPTH {
             return Err(ComptimeError.budget_exceeded("declaration expansion depth exceeded", syntax.Span.zero()))
         }
@@ -672,8 +672,8 @@ impl ComptimeExpander {
         m ExpandedModule,
         did syntax.DeclId,
         d syntax.DeclNode,
-        depth Int
-    ) Result[Bool, ComptimeError] {
+        depth int
+    ) Result[bool, ComptimeError] {
         if depth > MAX_AST_DEPTH {
             return Err(ComptimeError.budget_exceeded("declaration body expansion depth exceeded", d.span))
         }
@@ -840,7 +840,7 @@ impl ComptimeExpander {
         inout ev ComptimeEvaluator,
         m ExpandedModule,
         stmts List[syntax.StmtId],
-        depth Int
+        depth int
     ) Result[List[syntax.StmtId], ComptimeError] {
         if depth > MAX_AST_DEPTH {
             return Err(ComptimeError.budget_exceeded("statement expansion depth exceeded", syntax.Span.zero()))
@@ -902,7 +902,7 @@ impl ComptimeExpander {
         inout ev ComptimeEvaluator,
         m ExpandedModule,
         eid syntax.ExprId,
-        depth Int
+        depth int
     ) Result[syntax.ExprId, ComptimeError] {
         if depth > MAX_AST_DEPTH {
             return Err(ComptimeError.budget_exceeded("expression expansion depth exceeded", syntax.Span.zero()))

@@ -18,7 +18,7 @@ pub pure fn emit_lean_container_view_prelude() Text {
         ++ "theorem tautMapSet_get_other {K V : Type} [DecidableEq K] (m : TautMap K V) (k k2 : K) (v : V) (hne : k2 ≠ k) : tautMapGet (tautMapSet m k v) k2 = tautMapGet m k2 := by simp [tautMapGet, tautMapSet, hne]\n@[simp] theorem tautMapRemove_get_same {K V : Type} [DecidableEq K] (m : TautMap K V) (k : K) : tautMapGet (tautMapRemove m k) k = none := by simp [tautMapGet, tautMapRemove]\ntheorem tautMapRemove_get_other {K V : Type} [DecidableEq K] (m : TautMap K V) (k k2 : K) (hne : k2 ≠ k) : tautMapGet (tautMapRemove m k) k2 = tautMapGet m k2 := by simp [tautMapGet, tautMapRemove, hne]\n\n"
 }
 
-@ffi.repr(UInt8)
+@ffi.repr(u8)
 @derive(Eq)
 enum LeanContainerKind { LcNone = 0, LcSeq = 1, LcMap = 2 }
 record LeanCviewCtx { c_name Text, c_lean Text, c_kind LeanContainerKind, post_app Text }
@@ -27,7 +27,7 @@ pure fn cv_ty(a syntax.AstArena, tid syntax.TypeId) (LeanContainerKind, Text) {
     cv_ty_d(a, tid, 0)
 }
 
-pure fn cv_ty_d(a syntax.AstArena, tid syntax.TypeId, depth Int) (LeanContainerKind, Text) {
+pure fn cv_ty_d(a syntax.AstArena, tid syntax.TypeId, depth int) (LeanContainerKind, Text) {
     if depth > 16 || !tid.is_some() { return (LeanContainerKind.LcNone, "") }
     let idx = tid.raw() - 1
     if idx < 0 || idx >= len(a.types) { return (LeanContainerKind.LcNone, "") }
@@ -47,7 +47,7 @@ pure fn cv_ty_d(a syntax.AstArena, tid syntax.TypeId, depth Int) (LeanContainerK
     (LeanContainerKind.LcNone, if nm.match("Int" | "Int64") { "Int" } else if nm == "UInt8" || nm == "Byte" { "UInt8" } else if nm == "Bool" { "Bool" } else if nm == "Text" { "String" } else { "" })
 }
 
-pure fn cv_term(a syntax.AstArena, eid syntax.ExprId, ctx LeanCviewCtx, old Bool, d Int) Option[(Text, Bool)] {
+pure fn cv_term(a syntax.AstArena, eid syntax.ExprId, ctx LeanCviewCtx, old bool, d int) Option[(Text, bool)] {
     if d > 16 || !eid.is_some() { return None }
     let en = arena_get_expr(a, eid) ?? return None
     let k = en.kind.tag(); let st = if old { ctx.c_lean } else { ctx.post_app }
@@ -97,11 +97,11 @@ pure fn cv_scalar(a syntax.AstArena, eid syntax.ExprId) Option[Text] {
     let (v, io) = cv_term(a, eid, LeanCviewCtx { c_name = "", c_lean = "", c_kind = LeanContainerKind.LcNone, post_app = "" }, true, 0) ?? return None
     if io { None } else { Some(v) }
 }
-pure fn cv_set(is_seq Bool, acc Text, kv Text, vv Text) Text {
+pure fn cv_set(is_seq bool, acc Text, kv Text, vv Text) Text {
     if is_seq { "(tautListSet " ++ acc ++ " (" ++ kv ++ ").toNat " ++ vv ++ ")" } else { "(tautMapSet " ++ acc ++ " " ++ kv ++ " " ++ vv ++ ")" }
 }
 
-pure fn cv_stmts(a syntax.AstArena, stmts List[syntax.StmtId], ctx LeanCviewCtx, cur Text, d Int) Option[Text] {
+pure fn cv_stmts(a syntax.AstArena, stmts List[syntax.StmtId], ctx LeanCviewCtx, cur Text, d int) Option[Text] {
     if d > 12 { return None }
     var acc = cur; var i = 0; let is_seq = ctx.c_kind.tag() == 1
     while i < len(stmts) {
@@ -143,7 +143,7 @@ pure fn cv_stmts(a syntax.AstArena, stmts List[syntax.StmtId], ctx LeanCviewCtx,
     Some(acc)
 }
 
-pure fn cv_prop(a syntax.AstArena, eid syntax.ExprId, ctx LeanCviewCtx, old Bool, d Int) Option[Text] {
+pure fn cv_prop(a syntax.AstArena, eid syntax.ExprId, ctx LeanCviewCtx, old bool, d int) Option[Text] {
     if d > 16 || !eid.is_some() { return None }
     let en = arena_get_expr(a, eid) ?? return None
     if en.kind.tag() == syntax.ExprKind.ExImplies.tag() {
@@ -173,10 +173,10 @@ pure fn cv_hyps(
     a syntax.AstArena,
     eid syntax.ExprId,
     ctx LeanCviewCtx,
-    old Bool,
+    old bool,
     pfx Text,
-    inout cnt Int,
-    d Int
+    inout cnt int,
+    d int
 ) Option[Text] {
     if d > 12 || !eid.is_some() { return None }
     let en = arena_get_expr(a, eid) ?? return None

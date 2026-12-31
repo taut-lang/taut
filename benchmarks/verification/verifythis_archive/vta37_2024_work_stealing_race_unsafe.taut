@@ -14,10 +14,10 @@ pub enum WsBadRej {
 }
 
 pub record WsBadState {
-    top Int
-    bot Int
-    pushed Int
-    taken Int
+    top int
+    bot int
+    pushed int
+    taken int
     where 0 <= top && top <= 4 && 0 <= bot && bot <= 4
         && 0 <= pushed && pushed <= 4 && 0 <= taken && taken <= 4
 }
@@ -30,7 +30,7 @@ pub pure fn ws_bad_evs(_s WsBadState) List[WsBadEv] {
     [Push, Steal]
 }
 
-pub pure fn inv_ws_bad(s WsBadState) Bool {
+pub pure fn inv_ws_bad(s WsBadState) bool {
     s.taken <= s.pushed
 }
 

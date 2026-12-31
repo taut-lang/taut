@@ -45,16 +45,16 @@ impl McEdge {
 pub record McGraph {
     pub states               List[McValId]
     pub state_keys           List[Text]
-    pub state_depths         List[Int]
+    pub state_depths         List[int]
     pub parent_state         List[Option[StateId]]
     pub parent_edge          List[Option[EdgeId]]
     pub edges                List[McEdge]
     pub out_edges            List[List[EdgeId]]
-    pub states_explored      Int
-    pub transitions_explored Int
-    pub max_depth_reached    Int
-    pub dedup_hits           Int
-    pub deadlock_states      Int
+    pub states_explored      int
+    pub transitions_explored int
+    pub max_depth_reached    int
+    pub dedup_hits           int
+    pub deadlock_states      int
     pub truncated_reason     Option[Text]
     pub precomputed_sha256   Option[Text]
 }
@@ -85,7 +85,7 @@ impl McGraph {
         inout self,
         val McValId,
         key Text,
-        depth Int,
+        depth int,
         parent Option[StateId],
         via Option[EdgeId]
     ) StateId
@@ -211,7 +211,7 @@ pub record McExploreOutput {
     pub graph             McGraph
     pub violation         Option[McExploreViolation]
     pub reason            Option[Text]
-    pub states_checked    Int
+    pub states_checked    int
     pub jit_diag          Option[McJitDiag]
 }
 
@@ -426,7 +426,7 @@ impl McRuntime {
         self,
         raw_name Text,
         owner_type Text,
-        prefer_method Bool
+        prefer_method bool
     ) Result[McCallable, Text] {
         let sp = syntax.Span.zero()
         if raw_name.contains(".") {
@@ -554,7 +554,7 @@ impl McRuntime {
         self.vals.import_ct_val(self.eval.heap, ct_res, 0)
     }
 
-    pure fn call_bool(inout self, cb McCallable, arg_vals List[McValId]) Result[Bool, Text] {
+    pure fn call_bool(inout self, cb McCallable, arg_vals List[McValId]) Result[bool, Text] {
         let ct_res = self.invoke_raw(cb, arg_vals)?
         let n = self.eval.heap.get(ct_res)
         if n.kind.tag() != ct.CtValKind.CvBool.tag() {
@@ -613,9 +613,9 @@ impl McRuntime {
         pred_name Text,
         protocol Text,
         graph McGraph
-    ) Result[List[Bool], Text] {
+    ) Result[List[bool], Text] {
         let cb = self.resolve_callable(pred_name, protocol, false)?
-        var out List[Bool] = []
+        var out List[bool] = []
         var i = 0
         while i < len(graph.states) {
             out.push(self.call_bool(cb, [graph.states[i]])?)
@@ -671,7 +671,7 @@ impl McRuntime {
     pure fn explore_bfs_with_mode_impl(
         inout self,
         spec McSpec,
-        use_flat_compiled Bool
+        use_flat_compiled bool
     ) McExploreOutput {
         if use_flat_compiled {
             match McCompiledEngine.try_compile(self, spec) {
@@ -690,7 +690,7 @@ impl McRuntime {
     pub pure fn explore_bfs_with_mode(
         inout self,
         spec McSpec,
-        use_flat_compiled Bool
+        use_flat_compiled bool
     ) McExploreOutput {
         self.explore_bfs_with_mode_impl(spec, use_flat_compiled)
     }
@@ -705,7 +705,7 @@ impl McRuntime {
     pub fn explore_bfs_with_jit_opts(
         inout self,
         spec McSpec,
-        use_flat_compiled Bool,
+        use_flat_compiled bool,
         jit_opts McJitOptions
     ) McExploreOutput
         ensures result.states_checked >= 0

@@ -77,11 +77,11 @@ impl SafetyChecker {
         }
     }
 
-    pure fn check_unconsumed_linears(inout self, env SafetyEnv, start_idx Int, exit_sp syntax.Span) {
+    pure fn check_unconsumed_linears(inout self, env SafetyEnv, start_idx int, exit_sp syntax.Span) {
         var i = if start_idx < 0 { 0 } else { start_idx }
         while i < env.linears.len() {
             let slot = env.linears[i]
-            if !lin_must_be_consumed(slot.state.tag().as(Int)) {
+            if !lin_must_be_consumed(slot.state.tag().as(int)) {
                 self.add_diag(
                     DiagCode.E0821,
                     "unconsumed `@linear` binding `" ++ slot.name ++ "` of type `" ++ slot.ty_name ++ "`",
@@ -99,12 +99,12 @@ impl SafetyChecker {
         stmts List[syntax.StmtId],
         hir VerifiedHir,
         inout env SafetyEnv,
-        is_gate_fn Bool,
-        is_test_fn Bool,
-        has_prereq_linear Bool,
-        in_ghost Bool,
-        loop_depth Int,
-        depth Int
+        is_gate_fn bool,
+        is_test_fn bool,
+        has_prereq_linear bool,
+        in_ghost bool,
+        loop_depth int,
+        depth int
     ) {
         if depth > VERIFY_MAX_DEPTH {
             return
@@ -132,13 +132,13 @@ impl SafetyChecker {
         sn syntax.StmtNode,
         hir VerifiedHir,
         inout env SafetyEnv,
-        is_gate_fn Bool,
-        is_test_fn Bool,
-        has_prereq_linear Bool,
-        in_ghost Bool,
-        loop_depth Int,
-        is_tail Bool,
-        depth Int
+        is_gate_fn bool,
+        is_test_fn bool,
+        has_prereq_linear bool,
+        in_ghost bool,
+        loop_depth int,
+        is_tail bool,
+        depth int
     ) {
         if depth > VERIFY_MAX_DEPTH {
             return
@@ -347,14 +347,14 @@ impl SafetyChecker {
         eid syntax.ExprId,
         hir VerifiedHir,
         inout env SafetyEnv,
-        is_gate_fn Bool,
-        is_test_fn Bool,
-        has_prereq_linear Bool,
-        in_ghost Bool,
-        loop_depth Int,
-        is_return_pos Bool,
-        depth Int
-    ) Bool {
+        is_gate_fn bool,
+        is_test_fn bool,
+        has_prereq_linear bool,
+        in_ghost bool,
+        loop_depth int,
+        is_return_pos bool,
+        depth int
+    ) bool {
         if depth > VERIFY_MAX_DEPTH {
             return false
         }
@@ -368,7 +368,7 @@ impl SafetyChecker {
                         self.consume_linear_slot(env, lidx, loop_depth, is_gate_fn, is_test_fn, true, en.span)
                     } else if lidx >= 0 && lidx < env.linears.len() {
                         // Reading a consumed linear variable is illegal (E0821)
-                        if !lin_can_consume(env.linears[lidx].state.tag().as(Int)) {
+                        if !lin_can_consume(env.linears[lidx].state.tag().as(int)) {
                             self.add_diag(
                                 DiagCode.E0821,
                                 "use of already-consumed `@linear` binding `" ++ en.text ++ "`",
@@ -609,13 +609,13 @@ impl SafetyChecker {
         en syntax.ExprNode,
         hir VerifiedHir,
         inout env SafetyEnv,
-        is_gate_fn Bool,
-        is_test_fn Bool,
-        has_prereq_linear Bool,
-        in_ghost Bool,
-        loop_depth Int,
-        depth Int
-    ) Bool {
+        is_gate_fn bool,
+        is_test_fn bool,
+        has_prereq_linear bool,
+        in_ghost bool,
+        loop_depth int,
+        depth int
+    ) bool {
         let types = hir.types
         let callee_name = self.expr_root_ident(arena, en.lhs, 0)
         // 1. Check `@verify.requires_gate` / `@verify.sink` dominance (`E0763`)
@@ -636,7 +636,7 @@ impl SafetyChecker {
                         while gi < sm.req_gates.len() {
                             let req_g = sm.req_gates[gi]
                             let pol = env.get_gate(req_g)
-                            if !gate_allows_sink(pol.tag().as(Int)) {
+                            if !gate_allows_sink(pol.tag().as(int)) {
                                 self.add_diag(
                                     DiagCode.E0763,
                                     "call to `" ++ callee_name ++ "` is not dominated by positive outcome of `@verify.gate` `" ++ req_g ++ "`",
@@ -724,13 +724,13 @@ impl SafetyChecker {
         en syntax.ExprNode,
         hir VerifiedHir,
         inout env SafetyEnv,
-        is_gate_fn Bool,
-        is_test_fn Bool,
-        has_prereq_linear Bool,
-        in_ghost Bool,
-        loop_depth Int,
-        depth Int
-    ) Bool {
+        is_gate_fn bool,
+        is_test_fn bool,
+        has_prereq_linear bool,
+        in_ghost bool,
+        loop_depth int,
+        depth int
+    ) bool {
         let types = hir.types
         // Check receiver expression BEFORE consuming `self`
         let recv_g = self.check_expr(
@@ -838,18 +838,18 @@ impl SafetyChecker {
     pure fn consume_linear_slot(
         inout self,
         inout env SafetyEnv,
-        lidx Int,
-        loop_depth Int,
-        is_gate_fn Bool,
-        is_test_fn Bool,
-        is_return_move Bool,
+        lidx int,
+        loop_depth int,
+        is_gate_fn bool,
+        is_test_fn bool,
+        is_return_move bool,
         sp syntax.Span
     ) {
         if lidx < 0 || lidx >= env.linears.len() {
             return
         }
         let slot = env.linears[lidx]
-        if !lin_can_consume(slot.state.tag().as(Int)) {
+        if !lin_can_consume(slot.state.tag().as(int)) {
             self.add_diag(
                 DiagCode.E0821,
                 "double consumption of `@linear` binding `" ++ slot.name ++ "`",
@@ -875,7 +875,7 @@ impl SafetyChecker {
                 sp
             )
         }
-        let next_tag = lin_consume_next(slot.state.tag().as(Int))
+        let next_tag = lin_consume_next(slot.state.tag().as(int))
         let next_st = if next_tag == 2 { LinearState.LinConsumed } else { slot.state }
         env.linears[lidx] = LinearSlot {
             name = slot.name
@@ -897,9 +897,9 @@ impl NoCowChecker {
         eid syntax.ExprId,
         hir VerifiedHir,
         inout env CowEnv,
-        in_no_cow Bool,
-        emit Bool,
-        depth Int
+        in_no_cow bool,
+        emit bool,
+        depth int
     ) {
         if depth > VERIFY_MAX_DEPTH || !eid.is_some() { return }
         let en = match arena_get_expr(arena, eid) { Some(n) => n, None => { return } }
@@ -1008,9 +1008,9 @@ impl NoCowChecker {
         en syntax.ExprNode,
         hir VerifiedHir,
         inout env CowEnv,
-        in_no_cow Bool,
-        emit Bool,
-        depth Int
+        in_no_cow bool,
+        emit bool,
+        depth int
     ) {
         if en.lhs.is_some() { self.check_expr(arena, en.lhs, hir, env, in_no_cow, emit, v_inc(depth)) }
         var ai = 0
@@ -1060,9 +1060,9 @@ impl NoCowChecker {
         en syntax.ExprNode,
         hir VerifiedHir,
         inout env CowEnv,
-        in_no_cow Bool,
-        emit Bool,
-        depth Int
+        in_no_cow bool,
+        emit bool,
+        depth int
     ) {
         if en.lhs.is_some() { self.check_expr(arena, en.lhs, hir, env, in_no_cow, emit, v_inc(depth)) }
         var ai = 0
@@ -1097,8 +1097,8 @@ impl NoCowChecker {
         en syntax.ExprNode,
         callee CowCalleeInfo,
         env CowEnv,
-        in_no_cow Bool,
-        emit Bool
+        in_no_cow bool,
+        emit bool
     ) {
         if !emit || (!in_no_cow && !callee.is_no_cow) {
             return
@@ -1164,7 +1164,7 @@ pure fn nocow_expr_root(arena syntax.AstArena, eid syntax.ExprId) Text {
     nocow_expr_root_d(arena, eid, 0)
 }
 
-pure fn nocow_expr_root_d(arena syntax.AstArena, eid syntax.ExprId, depth Int) Text {
+pure fn nocow_expr_root_d(arena syntax.AstArena, eid syntax.ExprId, depth int) Text {
     if depth > 16 || !eid.is_some() { return "" }
     match arena_get_expr(arena, eid) {
         Some(en) => if en.kind.tag() == syntax.ExprKind.ExIdent.tag() {
@@ -1176,7 +1176,7 @@ pure fn nocow_expr_root_d(arena syntax.AstArena, eid syntax.ExprId, depth Int) T
     }
 }
 
-pure fn nocow_find_arg_for_param(en syntax.ExprNode, pname Text, pos Int) Int {
+pure fn nocow_find_arg_for_param(en syntax.ExprNode, pname Text, pos int) int {
     var i = 0
     while i < en.arg_names.len() && i < en.args.len() {
         if en.arg_names[i] == pname { return i }
@@ -1188,14 +1188,14 @@ pure fn nocow_find_arg_for_param(en syntax.ExprNode, pname Text, pos Int) Int {
     -1
 }
 
-pure fn nocow_is_builtin_cow_head(name Text) Bool {
+pure fn nocow_is_builtin_cow_head(name Text) bool {
     name.match(
         "List" | "Bytes" | "Text" | "Map" | "Set" | "TextBuilder" | "BitVec" | "Store"
         | "LruCache" | "FixedVec" | "ByteBuf" | "String" | "Vec" | "HashMap" | "HashSet"
     )
 }
 
-pure fn nocow_named_ty_is_cow(name Text, types TypeTable, depth Int) Bool {
+pure fn nocow_named_ty_is_cow(name Text, types TypeTable, depth int) bool {
     if depth > 8 || name.is_empty() { return false }
     if nocow_is_builtin_cow_head(name) { return true }
     if canonical_prim_type_name(name).match(
@@ -1226,7 +1226,7 @@ pure fn nocow_named_ty_is_cow(name Text, types TypeTable, depth Int) Bool {
     false
 }
 
-pure fn nocow_sem_ty_is_cow(ty Ty, types TypeTable, depth Int) Bool {
+pure fn nocow_sem_ty_is_cow(ty Ty, types TypeTable, depth int) bool {
     if depth > 8 { return false }
     if ty.kind.match(TyKind.TyList | TyKind.TyBytes | TyKind.TyText) { return true }
     if ty.kind.match(TyKind.TyOption | TyKind.TyResult) {
@@ -1238,7 +1238,7 @@ pure fn nocow_sem_ty_is_cow(ty Ty, types TypeTable, depth Int) Bool {
     false
 }
 
-pure fn nocow_ast_ty_is_cow(arena syntax.AstArena, tid syntax.TypeId, types TypeTable, depth Int) Bool {
+pure fn nocow_ast_ty_is_cow(arena syntax.AstArena, tid syntax.TypeId, types TypeTable, depth int) bool {
     if depth > 8 || !tid.is_some() { return false }
     let idx = tid.raw() - 1
     if idx < 0 || idx >= arena.types.len() { return false }
@@ -1262,7 +1262,7 @@ pure fn nocow_ast_ty_is_cow(arena syntax.AstArena, tid syntax.TypeId, types Type
     nocow_named_ty_is_cow(tn.name, types, v_inc(depth))
 }
 
-pure fn nocow_field_is_cow(arena syntax.AstArena, en syntax.ExprNode, types TypeTable) Bool {
+pure fn nocow_field_is_cow(arena syntax.AstArena, en syntax.ExprNode, types TypeTable) bool {
     var ri = 0
     while ri < types.records.len() {
         let rec = types.records[ri]
@@ -1279,7 +1279,7 @@ pure fn nocow_field_is_cow(arena syntax.AstArena, en syntax.ExprNode, types Type
     false
 }
 
-pure fn nocow_is_fresh_ctor_method(arena syntax.AstArena, en syntax.ExprNode) Bool {
+pure fn nocow_is_fresh_ctor_method(arena syntax.AstArena, en syntax.ExprNode) bool {
     if !en.text.match("new" | "with_capacity" | "filled" | "zeroed" | "empty" | "from_text" | "from_list" |
         "from_bytes") {
         return false
@@ -1294,11 +1294,11 @@ pure fn nocow_is_fresh_ctor_method(arena syntax.AstArena, en syntax.ExprNode) Bo
     }
 }
 
-pure fn nocow_is_fresh_ctor_fn(cname Text) Bool {
+pure fn nocow_is_fresh_ctor_fn(cname Text) bool {
     cname.match("bytes_new" | "bytes_filled" | "text_to_bytes" | "list_new" | "map_new" | "set_new")
 }
 
-pure fn nocow_is_mutating_method(mname Text) Bool {
+pure fn nocow_is_mutating_method(mname Text) bool {
     mname.match(
         "push" | "pop" | "set" | "clear" | "insert" | "remove" | "delete" | "append" | "extend"
         | "reserve" | "resize" | "truncate" | "swap" | "reverse" | "sort" | "push_byte" | "push_str"
@@ -1308,14 +1308,14 @@ pure fn nocow_is_mutating_method(mname Text) Bool {
     )
 }
 
-pure fn nocow_is_proc_mutator(cname Text) Bool {
+pure fn nocow_is_proc_mutator(cname Text) bool {
     cname.match(
         "push" | "pop" | "bytes_set" | "bytes_push" | "bytes_append" | "bytes_append_range"
         | "bytes_push_text" | "bytes_clear"
     )
 }
 
-pure fn nocow_is_self_mutating_proc_call(arena syntax.AstArena, eid syntax.ExprId, target Text) Bool {
+pure fn nocow_is_self_mutating_proc_call(arena syntax.AstArena, eid syntax.ExprId, target Text) bool {
     match arena_get_expr(arena, eid) {
         Some(en) => en.kind.tag() == syntax.ExprKind.ExCall.tag()
             && nocow_is_proc_mutator(nocow_call_name(arena, en.lhs))

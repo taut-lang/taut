@@ -4,12 +4,12 @@ import std.text
 
 pub record PkgAllowPolicy {
     pub pkg        Text
-    pub locked_100 Bool
-    pub ffi_max    Int
+    pub locked_100 bool
+    pub ffi_max    int
 }
 
 impl PkgAllowPolicy {
-    pub pure fn new(pkg Text, locked_100 Bool, ffi_max Int) PkgAllowPolicy {
+    pub pure fn new(pkg Text, locked_100 bool, ffi_max int) PkgAllowPolicy {
         PkgAllowPolicy { pkg, locked_100, ffi_max }
     }
 }
@@ -30,7 +30,7 @@ pub record StdAllowlistPolicy {
     pub allowlist List[AllowlistItem]
 }
 
-pure fn parse_ffi_max_paren(tok Text) Result[Int, Text] {
+pure fn parse_ffi_max_paren(tok Text) Result[int, Text] {
     if !tok.starts_with("(ffi_max=") || !tok.ends_with(")") {
         return Err("expected `(ffi_max=<N>)`, got `" ++ tok ++ "`")
     }
@@ -82,7 +82,7 @@ impl StdAllowlistPolicy {
         None
     }
 
-    pub pure fn locked_count(self) Int
+    pub pure fn locked_count(self) int
         ensures result >= 0
     {
         var cnt = 0
@@ -100,13 +100,13 @@ impl StdAllowlistPolicy {
         cnt
     }
 
-    pub pure fn allowlist_count(self) Int
+    pub pure fn allowlist_count(self) int
         ensures result == self.allowlist.len()
     {
         self.allowlist.len()
     }
 
-    pub pure fn ffi_cap_total(self) Int
+    pub pure fn ffi_cap_total(self) int
         ensures result >= 0
     {
         var total = 0
@@ -261,7 +261,7 @@ impl StdAllowlistPolicy {
             }
             ai += 1
         }
-        var used List[Bool] = []
+        var used List[bool] = []
         var z = 0
         while z < pkg_allow.len()
             invariant 0 <= z && z <= pkg_allow.len() && used.len() == z

@@ -29,10 +29,10 @@ pub const CACHE_GC_SCHEMA Text = "taut-cache-gc-v1"
 pub const CACHE_LIMIT_SCHEMA Text = "taut-cache-limit-v1"
 pub const CACHE_CLEAR_SCHEMA Text = "taut-cache-clear-v1"
 pub const CACHE_CONFIG_FILENAME Text = "cache-config.json"
-pub const DEFAULT_CACHE_BUDGET_MB Int = 2048
-const BYTES_PER_MB Int = 1048576
+pub const DEFAULT_CACHE_BUDGET_MB int = 2048
+const BYTES_PER_MB int = 1048576
 
-@ffi.repr(UInt8)
+@ffi.repr(u8)
 @derive(Eq, EnumName)
 pub enum CacheAction {
     CacheStatus = 0
@@ -50,8 +50,8 @@ pub record CacheCliConfig {
     pub store_dir   Text
     pub max_mb      Option[CacheBudgetMb]
     pub limit_mb    Option[CacheBudgetMb]
-    pub as_json     Bool
-    pub fix_corrupt Bool
+    pub as_json     bool
+    pub fix_corrupt bool
 }
 
 pub record CacheBucketSummary {
@@ -236,15 +236,15 @@ impl CacheClearReport {
 record ScannedCacheFile {
     path       Text
     bucket     Text
-    size_bytes Int
-    mtime_ns   Int
+    size_bytes int
+    mtime_ns   int
 }
 
 record GcEntryUnit {
     primary_path Text
     files        List[Text]
-    size_bytes   Int
-    mtime_ns     Int
+    size_bytes   int
+    mtime_ns     int
 }
 
 /// Centralized OOP cache store over `<cache_root>` (honoring `--cache-dir`, `TAUT_CACHE_DIR`, `$HOME/.cache/taut`).
@@ -299,7 +299,7 @@ impl CacheStore {
     }
 
     /// Updates a cache entry's access/modification timestamp to now for accurate LRU eviction.
-    pub fn touch_lru(path Text) Bool
+    pub fn touch_lru(path Text) bool
         ensures path.len() == 0 => !result
     {
         var ok = false
@@ -343,7 +343,7 @@ impl CacheStore {
         }
     }
 
-    fn file_mtime_ns(path Text) Int
+    fn file_mtime_ns(path Text) int
         ensures result >= 0
     {
         var out = 0
@@ -365,9 +365,9 @@ impl CacheStore {
     fn scan_dir_rec(
         cur_dir Text,
         bucket Text,
-        depth Int,
+        depth int,
         inout out List[ScannedCacheFile]
-    ) Int
+    ) int
         ensures result >= 0
     {
         if depth > 8 || out.len() >= 65536 || !fs.is_dir(cur_dir) {
@@ -818,7 +818,7 @@ impl CowStore {
     }
 
     /// Crash-safe atomic write of `content` via sibling temp file + `fs.rename`.
-    pub fn write_text_atomic(dst Text, content Text) Result[Bool, Text]
+    pub fn write_text_atomic(dst Text, content Text) Result[bool, Text]
         ensures match result { Ok(_) => dst.len() > 0, Err(_) => true }
     {
         if dst.len() == 0 {
@@ -1094,7 +1094,7 @@ impl CacheCmd {
         })
     }
 
-    pub fn run_argv(tail List[Text]) Int
+    pub fn run_argv(tail List[Text]) int
         ensures result >= 0 && result <= 2
     {
         if tail.len() > 0 && tail[0] == "warmup-std" {

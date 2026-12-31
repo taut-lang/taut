@@ -9,7 +9,7 @@ import taut_nn.gpu
 //     `p0 = M`, `p1 = N`, `p2 = K (mult of 32*k_splits)`, `p3 = add_out (only if k_splits==1)`, `p4 = k_splits`
 @gpu.kernel(simdgroup_mma = true)
 @lean_model("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_ai_gpu_quant_gemv_contract")
-pub fn k_q8_0_gemm_mma(w List[UInt16], x List[Float16], inout out List[Float32], p GpuParams) {
+pub fn k_q8_0_gemm_mma(w List[u16], x List[f16], inout out List[f32], p GpuParams) {
     var sa = gpu_shared_f16(2048)   // 64 x 32 halfs (4 KB)
     var sb = gpu_shared_f16(512)    // 16 x 32 halfs (1 KB)
     var sh_out = gpu_shared_f32(1024) // 64 x 16 floats (4 KB -> 9 KB total!)
@@ -18,10 +18,10 @@ pub fn k_q8_0_gemm_mma(w List[UInt16], x List[Float16], inout out List[Float32],
     let m0 = gpu_group_id_y() * 64
     let n0 = gpu_group_id_x() * 16
     let split_id = gpu_group_id_z()
-    let m_dim = p.p0.as(Int)
-    let n_dim = p.p1.as(Int)
-    let k_dim = p.p2.as(Int)
-    let k_splits = p.p4.as(Int)
+    let m_dim = p.p0.as(int)
+    let n_dim = p.p1.as(int)
+    let k_dim = p.p2.as(int)
+    let k_splits = p.p4.as(int)
     let n_blks = k_dim >> 5
     let row_u16 = n_blks * 17
     let bps = if k_splits > 0 { n_blks / k_splits } else { n_blks }
@@ -57,28 +57,28 @@ pub fn k_q8_0_gemm_mma(w List[UInt16], x List[Float16], inout out List[Float32],
                 sa[sp + 2] = x[ab + 2]
                 sa[sp + 3] = x[ab + 3]
             } else {
-                sa[sp] = 0.0.as!(Float16)
-                sa[sp + 1] = 0.0.as!(Float16)
-                sa[sp + 2] = 0.0.as!(Float16)
-                sa[sp + 3] = 0.0.as!(Float16)
+                sa[sp] = 0.0.as!(f16)
+                sa[sp + 1] = 0.0.as!(f16)
+                sa[sp + 2] = 0.0.as!(f16)
+                sa[sp + 3] = 0.0.as!(f16)
             }
             s += 1
         }
         let sbp = (b_row << 5) + b_off
         if nb < n_dim {
             let wb = nb_base + blk * 17
-            let sc = gpu_u16_bits_to_f16(w[wb].as(Int))
-            let u0 = w[wb + 1 + b_q].as(Int)
-            let u1 = w[wb + 2 + b_q].as(Int)
-            sb[sbp] = (gpu_u8_to_i8_f32(u0).as!(Float16)) * sc
-            sb[sbp + 1] = (gpu_u8_to_i8_f32(u0 >> 8).as!(Float16)) * sc
-            sb[sbp + 2] = (gpu_u8_to_i8_f32(u1).as!(Float16)) * sc
-            sb[sbp + 3] = (gpu_u8_to_i8_f32(u1 >> 8).as!(Float16)) * sc
+            let sc = gpu_u16_bits_to_f16(w[wb].as(int))
+            let u0 = w[wb + 1 + b_q].as(int)
+            let u1 = w[wb + 2 + b_q].as(int)
+            sb[sbp] = (gpu_u8_to_i8_f32(u0).as!(f16)) * sc
+            sb[sbp + 1] = (gpu_u8_to_i8_f32(u0 >> 8).as!(f16)) * sc
+            sb[sbp + 2] = (gpu_u8_to_i8_f32(u1).as!(f16)) * sc
+            sb[sbp + 3] = (gpu_u8_to_i8_f32(u1 >> 8).as!(f16)) * sc
         } else {
-            sb[sbp] = 0.0.as!(Float16)
-            sb[sbp + 1] = 0.0.as!(Float16)
-            sb[sbp + 2] = 0.0.as!(Float16)
-            sb[sbp + 3] = 0.0.as!(Float16)
+            sb[sbp] = 0.0.as!(f16)
+            sb[sbp + 1] = 0.0.as!(f16)
+            sb[sbp + 2] = 0.0.as!(f16)
+            sb[sbp + 3] = 0.0.as!(f16)
         }
         gpu_barrier()
 
@@ -107,7 +107,7 @@ pub fn k_q8_0_gemm_mma(w List[UInt16], x List[Float16], inout out List[Float32],
     gpu_barrier()
 
     let out_base = split_id * (m_dim * n_dim)
-    let add_o = (p.p3.as(Int)) != 0 && k_splits <= 1
+    let add_o = (p.p3.as(int)) != 0 && k_splits <= 1
     let oc = tid & 15
     let or0 = tid >> 4
     let gc = n0 + oc
@@ -136,7 +136,7 @@ pub fn k_q8_0_gemm_mma(w List[UInt16], x List[Float16], inout out List[Float32],
 //     `p0 = M (batch B)`, `p1 = N (out_dim)`, `p2 = K (mult of 32*k_splits)`, `p3 = add_out (if k_splits<=1)`, `p4 = k_splits`
 @gpu.kernel(simdgroup_mma = true)
 @lean_model("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_ai_gpu_quant_gemv_contract")
-pub fn k_q8_0_gemm_batch_mma(w List[UInt16], x List[Float16], inout out List[Float32], p GpuParams) {
+pub fn k_q8_0_gemm_batch_mma(w List[u16], x List[f16], inout out List[f32], p GpuParams) {
     var sa = gpu_shared_f16(512)      // 16 x 32 halfs (1 KB)
     var sb = gpu_shared_f16(2048)     // 64 x 32 halfs (4 KB)
     var sh_out = gpu_shared_f32(1024) // 16 x 64 floats (4 KB -> 9 KB total!)
@@ -145,10 +145,10 @@ pub fn k_q8_0_gemm_batch_mma(w List[UInt16], x List[Float16], inout out List[Flo
     let m0 = gpu_group_id_y() * 16
     let n0 = gpu_group_id_x() * 64
     let split_id = gpu_group_id_z()
-    let m_dim = p.p0.as(Int)
-    let n_dim = p.p1.as(Int)
-    let k_dim = p.p2.as(Int)
-    let k_splits = p.p4.as(Int)
+    let m_dim = p.p0.as(int)
+    let n_dim = p.p1.as(int)
+    let k_dim = p.p2.as(int)
+    let k_splits = p.p4.as(int)
     let n_blks = k_dim >> 5
     let row_u16 = n_blks * 17
     let bps = if k_splits > 0 { n_blks / k_splits } else { n_blks }
@@ -185,22 +185,22 @@ pub fn k_q8_0_gemm_batch_mma(w List[UInt16], x List[Float16], inout out List[Flo
             sa[sap + 2] = x[ab + 2]
             sa[sap + 3] = x[ab + 3]
         } else {
-            sa[sap] = 0.0.as!(Float16)
-            sa[sap + 1] = 0.0.as!(Float16)
-            sa[sap + 2] = 0.0.as!(Float16)
-            sa[sap + 3] = 0.0.as!(Float16)
+            sa[sap] = 0.0.as!(f16)
+            sa[sap + 1] = 0.0.as!(f16)
+            sa[sap + 2] = 0.0.as!(f16)
+            sa[sap + 3] = 0.0.as!(f16)
         }
         if nb < n_dim {
             let wb = nb_base + blk * 17
-            let sc = gpu_u16_bits_to_f16(w[wb].as(Int))
+            let sc = gpu_u16_bits_to_f16(w[wb].as(int))
             let wp = wb + w_u16_off
             var wi = 0
             while wi < 8
                 invariant 0 <= wi && wi <= 8
             {
-                let u = w[wp + wi].as(Int)
-                sb[sbp + (wi << 1)] = (gpu_u8_to_i8_f32(u).as!(Float16)) * sc
-                sb[sbp + (wi << 1) + 1] = (gpu_u8_to_i8_f32(u >> 8).as!(Float16)) * sc
+                let u = w[wp + wi].as(int)
+                sb[sbp + (wi << 1)] = (gpu_u8_to_i8_f32(u).as!(f16)) * sc
+                sb[sbp + (wi << 1) + 1] = (gpu_u8_to_i8_f32(u >> 8).as!(f16)) * sc
                 wi += 1
             }
         } else {
@@ -208,7 +208,7 @@ pub fn k_q8_0_gemm_batch_mma(w List[UInt16], x List[Float16], inout out List[Flo
             while zi < 16
                 invariant 0 <= zi && zi <= 16
             {
-                sb[sbp + zi] = 0.0.as!(Float16)
+                sb[sbp + zi] = 0.0.as!(f16)
                 zi += 1
             }
         }
@@ -241,7 +241,7 @@ pub fn k_q8_0_gemm_batch_mma(w List[UInt16], x List[Float16], inout out List[Flo
     gpu_barrier()
 
     let out_base = split_id * (m_dim * n_dim)
-    let add_o = (p.p3.as(Int)) != 0 && k_splits <= 1
+    let add_o = (p.p3.as(int)) != 0 && k_splits <= 1
     let oc = tid & 63
     let or0 = tid >> 6
     let gc = n0 + oc
@@ -267,7 +267,7 @@ pub fn k_q8_0_gemm_batch_mma(w List[UInt16], x List[Float16], inout out List[Flo
 //        Dispatch: tg=(128, 1, 1), grid=(ceil(N/64), ceil(M/16), k_splits)
 @gpu.kernel(simdgroup_mma = true)
 @lean_model("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_ai_gpu_quant_gemv_contract")
-pub fn k_q4_0_gemm_batch_mma(w List[UInt16], x List[Float16], inout out List[Float32], p GpuParams) {
+pub fn k_q4_0_gemm_batch_mma(w List[u16], x List[f16], inout out List[f32], p GpuParams) {
     var sa = gpu_shared_f16(512)      // 16 x 32 halfs (1 KB)
     var sb = gpu_shared_f16(2048)     // 64 x 32 halfs (4 KB)
     var sh_out = gpu_shared_f32(1024) // 16 x 64 floats (4 KB)
@@ -276,10 +276,10 @@ pub fn k_q4_0_gemm_batch_mma(w List[UInt16], x List[Float16], inout out List[Flo
     let m0 = gpu_group_id_y() * 16
     let n0 = gpu_group_id_x() * 64
     let split_id = gpu_group_id_z()
-    let m_dim = p.p0.as(Int)
-    let n_dim = p.p1.as(Int)
-    let k_dim = p.p2.as(Int)
-    let k_splits = p.p4.as(Int)
+    let m_dim = p.p0.as(int)
+    let n_dim = p.p1.as(int)
+    let k_dim = p.p2.as(int)
+    let k_splits = p.p4.as(int)
     let n_blks = k_dim >> 5
     let row_u16 = n_blks * 9
     let bps = if k_splits > 0 { n_blks / k_splits } else { n_blks }
@@ -316,27 +316,27 @@ pub fn k_q4_0_gemm_batch_mma(w List[UInt16], x List[Float16], inout out List[Flo
             sa[sap + 2] = x[ab + 2]
             sa[sap + 3] = x[ab + 3]
         } else {
-            sa[sap] = 0.0.as!(Float16)
-            sa[sap + 1] = 0.0.as!(Float16)
-            sa[sap + 2] = 0.0.as!(Float16)
-            sa[sap + 3] = 0.0.as!(Float16)
+            sa[sap] = 0.0.as!(f16)
+            sa[sap + 1] = 0.0.as!(f16)
+            sa[sap + 2] = 0.0.as!(f16)
+            sa[sap + 3] = 0.0.as!(f16)
         }
         if nb < n_dim {
             let wb = nb_base + blk * 9
-            let sc = gpu_u16_bits_to_f16(w[wb].as(Int))
+            let sc = gpu_u16_bits_to_f16(w[wb].as(int))
             let wp = wb + w_u16_off
             var wi = 0
             while wi < 4
                 invariant 0 <= wi && wi <= 4
             {
-                let u = w[wp + wi].as(Int)
+                let u = w[wp + wi].as(int)
                 let c0 = u & 255
                 let c1 = (u >> 8) & 255
                 let off2 = wi << 1
-                sb[sb_lo + off2] = (((c0 & 15) - 8).as(Float16)) * sc
-                sb[sb_lo + off2 + 1] = (((c1 & 15) - 8).as(Float16)) * sc
-                sb[sb_hi + off2] = ((((c0 >> 4) & 15) - 8).as(Float16)) * sc
-                sb[sb_hi + off2 + 1] = ((((c1 >> 4) & 15) - 8).as(Float16)) * sc
+                sb[sb_lo + off2] = (((c0 & 15) - 8).as(f16)) * sc
+                sb[sb_lo + off2 + 1] = (((c1 & 15) - 8).as(f16)) * sc
+                sb[sb_hi + off2] = ((((c0 >> 4) & 15) - 8).as(f16)) * sc
+                sb[sb_hi + off2 + 1] = ((((c1 >> 4) & 15) - 8).as(f16)) * sc
                 wi += 1
             }
         } else {
@@ -344,8 +344,8 @@ pub fn k_q4_0_gemm_batch_mma(w List[UInt16], x List[Float16], inout out List[Flo
             while zi < 8
                 invariant 0 <= zi && zi <= 8
             {
-                sb[sb_lo + zi] = 0.0.as!(Float16)
-                sb[sb_hi + zi] = 0.0.as!(Float16)
+                sb[sb_lo + zi] = 0.0.as!(f16)
+                sb[sb_hi + zi] = 0.0.as!(f16)
                 zi += 1
             }
         }
@@ -378,7 +378,7 @@ pub fn k_q4_0_gemm_batch_mma(w List[UInt16], x List[Float16], inout out List[Flo
     gpu_barrier()
 
     let out_base = split_id * (m_dim * n_dim)
-    let add_o = (p.p3.as(Int)) != 0 && k_splits <= 1
+    let add_o = (p.p3.as(int)) != 0 && k_splits <= 1
     let oc = tid & 63
     let or0 = tid >> 6
     let gc = n0 + oc
@@ -402,7 +402,7 @@ pub fn k_q4_0_gemm_batch_mma(w List[UInt16], x List[Float16], inout out List[Flo
 // A2.5h. Hardware Tensor-Core Batched Q4_1 MMA (`simdgroup_half8x8`, BM=16, BN=64, BK=32)!
 @gpu.kernel(simdgroup_mma = true)
 @lean_model("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_ai_gpu_quant_gemv_contract")
-pub fn k_q4_1_gemm_batch_mma(w List[UInt16], x List[Float16], inout out List[Float32], p GpuParams) {
+pub fn k_q4_1_gemm_batch_mma(w List[u16], x List[f16], inout out List[f32], p GpuParams) {
     var sa = gpu_shared_f16(512)
     var sb = gpu_shared_f16(2048)
     var sh_out = gpu_shared_f32(1024)
@@ -411,10 +411,10 @@ pub fn k_q4_1_gemm_batch_mma(w List[UInt16], x List[Float16], inout out List[Flo
     let m0 = gpu_group_id_y() * 16
     let n0 = gpu_group_id_x() * 64
     let split_id = gpu_group_id_z()
-    let m_dim = p.p0.as(Int)
-    let n_dim = p.p1.as(Int)
-    let k_dim = p.p2.as(Int)
-    let k_splits = p.p4.as(Int)
+    let m_dim = p.p0.as(int)
+    let n_dim = p.p1.as(int)
+    let k_dim = p.p2.as(int)
+    let k_splits = p.p4.as(int)
     let n_blks = k_dim >> 5
     let row_u16 = n_blks * 10
     let bps = if k_splits > 0 { n_blks / k_splits } else { n_blks }
@@ -451,28 +451,28 @@ pub fn k_q4_1_gemm_batch_mma(w List[UInt16], x List[Float16], inout out List[Flo
             sa[sap + 2] = x[ab + 2]
             sa[sap + 3] = x[ab + 3]
         } else {
-            sa[sap] = 0.0.as!(Float16)
-            sa[sap + 1] = 0.0.as!(Float16)
-            sa[sap + 2] = 0.0.as!(Float16)
-            sa[sap + 3] = 0.0.as!(Float16)
+            sa[sap] = 0.0.as!(f16)
+            sa[sap + 1] = 0.0.as!(f16)
+            sa[sap + 2] = 0.0.as!(f16)
+            sa[sap + 3] = 0.0.as!(f16)
         }
         if nb < n_dim {
             let wb = nb_base + blk * 10
-            let sc = gpu_u16_bits_to_f16(w[wb].as(Int))
-            let mn = gpu_u16_bits_to_f16(w[wb + 1].as(Int))
+            let sc = gpu_u16_bits_to_f16(w[wb].as(int))
+            let mn = gpu_u16_bits_to_f16(w[wb + 1].as(int))
             let wp = wb + w_u16_off
             var wi = 0
             while wi < 4
                 invariant 0 <= wi && wi <= 4
             {
-                let u = w[wp + wi].as(Int)
+                let u = w[wp + wi].as(int)
                 let c0 = u & 255
                 let c1 = (u >> 8) & 255
                 let off2 = wi << 1
-                sb[sb_lo + off2] = ((c0 & 15).as(Float16)) * sc + mn
-                sb[sb_lo + off2 + 1] = ((c1 & 15).as(Float16)) * sc + mn
-                sb[sb_hi + off2] = (((c0 >> 4) & 15).as(Float16)) * sc + mn
-                sb[sb_hi + off2 + 1] = (((c1 >> 4) & 15).as(Float16)) * sc + mn
+                sb[sb_lo + off2] = ((c0 & 15).as(f16)) * sc + mn
+                sb[sb_lo + off2 + 1] = ((c1 & 15).as(f16)) * sc + mn
+                sb[sb_hi + off2] = (((c0 >> 4) & 15).as(f16)) * sc + mn
+                sb[sb_hi + off2 + 1] = (((c1 >> 4) & 15).as(f16)) * sc + mn
                 wi += 1
             }
         } else {
@@ -480,8 +480,8 @@ pub fn k_q4_1_gemm_batch_mma(w List[UInt16], x List[Float16], inout out List[Flo
             while zi < 8
                 invariant 0 <= zi && zi <= 8
             {
-                sb[sb_lo + zi] = 0.0.as!(Float16)
-                sb[sb_hi + zi] = 0.0.as!(Float16)
+                sb[sb_lo + zi] = 0.0.as!(f16)
+                sb[sb_hi + zi] = 0.0.as!(f16)
                 zi += 1
             }
         }
@@ -514,7 +514,7 @@ pub fn k_q4_1_gemm_batch_mma(w List[UInt16], x List[Float16], inout out List[Flo
     gpu_barrier()
 
     let out_base = split_id * (m_dim * n_dim)
-    let add_o = (p.p3.as(Int)) != 0 && k_splits <= 1
+    let add_o = (p.p3.as(int)) != 0 && k_splits <= 1
     let oc = tid & 63
     let or0 = tid >> 6
     let gc = n0 + oc

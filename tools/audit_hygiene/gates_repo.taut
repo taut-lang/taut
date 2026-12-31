@@ -7,7 +7,7 @@ import std.os.process
 import sync_skills
 
 pub record RepoGates {
-    pub unit Int
+    pub unit int
 }
 
 impl RepoGates {
@@ -39,7 +39,7 @@ impl RepoGates {
         }
     }
 
-    pure fn is_forbidden_decisions_heading(heading Text) Bool {
+    pure fn is_forbidden_decisions_heading(heading Text) bool {
         let lower = heading.to_ascii_lower()
         let words = [
             "pros", "cons", "comparison", "discussion", "debate", "rejected", "superseded",
@@ -346,7 +346,7 @@ impl RepoGates {
         None
     }
 
-    pure fn find_comp_imps_assertion(src Text) Option[Int] {
+    pure fn find_comp_imps_assertion(src Text) Option[int] {
         let n = src.len()
         var pos = 0
         while pos >= 0 && pos <= n {

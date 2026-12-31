@@ -20,19 +20,19 @@ import taut_ui.scene as scn
 import taut_ui.gpui_app
 
 pub record LogViewport {
-    total_lines  Int
-    scroll_top   Int
-    visible_rows Int
-    errors_only  Bool
+    total_lines  int
+    scroll_top   int
+    visible_rows int
+    errors_only  bool
 } where total_lines > 0 && visible_rows > 0 && visible_rows <= 64 &&
     scroll_top >= 0 && scroll_top < total_lines
 
 impl LogViewport {
-    pub pure fn new(total Int where self > 0, rows Int where 1 <= self && self <= 64) LogViewport {
+    pub pure fn new(total int where self > 0, rows int where 1 <= self && self <= 64) LogViewport {
         LogViewport { total_lines = total, scroll_top = 0, visible_rows = rows, errors_only = false }
     }
 
-    pub fn scroll_by(inout self, delta Int) {
+    pub fn scroll_by(inout self, delta int) {
         let max_top = self.total_lines - 1
         let raw = self.scroll_top + delta
         if raw < 0 {

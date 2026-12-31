@@ -41,25 +41,25 @@ pub enum UpgradeReject {
 /// State of a 3-node heterogeneous rolling-upgrade cluster with live in-flight wire packets.
 /// `phase`: 0 = SteadyV1, 1 = CanaryRolling, 2 = AllV2DualRead, 3 = CommittedV2
 pub record ClusterUpgradeState {
-    phase                      Int
-    epoch                      Int
-    last_committed_epoch       Int
-    write_wire_ver             Int
-    n0_ver                     Int
-    n1_ver                     Int
-    n2_ver                     Int
-    n0_epoch                   Int
-    n1_epoch                   Int
-    n2_epoch                   Int
-    inflight_v1                Bool
-    inflight_v2                Bool
-    committed                  Bool
-    unreadable_pkt_bug         Bool
-    split_brain_bug            Bool
-    rollback_after_commit_bug  Bool
-    allow_premature_cutover    Bool
-    allow_split_brain          Bool
-    allow_post_commit_rollback Bool
+    phase                      int
+    epoch                      int
+    last_committed_epoch       int
+    write_wire_ver             int
+    n0_ver                     int
+    n1_ver                     int
+    n2_ver                     int
+    n0_epoch                   int
+    n1_epoch                   int
+    n2_epoch                   int
+    inflight_v1                bool
+    inflight_v2                bool
+    committed                  bool
+    unreadable_pkt_bug         bool
+    split_brain_bug            bool
+    rollback_after_commit_bug  bool
+    allow_premature_cutover    bool
+    allow_split_brain          bool
+    allow_post_commit_rollback bool
     where 0 <= phase && phase <= 3
         && 1 <= epoch && epoch <= 2
         && 1 <= last_committed_epoch && last_committed_epoch <= 2
@@ -73,7 +73,7 @@ pub record ClusterUpgradeState {
 }
 
 /// Formally verified wire compatibility rule: a node at `node_ver` can decode `wire_ver` iff `wire_ver <= node_ver`.
-pub pure fn node_can_decode_wire(node_ver Int, wire_ver Int) Bool
+pub pure fn node_can_decode_wire(node_ver int, wire_ver int) bool
     requires 1 <= node_ver && node_ver <= 2
     requires 1 <= wire_ver && wire_ver <= 2
     ensures result == (wire_ver <= node_ver)
@@ -84,7 +84,7 @@ pub pure fn node_can_decode_wire(node_ver Int, wire_ver Int) Bool
 }
 
 /// Minimum supported protocol version across the 3-node cluster.
-pub pure fn cluster_min_ver(n0 Int, n1 Int, n2 Int) Int
+pub pure fn cluster_min_ver(n0 int, n1 int, n2 int) int
     requires 1 <= n0 && n0 <= 2
     requires 1 <= n1 && n1 <= 2
     requires 1 <= n2 && n2 <= 2
@@ -127,7 +127,7 @@ impl ClusterUpgradeState {
         }
     }
 
-    pub pure fn negotiated_wire_cap(self) Int
+    pub pure fn negotiated_wire_cap(self) int
         ensures 1 <= result && result <= 2
         ensures (result == 2) => (self.n0_ver == 2 && self.n1_ver == 2 && self.n2_ver == 2)
         ensures (self.n0_ver == 2 && self.n1_ver == 2 && self.n2_ver == 2) => (result == 2)
@@ -139,7 +139,7 @@ impl ClusterUpgradeState {
         }
     }
 
-    pub pure fn can_cutover_to_v2(self) Bool
+    pub pure fn can_cutover_to_v2(self) bool
         ensures !result || (self.n0_ver == 2 && self.n1_ver == 2 && self.n2_ver == 2)
     {
         if self.phase == 2 && self.n0_ver == 2 && self.n1_ver == 2 && self.n2_ver == 2 && !self.committed {
@@ -149,7 +149,7 @@ impl ClusterUpgradeState {
         }
     }
 
-    pub pure fn all_nodes_can_decode_active_wire(self) Bool
+    pub pure fn all_nodes_can_decode_active_wire(self) bool
         ensures result == (self.write_wire_ver <= self.n0_ver
         && self.write_wire_ver <= self.n1_ver
         && self.write_wire_ver <= self.n2_ver)
@@ -568,7 +568,7 @@ pub pure fn upgrade_fault_rollback_events(s ClusterUpgradeState) List[UpgradeEve
 }
 
 /// Safety Invariant 1: No unreadable `wire_v2` packet is ever sent or in-flight while any node is on `v1`.
-pub pure fn inv_no_unreadable_wire_packet(s ClusterUpgradeState) Bool
+pub pure fn inv_no_unreadable_wire_packet(s ClusterUpgradeState) bool
     ensures !result || !s.unreadable_pkt_bug
     ensures (!result || !(s.write_wire_ver == 2 || s.inflight_v2)) || (s.n0_ver == 2 && s.n1_ver == 2 && s.n2_ver == 2)
 {
@@ -582,7 +582,7 @@ pub pure fn inv_no_unreadable_wire_packet(s ClusterUpgradeState) Bool
 }
 
 /// Safety Invariant 2: No split-brain epoch across cluster nodes.
-pub pure fn inv_no_split_brain_epoch(s ClusterUpgradeState) Bool {
+pub pure fn inv_no_split_brain_epoch(s ClusterUpgradeState) bool {
     !s.split_brain_bug
         && s.n0_epoch == s.epoch
         && s.n1_epoch == s.epoch
@@ -590,7 +590,7 @@ pub pure fn inv_no_split_brain_epoch(s ClusterUpgradeState) Bool {
 }
 
 /// Safety Invariant 3: Monotonicity after commit (epoch, wire version, and node versions never regress).
-pub pure fn inv_monotonic_after_commit(s ClusterUpgradeState) Bool
+pub pure fn inv_monotonic_after_commit(s ClusterUpgradeState) bool
     ensures !result || !s.rollback_after_commit_bug
     ensures (!result || !s.committed)
     || (s.epoch >= 2 && s.write_wire_ver == 2 && s.n0_ver == 2 && s.n1_ver == 2 && s.n2_ver == 2)
@@ -610,7 +610,7 @@ pub pure fn inv_monotonic_after_commit(s ClusterUpgradeState) Bool
 }
 
 /// Witness 1: Mixed-version (`v1` + `v2`) canary state with live in-flight `wire_v1` packet.
-pub pure fn witness_mixed_canary_reached(s ClusterUpgradeState) Bool
+pub pure fn witness_mixed_canary_reached(s ClusterUpgradeState) bool
     ensures !result || (s.phase == 1 && s.n0_ver == 2 && s.n1_ver == 1 && s.write_wire_ver == 1 && s.inflight_v1)
 {
     if s.phase == 1 && s.n0_ver == 2 && s.n1_ver == 1 && s.write_wire_ver == 1 && s.inflight_v1 {
@@ -621,12 +621,12 @@ pub pure fn witness_mixed_canary_reached(s ClusterUpgradeState) Bool
 }
 
 /// Witness 2: Dual-read post-cutover state where a `v1` packet is still in-flight after `v2` commit.
-pub pure fn witness_dual_read_drain_reached(s ClusterUpgradeState) Bool {
+pub pure fn witness_dual_read_drain_reached(s ClusterUpgradeState) bool {
     s.phase == 3 && s.committed && s.inflight_v1 && s.write_wire_ver == 2
 }
 
 /// Witness 3: Fully committed steady-state V2 cluster serving `wire_v2` packets.
-pub pure fn witness_committed_v2_reached(s ClusterUpgradeState) Bool
+pub pure fn witness_committed_v2_reached(s ClusterUpgradeState) bool
     ensures !result || (s.phase == 3 && s.committed && s.epoch == 2 && s.write_wire_ver == 2 && s.inflight_v2)
 {
     if s.phase == 3 && s.committed && s.epoch == 2 && s.write_wire_ver == 2 && s.inflight_v2 {
@@ -636,11 +636,11 @@ pub pure fn witness_committed_v2_reached(s ClusterUpgradeState) Bool
     }
 }
 
-pub pure fn pred_canary_started(s ClusterUpgradeState) Bool {
+pub pure fn pred_canary_started(s ClusterUpgradeState) bool {
     s.phase >= 1
 }
 
-pub pure fn pred_committed_v2(s ClusterUpgradeState) Bool {
+pub pure fn pred_committed_v2(s ClusterUpgradeState) bool {
     s.phase == 3 && s.committed && s.epoch == 2 && s.write_wire_ver == 2
 }
 
@@ -731,15 +731,15 @@ pub enum BackfillReject {
 /// State of an online Expand-Backfill-Contract database + service migration.
 /// `phase`: 0 = V1Only, 1 = ExpandedDualWrite, 2 = CanaryReadV2, 3 = ContractedV2
 pub record BackfillUpgradeState {
-    phase               Int
-    v1_rows             Int
-    v2_rows             Int
-    dual_write_active   Bool
-    v1_dropped          Bool
-    data_loss_bug       Bool
-    stale_read_bug      Bool
-    allow_early_contract Bool
-    allow_stale_canary  Bool
+    phase               int
+    v1_rows             int
+    v2_rows             int
+    dual_write_active   bool
+    v1_dropped          bool
+    data_loss_bug       bool
+    stale_read_bug      bool
+    allow_early_contract bool
+    allow_stale_canary  bool
     where 0 <= phase && phase <= 3
         && 1 <= v1_rows && v1_rows <= 2
         && 0 <= v2_rows && v2_rows <= 2
@@ -763,7 +763,7 @@ impl BackfillUpgradeState {
         }
     }
 
-    pub pure fn backfill_complete(self) Bool
+    pub pure fn backfill_complete(self) bool
         ensures result == (self.dual_write_active && self.v2_rows == self.v1_rows)
     {
         self.dual_write_active && self.v2_rows == self.v1_rows
@@ -937,25 +937,25 @@ pub pure fn bf_fault_stale_canary_events(s BackfillUpgradeState) List[BackfillEv
 }
 
 /// Safety Invariant 1: V1 columns are never dropped before every V1 row is safely present in V2.
-pub pure fn inv_no_backfill_data_loss(s BackfillUpgradeState) Bool {
+pub pure fn inv_no_backfill_data_loss(s BackfillUpgradeState) bool {
     !s.data_loss_bug && (s.v1_dropped => (s.v2_rows == s.v1_rows && s.dual_write_active))
 }
 
 /// Safety Invariant 2: Canary or steady-state V2 readers never observe missing/unbackfilled rows.
-pub pure fn inv_no_stale_v2_read(s BackfillUpgradeState) Bool {
+pub pure fn inv_no_stale_v2_read(s BackfillUpgradeState) bool {
     !s.stale_read_bug && (s.phase >= 2 => (s.v2_rows == s.v1_rows && s.dual_write_active))
 }
 
 /// Safety Invariant 3: V2 row count never exceeds V1 row count during migration.
-pub pure fn inv_backfill_bounds_consistent(s BackfillUpgradeState) Bool {
+pub pure fn inv_backfill_bounds_consistent(s BackfillUpgradeState) bool {
     s.v2_rows <= s.v1_rows
 }
 
-pub pure fn witness_bf_canary_read_v2(s BackfillUpgradeState) Bool {
+pub pure fn witness_bf_canary_read_v2(s BackfillUpgradeState) bool {
     s.phase == 2 && !s.v1_dropped && s.v2_rows == s.v1_rows
 }
 
-pub pure fn witness_bf_contracted_v2(s BackfillUpgradeState) Bool {
+pub pure fn witness_bf_contracted_v2(s BackfillUpgradeState) bool {
     s.phase == 3 && s.v1_dropped && s.v2_rows == s.v1_rows
 }
 

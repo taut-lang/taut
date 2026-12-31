@@ -6,13 +6,13 @@ import taut_evolve.evolve
 @evolve.schema("billing.Order")
 @evolve.requires_cap("checkout", "basic_payment")
 pub record Order {
-    @evolve.field(1) amount Int64 where self > 0
+    @evolve.field(1) amount i64 where self > 0
     @evolve.field(2) note   Option[Text] = None
 }
 
 @evolve.archive
 pub record LegacyZero {
-    original_amount Int64 where self == 0
+    original_amount i64 where self == 0
 }
 
 @evolve.migration(entity = "Order", from = "v1", to = "v2", down = downgrade_order, reup = reupgrade_order)

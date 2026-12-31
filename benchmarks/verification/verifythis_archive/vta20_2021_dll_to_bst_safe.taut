@@ -3,12 +3,12 @@
 // License: MIT
 
 pub record BstStats {
-    count Int
-    height Int
+    count int
+    height int
     where 0 <= count && count <= 1024 && 0 <= height && height <= count
 }
 
-pub pure fn dll_to_bst_height_and_count(n Int) BstStats
+pub pure fn dll_to_bst_height_and_count(n int) BstStats
     requires 0 <= n && n <= 1024
     ensures result.count == n
     ensures result.height >= 0 && result.height <= n
@@ -25,7 +25,7 @@ pub pure fn dll_to_bst_height_and_count(n Int) BstStats
     BstStats { count = l.count + 1 + r.count, height = max_h + 1 }
 }
 
-pub fn main() Int {
+pub fn main() int {
     let res = dll_to_bst_height_and_count(7)
     assert res.count == 7 && res.height == 3
     0

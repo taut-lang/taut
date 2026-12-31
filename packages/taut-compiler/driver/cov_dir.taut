@@ -10,7 +10,7 @@ import taut_compiler.syntax as sx
 import taut_kernel as tk
 import taut_verify_pure as tv
 
-pure fn cov_is_skip_subdir(name Text) Bool {
+pure fn cov_is_skip_subdir(name Text) bool {
     name.is_empty()
         || name.starts_with(".")
         || name.match(
@@ -21,10 +21,10 @@ pure fn cov_is_skip_subdir(name Text) Bool {
 
 fn cov_discover_dir_taut_files_rec(
     cur_dir Text,
-    is_root Bool,
-    depth Int,
+    is_root bool,
+    depth int,
     inout out List[Text]
-) Int
+) int
     ensures result >= 0
 {
     if depth > 16 || out.len() >= 512 {
@@ -105,7 +105,7 @@ pure fn cov_strip_quals(src Text, quals List[Text]) Text {
     cur
 }
 
-pure fn cov_range_has_no_diags(rep tv.VerifyReport, lo Int, hi Int) Bool {
+pure fn cov_range_has_no_diags(rep tv.VerifyReport, lo int, hi int) bool {
     var i = 0
     while i < rep.diagnostics.len() {
         let ln = rep.diagnostics[i].line
@@ -118,7 +118,7 @@ pure fn cov_range_has_no_diags(rep tv.VerifyReport, lo Int, hi Int) Bool {
 }
 
 impl ProofCoverageReporter {
-    fn analyze_file_mode(path Text, opts CompileOptions, allow_siblings Bool) Result[ProofCoverageReport, Text]
+    fn analyze_file_mode(path Text, opts CompileOptions, allow_siblings bool) Result[ProofCoverageReport, Text]
         ensures match result { Ok(_) => path.len() > 0, Err(_) => true }
     {
         if path.len() == 0 { return Err("empty proof coverage path") }
@@ -195,7 +195,7 @@ impl ProofCoverageReporter {
         src Text,
         parsed sx.ParseOutput,
         rep tv.VerifyReport,
-        off Int
+        off int
     ) ProofCoverageReport
         ensures result.total_fns >= 0
     {
@@ -227,7 +227,7 @@ impl ProofCoverageReporter {
         parsed sx.ParseOutput,
         rep tv.VerifyReport,
         policy CoveragePolicy,
-        skip_verify Bool
+        skip_verify bool
     ) Result[(Option[ProofCoverageReport], ReceiptCoverageStamp, Text), Text]
         ensures match result { Ok(_) => true, Err(_) => !skip_verify && policy.tag() == CoveragePolicy.FullRequired.tag() }
     {
@@ -245,7 +245,7 @@ impl ProofCoverageReporter {
         Ok((Some(cov), stamp, cov.format_partial_warning()))
     }
 
-    pub fn analyze_source(target Text, src Text, root Text, strict_ov Bool) Result[ProofCoverageReport, Text]
+    pub fn analyze_source(target Text, src Text, root Text, strict_ov bool) Result[ProofCoverageReport, Text]
         ensures match result { Ok(_) => target.len() > 0, Err(_) => true }
     {
         if target.len() == 0 { return Err("empty proof coverage target") }
@@ -272,8 +272,8 @@ impl ProofCoverageReporter {
         vidx CovVerifyIdx,
         root Text,
         fdir Text,
-        off Int,
-        auto_loops List[Int],
+        off int,
+        auto_loops List[int],
         auto_recs List[Text]
     ) tv.StrIndex
         ensures ds.len() == 0 => result.count == 0
@@ -409,7 +409,7 @@ impl ProofCoverageReporter {
 
         var exp_srcs List[Text] = []
         var parsed_list List[sx.ParseOutput] = []
-        var line_counts List[Int] = []
+        var line_counts List[int] = []
         var fi = 0
         while fi < pfiles.len() {
             let fp = pfiles[fi]
@@ -462,7 +462,7 @@ impl ProofCoverageReporter {
             di = d_inc(di)
         }
 
-        var file_body_offs List[Int] = []
+        var file_body_offs List[int] = []
         var cur_body_off = dep_line_cnt
         fi = 0
         while fi < exp_srcs.len() && fi < parsed_list.len() {

@@ -2,7 +2,7 @@
 // Provenance: Clean-room Taut port inspired by Apache-2.0 sosy-lab/sv-benchmarks termination-crafted.
 // License: MIT
 
-pub pure fn bounded_countdown(x0 Int, y0 Int) Int
+pub pure fn bounded_countdown(x0 int, y0 int) int
     requires 0 <= x0 && x0 <= 1000
     requires 0 <= y0 && y0 <= 1000
     ensures result >= 0
@@ -26,7 +26,7 @@ pub pure fn bounded_countdown(x0 Int, y0 Int) Int
     steps
 }
 
-pub fn main() Int {
+pub fn main() int {
     assert bounded_countdown(7, 5) == 12
     0
 }

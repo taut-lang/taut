@@ -14,18 +14,18 @@ pub const MC_JSON_SCHEMA Text = "taut-modelcheck-v1"
 pub record McCaseResult {
     pub protocol                    Text
     pub case_name                   Text
-    pub expect_violation            Bool
-    pub passed                      Bool
+    pub expect_violation            bool
+    pub passed                      bool
     pub verdict                     McVerdict
     pub violation_kind              Option[McViolationKind]
-    pub states_explored             Int
-    pub transitions_explored        Int
-    pub max_depth_reached           Int
-    pub dedup_hits                  Int
-    pub deadlock_states             Int
+    pub states_explored             int
+    pub transitions_explored        int
+    pub max_depth_reached           int
+    pub dedup_hits                  int
+    pub deadlock_states             int
     pub violated_invariant          Option[Text]
     pub expected_invariant          Option[Text]
-    pub fault_traversed             Option[Bool]
+    pub fault_traversed             Option[bool]
     pub reason                      Option[Text]
     pub counterexample_trace        List[Text]
     pub counterexample_events       List[Text]
@@ -182,7 +182,7 @@ impl McCaseResult {
 pub record McReport {
     pub schema_version Text
     pub source_path    Text
-    pub ok             Bool
+    pub ok             bool
     pub cases          List[McCaseResult]
     pub errors         List[Text]
 }
@@ -211,7 +211,7 @@ impl McReport {
         }
     }
 
-    pub pure fn all_passed(self) Bool {
+    pub pure fn all_passed(self) bool {
         self.ok
     }
 
@@ -289,7 +289,7 @@ impl McReport {
 /// Top-level facade for the 100% Pure-Taut L2-b `@verify.model_check` verification engine.
 pub record ModelChecker {
     pub version           Text
-    pub use_flat_compiled Bool
+    pub use_flat_compiled bool
 }
 
 impl ModelChecker {
@@ -297,11 +297,11 @@ impl ModelChecker {
         ModelChecker { version = "0.8.0", use_flat_compiled = true }
     }
 
-    pub pure fn with_flat_compiled(use_flat_compiled Bool) ModelChecker {
+    pub pure fn with_flat_compiled(use_flat_compiled bool) ModelChecker {
         ModelChecker { version = "0.8.0", use_flat_compiled = use_flat_compiled }
     }
 
-    pure fn event_display_matches_action(ev_display Text, fault_action Text) Bool {
+    pure fn event_display_matches_action(ev_display Text, fault_action Text) bool {
         let ev_head = match ev_display.find("(") {
             Some(lp) => ev_display[0..lp]
             None => ev_display
@@ -314,7 +314,7 @@ impl ModelChecker {
         events List[Text],
         cycle_events List[Text],
         fault_action Text
-    ) Bool {
+    ) bool {
         var i = 0
         while i < len(events) {
             if ModelChecker.event_display_matches_action(events[i], fault_action) {
@@ -334,7 +334,7 @@ impl ModelChecker {
 
     pure fn validate_baseline_spec(
         spec McSpec,
-        baseline_status collections.Map[Text, Bool]
+        baseline_status collections.Map[Text, bool]
     ) Option[McCaseResult] {
         match spec.baseline {
             Some(bname) => {
@@ -603,7 +603,7 @@ impl ModelChecker {
                         jit_diag = saved_diag
                     }
                 }
-                var fault_trav Option[Bool] = None
+                var fault_trav Option[bool] = None
                 var final_passed = true
                 var final_kind = viol.kind
                 var final_reason Option[Text] = None
@@ -707,8 +707,8 @@ impl ModelChecker {
     pure fn run_single_spec(
         inout rt McRuntime,
         spec McSpec,
-        baseline_status collections.Map[Text, Bool],
-        use_flat_compiled Bool
+        baseline_status collections.Map[Text, bool],
+        use_flat_compiled bool
     ) McCaseResult {
         match ModelChecker.validate_baseline_spec(spec, baseline_status) {
             Some(err_case) => { return err_case }
@@ -721,7 +721,7 @@ impl ModelChecker {
     fn run_single_spec_jit(
         inout rt McRuntime,
         spec McSpec,
-        baseline_status collections.Map[Text, Bool],
+        baseline_status collections.Map[Text, bool],
         jit_opts McJitOptions
     ) McCaseResult
         ensures result.states_explored >= 0
@@ -767,7 +767,7 @@ impl ModelChecker {
     }
 
     /// Parses and exhaustively model-checks `src`, explicitly selecting flat-compiled fast path vs interpreter.
-    pub pure fn check_source_with_mode(src Text, use_flat_compiled Bool) McReport {
+    pub pure fn check_source_with_mode(src Text, use_flat_compiled bool) McReport {
         ModelChecker.check_source_with_deps_mode("<source>", src, [], use_flat_compiled)
     }
 
@@ -840,7 +840,7 @@ impl ModelChecker {
             Err(err) => { return McReport.new(source_path, [], [err]) }
         }
 
-        var baseline_status collections.Map[Text, Bool] = collections.Map.new()
+        var baseline_status collections.Map[Text, bool] = collections.Map.new()
         var results List[Option[McCaseResult]] = []
         var ri = 0
         while ri < specs.len()
@@ -892,7 +892,7 @@ impl ModelChecker {
         source_path Text,
         src Text,
         deps List[ct.ModuleSource],
-        use_flat_compiled Bool
+        use_flat_compiled bool
     ) McReport
         ensures result.source_path.len() == source_path.len()
     {
@@ -934,7 +934,7 @@ impl ModelChecker {
 
         // Run baseline cases first if needed; in source order baselines precede their paired negative controls,
         // and we also support forward-referenced baselines via two-pass execution!
-        var baseline_status collections.Map[Text, Bool] = collections.Map.new()
+        var baseline_status collections.Map[Text, bool] = collections.Map.new()
         var results List[Option[McCaseResult]] = []
         var ri = 0
         while ri < specs.len()

@@ -127,7 +127,7 @@ pure fn collect_default_expr_idents(
     arena syntax.AstArena,
     eid syntax.ExprId,
     inout out List[Text],
-    depth Int
+    depth int
 ) {
     if depth > 24 || !eid.is_some() {
         return
@@ -198,7 +198,7 @@ pure fn collect_default_stmts_idents(
     arena syntax.AstArena,
     stmts List[syntax.StmtId],
     inout out List[Text],
-    depth Int
+    depth int
 ) {
     if depth > 24 {
         return
@@ -223,7 +223,7 @@ pure fn collect_default_stmts_idents(
 pure fn find_circular_param_default_ref(
     arena syntax.AstArena,
     params List[syntax.ParamNode],
-    pi Int,
+    pi int,
     def_expr syntax.ExprId
 ) Option[Text] {
     var refs List[Text] = []
@@ -244,7 +244,7 @@ pure fn find_circular_param_default_ref(
 }
 
 /// Collects all named type references inside `tid` for declaration-site generic default cycle detection.
-pure fn collect_type_id_names(arena syntax.AstArena, tid syntax.TypeId, inout out List[Text], depth Int) {
+pure fn collect_type_id_names(arena syntax.AstArena, tid syntax.TypeId, inout out List[Text], depth int) {
     if depth > 16 || !tid.is_some() {
         return
     }
@@ -435,8 +435,8 @@ impl Resolver {
         ga syntax.GenericArgNode,
         subst GenericSubst,
         sp syntax.Span,
-        depth Int
-    ) Result[(Text, SemTypeId), Bool] {
+        depth int
+    ) Result[(Text, SemTypeId), bool] {
         if depth > 16 { return Ok(("_", self.types.ty_unknown())) }
         match gp.kind {
             syntax.GenericParamKind.GpConst => {
@@ -537,7 +537,7 @@ impl Resolver {
         arena syntax.AstArena,
         tid syntax.TypeId,
         subst GenericSubst,
-        depth Int
+        depth int
     ) (Text, SemTypeId) {
         if depth > 16 || !tid.is_some() {
             return ("Any", self.types.ty_unknown())
@@ -687,7 +687,7 @@ impl Resolver {
         gargs List[syntax.GenericArgNode],
         outer_subst GenericSubst,
         sp syntax.Span,
-        depth Int
+        depth int
     ) (Text, SemTypeId) {
         if depth > 16 {
             return (gde.name, gde.base_ty)
@@ -841,7 +841,7 @@ impl Resolver {
     /// Strict type equality check for generic type parameter inference conflict detection (Rule 2):
     /// distinguishes `Int` vs `Text`, `Bool` vs `Int`, `Matrix[3, 4, Float32]` vs `Matrix[3, 4, Float16]`,
     /// while treating `Any`/`Error` as non-conflicting.
-    pure fn generic_inferred_types_match(self, prev_key Text, prev_ty SemTypeId, cur_key Text, cur_ty SemTypeId) Bool {
+    pure fn generic_inferred_types_match(self, prev_key Text, prev_ty SemTypeId, cur_key Text, cur_ty SemTypeId) bool {
         if prev_key == "Any" || cur_key == "Any" || prev_key == "_" || cur_key == "_" {
             return true
         }
@@ -916,9 +916,9 @@ impl Resolver {
         formal_tid syntax.TypeId,
         actual_tid SemTypeId,
         inout subst GenericSubst,
-        inout had_conflict Bool,
+        inout had_conflict bool,
         sp syntax.Span,
-        depth Int
+        depth int
     ) {
         if depth > 12 || !formal_tid.is_some() {
             return
@@ -1081,7 +1081,7 @@ impl Resolver {
         inout self,
         arena syntax.AstArena,
         fd syntax.DeclNode,
-        param_offset Int,
+        param_offset int,
         call_gargs List[syntax.GenericArgNode],
         val_plan syntax.BindingPlan,
         arg_tys List[SemTypeId],
@@ -1273,13 +1273,13 @@ impl Resolver {
         eid syntax.ExprId,
         callee_name Text,
         owner_type Text,
-        has_self Bool,
+        has_self bool,
         decl_id syntax.DeclId,
         param_names List[Text],
         param_tys List[SemTypeId],
         base_ret_ty SemTypeId,
         call_gargs List[syntax.GenericArgNode],
-        arg_count Int,
+        arg_count int,
         arg_names List[Text],
         arg_tys List[SemTypeId],
         expected_ret_ty SemTypeId,

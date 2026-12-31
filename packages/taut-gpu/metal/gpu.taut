@@ -13,58 +13,58 @@ attr lean_model(pin Text)
 @ffi.link(framework = "Metal")
 @ffi.link(framework = "Foundation")
 extern "C" {
-    fn tn_metal_init() Int
-    fn tn_metal_device_name_cstr() Ptr[UInt8]
-    fn tn_metal_buf_create(data_ptr Ptr[UInt8], byte_len Int) Int
-    fn tn_metal_buf_read(handle Int, dst_ptr Ptr[UInt8], byte_len Int) Int
-    fn tn_metal_buf_free(handle Int) Int
-    fn tn_metal_compile_compute(msl_cstr Ptr[UInt8], fn_cstr Ptr[UInt8]) Int
-    fn tn_metal_pipe_free(handle Int) Int
+    fn tn_metal_init() int
+    fn tn_metal_device_name_cstr() Ptr[u8]
+    fn tn_metal_buf_create(data_ptr Ptr[u8], byte_len int) int
+    fn tn_metal_buf_read(handle int, dst_ptr Ptr[u8], byte_len int) int
+    fn tn_metal_buf_free(handle int) int
+    fn tn_metal_compile_compute(msl_cstr Ptr[u8], fn_cstr Ptr[u8]) int
+    fn tn_metal_pipe_free(handle int) int
     fn tn_metal_dispatch_compute4(
-        pipe Int,
-        b0 Int,
-        b1 Int,
-        b2 Int,
-        b3 Int,
-        gx Int,
-        gy Int,
-        gz Int,
-    ) Int
+        pipe int,
+        b0 int,
+        b1 int,
+        b2 int,
+        b3 int,
+        gx int,
+        gy int,
+        gz int,
+    ) int
     fn tn_metal_dispatch_threadgroups4(
-        pipe Int,
-        b0 Int,
-        b1 Int,
-        b2 Int,
-        b3 Int,
-        tgx Int,
-        tgy Int,
-        tgz Int,
-        tx Int,
-        ty Int,
-        tz Int,
-    ) Int
+        pipe int,
+        b0 int,
+        b1 int,
+        b2 int,
+        b3 int,
+        tgx int,
+        tgy int,
+        tgz int,
+        tx int,
+        ty int,
+        tz int,
+    ) int
     fn tn_metal_render_quads_offscreen(
-        quads_ptr Ptr[UInt8],
-        quad_count Int,
-        width Int,
-        height Int,
-        out_rgba_ptr Ptr[UInt8],
-    ) Int
-    fn tn_metal_plan_create(msl_cstr Ptr[UInt8], plan_cstr Ptr[UInt8], graph_cstr Ptr[UInt8]) Int
-    fn tn_metal_plan_set_input(plan_h Int, input_idx Int, buf_handle Int) Int
-    fn tn_metal_plan_set_output(plan_h Int, output_idx Int, buf_handle Int) Int
-    fn tn_metal_plan_set_dyn_m(plan_h Int, m_actual Int) Int
-    fn tn_metal_plan_bench_ms(plan_h Int, warmup Int, iters Int) Float
-    fn tn_metal_plan_bench_replay_ms(plan_h Int, steps Int, reps Int) Float
-    fn tn_metal_plan_bench_stream_ms(plan_h Int, weight_input_idx Int, layers Int, overlap Int, iters Int) Float
-    fn tn_metal_plan_info(plan_h Int, field_id Int) Int
-    fn tn_metal_plan_free(plan_h Int) Int
+        quads_ptr Ptr[u8],
+        quad_count int,
+        width int,
+        height int,
+        out_rgba_ptr Ptr[u8],
+    ) int
+    fn tn_metal_plan_create(msl_cstr Ptr[u8], plan_cstr Ptr[u8], graph_cstr Ptr[u8]) int
+    fn tn_metal_plan_set_input(plan_h int, input_idx int, buf_handle int) int
+    fn tn_metal_plan_set_output(plan_h int, output_idx int, buf_handle int) int
+    fn tn_metal_plan_set_dyn_m(plan_h int, m_actual int) int
+    fn tn_metal_plan_bench_ms(plan_h int, warmup int, iters int) float
+    fn tn_metal_plan_bench_replay_ms(plan_h int, steps int, reps int) float
+    fn tn_metal_plan_bench_stream_ms(plan_h int, weight_input_idx int, layers int, overlap int, iters int) float
+    fn tn_metal_plan_info(plan_h int, field_id int) int
+    fn tn_metal_plan_free(plan_h int) int
 }
 
 /// `@linear` Op-Agnostic Compiled `@gpu.graph` Execution Plan (Static Arena + PGO Auto-Tune + Single-CB + ICB Replay + Async Overlap).
 @linear
 pub record GpuGraphPlan {
-    pub handle Int
+    pub handle int
 }
 
 impl GpuGraphPlan {
@@ -73,40 +73,40 @@ impl GpuGraphPlan {
         GpuGraphPlan { handle = h }
     }
 
-    pub fn bind_input(inout self, idx Int, inout buf GpuBuffer) Bool {
+    pub fn bind_input(inout self, idx int, inout buf GpuBuffer) bool {
         unsafe { tn_metal_plan_set_input(self.handle, idx, buf.handle) != 0 }
     }
 
-    pub fn bind_output(inout self, idx Int, inout buf GpuBuffer) Bool {
+    pub fn bind_output(inout self, idx int, inout buf GpuBuffer) bool {
         unsafe { tn_metal_plan_set_output(self.handle, idx, buf.handle) != 0 }
     }
 
-    pub fn set_dyn_m(inout self, m_actual Int) Bool {
+    pub fn set_dyn_m(inout self, m_actual int) bool {
         unsafe { tn_metal_plan_set_dyn_m(self.handle, m_actual) != 0 }
     }
 
-    pub fn bench_ms(inout self, warmup Int, iters Int) Float {
+    pub fn bench_ms(inout self, warmup int, iters int) float {
         unsafe { tn_metal_plan_bench_ms(self.handle, warmup, iters) }
     }
 
-    pub fn bench_replay_ms(inout self, steps Int, reps Int) Float {
+    pub fn bench_replay_ms(inout self, steps int, reps int) float {
         unsafe { tn_metal_plan_bench_replay_ms(self.handle, steps, reps) }
     }
 
-    pub fn bench_stream_ms(inout self, weight_input_idx Int, layers Int, overlap Bool, iters Int) Float {
+    pub fn bench_stream_ms(inout self, weight_input_idx int, layers int, overlap bool, iters int) float {
         let ov = if overlap { 1 } else { 0 }
         unsafe { tn_metal_plan_bench_stream_ms(self.handle, weight_input_idx, layers, ov, iters) }
     }
 
-    pub fn arena_bytes(inout self) Int { unsafe { tn_metal_plan_info(self.handle, 0) } }
-    pub fn naive_arena_bytes(inout self) Int { unsafe { tn_metal_plan_info(self.handle, 1) } }
-    pub fn pgo_cands(inout self) Int { unsafe { tn_metal_plan_info(self.handle, 2) } }
-    pub fn pgo_winner(inout self) Int { unsafe { tn_metal_plan_info(self.handle, 3) } }
-    pub fn num_dispatches(inout self) Int { unsafe { tn_metal_plan_info(self.handle, 4) } }
-    pub fn donated_bytes(inout self) Int { unsafe { tn_metal_plan_info(self.handle, 5) } }
-    pub fn active_bucket(inout self) Int { unsafe { tn_metal_plan_info(self.handle, 6) } }
-    pub fn icb_active(inout self) Int { unsafe { tn_metal_plan_info(self.handle, 7) } }
-    pub fn zero1_saved_bytes(inout self) Int { unsafe { tn_metal_plan_info(self.handle, 8) } }
+    pub fn arena_bytes(inout self) int { unsafe { tn_metal_plan_info(self.handle, 0) } }
+    pub fn naive_arena_bytes(inout self) int { unsafe { tn_metal_plan_info(self.handle, 1) } }
+    pub fn pgo_cands(inout self) int { unsafe { tn_metal_plan_info(self.handle, 2) } }
+    pub fn pgo_winner(inout self) int { unsafe { tn_metal_plan_info(self.handle, 3) } }
+    pub fn num_dispatches(inout self) int { unsafe { tn_metal_plan_info(self.handle, 4) } }
+    pub fn donated_bytes(inout self) int { unsafe { tn_metal_plan_info(self.handle, 5) } }
+    pub fn active_bucket(inout self) int { unsafe { tn_metal_plan_info(self.handle, 6) } }
+    pub fn icb_active(inout self) int { unsafe { tn_metal_plan_info(self.handle, 7) } }
+    pub fn zero1_saved_bytes(inout self) int { unsafe { tn_metal_plan_info(self.handle, 8) } }
 
     pub fn destroy(self) {
         unsafe { tn_metal_plan_free(self.handle) }
@@ -116,42 +116,42 @@ impl GpuGraphPlan {
 /// Bit-exact 48-byte GPU POD instance descriptor shared across CPU, Metal MSL, and WebGPU WGSL.
 @gpu.struct("std430")
 pub record QuadInstance {
-    pub x        Float32
-    pub y        Float32
-    pub w        Float32
-    pub h        Float32
-    pub r        Float32
-    pub g        Float32
-    pub b        Float32
-    pub a        Float32
-    pub radius   Float32
-    pub border_w Float32
-    pub br       Float32
-    pub bg       Float32
+    pub x        f32
+    pub y        f32
+    pub w        f32
+    pub h        f32
+    pub r        f32
+    pub g        f32
+    pub b        f32
+    pub a        f32
+    pub radius   f32
+    pub border_w f32
+    pub br       f32
+    pub bg       f32
 }
 
 /// `@linear` GPU VRAM Buffer handle — statically guaranteed never to leak or be used after free!
 @linear
 pub record GpuBuffer {
-    pub handle   Int
-    pub byte_len Int
+    pub handle   int
+    pub byte_len int
 }
 
 /// `@linear` GPU Compute Pipeline handle — must be explicitly destroyed after dispatching!
 @linear
 pub record GpuComputePipeline {
-    pub handle Int
+    pub handle int
 }
 
 /// `@linear` Batched 120fps Quad Render Pass — accumulates instanced quads (`inout self` borrow)
 /// and submits a single GPU draw call (`self` consume) into an RGBA8 framebuffer!
 @linear
 pub record GpuQuadPass {
-    floats     List[Float32]
-    quad_count Int
+    floats     List[f32]
+    quad_count int
 }
 
-pub fn gpu_init() Bool {
+pub fn gpu_init() bool {
     unsafe { tn_metal_init() != 0 }
 }
 
@@ -160,27 +160,27 @@ pub fn gpu_device_name() Text {
 }
 
 impl GpuBuffer {
-    pub fn from_f32_list(xs List[Float32]) GpuBuffer {
+    pub fn from_f32_list(xs List[f32]) GpuBuffer {
         let nbytes = xs.len() * 4
         let h = unsafe { tn_metal_buf_create(list_data_ptr(xs), nbytes) }
         GpuBuffer { handle = h, byte_len = nbytes }
     }
 
     /// Uploads a flat unboxed 2-byte `List[Float16]` directly to GPU VRAM (half memory bandwidth!).
-    pub fn from_f16_list(xs List[Float16]) GpuBuffer {
+    pub fn from_f16_list(xs List[f16]) GpuBuffer {
         let nbytes = xs.len() * 2
         let h = unsafe { tn_metal_buf_create(list_data_ptr(xs), nbytes) }
         GpuBuffer { handle = h, byte_len = nbytes }
     }
 
     /// Uploads a flat unboxed 2-byte `List[BFloat16]` directly to GPU VRAM (half memory bandwidth!).
-    pub fn from_bf16_list(xs List[BFloat16]) GpuBuffer {
+    pub fn from_bf16_list(xs List[bf16]) GpuBuffer {
         let nbytes = xs.len() * 2
         let h = unsafe { tn_metal_buf_create(list_data_ptr(xs), nbytes) }
         GpuBuffer { handle = h, byte_len = nbytes }
     }
 
-    pub fn from_u32_list(xs List[UInt32]) GpuBuffer {
+    pub fn from_u32_list(xs List[u32]) GpuBuffer {
         let nbytes = xs.len() * 4
         let h = unsafe { tn_metal_buf_create(list_data_ptr(xs), nbytes) }
         GpuBuffer { handle = h, byte_len = nbytes }
@@ -192,19 +192,19 @@ impl GpuBuffer {
         GpuBuffer { handle = h, byte_len = nbytes }
     }
 
-    pub fn uninit(byte_len Int where self > 0) GpuBuffer {
+    pub fn uninit(byte_len int where self > 0) GpuBuffer {
         let h = unsafe { tn_metal_buf_create(null_ptr(), byte_len) }
         GpuBuffer { handle = h, byte_len }
     }
 
     /// Borrows `self` (`inout self`) and reads GPU compute results back into `out`.
-    pub fn read_into_f32(inout self, inout out List[Float32]) Int {
+    pub fn read_into_f32(inout self, inout out List[f32]) int {
         let nbytes = out.len() * 4
         unsafe { tn_metal_buf_read(self.handle, list_data_ptr(out), nbytes) }
     }
 
     /// Borrows `self` (`inout self`) and reads 2-byte `Float16` GPU results back into `out`.
-    pub fn read_into_f16(inout self, inout out List[Float16]) Int {
+    pub fn read_into_f16(inout self, inout out List[f16]) int {
         let nbytes = out.len() * 2
         unsafe { tn_metal_buf_read(self.handle, list_data_ptr(out), nbytes) }
     }
@@ -228,10 +228,10 @@ impl GpuComputePipeline {
         inout b1 GpuBuffer,
         inout b2 GpuBuffer,
         inout b3 GpuBuffer,
-        gx Int,
-        gy Int,
-        gz Int,
-    ) Bool {
+        gx int,
+        gy int,
+        gz int,
+    ) bool {
         unsafe {
             tn_metal_dispatch_compute4(self.handle, b0.handle, b1.handle, b2.handle, b3.handle, gx, gy, gz) != 0
         }
@@ -244,9 +244,9 @@ impl GpuComputePipeline {
         inout b1 GpuBuffer,
         inout b2 GpuBuffer,
         inout b3 GpuBuffer,
-        tgx Int, tgy Int, tgz Int,
-        tx Int, ty Int, tz Int,
-    ) Bool {
+        tgx int, tgy int, tgz int,
+        tx int, ty int, tz int,
+    ) bool {
         unsafe {
             tn_metal_dispatch_threadgroups4(
                 self.handle, b0.handle, b1.handle, b2.handle, b3.handle,
@@ -263,7 +263,7 @@ impl GpuComputePipeline {
 
 impl GpuQuadPass {
     pub fn begin() GpuQuadPass {
-        let empty List[Float32] = []
+        let empty List[f32] = []
         GpuQuadPass { floats = empty, quad_count = 0 }
     }
 
@@ -271,9 +271,9 @@ impl GpuQuadPass {
     @lean_model("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_gpu_quad_pass_contract")
     pub fn push_quad(
         inout self,
-        x Float32, y Float32, w Float32, h Float32,
-        r Float32, g Float32, b Float32, a Float32,
-        radius Float32, border_w Float32, br Float32, bg Float32,
+        x f32, y f32, w f32, h f32,
+        r f32, g f32, b f32, a f32,
+        radius f32, border_w f32, br f32, bg f32,
     ) {
         self.floats.push(x)
         self.floats.push(y)
@@ -296,8 +296,8 @@ impl GpuQuadPass {
     /// returning the rendered `width * height * 4` RGBA8 framebuffer bytes!
     pub fn submit_offscreen(
         self,
-        width Int where 1 <= self && self <= 4096,
-        height Int where 1 <= self && self <= 4096
+        width int where 1 <= self && self <= 4096,
+        height int where 1 <= self && self <= 4096
     ) Bytes {
         let total = width * height * 4
         var rgba = bytes_filled(total, 0)

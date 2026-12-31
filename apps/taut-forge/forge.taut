@@ -31,11 +31,11 @@ import std.time
 // 1. Formally Verified Domain Types & @derive DTOs
 // =========================================================================
 
-pub alias OrderId    = Int where self > 0
-pub alias PriceCents = Int where self >= 1 && self <= 10000000
-pub alias OrderQty   = Int where self >= 1 && self <= 10000
-pub alias RoleLevel  = Int where self >= 0 && self <= 3
-pub alias RateCap    = Int where self >= 1 && self <= 100000
+pub alias OrderId    = int where self > 0
+pub alias PriceCents = int where self >= 1 && self <= 10000000
+pub alias OrderQty   = int where self >= 1 && self <= 10000
+pub alias RoleLevel  = int where self >= 0 && self <= 3
+pub alias RateCap    = int where self >= 1 && self <= 100000
 
 pub const ROLE_GUEST    RoleLevel = 0
 pub const ROLE_USER     RoleLevel = 1
@@ -69,7 +69,7 @@ pub record OrderDto {
     sku         Text
     price_cents PriceCents
     qty         OrderQty
-    total_cents types.NonNegative[Int]
+    total_cents types.NonNegative[int]
     owner       Text
     status      Text
 }
@@ -82,16 +82,16 @@ pub record RateLimiter {
     capacity   RateCap
     tokens     AtomicInt
     last_ns    AtomicInt
-    refill_ps  types.Positive[Int]
+    refill_ps  types.Positive[int]
     limited    AtomicInt
 }
 
 pub pure fn compute_refilled_tokens(
-    cur types.NonNegative[Int],
-    elapsed_ms types.NonNegative[Int],
-    refill_ps types.Positive[Int],
+    cur types.NonNegative[int],
+    elapsed_ms types.NonNegative[int],
+    refill_ps types.Positive[int],
     cap RateCap,
-) types.NonNegative[Int]
+) types.NonNegative[int]
     ensures 0 <= result && result <= cap
     ensures cur <= cap => result >= cur
 {
@@ -101,7 +101,7 @@ pub pure fn compute_refilled_tokens(
 }
 
 /// Formally verified order total calculation proving exact positive billing without overflow.
-pub pure fn compute_order_total(price PriceCents, qty OrderQty) types.Positive[Int]
+pub pure fn compute_order_total(price PriceCents, qty OrderQty) types.Positive[int]
     requires 1 <= price && price <= 10000000
     requires 1 <= qty && qty <= 10000
     ensures result == price * qty && 1 <= result && result <= 100000000000
@@ -111,9 +111,9 @@ pub pure fn compute_order_total(price PriceCents, qty OrderQty) types.Positive[I
 
 /// Formally verified average latency calculation (elides div-by-zero statically).
 pub pure fn compute_avg_latency_us(
-    total_lat_us types.NonNegative[Int],
-    reqs types.NonNegative[Int],
-) types.NonNegative[Int]
+    total_lat_us types.NonNegative[int],
+    reqs types.NonNegative[int],
+) types.NonNegative[int]
     ensures reqs == 0 => result == 0
     ensures reqs > 0 => result == total_lat_us / reqs
 {
@@ -123,7 +123,7 @@ pub pure fn compute_avg_latency_us(
 /// Immutable verified token-bucket window snapshot preserving `used <= capacity`.
 pub record RateWindowQuota {
     capacity RateCap
-    used     types.NonNegative[Int]
+    used     types.NonNegative[int]
     where used <= capacity
 }
 
@@ -134,13 +134,13 @@ impl RateWindowQuota {
         RateWindowQuota { capacity, used = 0 }
     }
 
-    pub pure fn remaining(self) types.NonNegative[Int]
+    pub pure fn remaining(self) types.NonNegative[int]
         ensures result == self.capacity - self.used && result >= 0
     {
         self.capacity - self.used
     }
 
-    pub pure fn try_consume(self, count types.Positive[Int]) (RateWindowQuota, Bool) {
+    pub pure fn try_consume(self, count types.Positive[int]) (RateWindowQuota, bool) {
         if count <= self.capacity - self.used {
             (RateWindowQuota { capacity = self.capacity, used = self.used + count }, true)
         } else {
@@ -151,7 +151,7 @@ impl RateWindowQuota {
 
 /// Linear typestate ticket guaranteeing every order mutation is explicitly committed or aborted (`E0821`).
 @linear pub record OrderAuditTicket {
-    order_total types.Positive[Int]
+    order_total types.Positive[int]
 }
 
 impl OrderAuditTicket {
@@ -159,13 +159,13 @@ impl OrderAuditTicket {
         OrderAuditTicket { order_total = compute_order_total(price, qty) }
     }
 
-    pub pure fn commit(self) types.Positive[Int]
+    pub pure fn commit(self) types.Positive[int]
         ensures result == self.order_total
     {
         self.order_total
     }
 
-    pub pure fn abort(self) Int
+    pub pure fn abort(self) int
         ensures result == 0
     {
         0
@@ -174,13 +174,13 @@ impl OrderAuditTicket {
 
 /// In-place zero-CoW latency histogram bucket increment (`@mem.no_cow`).
 @mem.no_cow
-pub pure fn forge_record_latency_bucket(inout buckets List[Int], bucket_idx Int)
+pub pure fn forge_record_latency_bucket(inout buckets List[int], bucket_idx int)
     requires 0 <= bucket_idx && bucket_idx < len(buckets)
 {
     buckets[bucket_idx] = buckets[bucket_idx] + 1
 }
 
-pub fn rate_limiter_new(cap RateCap, refill_per_sec types.Positive[Int]) RateLimiter {
+pub fn rate_limiter_new(cap RateCap, refill_per_sec types.Positive[int]) RateLimiter {
     RateLimiter {
         capacity = cap,
         tokens = AtomicInt.new(cap),
@@ -192,7 +192,7 @@ pub fn rate_limiter_new(cap RateCap, refill_per_sec types.Positive[Int]) RateLim
 
 impl RateLimiter {
     /// Atomically attempts to consume 1 token; returns remaining tokens (>= 0) or -1 if throttled.
-    pub fn try_acquire(self) Int {
+    pub fn try_acquire(self) int {
         let now = time.monotonic_ns()
         let prev_ns = self.last_ns.load(sync.ORDER_SEQ_CST)
         let diff_ns = now - prev_ns
@@ -273,7 +273,7 @@ pub pure fn role_level_from_name(role Text) RoleLevel
 pub record ForgeJwtPayload {
     sub  Text
     role Text
-    lvl  Int
+    lvl  int
 }
 
 @derive(Serialize)
@@ -295,14 +295,14 @@ pub record ForgeError {
 
 @derive(Serialize)
 pub record ForgeDeletedResp {
-    pub deleted Bool
-    pub id      Int
+    pub deleted bool
+    pub id      int
 }
 
 @derive(Serialize)
 pub record ForgeRateLimitError {
     error           Text
-    retry_after_sec Int
+    retry_after_sec int
 }
 
 @derive(Serialize)
@@ -311,15 +311,15 @@ pub record ForgeHealthResp {
     pub framework Text
     pub engine    Text
     pub sqlite    Text
-    pub verified  Bool
+    pub verified  bool
 }
 
 @derive(Serialize)
 pub record ForgeH2Probe {
     protocol    Text
-    frame_bytes Int
-    stream_id   Int
-    verified    Bool
+    frame_bytes int
+    stream_id   int
+    verified    bool
 }
 
 @derive(Serialize)
@@ -341,7 +341,7 @@ pub record ForgeSseSecurityEvent {
 pub record ForgeSseStorageEvent {
     pub kind              Text
     pub engine            Text
-    pub check_constraints Bool
+    pub check_constraints bool
 }
 
 pub pure fn forge_sign_jwt(username Text, role Text, secret Text) Text {
@@ -495,7 +495,7 @@ pub pure fn sql_quote_text(raw Text) Text {
 
 pub record ForgeStore {
     db   sqlite.SqliteDb
-    lock Mutex[Int]
+    lock Mutex[int]
 }
 
 pub fn forge_store_open(db_path Text) Result[ForgeStore, Text] {
@@ -538,7 +538,7 @@ pub fn forge_store_open(db_path Text) Result[ForgeStore, Text] {
 }
 
 impl ForgeStore {
-    pub fn count_orders(self) Result[Int, Text] {
+    pub fn count_orders(self) Result[int, Text] {
         self.lock.lock()
         let res = self.db.query_int("SELECT COUNT(*) FROM orders;")
         self.lock.unlock()
@@ -568,7 +568,7 @@ impl ForgeStore {
                 } else {
                     let oid OrderId = raw_id
                     let ticket = OrderAuditTicket.begin(req.price_cents, req.qty)
-                    let total types.NonNegative[Int] = ticket.commit()
+                    let total types.NonNegative[int] = ticket.commit()
                     Ok(OrderDto {
                             id = oid,
                             sku = req.sku,
@@ -612,7 +612,7 @@ impl ForgeStore {
         }
     }
 
-    pub fn delete_order(self, oid OrderId) Result[Int, Text] {
+    pub fn delete_order(self, oid OrderId) Result[int, Text] {
         let sql = "DELETE FROM orders WHERE id = " ++ text.from_int(oid) ++ ";"
         self.lock.lock()
         let res = self.db.exec(sql)

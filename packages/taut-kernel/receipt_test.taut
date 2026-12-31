@@ -733,7 +733,7 @@ pure fn mk_sample_three_surfaces(
     cone_sha Text,
     checker_layer Text,
     req_status Text,
-    survived Int,
+    survived int,
     neg_wits List[json.JsonValue],
     overall_v Text
 ) json.JsonValue {

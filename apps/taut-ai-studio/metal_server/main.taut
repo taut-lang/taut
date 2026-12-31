@@ -29,7 +29,7 @@ import taut_ai_studio as studio_core
 import std.os.env
 import std.os.net
 
-fn write_all(fd Int, s Text) Bool {
+fn write_all(fd int, s Text) bool {
     let total = len(s)
     var off = 0
     while off < total {
@@ -41,7 +41,7 @@ fn write_all(fd Int, s Text) Bool {
     true
 }
 
-fn send_http(fd Int, status Int, reason Text, ctype Text, body Text) {
+fn send_http(fd int, status int, reason Text, ctype Text, body Text) {
     let hdr = "HTTP/1.1 " ++ text.from_int(status) ++ " " ++ reason ++
         "\r\nContent-Type: " ++ ctype ++
         "\r\nAccess-Control-Allow-Origin: *" ++
@@ -59,16 +59,16 @@ fn send_http(fd Int, status Int, reason Text, ctype Text, body Text) {
 record StudioLlmHealth {
     model   Text
     arch    Text
-    layers  Int
-    d_model Int
-    vram_mb Int
+    layers  int
+    d_model int
+    vram_mb int
 }
 
 @derive(Serialize)
 record StudioImageHealth {
     diffusion_worker    Text
-    mps_enabled         Bool
-    native_pbr_fallback Bool
+    mps_enabled         bool
+    native_pbr_fallback bool
 }
 
 @derive(Serialize)
@@ -87,12 +87,12 @@ record MetalImageData {
 
 @derive(Serialize)
 record MetalImageResp {
-    created    Int
+    created    int
     backend    Text
-    width      Int
-    height     Int
-    latency_ms Int
-    bytes      Int
+    width      int
+    height     int
+    latency_ms int
+    bytes      int
     data       List[MetalImageData]
 }
 
@@ -104,7 +104,7 @@ record MetalModelCard {
     @serde.rename("type")
     kind     Text
     @serde.skip_if_none
-    available Option[Bool]
+    available Option[bool]
 }
 
 @derive(Serialize)
@@ -118,7 +118,7 @@ record StudioErrorResp {
     error Text
 }
 
-fn read_http_req(fd Int) Option[http.HttpRequest] {
+fn read_http_req(fd int) Option[http.HttpRequest] {
     var rbuf = Bytes.new(8192)
     var guard = 0
     while guard < 128 {
@@ -136,7 +136,7 @@ fn read_http_req(fd Int) Option[http.HttpRequest] {
     None
 }
 
-pure fn parse_image_id_from_path(path Text) Int {
+pure fn parse_image_id_from_path(path Text) int {
     // Matches `/images/123.png`
     if !path.starts_with("/images/") || !path.ends_with(".png") { return -1 }
     let inner = path[8..len(path) - 4]
@@ -163,7 +163,7 @@ pure fn model_basename(path Text) Text {
     if slash >= 0 && slash + 1 < n { path[slash + 1..n] } else { path }
 }
 
-pub fn main() Int {
+pub fn main() int {
     let model_env = env.Env.get("TAUT_MODEL").unwrap_or("")
     let model_path = if len(model_env) > 0 { model_env } else { "/tmp/models/v6/Llama-3.2-1B-Instruct-Q4_0.gguf" }
     let addr_env = env.Env.get("TAUT_AI_ADDR").unwrap_or("")
@@ -309,7 +309,7 @@ pub fn main() Int {
                         let _first_raw = llm.prefill(ptoks)
                         var next_tok = llm.sample(temperature=0.35, top_k=40, top_p=0.92, seed=2026 + req_seq)
                         let t_first = ai.now_ms()
-                        let ttft = (t_first - t_start + 0.5).as!(Int)
+                        let ttft = (t_first - t_start + 0.5).as!(int)
                         let safe_ttft = if ttft < 1 { 1 } else { ttft }
 
                         if is_stream {
@@ -346,13 +346,13 @@ pub fn main() Int {
                         let t_end = ai.now_ms()
                         let decode_ms = t_end - t_first
                         let tps_f = if decode_ms > 0.5 && n_gen > 1 {
-                            (((n_gen - 1).as(Float)) * 1000.0) / decode_ms
+                            (((n_gen - 1).as(float)) * 1000.0) / decode_ms
                         } else if t_end - t_start > 0.5 {
-                            ((n_gen.as(Float)) * 1000.0) / (t_end - t_start)
+                            ((n_gen.as(float)) * 1000.0) / (t_end - t_start)
                         } else {
                             0.0
                         }
-                        let tps_x10 = (tps_f * 10.0 + 0.5).as!(Int)
+                        let tps_x10 = (tps_f * 10.0 + 0.5).as!(int)
                         let safe_tps = if tps_x10 < 0 { 0 } else { tps_x10 }
                         total_gen_toks += n_gen
                         last_ttft_ms = safe_ttft
@@ -423,7 +423,7 @@ pub fn main() Int {
                         if !handled {
                             let t0 = ai.now_ms()
                             let (png, resp_json) = studio_core.generate_native_image_json(prompt, iw, ih, img_url)
-                            let dt_ms = (ai.now_ms() - t0 + 0.5).as!(Int)
+                            let dt_ms = (ai.now_ms() - t0 + 0.5).as!(int)
                             png_gallery = push(png_gallery, png.to_text())
                             send_http(cfd, 200, "OK", "application/json", resp_json)
                             io.println(f"[taut-ai-studio] image #{img_id} via taut-native-pbr {iw}x{ih} in {dt_ms}ms ({png.len()} bytes)")

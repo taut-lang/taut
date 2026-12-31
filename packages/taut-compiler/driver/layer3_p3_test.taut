@@ -10,7 +10,7 @@ import std.testing
 import taut_kernel as tk
 import taut_verify_pure as tv
 
-fn p3_lsp_query_goals(uri Text, src Text, line0 Int, char0 Int) Text {
+fn p3_lsp_query_goals(uri Text, src Text, line0 int, char0 int) Text {
     var sess = DriverLspSession.new()
     let open_msg = json.JsonValue.object()
     .set("jsonrpc", json.JStr("2.0"))
@@ -67,7 +67,7 @@ fn test_p3_d1_universes_strict_positivity_and_indexed_inductive_families() {
         ++ "    VNil : Vec[T, Nat.zero]\n"
         ++ "    VCons(head: T, k: Nat, tail: Vec[T, k]) : Vec[T, Nat.succ(k)]\n"
         ++ "}\n"
-        ++ "pub pure fn id_pos(x Int) Int requires x >= 0 ensures result == x { x }\n"
+        ++ "pub pure fn id_pos(x int) int requires x >= 0 ensures result == x { x }\n"
     let rep = tv.PureVerifier.check_source(ok_src, false)
     let d0 = if rep.diagnostics.len() > 0 { rep.diagnostics[0].format() } else { "" }
     testing.assert_true(rep.ok, "valid P3 inductives must pass: " ++ d0)
@@ -122,7 +122,7 @@ fn test_p3_d1_universes_strict_positivity_and_indexed_inductive_families() {
     testing.assert_true(!r_noimp.ok && r_noimp.has_code(tv.DiagCode.E0750), "@proof.inductive without import std.proof must reject with E0750")
 
     // 6. Zero leakage: ordinary program without `import std.proof` using `Prop`/`Nat`/`Fin`/`Type` as identifiers
-    let ord_src = "pub pure fn ordinary(Prop Int, Nat Int, Fin Int) Int\n"
+    let ord_src = "pub pure fn ordinary(Prop int, Nat int, Fin int) int\n"
         ++ "    requires Prop >= 0 && Prop < 100 && Nat >= 0 && Nat < 100 && Fin >= 0 && Fin < 100\n"
         ++ "    ensures result == Prop + Nat + Fin\n"
         ++ "{\n"
@@ -176,7 +176,7 @@ fn test_p3_d2_unbounded_nat_truncated_sub_and_d08_machine_int_bridge() {
         ++ "{\n"
         ++ "    n.as(Int)\n"
         ++ "}\n"
-        ++ "pub proof fn nat_to_u8_guarded(n Nat) UInt8\n"
+        ++ "pub proof fn nat_to_u8_guarded(n Nat) u8\n"
         ++ "    requires n < 256\n"
         ++ "{\n"
         ++ "    n.as(UInt8)\n"
@@ -213,7 +213,7 @@ fn test_p3_d2_unbounded_nat_truncated_sub_and_d08_machine_int_bridge() {
 
     // 7. Negative: insufficient range evidence (`n <= INT64_MAX` into `UInt8`) -> MUST REJECT (`E0413`)!
     let br_narrow = "import std.proof\n"
-        ++ "pub proof fn bad_narrow(n Nat) UInt8\n"
+        ++ "pub proof fn bad_narrow(n Nat) u8\n"
         ++ "    requires n <= INT64_MAX\n"
         ++ "{\n"
         ++ "    n.as(UInt8)\n"
@@ -329,7 +329,7 @@ fn test_p3_d4_well_founded_recursion_and_explicit_axiom_receipts() {
         ++ "        Nat.succ(k) => struct_rec(k)\n"
         ++ "    }\n"
         ++ "}\n"
-        ++ "pub pure fn clean_rt(x Int) Int requires x >= 0 ensures result >= 0 { x }\n"
+        ++ "pub pure fn clean_rt(x int) int requires x >= 0 ensures result >= 0 { x }\n"
     let r_wf = tv.PureVerifier.check_source(wf_ok, false)
     let wfe = if r_wf.diagnostics.len() > 0 { r_wf.diagnostics[0].format() } else { "" }
     testing.assert_true(r_wf.ok, "valid well-founded & structural proof recursion must pass: " ++ wfe)
@@ -372,7 +372,7 @@ fn test_p3_d4_well_founded_recursion_and_explicit_axiom_receipts() {
         ++ "pub proof fn lemma_b(p Prop, q Prop) Prop {\n"
         ++ "    lemma_a(p, q)\n"
         ++ "}\n"
-        ++ "pub pure fn rt_fn(x Int) Int requires x >= 0 ensures result >= 0 { x }\n"
+        ++ "pub pure fn rt_fn(x int) int requires x >= 0 ensures result >= 0 { x }\n"
     let r_ax = tv.PureVerifier.check_source(ax_src, false)
     let axe = if r_ax.diagnostics.len() > 0 { r_ax.diagnostics[0].format() } else { "" }
     testing.assert_true(r_ax.ok, "explicit @proof.axiom module must verify structurally: " ++ axe)
@@ -452,7 +452,7 @@ fn test_p3_d5_goal_view_parity_indexed_branch_hyps_and_zero_byte_kbc_erasure() {
     testing.assert_eq(cli_json, lsp_json, "CLI --proof-goals and LSP taut/proofGoals MUST produce identical JSON")
 
     // 2. Bit-Exact 0-Byte / 0-Symbol Runtime KBC Erasure!
-    let plain_rt = "pub pure fn add_one(x Int) Int\n"
+    let plain_rt = "pub pure fn add_one(x int) int\n"
         ++ "    requires x >= 0 && x < 100\n"
         ++ "    ensures result == x + 1\n"
         ++ "{\n"
@@ -518,7 +518,7 @@ fn test_p3_d6_adversarial_omitted_match_nat_bridge_and_p1_p3_sealed_cert_export(
     //    non-Nat indexed `IsTrue[b: Bool] : Prop`, and checked `.as?(Int)` + guarded `UInt64`!
     let adv_ok = "import std.proof\n"
         ++ "@proof.inductive\n"
-        ++ "pub enum IsTrue[b: Bool] : Prop {\n"
+        ++ "pub enum IsTrue[b: bool] : Prop {\n"
         ++ "    ReflTrue : IsTrue[true]\n"
         ++ "}\n"
         ++ "pub proof fn elim_fin_trunc_sub(f Fin[0 - 1]) Int {\n"
@@ -534,7 +534,7 @@ fn test_p3_d6_adversarial_omitted_match_nat_bridge_and_p1_p3_sealed_cert_export(
         ++ "pub proof fn checked_and_u64(n Nat) Option[Int] {\n"
         ++ "    n.as?(Int)\n"
         ++ "}\n"
-        ++ "pub proof fn guarded_u64(n Nat) UInt64\n"
+        ++ "pub proof fn guarded_u64(n Nat) u64\n"
         ++ "    requires n <= 1000\n"
         ++ "{\n"
         ++ "    n.as(UInt64)\n"
@@ -566,16 +566,16 @@ fn test_p3_d6_adversarial_omitted_match_nat_bridge_and_p1_p3_sealed_cert_export(
     testing.assert_true(tv.PureVerifier.check_source(bad_bang, false).has_code(tv.DiagCode.E0413), "n.as!(Int) MUST reject E0413")
     let bad_wrap = "import std.proof\npub proof fn bad_wrap(n Nat) Int { n.wrapping_as(Int) }\n"
     testing.assert_true(tv.PureVerifier.check_source(bad_wrap, false).has_code(tv.DiagCode.E0413), "n.wrapping_as(Int) MUST reject E0413")
-    let bad_u64 = "import std.proof\npub proof fn bad_u64(n Nat) UInt64 { n.as(UInt64) }\n"
+    let bad_u64 = "import std.proof\npub proof fn bad_u64(n Nat) u64 { n.as(u64) }\n"
     testing.assert_true(tv.PureVerifier.check_source(bad_u64, false).has_code(tv.DiagCode.E0413), "unguarded n.as(UInt64) MUST reject E0413")
-    let bad_i32 = "import std.proof\npub proof fn bad_i32(n Nat) Int32 { n.as(Int32) }\n"
+    let bad_i32 = "import std.proof\npub proof fn bad_i32(n Nat) i32 { n.as(i32) }\n"
     testing.assert_true(tv.PureVerifier.check_source(bad_i32, false).has_code(tv.DiagCode.E0413), "unguarded n.as(Int32) MUST reject E0413")
     let bad_plus1 = "import std.proof\npub proof fn bad_plus1(n Nat) Int\n    requires n <= INT64_MAX\n{\n    (n + 1).as(Int)\n}\n"
     testing.assert_true(tv.PureVerifier.check_source(bad_plus1, false).has_code(tv.DiagCode.E0413), "(n + 1).as(Int) under n <= INT64_MAX MUST reject E0413")
 
     // 4. Combined P1 + P3 sealed receipt (`dep_kernel_bindings` == `dep_kernel_certs`) + `--dep-cert-out` export!
     let p1_p3_src = "import std.proof\n"
-        ++ "pub enum MyList {\n    Nil\n    Cons(Int, MyList)\n}\n"
+        ++ "pub enum MyList {\n    Nil\n    Cons(int, MyList)\n}\n"
         ++ "pure fn my_app(xs MyList, ys MyList) MyList {\n"
         ++ "    match xs {\n        MyList.Nil => ys\n        MyList.Cons(h, t) => MyList.Cons(h, my_app(t, ys))\n    }\n"
         ++ "}\n"

@@ -10,7 +10,7 @@ import std.text
 import taut_compiler.syntax
 
 /// Canonical algebraic wrapper family tag (`D-86`).
-@ffi.repr(UInt8)
+@ffi.repr(u8)
 @derive(Eq)
 pub enum AlgKind {
     AlgNone       = 0
@@ -24,9 +24,9 @@ pub record AlgTypeInfo {
     pub kind       AlgKind
     pub canon_name Text
     pub inner_name Text
-    pub bits       Int
-    pub is_signed  Bool
-    pub modulus    Int
+    pub bits       int
+    pub is_signed  bool
+    pub modulus    int
 }
 
 impl AlgTypeInfo {
@@ -41,21 +41,21 @@ impl AlgTypeInfo {
         }
     }
 
-    pub pure fn is_some(self) Bool {
+    pub pure fn is_some(self) bool {
         self.kind.tag() != AlgKind.AlgNone.tag()
     }
 }
 
 /// Result of algebraic binary expression typechecking without double-checking operands.
 pub record AlgBinOutcome {
-    pub handled Bool
+    pub handled bool
     pub res_ty  SemTypeId
     pub lt      SemTypeId
     pub rt      SemTypeId
 }
 
 /// Deterministic primality predicate matching `std.prelude.is_prime` (`D-86`).
-pure fn alg_is_prime(n Int) Bool {
+pure fn alg_is_prime(n int) bool {
     if n < 2 {
         return false
     }
@@ -81,7 +81,7 @@ pure fn alg_is_prime(n Int) Bool {
 }
 
 /// Returns `(is_int_scalar, bit_width, is_signed)` for a primitive integer type name.
-pure fn alg_int_scalar_info(name Text) (Bool, Int, Bool) {
+pure fn alg_int_scalar_info(name Text) (bool, int, bool) {
     d90_alg_int_scalar_info(name)
 }
 
@@ -211,12 +211,12 @@ pure fn alg_suffix_to_canon_type(raw Text) Text {
 }
 
 /// Returns true iff `raw` is a bare untyped integer literal (no primitive or algebraic suffix).
-pure fn alg_is_untyped_int_lit_text(raw Text) Bool {
+pure fn alg_is_untyped_int_lit_text(raw Text) bool {
     int_lit_suffix_type_head(raw).is_empty() && alg_suffix_to_canon_type(raw).is_empty()
 }
 
 /// Returns true iff `eid` is an untyped integer literal or negated untyped integer literal.
-pure fn alg_expr_is_untyped_lit(arena syntax.AstArena, eid syntax.ExprId) Bool {
+pure fn alg_expr_is_untyped_lit(arena syntax.AstArena, eid syntax.ExprId) bool {
     match arena_get_expr(arena, eid) {
         Some(en) => {
             if en.kind.tag() == syntax.ExprKind.ExInt.tag() {
@@ -238,7 +238,7 @@ pure fn alg_expr_is_untyped_lit(arena syntax.AstArena, eid syntax.ExprId) Bool {
 }
 
 /// Parses the non-negative magnitude of an integer literal into `UInt64` with exact overflow check.
-pure fn alg_lit_magnitude_u64(raw Text) (Bool, UInt64) {
+pure fn alg_lit_magnitude_u64(raw Text) (bool, u64) {
     let s = raw.trim()
     let n = s.len()
     if n == 0 {
@@ -287,24 +287,24 @@ pure fn alg_lit_magnitude_u64(raw Text) (Bool, UInt64) {
         }
         var d = -1
         if ch >= b'0' && ch <= b'9' {
-            d = (ch.as(Int)) - (b'0'.as(Int))
+            d = (ch.as(int)) - (b'0'.as(int))
         } else if base == 16u64 && ch >= b'a' && ch <= b'f' {
-            d = 10 + ((ch.as(Int)) - (b'a'.as(Int)))
+            d = 10 + ((ch.as(int)) - (b'a'.as(int)))
         } else if base == 16u64 && ch >= b'A' && ch <= b'F' {
-            d = 10 + ((ch.as(Int)) - (b'A'.as(Int)))
+            d = 10 + ((ch.as(int)) - (b'A'.as(int)))
         }
-        if d < 0 || d.as(UInt64) >= base {
+        if d < 0 || d.as(u64) >= base {
             return (false, 0u64)
         }
         if acc > max_before_mul {
             return (false, 0u64)
         }
-        let prod = acc.wrapping_as(Int).wrapping_mul(base.wrapping_as(Int)).wrapping_as(UInt64)
-        let rem_cap = (-1).wrapping_sub(d).wrapping_as(UInt64)
+        let prod = acc.wrapping_as(int).wrapping_mul(base.wrapping_as(int)).wrapping_as(u64)
+        let rem_cap = (-1).wrapping_sub(d).wrapping_as(u64)
         if prod > rem_cap {
             return (false, 0u64)
         }
-        acc = prod.wrapping_as(Int).wrapping_add(d).wrapping_as(UInt64)
+        acc = prod.wrapping_as(int).wrapping_add(d).wrapping_as(u64)
         digits = v_inc(digits)
         i = v_inc(i)
     }
@@ -315,7 +315,7 @@ pure fn alg_lit_magnitude_u64(raw Text) (Bool, UInt64) {
 }
 
 /// Fail-closed exact range validator for untyped or explicitly suffixed literals against `AlgTypeInfo`.
-pure fn alg_lit_in_range(raw Text, is_neg Bool, info AlgTypeInfo) Bool {
+pure fn alg_lit_in_range(raw Text, is_neg bool, info AlgTypeInfo) bool {
     let (ok, mag) = alg_lit_magnitude_u64(raw)
     if !ok {
         return false
@@ -326,7 +326,7 @@ pure fn alg_lit_in_range(raw Text, is_neg Bool, info AlgTypeInfo) Bool {
             if info.modulus < 2 || is_neg {
                 return false
             }
-            mag < info.modulus.as(UInt64)
+            mag < info.modulus.as(u64)
         }
         AlgKind.AlgWrapping | AlgKind.AlgSaturating => {
             if !info.is_signed {
@@ -380,7 +380,7 @@ impl AlgTypeInfo {
     }
 
     /// Returns `(has_ref, ref_lo, ref_hi)` for interning `self` in `TypeTable`.
-    pure fn ref_bounds(self) (Bool, Int, Int) {
+    pure fn ref_bounds(self) (bool, int, int) {
         let iv = self.interval()
         if !iv.is_top() && !iv.empty {
             (true, iv.lo, iv.hi)
@@ -509,7 +509,7 @@ impl Resolver {
         actual SemTypeId,
         ctx Text,
         sp syntax.Span
-    ) Bool {
+    ) bool {
         let ei = self.alg_info_of(expected)
         let ai = self.alg_info_of(actual)
         if !ei.is_some() && !ai.is_some() {
@@ -531,7 +531,7 @@ impl Resolver {
         arena syntax.AstArena,
         tn syntax.TypeNode,
         subst GenericSubst,
-        depth Int
+        depth int
     ) (Text, SemTypeId) {
         let gargs = if len(tn.generic_args) > 0 {
             tn.generic_args
@@ -704,7 +704,7 @@ impl Resolver {
         eid syntax.ExprId,
         en syntax.ExprNode,
         expected_ty SemTypeId,
-        depth Int
+        depth int
     ) SemTypeId {
         let is_neg = en.un_op.tag() == syntax.UnOpKind.UnNeg.tag()
         let is_bnot = en.un_op.tag() == syntax.UnOpKind.UnBitNot.tag()
@@ -812,7 +812,7 @@ impl Resolver {
         owner Text,
         en syntax.ExprNode,
         expected_ty SemTypeId,
-        depth Int
+        depth int
     ) AlgBinOutcome {
         let op = en.bin_op
         if op.match(
@@ -987,7 +987,7 @@ impl Resolver {
         eid syntax.ExprId,
         en syntax.ExprNode,
         expected_ret_ty SemTypeId,
-        depth Int
+        depth int
     ) Option[SemTypeId] {
         // 1. Static type-qualified calls: `Wrapping[T].new(v)`, `Wrapping.new(v)`, `Saturating.new(v)`, `ModInt[P].new(v)`
         match arena_get_expr(arena, en.lhs) {
@@ -1205,8 +1205,8 @@ impl Resolver {
         owner Text,
         st syntax.StmtNode,
         lty SemTypeId,
-        depth Int
-    ) Bool {
+        depth int
+    ) bool {
         let li = self.alg_info_of(lty)
         if !li.is_some() {
             return false
@@ -1284,7 +1284,7 @@ impl Resolver {
         arena syntax.AstArena,
         owner Text,
         en syntax.ExprNode,
-        depth Int
+        depth int
     ) List[SemTypeId] {
         var param_tys List[SemTypeId] = []
         var param_names List[Text] = []

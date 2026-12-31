@@ -12,7 +12,7 @@ import std.text
 import taut_compiler.syntax
 
 /// Built-in hygienic comptime derive kit traits (`taut#465` Section 6).
-@ffi.repr(UInt8)
+@ffi.repr(u8)
 @derive(EnumName)
 pub enum BuiltinDeriveKind {
     DeriveVisitor = 0
@@ -45,21 +45,21 @@ impl BuiltinDeriveKind {
         }
     }
 
-    pub pure fn is_builtin_name(name Text) Bool {
+    pub pure fn is_builtin_name(name Text) bool {
         name.match("Visitor" | "Folder" | "BinaryCodec" | "TagMap")
     }
 }
 
 /// Pure AST builder carrying hygienic collision-avoidance state & exact source span.
 pub record DeriveAstBuilder {
-    pub hyg_seed Int
+    pub hyg_seed int
     pub avoid    List[Text]
-    pub salt     Int
+    pub salt     int
     pub sp       syntax.Span
 }
 
 impl DeriveAstBuilder {
-    pub pure fn new(hyg_seed Int, avoid List[Text], sp syntax.Span) DeriveAstBuilder
+    pub pure fn new(hyg_seed int, avoid List[Text], sp syntax.Span) DeriveAstBuilder
         ensures result.hyg_seed >= 1
     {
         DeriveAstBuilder {
@@ -142,7 +142,7 @@ impl DeriveAstBuilder {
         self.ty_generic(arena, outer, [inner_t])
     }
 
-    pure fn ty_from_str(self, inout arena syntax.AstArena, raw Text, depth Int) syntax.TypeId {
+    pure fn ty_from_str(self, inout arena syntax.AstArena, raw Text, depth int) syntax.TypeId {
         if depth > 16 {
             return self.ty_named(arena, raw.trim())
         }
@@ -254,7 +254,7 @@ impl DeriveAstBuilder {
         arena.alloc_expr(syntax.ExprNode.make(nid, syntax.ExprKind.ExIdent, name, self.sp))
     }
 
-    pure fn ex_int(self, inout arena syntax.AstArena, val Int) syntax.ExprId {
+    pure fn ex_int(self, inout arena syntax.AstArena, val int) syntax.ExprId {
         let nid = arena.alloc_node_id()
         arena.alloc_expr(syntax.ExprNode.make(nid, syntax.ExprKind.ExInt, text.from_int(val), self.sp))
     }
@@ -264,7 +264,7 @@ impl DeriveAstBuilder {
         arena.alloc_expr(syntax.ExprNode.make(nid, syntax.ExprKind.ExInt, lit, self.sp))
     }
 
-    pure fn ex_bool(self, inout arena syntax.AstArena, val Bool) syntax.ExprId {
+    pure fn ex_bool(self, inout arena syntax.AstArena, val bool) syntax.ExprId {
         let nid = arena.alloc_node_id()
         arena.alloc_expr(syntax.ExprNode.make(
                 nid,
@@ -317,7 +317,7 @@ impl DeriveAstBuilder {
         nm Text,
         op syntax.BinOpKind,
         op_txt Text,
-        val Int
+        val int
     ) syntax.ExprId {
         let lhs = self.ex_ident(arena, nm)
         let rhs = self.ex_int(arena, val)
@@ -343,7 +343,7 @@ impl DeriveAstBuilder {
         self.ex_bin(arena, syntax.BinOpKind.BinEq, "==", lhs, rhs)
     }
 
-    pure fn ex_ident_add_int(self, inout arena syntax.AstArena, nm Text, delta Int) syntax.ExprId {
+    pure fn ex_ident_add_int(self, inout arena syntax.AstArena, nm Text, delta int) syntax.ExprId {
         let lhs = self.ex_ident(arena, nm)
         let rhs = self.ex_int(arena, delta)
         self.ex_bin(arena, syntax.BinOpKind.BinAdd, "+", lhs, rhs)
@@ -581,7 +581,7 @@ impl DeriveAstBuilder {
         arena.alloc_stmt(sn)
     }
 
-    pure fn st_inc_var(self, inout arena syntax.AstArena, nm Text, delta Int) syntax.StmtId {
+    pure fn st_inc_var(self, inout arena syntax.AstArena, nm Text, delta int) syntax.StmtId {
         let nxt = self.ex_ident_add_int(arena, nm, delta)
         self.st_assign(arena, nm, nxt)
     }
@@ -626,7 +626,7 @@ impl DeriveAstBuilder {
         arena.alloc_stmt(sn)
     }
 
-    pure fn mk_param(self, name Text, ty syntax.TypeId, is_inout Bool) syntax.ParamNode {
+    pure fn mk_param(self, name Text, ty syntax.TypeId, is_inout bool) syntax.ParamNode {
         syntax.ParamNode {
             name = name
             ty = ty

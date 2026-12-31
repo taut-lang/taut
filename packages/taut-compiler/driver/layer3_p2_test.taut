@@ -25,7 +25,7 @@ import taut_compiler_driver.spec
 import taut_kernel as tk
 import taut_verify_pure as tv
 
-fn p2_find_line_col(src Text, needle Text) (Int, Int) {
+fn p2_find_line_col(src Text, needle Text) (int, int) {
     let lines = src.lines()
     var i = 0
     while i < lines.len() {
@@ -169,11 +169,11 @@ fn test_p2_theorem1_real_adt_list_reversal_calc_offline_kernel_replay_and_failin
 fn test_p2_theorem2_algebraic_calc_opaque_reveal_omega_bv_offline_replay() {
     let thm2_src = "import std.proof\n\n"
         ++ "@verify.opaque\n"
-        ++ "pure fn double_plus(n Int) Int { n + n + 2 }\n\n"
-        ++ "pub pure fn lemma_cancel_zero(v Int) Bool\n"
+        ++ "pure fn double_plus(n int) int { n + n + 2 }\n\n"
+        ++ "pub pure fn lemma_cancel_zero(v int) bool\n"
         ++ "    ensures v + 0 == v\n"
         ++ "{ true }\n\n"
-        ++ "pub pure fn theorem_algebraic_mask_and_sum(x Int, y Int, m Int) Bool\n"
+        ++ "pub pure fn theorem_algebraic_mask_and_sum(x int, y int, m int) bool\n"
         ++ "    requires x >= 0 && x <= 500\n"
         ++ "    requires y >= 0 && y <= 500\n"
         ++ "    requires x == y as hxy\n"
@@ -233,7 +233,7 @@ fn test_p2_theorem2_algebraic_calc_opaque_reveal_omega_bv_offline_replay() {
 
     // Also verify a transparent (zero `@verify.opaque`) multi-step `calc` + `omega` + `bv` theorem obtains `ProvedClean`!
     let clean_thm = "import std.proof\n"
-        ++ "pub pure fn thm_clean(x Int, y Int, m Int) Bool\n"
+        ++ "pub pure fn thm_clean(x int, y int, m int) bool\n"
         ++ "    requires x >= 0 && x <= 500 && y >= 0 && y <= 500\n"
         ++ "    requires x == y as hxy\n"
         ++ "    requires m >= 0 && m <= 1024\n"
@@ -284,7 +284,7 @@ fn test_p2_theorem2_algebraic_calc_opaque_reveal_omega_bv_offline_replay() {
     )
 
     // Control: ordinary non-proof function has `proof_step_certs: 0` (never hardcoded!)
-    let ord_src = "pub pure fn add1(x Int) Int requires x >= 0 && x <= 10 ensures result >= 1 { x + 1 }\n"
+    let ord_src = "pub pure fn add1(x int) int requires x >= 0 && x <= 10 ensures result >= 1 { x + 1 }\n"
     let ord_p = match syntax.Parser.parse_source(ord_src) { Ok(p) => p, Err(_) => { assert false; return } }
     let ord_rep = tv.PureVerifier.check_parsed(ord_p, ord_src, false)
     let ord_rec = ReceiptEmitter.emit_parsed_receipt("ord.taut", ord_src, ord_p, ord_rep, false, false, false)
@@ -299,7 +299,7 @@ fn test_p2_step_by_step_goal_view_shared_lsp_and_cli_proof_goals_flag() {
 
     // 2. Step-by-step goal transformation inside `assert a == c by { rw(h1); rw(h2); rfl() }`!
     let step_src = "import std.proof\n"
-        ++ "pub pure fn trans_demo(a Int, b Int, c Int) Bool\n"
+        ++ "pub pure fn trans_demo(a int, b int, c int) bool\n"
         ++ "    requires a == b as h1\n"
         ++ "    requires b == c as h2\n"
         ++ "{\n"
@@ -367,7 +367,7 @@ fn test_p2_step_by_step_goal_view_shared_lsp_and_cli_proof_goals_flag() {
 
     // 3. Cursor inside a `calc { ... }` chain pinpoints proved edge #1 vs failing edge #2!
     let bad_calc = "import std.proof\n"
-        ++ "pub pure fn calc_goal_view(a Int, b Int, c Int) Bool\n"
+        ++ "pub pure fn calc_goal_view(a int, b int, c int) bool\n"
         ++ "    requires a == b as h1\n"
         ++ "{\n"
         ++ "    calc {\n"
@@ -412,7 +412,7 @@ fn test_p2_zero_byte_runtime_erasure_and_ordinary_calc_ident_compilation() {
         ++ "        == b : rw(h)\n"
         ++ "    }\n"
         ++ "}\n"
-        ++ "pub pure fn add_pair(x Int, y Int) Int\n"
+        ++ "pub pure fn add_pair(x int, y int) int\n"
         ++ "    requires x >= 0 && x <= 100 && y >= 0 && y <= 100\n"
         ++ "    ensures result >= 0\n"
         ++ "{\n"
@@ -425,7 +425,7 @@ fn test_p2_zero_byte_runtime_erasure_and_ordinary_calc_ident_compilation() {
         ++ "    }\n"
         ++ "    x + y\n"
         ++ "}\n"
-    let without_proofs = "pub pure fn add_pair(x Int, y Int) Int\n"
+    let without_proofs = "pub pure fn add_pair(x int, y int) int\n"
         ++ "    requires x >= 0 && x <= 100 && y >= 0 && y <= 100\n"
         ++ "    ensures result >= 0\n"
         ++ "{\n"
@@ -452,14 +452,14 @@ fn test_p2_zero_byte_runtime_erasure_and_ordinary_calc_ident_compilation() {
     )
 
     // 2. Ordinary program WITHOUT `import std.proof` using `calc` as function + variable compiles cleanly!
-    let ord_calc_prog = "pub pure fn calc(calc Int) Int\n"
+    let ord_calc_prog = "pub pure fn calc(calc int) int\n"
         ++ "    requires calc >= 0 && calc <= 1000\n"
         ++ "    ensures result >= 1\n"
         ++ "{\n"
         ++ "    let next = calc + 1\n"
         ++ "    next\n"
         ++ "}\n"
-        ++ "pub fn main() Int {\n"
+        ++ "pub fn main() int {\n"
         ++ "    calc(41)\n"
         ++ "}\n"
     match CompilerPipeline.compile_source_to_kbc("ord_calc_ident", ord_calc_prog, true, false) {
@@ -478,7 +478,7 @@ fn test_p2_zero_byte_runtime_erasure_and_ordinary_calc_ident_compilation() {
     let cache_dir = loader.PathUtil.join(tmp_dir, "cache")
     let src_path = loader.PathUtil.join(tmp_dir, "sorry_calc.taut")
     let sorry_src = "import std.proof\n"
-        ++ "pub pure fn leaf_calc_sorry(x Int) Int\n"
+        ++ "pub pure fn leaf_calc_sorry(x int) int\n"
         ++ "    requires x >= 0 && x <= 10\n"
         ++ "{\n"
         ++ "    calc {\n"
@@ -487,7 +487,7 @@ fn test_p2_zero_byte_runtime_erasure_and_ordinary_calc_ident_compilation() {
         ++ "    }\n"
         ++ "    x + 1\n"
         ++ "}\n"
-        ++ "pub pure fn top_caller(x Int) Int\n"
+        ++ "pub pure fn top_caller(x int) int\n"
         ++ "    requires x >= 0 && x <= 10\n"
         ++ "{\n"
         ++ "    leaf_calc_sorry(x)\n"
@@ -516,22 +516,22 @@ fn test_p2_zero_byte_runtime_erasure_and_ordinary_calc_ident_compilation() {
 @test
 fn test_p2_ieee754_nan_soundness_lemma_soundness_lean_calc_and_cli_cert_export() {
     // 1. D-80 IEEE-754 NaN negative controls (Float, Float32, sneaky `let` alias bypass, non-Eq PartialEq)
-    let nan_f64 = "import std.proof\npub pure fn bad_f64(x Float) Bool {\n    calc {\n        x\n        == x : refl()\n    }\n    true\n}\n"
+    let nan_f64 = "import std.proof\npub pure fn bad_f64(x float) bool {\n    calc {\n        x\n        == x : refl()\n    }\n    true\n}\n"
     let r_nf64 = tv.PureVerifier.check_source(nan_f64, false)
     testing.assert_true(!r_nf64.ok && r_nf64.has_code(tv.DiagCode.E0751), "Float calc refl() MUST fail E0751")
     testing.assert_true(r_nf64.diagnostics.len() > 0 && r_nf64.diagnostics[0].message.contains("NaN"), "Float diag must mention NaN")
 
-    let nan_let_bypass = "import std.proof\npub pure fn sneaky_nan(x Float) Bool {\n    assert x == x by {\n        let z = x\n        rw_rev(z)\n        rw(z)\n        rfl()\n    }\n    true\n}\n"
+    let nan_let_bypass = "import std.proof\npub pure fn sneaky_nan(x float) bool {\n    assert x == x by {\n        let z = x\n        rw_rev(z)\n        rw(z)\n        rfl()\n    }\n    true\n}\n"
     let r_nlb = tv.PureVerifier.check_source(nan_let_bypass, false)
     testing.assert_true(!r_nlb.ok && r_nlb.has_code(tv.DiagCode.E0751), "let-alias NaN bypass MUST fail E0751")
 
-    let peq_neg = "import std.proof\npub pure fn bad_peq[T: PartialEq](x T) Bool {\n    assert x == x by { rfl() }\n    true\n}\n"
+    let peq_neg = "import std.proof\npub pure fn bad_peq[T: PartialEq](x T) bool {\n    assert x == x by { rfl() }\n    true\n}\n"
     let r_peq = tv.PureVerifier.check_source(peq_neg, false)
     testing.assert_true(!r_peq.ok && r_peq.has_code(tv.DiagCode.E0751), "unconstrained PartialEq rfl() MUST fail E0751")
 
     // Positive: Finite[Float] & Finite[Float32] & `!x.is_nan()` pass and replay offline!
     let ok_fin_flt = "import std.proof\n"
-        ++ "pub pure fn ok_flt(a Finite[Float], b Finite[Float32], c Float) Bool\n"
+        ++ "pub pure fn ok_flt(a Finite[float], b Finite[f32], c float) bool\n"
         ++ "    requires !c.is_nan()\n"
         ++ "{\n"
         ++ "    calc { a == a by { refl() } }\n"
@@ -544,7 +544,7 @@ fn test_p2_ieee754_nan_soundness_lemma_soundness_lean_calc_and_cli_cert_export()
 
     // 2. Lemma soundness negative controls: circular self-call & unverified lemma MUST FAIL CLOSED!
     let circ_self = "import std.proof\n"
-        ++ "pub pure fn fake_thm(x Int) Bool\n"
+        ++ "pub pure fn fake_thm(x int) bool\n"
         ++ "    ensures x == x + 1\n"
         ++ "{\n"
         ++ "    assert x == x + 1 by { fake_thm(x) }\n"
@@ -554,10 +554,10 @@ fn test_p2_ieee754_nan_soundness_lemma_soundness_lean_calc_and_cli_cert_export()
     testing.assert_true(!r_cs.ok && r_cs.has_code(tv.DiagCode.E0751), "circular self-call fake_thm(x) MUST fail E0751")
 
     let unverified_lem = "import std.proof\n"
-        ++ "pub pure fn bogus_lem(x Int) Bool\n"
+        ++ "pub pure fn bogus_lem(x int) bool\n"
         ++ "    ensures x == x + 1\n"
         ++ "{ true }\n"
-        ++ "pub pure fn use_bogus(x Int) Bool {\n"
+        ++ "pub pure fn use_bogus(x int) bool {\n"
         ++ "    assert x == x + 1 by { bogus_lem(x) }\n"
         ++ "    true\n"
         ++ "}\n"
@@ -565,11 +565,11 @@ fn test_p2_ieee754_nan_soundness_lemma_soundness_lean_calc_and_cli_cert_export()
     testing.assert_true(!r_ul.ok && r_ul.has_code(tv.DiagCode.E0751), "calling unverified/failed lemma MUST fail E0751")
 
     let unsat_req_lem = "import std.proof\n"
-        ++ "pub pure fn pos_lem(x Int) Bool\n"
+        ++ "pub pure fn pos_lem(x int) bool\n"
         ++ "    requires x > 10\n"
         ++ "    ensures x + 0 == x\n"
         ++ "{ true }\n"
-        ++ "pub pure fn bad_call(x Int) Bool {\n"
+        ++ "pub pure fn bad_call(x int) bool {\n"
         ++ "    assert x + 0 == x by { pos_lem(x) }\n"
         ++ "    true\n"
         ++ "}\n"
@@ -579,7 +579,7 @@ fn test_p2_ieee754_nan_soundness_lemma_soundness_lean_calc_and_cli_cert_export()
     // 3. Lean-style `_ == rhs by { ... }` + multi-step `by { reveal(f); omega() }` + `proof fn` lemma + exact first failing edge!
     let lean_ok = "import std.proof\n"
         ++ "@verify.opaque\n"
-        ++ "pure fn dbl(n Int) Int { n + n }\n"
+        ++ "pure fn dbl(n int) int { n + n }\n"
         ++ "proof fn lemma_add_zero(n Int)\n"
         ++ "    ensures n + 0 == n\n"
         ++ "{\n"
@@ -587,7 +587,7 @@ fn test_p2_ieee754_nan_soundness_lemma_soundness_lean_calc_and_cli_cert_export()
         ++ "        n + 0 == n by { omega() }\n"
         ++ "    }\n"
         ++ "}\n"
-        ++ "pub pure fn lean_chain_ok(x Int, y Int) Bool\n"
+        ++ "pub pure fn lean_chain_ok(x int, y int) bool\n"
         ++ "    requires x >= 0 && x <= 100 && y >= 0 && y <= 100\n"
         ++ "    requires x == y as hxy\n"
         ++ "{\n"
@@ -614,7 +614,7 @@ fn test_p2_ieee754_nan_soundness_lemma_soundness_lean_calc_and_cli_cert_export()
 
     // Multiple failing edges (#2 and #3 broken): MUST report exact FIRST failing edge (#2)!
     let multi_fail = "import std.proof\n"
-        ++ "pub pure fn two_bad(a Int, b Int, c Int, d Int) Bool\n"
+        ++ "pub pure fn two_bad(a int, b int, c int, d int) bool\n"
         ++ "    requires a == b as h1\n"
         ++ "{\n"
         ++ "    calc {\n"

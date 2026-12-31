@@ -14,9 +14,9 @@ import taut_compiler.syntax
 
 /// Symbolic pointer relocation inside a `.rodata`/`.data` `MirDataBlob` (`Abs64`).
 pub record MirDataReloc {
-    pub offset     Int
+    pub offset     int
     pub target_sym Text
-    pub addend     Int
+    pub addend     int
 }
 
 /// Registered object-safe trait descriptor in `MirModule` for deterministic vtable slot lookup.
@@ -38,14 +38,14 @@ pub record MirVtableDef {
 /// Interprocedural per-parameter escape summary propagated from `VerifiedHir` into `MirModule`.
 pub record MirFnEscapeHint {
     pub fn_name       Text
-    pub param_escapes List[Bool]
+    pub param_escapes List[bool]
 }
 
 /// Per-allocation inspection entry returned by `MirModule.analyze_escape_promotion_report`.
 pub record MirEscapePromoEntry {
     pub val_id   MirValId
     pub op_name  Text
-    pub promoted Bool
+    pub promoted bool
 }
 
 impl MirType {
@@ -74,7 +74,7 @@ impl MirType {
 
 impl MirModule {
     /// Finds a registered trait descriptor by name, returning its index or `-1`.
-    pub pure fn find_trait(self, name Text) Int
+    pub pure fn find_trait(self, name Text) int
         ensures result >= -1 && result < self.traits.len()
     {
         var i = 0
@@ -90,7 +90,7 @@ impl MirModule {
     }
 
     /// Finds a registered `(trait_name, concrete_type)` vtable descriptor, returning its index or `-1`.
-    pub pure fn find_vtable(self, trait_name Text, concrete_type Text) Int
+    pub pure fn find_vtable(self, trait_name Text, concrete_type Text) int
         ensures result >= -1 && result < self.vtables.len()
     {
         var i = 0
@@ -107,7 +107,7 @@ impl MirModule {
 
     /// Looks up whether argument `arg_idx` of `callee_name` may escape according to `fn_escape_hints`.
     /// Strictly fail-closed: returns `true` if `callee_name` is unknown, extern, or out-of-range!
-    pub pure fn callee_param_escapes(self, callee_name Text, arg_idx Int) Bool {
+    pub pure fn callee_param_escapes(self, callee_name Text, arg_idx int) bool {
         if callee_name.is_empty() || arg_idx < 0 {
             return true
         }
@@ -130,9 +130,9 @@ impl MirModule {
         inout self,
         name Text,
         bytes Bytes,
-        align Int,
+        align int,
         relocs List[MirDataReloc]
-    ) Int {
+    ) int {
         let idx = self.data_blobs.len()
         self.data_blobs.push(MirDataBlob {
                 name = name
@@ -186,19 +186,19 @@ impl MirModule {
 }
 
 /// Pushes a 64-bit little-endian integer into `buf`.
-pure fn d84_push_u64_le(inout buf Bytes, v Int) {
-    let u = v.wrapping_as(UInt64)
-    buf.push((u & 255u64).wrapping_as(UInt8))
-    buf.push(((u >> 8u64) & 255u64).wrapping_as(UInt8))
-    buf.push(((u >> 16u64) & 255u64).wrapping_as(UInt8))
-    buf.push(((u >> 24u64) & 255u64).wrapping_as(UInt8))
-    buf.push(((u >> 32u64) & 255u64).wrapping_as(UInt8))
-    buf.push(((u >> 40u64) & 255u64).wrapping_as(UInt8))
-    buf.push(((u >> 48u64) & 255u64).wrapping_as(UInt8))
-    buf.push(((u >> 56u64) & 255u64).wrapping_as(UInt8))
+pure fn d84_push_u64_le(inout buf Bytes, v int) {
+    let u = v.wrapping_as(u64)
+    buf.push((u & 255u64).wrapping_as(u8))
+    buf.push(((u >> 8u64) & 255u64).wrapping_as(u8))
+    buf.push(((u >> 16u64) & 255u64).wrapping_as(u8))
+    buf.push(((u >> 24u64) & 255u64).wrapping_as(u8))
+    buf.push(((u >> 32u64) & 255u64).wrapping_as(u8))
+    buf.push(((u >> 40u64) & 255u64).wrapping_as(u8))
+    buf.push(((u >> 48u64) & 255u64).wrapping_as(u8))
+    buf.push(((u >> 56u64) & 255u64).wrapping_as(u8))
 }
 
-pure fn d84_text_list_has(xs List[Text], target Text) Bool {
+pure fn d84_text_list_has(xs List[Text], target Text) bool {
     var i = 0
     while i < xs.len() {
         if xs[i] == target {
@@ -215,7 +215,7 @@ pure fn d84_collect_free_vars_expr(
     eid syntax.ExprId,
     bound List[Text],
     inout out List[Text],
-    depth Int
+    depth int
 ) {
     if depth > 32 || !eid.is_some() {
         return
@@ -282,7 +282,7 @@ pure fn d84_collect_free_vars_stmts(
     stmts List[syntax.StmtId],
     bound List[Text],
     inout out List[Text],
-    depth Int
+    depth int
 ) {
     if depth > 32 || stmts.len() == 0 {
         return
@@ -320,7 +320,7 @@ pure fn d84_collect_free_vars_stmts(
 impl AstLowerer {
     /// Registers object-safe `DkTrait` definitions, synthesizes deterministic vtable forwarding thunks,
     /// and emits `.rodata` vtable blobs with `Abs64` function-pointer relocations.
-    pure fn register_d84_traits_and_vtables(inout self, decls List[syntax.DeclId]) Result[Bool, Text] {
+    pure fn register_d84_traits_and_vtables(inout self, decls List[syntax.DeclId]) Result[bool, Text] {
         // 1. Collect all object-safe trait method layouts
         var i = 0
         while i < decls.len() {
@@ -570,7 +570,7 @@ impl AstLowerer {
     /// Lowers a closure expression `|p0 T0, ...| body` into a lifted top-level MIR function plus:
     ///   - Tier 0 (0 captures): 40B immortal `.rodata` blob (`rc = -1`, zero heap, zero stack)
     ///   - Tier 1/2 (>=1 captures): `OpClosureNew` (stack-promoted by Perceus if non-escaping & scalar, else heap RC)
-    pure fn lower_lambda_expr(inout self, eid syntax.ExprId, e syntax.ExprNode, depth Int) Result[MirValId, Text] {
+    pure fn lower_lambda_expr(inout self, eid syntax.ExprId, e syntax.ExprNode, depth int) Result[MirValId, Text] {
         // 1. Identify captured outer locals in deterministic first-use order
         var free_ids List[Text] = []
         d84_collect_free_vars_expr(self.arena, e.lhs, e.arg_names, free_ids, 0)
@@ -737,7 +737,7 @@ impl AstLowerer {
         inout self,
         clos_v MirValId,
         arg_exprs List[syntax.ExprId],
-        depth Int
+        depth int
     ) Result[MirValId, Text] {
         let arg_vals = self.lower_expr_list(arg_exprs, depth)?
         let clos_ty = self.val_type(clos_v)
@@ -774,7 +774,7 @@ impl AstLowerer {
 
 impl KbcFnBuf {
     /// Emits a Kova `OP_CALL_INDIRECT` instruction (`extra = argc`, `a0 = fn_ptr`, `a1 = pool_start`).
-    pure fn emit_call_indirect(inout self, fn_ptr_vid Int, ret_ty Int, args List[Int]) Int {
+    pure fn emit_call_indirect(inout self, fn_ptr_vid int, ret_ty int, args List[int]) int {
         let st = self.push_pool(args)
         self.emit(K_OP_CALL_INDIRECT, K_FLAG_NONE, ret_ty, args.len(), fn_ptr_vid, st, MK_CALL_IND)
     }
@@ -783,12 +783,12 @@ impl KbcFnBuf {
 /// Encodes `MK_CALL_IND` (`a0` = fn_ptr vid, `a1` = pool start, `ex` = argc) into `(mapped_fn_ptr, flat_pool_start)`.
 pure fn kbc_encode_call_ind_pool(
     fb KbcFnBuf,
-    vmap List[Int],
-    fn_ptr_raw Int,
-    pool_start Int,
-    argc Int,
-    inout flat_pool List[Int32]
-) Result[(Int, Int), Text] {
+    vmap List[int],
+    fn_ptr_raw int,
+    pool_start int,
+    argc int,
+    inout flat_pool List[i32]
+) Result[(int, int), Text] {
     let mapped_fp = kbc_map_v_checked(vmap, fn_ptr_raw, "MK_CALL_IND fn_ptr")?
     if pool_start < 0 || argc < 0 || pool_start > fb.pool_vids.len() || argc > fb.pool_vids.len() - pool_start {
         return Err("KBC buf fail-closed: call_indirect arg pool slice out of range")
@@ -802,11 +802,11 @@ pure fn kbc_encode_call_ind_pool(
         if pidx < 0 || pidx >= fb.pool_vids.len() {
             return Err("KBC buf fail-closed: call_indirect arg pool index out of range")
         }
-        let mv = kbc_map_v_checked(vmap, fb.pool_vids[pidx].as(Int), "MK_CALL_IND arg")?
+        let mv = kbc_map_v_checked(vmap, fb.pool_vids[pidx].as(int), "MK_CALL_IND arg")?
         if !kbc_fits_i32(mv) {
             return Err("KBC buf fail-closed: mapped call_indirect arg overflows Int32")
         }
-        flat_pool.push(mv.as!(Int32))
+        flat_pool.push(mv.as!(i32))
         k = mir_inc(k)
     }
     Ok((mapped_fp, ps))
@@ -817,16 +817,16 @@ pure fn kbc_emit_d84_inst(
     m MirModule,
     ins MirInst,
     rt KbcRtSyms,
-    kty Int,
-    a0 Int,
-    a0_ty Int,
+    kty int,
+    a0 int,
+    a0_ty int,
     a0_mty MirType,
-    m2k List[Int],
-    m2k_ty List[Int],
+    m2k List[int],
+    m2k_ty List[int],
     m2k_mty List[MirType],
-    stack_slots List[Int],
+    stack_slots List[int],
     inout fb KbcFnBuf
-) Result[Int, Text] {
+) Result[int, Text] {
     match ins.op {
         MirOpKind.OpFnAddr => {
             if ins.imm_int < 0 || ins.imm_int >= m.funcs.len() {
@@ -836,7 +836,7 @@ pure fn kbc_emit_d84_inst(
         }
         MirOpKind.OpCallIndirect => {
             let fp = KbcEmitter.coerce_val_mir(fb, a0, a0_ty, a0_mty, K_TY_PTR)
-            var cargs List[Int] = []
+            var cargs List[int] = []
             var ai = 0
             while ai < ins.args.len() {
                 let av = kbc_map_v(m2k, ins.args[ai].raw())
@@ -973,13 +973,13 @@ pure fn kbc_emit_d84_inst(
                     let cp = fb.emit(K_OP_BITCAST, K_FLAG_NONE, K_TY_PTR, 0, cv64, 0, MK_A0_VID)
                     discard fb.emit_call(rt.text_rc_inc_idx, K_TY_VOID, [cp])
                     if slot_i >= 0 && slot_i < 64 {
-                        tmask_lo = tmask_lo | (1u64 << slot_i.as(UInt64))
+                        tmask_lo = tmask_lo | (1u64 << slot_i.as(u64))
                     }
                 } else if promo_slot < 0 && cv_mty.is_rc_managed() {
                     let cp = fb.emit(K_OP_BITCAST, K_FLAG_NONE, K_TY_PTR, 0, cv64, 0, MK_A0_VID)
                     discard fb.emit_call(rt.rc_inc_idx, K_TY_VOID, [cp])
                     if slot_i >= 0 && slot_i < 64 {
-                        mask_lo = mask_lo | (1u64 << slot_i.as(UInt64))
+                        mask_lo = mask_lo | (1u64 << slot_i.as(u64))
                     }
                 }
                 let ov = fb.const_int(K_TY_I64, 32 + slot_i * 8)
@@ -993,7 +993,7 @@ pure fn kbc_emit_d84_inst(
                 let off_t1 = fb.const_int(K_TY_I64, base_cbytes + 8)
                 let pt0 = fb.emit(K_OP_PTR_ADD, K_FLAG_NONE, K_TY_PTR, 0, ptr_v, off_t0, MK_A0_A1_VID)
                 let pt1 = fb.emit(K_OP_PTR_ADD, K_FLAG_NONE, K_TY_PTR, 0, ptr_v, off_t1, MK_A0_A1_VID)
-                let v_tlo = fb.const_int(K_TY_I64, tmask_lo.wrapping_as(Int))
+                let v_tlo = fb.const_int(K_TY_I64, tmask_lo.wrapping_as(int))
                 let v_thi = fb.const_int(K_TY_I64, 0)
                 discard fb.emit(K_OP_STORE, K_FLAG_NONE, K_TY_VOID, 8, pt0, v_tlo, MK_A0_A1_VID)
                 discard fb.emit(K_OP_STORE, K_FLAG_NONE, K_TY_VOID, 8, pt1, v_thi, MK_A0_A1_VID)
@@ -1001,7 +1001,7 @@ pure fn kbc_emit_d84_inst(
             } else {
                 total_slots
             }
-            fb.emit_rc_hdr32_val(ptr_v, rc_init, cmeta, mask_lo.wrapping_as(Int), 0)
+            fb.emit_rc_hdr32_val(ptr_v, rc_init, cmeta, mask_lo.wrapping_as(int), 0)
             Ok(ptr_v)
         }
         MirOpKind.OpConstInt | MirOpKind.OpConstBool | MirOpKind.OpConstStr | MirOpKind.OpConstUnit
@@ -1033,9 +1033,9 @@ pure fn kbc_emit_d84_inst(
 pure fn kbc_append_ext_meta_trailer_with_relocs(
     inout kbc Bytes,
     m MirModule,
-    total_nf Int,
-    total_blobs Int
-) Result[Bool, Text] {
+    total_nf int,
+    total_blobs int
+) Result[bool, Text] {
     discard kbc_push_u32_le_checked(kbc, 0, "ext meta hdr")?
     var fi = 0
     while fi < total_nf {
@@ -1071,7 +1071,7 @@ pure fn kbc_append_ext_meta_trailer_with_relocs(
 }
 
 /// Pre-allocates a `K_OP_STACK_SLOT` in `bb0` for a stack-promoted `OpDynPack` or `OpClosureNew` (returns `-1` otherwise).
-pure fn d84_prealloc_stack_slot(sins MirInst, inout fb KbcFnBuf) Int {
+pure fn d84_prealloc_stack_slot(sins MirInst, inout fb KbcFnBuf) int {
     if sins.op.tag() == MirOpKind.OpDynPack.tag() {
         return fb.emit(K_OP_STACK_SLOT, K_FLAG_NOESCAPE, K_TY_PTR, 0, 48, 8, MK_RAW)
     }
@@ -1084,9 +1084,9 @@ pure fn d84_prealloc_stack_slot(sins MirInst, inout fb KbcFnBuf) Int {
 
 /// Pre-allocated stack slots + fixed-capacity list metadata for hosted `KbcEmitter`.
 record D84StackPrealloc {
-    stack_slots     List[Int]
-    list_const_lens List[Int]
-    skip_cow_vals   List[Bool]
+    stack_slots     List[int]
+    list_const_lens List[int]
+    skip_cow_vals   List[bool]
 }
 
 /// Pre-allocates `K_OP_STACK_SLOT` buffers in `bb0` for all hosted stack-promoted POD/dyn/closure
@@ -1094,7 +1094,7 @@ record D84StackPrealloc {
 pure fn d84_prealloc_all_stack_slots_full(
     m MirModule,
     mf MirFunc,
-    m2k_len Int,
+    m2k_len int,
     inout fb KbcFnBuf
 ) D84StackPrealloc {
     let plan = m.analyze_hosted_stack_promo_plan(mf)
@@ -1147,14 +1147,14 @@ pure fn d84_prealloc_all_stack_slots_full(
 pure fn d84_prealloc_all_stack_slots(
     m MirModule,
     mf MirFunc,
-    m2k_len Int,
+    m2k_len int,
     inout fb KbcFnBuf
-) List[Int] {
+) List[int] {
     d84_prealloc_all_stack_slots_full(m, mf, m2k_len, fb).stack_slots
 }
 
 /// Fail-closed SSA validation for the 5 `D-84` opcodes (`OpFnAddr`, `OpCallIndirect`, `OpDynPack`, `OpVtableLoad`, `OpClosureNew`).
-pure fn d84_validate_inst(m MirModule, fn_name Text, ins MirInst) Result[Bool, Text] {
+pure fn d84_validate_inst(m MirModule, fn_name Text, ins MirInst) Result[bool, Text] {
     if ins.op.tag() == MirOpKind.OpFnAddr.tag() {
         if ins.imm_int < 0 || ins.imm_int >= m.funcs.len() {
             return Err("SSA error in `" ++ fn_name ++ "`: OpFnAddr target function index out of range")

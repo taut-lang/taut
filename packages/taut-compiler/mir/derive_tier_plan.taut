@@ -20,14 +20,14 @@
 import std.ffi
 import std.text
 
-pub const DERIVE_SMALL_ENUM_MAX Int = 8
-pub const DERIVE_DENSE_LUT_MAX_SPAN Int = 256
-pub const DERIVE_DENSE_LUT_RATIO Int = 4
-pub const DERIVE_WIDE_RECORD_THRESHOLD Int = 16
-pub const DERIVE_MAX_CONTIG_SPAN Int = 1048576
+pub const DERIVE_SMALL_ENUM_MAX int = 8
+pub const DERIVE_DENSE_LUT_MAX_SPAN int = 256
+pub const DERIVE_DENSE_LUT_RATIO int = 4
+pub const DERIVE_WIDE_RECORD_THRESHOLD int = 16
+pub const DERIVE_MAX_CONTIG_SPAN int = 1048576
 
 /// Closed lowering tier for `@derive(Eq)` / `@derive(PartialEq)` (zero magic numbers).
-@ffi.repr(UInt8)
+@ffi.repr(u8)
 @derive(Eq, EnumName)
 pub enum DeriveEqTier {
     EqUnitScalarTag = 0
@@ -37,7 +37,7 @@ pub enum DeriveEqTier {
 }
 
 /// Closed lowering tier for `@derive(Ord)` / `@derive(PartialOrd)`.
-@ffi.repr(UInt8)
+@ffi.repr(u8)
 @derive(Eq, EnumName)
 pub enum DeriveOrdTier {
     OrdUnitScalarTag = 0
@@ -46,7 +46,7 @@ pub enum DeriveOrdTier {
 }
 
 /// Closed lowering tier for `@derive(Hash)`.
-@ffi.repr(UInt8)
+@ffi.repr(u8)
 @derive(Eq, EnumName)
 pub enum DeriveHashTier {
     HashUnitScalarTag = 0
@@ -55,7 +55,7 @@ pub enum DeriveHashTier {
 }
 
 /// Closed lowering tier for `@derive(FromRepr)` / `Enum.from_tag(v)` / `Enum.from_int(v)`.
-@ffi.repr(UInt8)
+@ffi.repr(u8)
 @derive(Eq, EnumName)
 pub enum DeriveFromReprTier {
     FromReprContiguousRange = 0
@@ -65,7 +65,7 @@ pub enum DeriveFromReprTier {
 }
 
 /// Closed lowering tier for `@derive(Name)` / `@derive(EnumName)` / `@derive(Display)`.
-@ffi.repr(UInt8)
+@ffi.repr(u8)
 @derive(Eq, EnumName)
 pub enum DeriveNameTier {
     NameDenseRodataLut = 0
@@ -73,7 +73,7 @@ pub enum DeriveNameTier {
 }
 
 /// Exact diagnostic reason for `DeriveTierPlan.analyze_record_pod_eq` (zero magic numbers).
-@ffi.repr(UInt8)
+@ffi.repr(u8)
 @derive(Eq, EnumName)
 pub enum RecordPodEqReason {
     PodEqOk = 0
@@ -86,43 +86,43 @@ pub enum RecordPodEqReason {
 /// Complete declarative lowering plan for a `MirEnumDef`.
 pub record EnumDeriveTierPlan {
     pub enum_name              Text
-    pub variant_count          Int
-    pub is_unit_only           Bool
-    pub is_contiguous          Bool
-    pub has_valid_bounds       Bool
-    pub has_duplicate_tags     Bool
-    pub min_tag                Int
-    pub max_tag                Int
-    pub span                   Int
-    pub fits_global_unit_table Bool
+    pub variant_count          int
+    pub is_unit_only           bool
+    pub is_contiguous          bool
+    pub has_valid_bounds       bool
+    pub has_duplicate_tags     bool
+    pub min_tag                int
+    pub max_tag                int
+    pub span                   int
+    pub fits_global_unit_table bool
     pub eq_tier                DeriveEqTier
     pub ord_tier               DeriveOrdTier
     pub hash_tier              DeriveHashTier
     pub from_repr_tier         DeriveFromReprTier
     pub name_tier              DeriveNameTier
-    pub mark_noinline          Bool
+    pub mark_noinline          bool
 }
 
 /// Complete declarative lowering plan for a `MirRecordDef`.
 pub record RecordDeriveTierPlan {
     pub rec_name         Text
-    pub field_count      Int
-    pub payload_bytes    Int
-    pub word_count       Int
-    pub is_packed_eq_pod Bool
+    pub field_count      int
+    pub payload_bytes    int
+    pub word_count       int
+    pub is_packed_eq_pod bool
     pub pod_reason       RecordPodEqReason
     pub eq_tier          DeriveEqTier
     pub ord_tier         DeriveOrdTier
     pub hash_tier        DeriveHashTier
-    pub mark_noinline    Bool
+    pub mark_noinline    bool
 }
 
 /// Detailed layout audit outcome for `is_packed_eq_pod`.
 pub record RecordPodEqAudit {
-    pub eligible      Bool
+    pub eligible      bool
     pub reason        RecordPodEqReason
-    pub payload_bytes Int
-    pub word_count    Int
+    pub payload_bytes int
+    pub word_count    int
 }
 
 /// Entrypoint facade for tiered `@derive` classification and `.rodata` LUT generation.
@@ -130,7 +130,7 @@ pub record DeriveTierPlan {}
 
 /// Returns `(natural_size_bytes, natural_align_bytes)` for a flat non-FP, non-indirect scalar,
 /// or `(0, 0)` when the type is float, indirect/RC, or non-scalar (`H22`: 0 `_ =>` wildcards).
-pure fn mir_scalar_pod_eq_size_align(ty MirType) (Int, Int)
+pure fn mir_scalar_pod_eq_size_align(ty MirType) (int, int)
     ensures result.0 >= 0 && result.1 >= 0
 {
     match ty.kind {
@@ -145,7 +145,7 @@ pure fn mir_scalar_pod_eq_size_align(ty MirType) (Int, Int)
 }
 
 /// Rounds non-negative `off` up to the next multiple of positive alignment `al` (`al in {1, 2, 4, 8}`).
-pure fn derive_align_up(off Int, al Int) Int
+pure fn derive_align_up(off int, al int) int
     requires off >= 0 && off <= 1048576
     ensures result >= off && result <= off + 8
 {
@@ -157,7 +157,7 @@ pure fn derive_align_up(off Int, al Int) Int
 }
 
 /// Checks whether a signed 64-bit `max_t - min_t` fits cleanly in `[0, DERIVE_MAX_CONTIG_SPAN - 1]`.
-pure fn derive_checked_span(min_t Int, max_t Int) (Bool, Int) {
+pure fn derive_checked_span(min_t int, max_t int) (bool, int) {
     if max_t < min_t {
         return (false, -1)
     }
@@ -173,44 +173,44 @@ pure fn derive_checked_span(min_t Int, max_t Int) (Bool, Int) {
 }
 
 /// Appends an unsigned 32-bit integer in little-endian byte order.
-pure fn derive_push_u32_le(inout buf Bytes, v Int)
+pure fn derive_push_u32_le(inout buf Bytes, v int)
     ensures buf.len() == old(buf.len()) + 4
 {
-    buf.push((v & 255).wrapping_as(UInt8))
-    buf.push(((v >> 8) & 255).wrapping_as(UInt8))
-    buf.push(((v >> 16) & 255).wrapping_as(UInt8))
-    buf.push(((v >> 24) & 255).wrapping_as(UInt8))
+    buf.push((v & 255).wrapping_as(u8))
+    buf.push(((v >> 8) & 255).wrapping_as(u8))
+    buf.push(((v >> 16) & 255).wrapping_as(u8))
+    buf.push(((v >> 24) & 255).wrapping_as(u8))
 }
 
 /// Appends a 64-bit signed/two's-complement integer in little-endian byte order.
-pure fn derive_push_i64_le(inout buf Bytes, v Int)
+pure fn derive_push_i64_le(inout buf Bytes, v int)
     ensures buf.len() == old(buf.len()) + 8
 {
-    buf.push((v & 255).wrapping_as(UInt8))
-    buf.push(((v >> 8) & 255).wrapping_as(UInt8))
-    buf.push(((v >> 16) & 255).wrapping_as(UInt8))
-    buf.push(((v >> 24) & 255).wrapping_as(UInt8))
-    buf.push(((v >> 32) & 255).wrapping_as(UInt8))
-    buf.push(((v >> 40) & 255).wrapping_as(UInt8))
-    buf.push(((v >> 48) & 255).wrapping_as(UInt8))
-    buf.push(((v >> 56) & 255).wrapping_as(UInt8))
+    buf.push((v & 255).wrapping_as(u8))
+    buf.push(((v >> 8) & 255).wrapping_as(u8))
+    buf.push(((v >> 16) & 255).wrapping_as(u8))
+    buf.push(((v >> 24) & 255).wrapping_as(u8))
+    buf.push(((v >> 32) & 255).wrapping_as(u8))
+    buf.push(((v >> 40) & 255).wrapping_as(u8))
+    buf.push(((v >> 48) & 255).wrapping_as(u8))
+    buf.push(((v >> 56) & 255).wrapping_as(u8))
 }
 
 /// Writes an unsigned 32-bit little-endian integer into `buf[off..off+4]` if in bounds.
-pure fn derive_write_u32_le_at(inout buf Bytes, off Int, v Int)
+pure fn derive_write_u32_le_at(inout buf Bytes, off int, v int)
     ensures buf.len() == old(buf.len())
 {
     if off >= 0 && off + 4 <= buf.len() {
-        buf[off] = (v & 255).wrapping_as(UInt8)
-        buf[off + 1] = ((v >> 8) & 255).wrapping_as(UInt8)
-        buf[off + 2] = ((v >> 16) & 255).wrapping_as(UInt8)
-        buf[off + 3] = ((v >> 24) & 255).wrapping_as(UInt8)
+        buf[off] = (v & 255).wrapping_as(u8)
+        buf[off + 1] = ((v >> 8) & 255).wrapping_as(u8)
+        buf[off + 2] = ((v >> 16) & 255).wrapping_as(u8)
+        buf[off + 3] = ((v >> 24) & 255).wrapping_as(u8)
     }
 }
 
 /// Appends an 8-byte-aligned immortal `.rodata` `Text` entry (`16B` header + UTF-8 + NUL + pad)
 /// and returns the byte offset of the UTF-8 payload (right after the 16-byte header).
-pure fn derive_append_immortal_text_entry(inout buf Bytes, s Text) Int
+pure fn derive_append_immortal_text_entry(inout buf Bytes, s Text) int
     ensures result >= 16
 {
     let text_ptr_off = buf.len() + 16
@@ -456,7 +456,7 @@ impl DeriveTierPlan {
     }
 
     /// Boolean convenience predicate returning `true` iff `rd` is eligible for packed SWAR64 POD `Eq`.
-    pub pure fn is_packed_eq_pod(rd MirRecordDef) Bool
+    pub pure fn is_packed_eq_pod(rd MirRecordDef) bool
         ensures !result || rd.field_tys.len() > 0
     {
         if rd.field_tys.len() == 0 {
@@ -493,7 +493,7 @@ impl DeriveTierPlan {
     }
 
     /// Builds a `span`-byte `.rodata` presence LUT for sparse `FromRepr` (`blob[tag - lo] = 1u8`, holes `0u8`).
-    pub pure fn build_enum_valid_lut_blob(ed MirEnumDef, lo Int, span Int) Bytes
+    pub pure fn build_enum_valid_lut_blob(ed MirEnumDef, lo int, span int) Bytes
         requires span >= 0 && span <= DERIVE_DENSE_LUT_MAX_SPAN
         ensures result.len() >= 0
     {
@@ -523,7 +523,7 @@ impl DeriveTierPlan {
 
     /// Builds a `span * 32`-byte `.rodata` immortal unit-enum singleton table for enums whose tags
     /// fall outside `[0, 255]` (e.g., negative discriminants `lo = -10`). Entry `k` carries `tag = lo + k`.
-    pub pure fn build_enum_singleton_table_blob(ed MirEnumDef, lo Int, span Int) Bytes
+    pub pure fn build_enum_singleton_table_blob(ed MirEnumDef, lo int, span int) Bytes
         requires span >= 0 && span <= DERIVE_DENSE_LUT_MAX_SPAN
         ensures result.len() >= 0
     {
@@ -558,7 +558,7 @@ impl DeriveTierPlan {
     ///   - `[0 .. hdr_bytes)`: `span` little-endian `u32` offsets (`offs[tag - lo]`)
     ///   - `[hdr_bytes ..)`: immortal 16B-header `Text` entries (`""` fallback + every variant name).
     /// Looking up `base + load_u32(base + (tag - lo) * 4)` returns an immortal `Text` in O(1) with 0 allocs!
-    pub pure fn build_enum_name_lut_blob(ed MirEnumDef, lo Int, span Int) Bytes
+    pub pure fn build_enum_name_lut_blob(ed MirEnumDef, lo int, span int) Bytes
         requires span >= 1 && span <= DERIVE_DENSE_LUT_MAX_SPAN
         ensures result.len() >= 0
     {
@@ -599,10 +599,10 @@ impl DeriveTierPlan {
     }
 
     /// Returns sorted ascending `(tag_list)` for `FromReprBinarySearch` (compile-time insertion sort).
-    pub pure fn sorted_unique_tags(ed MirEnumDef) List[Int]
+    pub pure fn sorted_unique_tags(ed MirEnumDef) List[int]
         ensures result.len() >= 0
     {
-        var out List[Int] = []
+        var out List[int] = []
         var i = 0
         while i < ed.variant_tags.len()
             invariant i >= 0 && i <= ed.variant_tags.len()

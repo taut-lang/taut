@@ -11,7 +11,7 @@ fn test_paged_pool_radix_prefix_share_and_release() {
     assert(kv_pool_used_blocks(pool) == 0)
 
     // 39-token prompt (like our Llama-3.2-1B chat prompt -> 2 full prefix blocks of 16 + 7 tail tokens)
-    var prompt1 List[Int] = []
+    var prompt1 List[int] = []
     var i = 0
     while i < 39 {
         prompt1 = push(prompt1, 1000 + i)
@@ -40,7 +40,7 @@ fn test_paged_pool_radix_prefix_share_and_release() {
     assert(kv_pool_cached_blocks(pool) == 2)
 
     // Request 2 arrives CONCURRENTLY with the SAME 32-token prefix and different 7-token suffix!
-    var prompt2 List[Int] = []
+    var prompt2 List[int] = []
     var j = 0
     while j < 32 {
         prompt2 = push(prompt2, 1000 + j)
@@ -82,7 +82,7 @@ fn test_paged_pool_radix_prefix_share_and_release() {
 @test
 fn test_paged_pool_lru_eviction_and_backpressure() {
     var pool = kv_pool_new(3)
-    var p_a List[Int] = List.filled(32, 42)
+    var p_a List[int] = List.filled(32, 42)
     let ba0 = kv_pool_alloc_block(pool)
     let ba1 = kv_pool_alloc_block(pool)
     let ha0 = kv_hash_block(0, p_a, 0)
@@ -110,7 +110,7 @@ fn test_paged_pool_lru_eviction_and_backpressure() {
 @test
 fn test_prefix_match_leaves_at_least_one_uncached_token() {
     var pool = kv_pool_new(4)
-    var p32 List[Int] = List.filled(32, 7)
+    var p32 List[int] = List.filled(32, 7)
     let b0 = kv_pool_alloc_block(pool)
     let b1 = kv_pool_alloc_block(pool)
     let h0 = kv_hash_block(0, p32, 0)

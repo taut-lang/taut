@@ -28,7 +28,7 @@ pub record LeanPkgInput {
     pub pin_bundle_sha256 Text
     pub pin_export_sha256 Text
     pub pin_stubs_sha256  Text
-    pub strict_mode       Bool
+    pub strict_mode       bool
     pub declared_modules  List[Text]
 }
 
@@ -85,15 +85,15 @@ pub record LeanVerifiedDeclBridge {
 }
 
 pub record LeanVerifiedPkgBridge {
-    pub ok            Bool
-    pub tampered      Bool
+    pub ok            bool
+    pub tampered      bool
     pub error         Text
     pub pkg_name      Text
     pub pkg_version   Text
     pub bundle_sha256 Text
     pub export_sha256 Text
     pub stubs_sha256  Text
-    pub dep_replayed  Bool
+    pub dep_replayed  bool
     pub decls         List[LeanVerifiedDeclBridge]
     pub declared_mods List[Text]
 }
@@ -106,7 +106,7 @@ pub record LeanImportReq {
     pub raw_path       Text
     pub module_name    Text
     pub alias          Text
-    pub is_wildcard    Bool
+    pub is_wildcard    bool
     pub selected_names List[Text]
     pub span           syntax.Span
 }
@@ -123,9 +123,9 @@ pub record VerifiedLeanTheorem {
     pub bundle_sha256  Text
     pub export_sha256  Text
     pub stubs_sha256   Text
-    pub dep_replayed   Bool
-    pub allow_unqual   Bool
-    pub sig_parsed     Bool
+    pub dep_replayed   bool
+    pub allow_unqual   bool
+    pub sig_parsed     bool
     pub sig_arena      syntax.AstArena
     pub param_names    List[Text]
     pub param_ty_names List[Text]
@@ -148,8 +148,8 @@ pub record LeanPkgUsageBinding {
 }
 
 pub record LeanImportReport {
-    pub ok                Bool
-    pub active            Bool
+    pub ok                bool
+    pub active            bool
     pub requested_modules List[Text]
     pub verified_packages List[Text]
     pub used_bindings     List[LeanPkgUsageBinding]
@@ -172,8 +172,8 @@ impl LeanImportReport {
 }
 
 pub record LeanImportEnv {
-    pub active            Bool
-    pub ok                Bool
+    pub active            bool
+    pub ok                bool
     pub requests          List[LeanImportReq]
     pub verified_packages List[Text]
     pub theorems          List[VerifiedLeanTheorem]
@@ -217,7 +217,7 @@ impl LeanImportEnv {
         }
     }
 
-    pub pure fn is_lean_alias(self, name Text) Bool {
+    pub pure fn is_lean_alias(self, name Text) bool {
         var i = 0
         while i < self.requests.len() {
             if self.requests[i].alias == name {
@@ -389,7 +389,7 @@ pure fn lean_strip_us(s Text) Text {
     s.replace_all("_", "")
 }
 
-pure fn lean_mod_matches(req_mod Text, pkg_name Text, thm_mod Text, declared_mods List[Text]) Bool {
+pure fn lean_mod_matches(req_mod Text, pkg_name Text, thm_mod Text, declared_mods List[Text]) bool {
     let rm = lean_norm_mod(req_mod)
     if rm.is_empty() {
         return false
@@ -491,7 +491,7 @@ impl LeanImportGate {
         arena syntax.AstArena,
         prog syntax.ProgramNode,
         inout diags List[Diag]
-    ) (Bool, List[LeanImportReq])
+    ) (bool, List[LeanImportReq])
         ensures diags.len() >= old(diags.len())
     {
         let reqs = LeanImportGate.collect_lean_imports(arena, prog)
@@ -520,13 +520,13 @@ impl LeanImportGate {
     /// parameter names, parameter type names, `requires` clauses, and `ensures` clauses.
     pub pure fn parse_theorem_sig(
         taut_sig Text
-    ) (Bool, syntax.AstArena, List[Text], List[Text], List[syntax.ExprId], List[syntax.ExprId]) {
+    ) (bool, syntax.AstArena, List[Text], List[Text], List[syntax.ExprId], List[syntax.ExprId]) {
         LeanImportGate.parse_theorem_sig_impl(taut_sig)
     }
 
     pure fn parse_theorem_sig_impl(
         taut_sig Text
-    ) (Bool, syntax.AstArena, List[Text], List[Text], List[syntax.ExprId], List[syntax.ExprId]) {
+    ) (bool, syntax.AstArena, List[Text], List[Text], List[syntax.ExprId], List[syntax.ExprId]) {
         let empty_a = syntax.AstArena.new()
         if taut_sig.len() == 0 {
             return (false, empty_a, [], [], [], [])
@@ -720,7 +720,7 @@ impl LeanImportGate {
 // 5. Semantic Type Checking & Ghost/Proof-Only Isolation for Lean Theorem Calls
 // ============================================================================
 
-pure fn lean_ty_compatible(expected_name Text, actual_ty Ty) Bool {
+pure fn lean_ty_compatible(expected_name Text, actual_ty Ty) bool {
     let exp = canonical_prim_type_name(expected_name.trim())
     if exp.is_empty() {
         return true
@@ -771,7 +771,7 @@ impl LeanImportChecker {
         thm VerifiedLeanTheorem,
         args List[syntax.ExprId],
         hir VerifiedHir,
-        in_proof_ctx Bool,
+        in_proof_ctx bool,
         sp syntax.Span,
         inout diags List[Diag]
     ) {
@@ -830,9 +830,9 @@ impl LeanImportChecker {
         eid syntax.ExprId,
         hir VerifiedHir,
         lean_env LeanImportEnv,
-        in_proof_ctx Bool,
+        in_proof_ctx bool,
         inout diags List[Diag],
-        depth Int
+        depth int
     ) {
         if !eid.is_some() || depth > VERIFY_MAX_DEPTH {
             return
@@ -979,9 +979,9 @@ impl LeanImportChecker {
         stmts List[syntax.StmtId],
         hir VerifiedHir,
         lean_env LeanImportEnv,
-        in_proof_ctx Bool,
+        in_proof_ctx bool,
         inout diags List[Diag],
-        depth Int
+        depth int
     ) {
         if depth > VERIFY_MAX_DEPTH {
             return
@@ -1214,7 +1214,7 @@ impl L0Verifier {
         inout env L0Env,
         types TypeTable,
         sp syntax.Span
-    ) Bool {
+    ) bool {
         if !self.lean_import_env.active || !eid.is_some() {
             return false
         }

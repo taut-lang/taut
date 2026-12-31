@@ -21,7 +21,7 @@ import std.os.process
 import std.text
 import taut_compiler.mir
 
-fn mcu32_find_kova() (Text, Bool) {
+fn mcu32_find_kova() (Text, bool) {
     let env_bin = env.Env.get("KOVA_BIN") ?? ""
     if !env_bin.is_empty() && fs.is_file(env_bin) {
         return (env_bin, true)
@@ -66,25 +66,25 @@ fn mcu32_cleanup(dir Text, files List[Text]) {
     discard process.Process.spawn_capture("rmdir", [dir])
 }
 
-pure fn mcu32_u16_le(b Bytes, off Int) Int {
+pure fn mcu32_u16_le(b Bytes, off int) int {
     if off < 0 || off + 2 > len(b) {
         return 0
     }
-    (b[off].as(Int)) | ((b[off + 1].as(Int)) << 8)
+    (b[off].as(int)) | ((b[off + 1].as(int)) << 8)
 }
 
-pure fn mcu32_u32_le(b Bytes, off Int) Int {
+pure fn mcu32_u32_le(b Bytes, off int) int {
     if off < 0 || off + 4 > len(b) {
         return 0
     }
-    let b0 = b[off].as(Int)
-    let b1 = (b[off + 1].as(Int)) << 8
-    let b2 = (b[off + 2].as(Int)) << 16
-    let b3 = (b[off + 3].as(Int)) << 24
+    let b0 = b[off].as(int)
+    let b1 = (b[off + 1].as(int)) << 8
+    let b2 = (b[off + 2].as(int)) << 16
+    let b3 = (b[off + 3].as(int)) << 24
     b0 | b1 | b2 | b3
 }
 
-pure fn mcu32_read_cstr(b Bytes, base Int, lim Int, off Int) Text {
+pure fn mcu32_read_cstr(b Bytes, base int, lim int, off int) Text {
     let st = base + off
     if st < base || st >= lim || lim > len(b) {
         return ""
@@ -96,7 +96,7 @@ pure fn mcu32_read_cstr(b Bytes, base Int, lim Int, off Int) Text {
     if ed > st { b[st..ed].to_text() } else { "" }
 }
 
-pure fn mcu32_elf32_find_section(elf Bytes, want Text) (Bool, Int, Int, Int, Int, Int) {
+pure fn mcu32_elf32_find_section(elf Bytes, want Text) (bool, int, int, int, int, int) {
     if len(elf) < 52 {
         return (false, 0, 0, 0, 0, 0)
     }
@@ -126,7 +126,7 @@ pure fn mcu32_elf32_find_section(elf Bytes, want Text) (Bool, Int, Int, Int, Int
     (false, 0, 0, 0, 0, 0)
 }
 
-pure fn mcu32_elf32_find_sym(elf Bytes, want Text) (Bool, Int, Int, Int, Int, Int) {
+pure fn mcu32_elf32_find_sym(elf Bytes, want Text) (bool, int, int, int, int, int) {
     let (ok_st, _, _, sym_off, sym_sz, _) = mcu32_elf32_find_section(elf, ".symtab")
     let (ok_str, _, _, str_off, str_sz, _) = mcu32_elf32_find_section(elf, ".strtab")
     if !ok_st || !ok_str {
@@ -141,7 +141,7 @@ pure fn mcu32_elf32_find_sym(elf Bytes, want Text) (Bool, Int, Int, Int, Int, In
         if nm == want {
             let sval = mcu32_u32_le(elf, sb + 4)
             let ssz = mcu32_u32_le(elf, sb + 8)
-            let info = elf[sb + 12].as(Int)
+            let info = elf[sb + 12].as(int)
             let shx = mcu32_u16_le(elf, sb + 14)
             return (true, sval, ssz, (info >> 4) & 15, info & 15, shx)
         }
@@ -150,7 +150,7 @@ pure fn mcu32_elf32_find_sym(elf Bytes, want Text) (Bool, Int, Int, Int, Int, In
     (false, 0, 0, 0, 0, 0)
 }
 
-pure fn mcu32_elf32_has_undef_syms(elf Bytes) Bool {
+pure fn mcu32_elf32_has_undef_syms(elf Bytes) bool {
     let (ok_st, _, _, sym_off, sym_sz, _) = mcu32_elf32_find_section(elf, ".symtab")
     if !ok_st {
         return true
@@ -160,7 +160,7 @@ pure fn mcu32_elf32_has_undef_syms(elf Bytes) Bool {
     while i < n {
         let sb = sym_off + i * 16
         let shx = mcu32_u16_le(elf, sb + 14)
-        let info = elf[sb + 12].as(Int)
+        let info = elf[sb + 12].as(int)
         let bind = (info >> 4) & 15
         if shx == 0 && bind != 0 {
             return true
@@ -184,11 +184,11 @@ pure fn mcu32_romfs_fixture_bytes() Bytes {
     b
 }
 
-pure fn mcu32_fnv1a_32(bs Bytes) UInt32 {
+pure fn mcu32_fnv1a_32(bs Bytes) u32 {
     var acc = 2166136261u32
     var i = 0
     while i < len(bs) {
-        acc = wrapping { (acc ^ bs[i].as(UInt32)) * 16777619u32 }
+        acc = wrapping { (acc ^ bs[i].as(u32)) * 16777619u32 }
         i = mir.mir_inc(i)
     }
     acc
@@ -246,24 +246,24 @@ fn test_mcu32_target_width_options_and_pod_sret_layout() {
     // 2. Native 32-bit USize/ISize + 16B-header POD Stack-SRET + compact 32-bit unit enum
     let src = """
 pub record Pair32 {
-    pub a UInt32
-    pub b UInt32
+    pub a u32
+    pub b u32
 }
 
-@ffi.repr(UInt8)
+@ffi.repr(u8)
 pub enum Mode {
     Idle = 0
     Run = 1
     Fault = 2
 }
 
-pub pure fn make_pair32(x USize, y USize) Pair32 {
+pub pure fn make_pair32(x usize, y usize) Pair32 {
     let s = wrapping { x + y }
     let d = wrapping { x ^ y }
     Pair32 { a = s, b = d }
 }
 
-pub pure fn mode_code(m Mode) UInt32 {
+pub pure fn mode_code(m Mode) u32 {
     match m {
         Mode.Idle => 10u32
         Mode.Run => 20u32
@@ -272,7 +272,7 @@ pub pure fn mode_code(m Mode) UInt32 {
 }
 
 @ffi.export
-pub pure fn eval_mcu32(x USize, y USize, flag Bool) UInt32 {
+pub pure fn eval_mcu32(x usize, y usize, flag bool) u32 {
     let p = make_pair32(x, y)
     var q = p
     q.a = wrapping { q.a + 1u32 }
@@ -366,16 +366,16 @@ extern fn __mir_blob_greeting() CStr
 extern fn __mir_blob_romfs() CStr
 extern fn __mir_blob_counter() CStr
 extern fn __mir_blob_scratch() CStr
-extern fn __mir_ptr_read8(base CStr, off USize) UInt8
-extern fn __mir_ptr_read32(base CStr, off USize) UInt32
-extern fn __mir_ptr_write32(base CStr, off USize, val UInt32)
+extern fn __mir_ptr_read8(base CStr, off usize) u8
+extern fn __mir_ptr_read32(base CStr, off usize) u32
+extern fn __mir_ptr_write32(base CStr, off usize, val u32)
 
-pub fn boot_checksum(n USize) UInt32 {
+pub fn boot_checksum(n usize) u32 {
     let rom = __mir_blob_romfs()
-    var sum UInt32 = 0u32
-    var i USize = 0usize
+    var sum u32 = 0u32
+    var i usize = 0usize
     while i < n {
-        let b = __mir_ptr_read8(rom, i).as(UInt32)
+        let b = __mir_ptr_read8(rom, i).as(u32)
         sum = wrapping { sum + b }
         i = wrapping { i + 1usize }
     }
@@ -383,8 +383,8 @@ pub fn boot_checksum(n USize) UInt32 {
 }
 
 @ffi.export
-pub fn entry_ro32() UInt32 {
-    let g0 = __mir_ptr_read8(__mir_blob_greeting(), 0usize).as(UInt32)
+pub fn entry_ro32() u32 {
+    let g0 = __mir_ptr_read8(__mir_blob_greeting(), 0usize).as(u32)
     let cv = __mir_ptr_read32(__mir_blob_counter(), 0usize)
     let sc = __mir_blob_scratch()
     let cs = boot_checksum(16usize)
@@ -510,25 +510,31 @@ pub fn entry_ro32() UInt32 {
         mcu32_assert_zero_runtime_syms(dec.stdout, nm_rv.stdout)
         mcu32_assert_zero_runtime_syms(dec.stdout, nm_cm.stdout)
 
-        if let Some(readobj) = mcu32_find_tool(["/opt/homebrew/bin/llvm-readobj", "/opt/homebrew/opt/llvm/bin/llvm-readobj"]) {
-            let rr = process.Process.spawn_capture(readobj, ["--sections", "--relocs", "--symbols", rv_o])
-            let rc = process.Process.spawn_capture(readobj, ["--sections", "--relocs", "--symbols", cm_o])
-            let rr0 = process.Process.spawn_capture(readobj, ["--relocs", rv_o0])
-            let rc0 = process.Process.spawn_capture(readobj, ["--relocs", cm_o0])
-            assert rr.is_ok() && rc.is_ok() && rr0.is_ok() && rc0.is_ok()
-            assert rr.stdout.contains(".rodata.romfs") && rr.stdout.contains(".text.boot")
-            assert rc.stdout.contains(".rodata.romfs") && rc.stdout.contains(".text.boot")
-            assert rr.stdout.contains("R_RISCV_PCREL_HI20") && rr.stdout.contains("R_RISCV_PCREL_LO12_I")
-            assert rc.stdout.contains("R_ARM_THM_MOVW_ABS_NC") && rc.stdout.contains("R_ARM_THM_MOVT_ABS")
-            assert rr0.stdout.contains("R_RISCV_CALL_PLT")
-            assert rc0.stdout.contains("R_ARM_THM_CALL")
+        match mcu32_find_tool(["/opt/homebrew/bin/llvm-readobj", "/opt/homebrew/opt/llvm/bin/llvm-readobj"]) {
+            Some(readobj) => {
+                let rr = process.Process.spawn_capture(readobj, ["--sections", "--relocs", "--symbols", rv_o])
+                let rc = process.Process.spawn_capture(readobj, ["--sections", "--relocs", "--symbols", cm_o])
+                let rr0 = process.Process.spawn_capture(readobj, ["--relocs", rv_o0])
+                let rc0 = process.Process.spawn_capture(readobj, ["--relocs", cm_o0])
+                assert rr.is_ok() && rc.is_ok() && rr0.is_ok() && rc0.is_ok()
+                assert rr.stdout.contains(".rodata.romfs") && rr.stdout.contains(".text.boot")
+                assert rc.stdout.contains(".rodata.romfs") && rc.stdout.contains(".text.boot")
+                assert rr.stdout.contains("R_RISCV_PCREL_HI20") && rr.stdout.contains("R_RISCV_PCREL_LO12_I")
+                assert rc.stdout.contains("R_ARM_THM_MOVW_ABS_NC") && rc.stdout.contains("R_ARM_THM_MOVT_ABS")
+                assert rr0.stdout.contains("R_RISCV_CALL_PLT")
+                assert rc0.stdout.contains("R_ARM_THM_CALL")
+            }
+            None => {}
         }
-        if let Some(objdump) = mcu32_find_tool(["/opt/homebrew/bin/llvm-objdump", "/opt/homebrew/opt/llvm/bin/llvm-objdump"]) {
-            let dr = process.Process.spawn_capture(objdump, ["-dr", rv_o])
-            let dc = process.Process.spawn_capture(objdump, ["-dr", cm_o])
-            assert dr.is_ok() && dc.is_ok()
-            assert dr.stdout.contains("<boot_checksum>") && dr.stdout.contains("<entry_ro32>")
-            assert dc.stdout.contains("<boot_checksum>") && dc.stdout.contains("<entry_ro32>")
+        match mcu32_find_tool(["/opt/homebrew/bin/llvm-objdump", "/opt/homebrew/opt/llvm/bin/llvm-objdump"]) {
+            Some(objdump) => {
+                let dr = process.Process.spawn_capture(objdump, ["-dr", rv_o])
+                let dc = process.Process.spawn_capture(objdump, ["-dr", cm_o])
+                assert dr.is_ok() && dc.is_ok()
+                assert dr.stdout.contains("<boot_checksum>") && dr.stdout.contains("<entry_ro32>")
+                assert dc.stdout.contains("<boot_checksum>") && dc.stdout.contains("<entry_ro32>")
+            }
+            None => {}
         }
     }
 
@@ -539,51 +545,51 @@ pub fn entry_ro32() UInt32 {
 fn test_mcu32_zero_llvm_e2e_link_and_live_qemu_boot_rv32_and_cm4() {
     let (kova, has_elf32_kova) = mcu32_find_kova()
     let romfs = mcu32_romfs_fixture_bytes()
-    let want_csum = mcu32_fnv1a_32(romfs).as(Int)
+    let want_csum = mcu32_fnv1a_32(romfs).as(int)
     let csum_lit = text.from_int(want_csum) ++ "u32"
 
     let src = """
 extern fn __mir_blob_greeting() CStr
 extern fn __mir_blob_romfs() CStr
-extern fn __mir_mmio_write8(base CStr, off USize, val UInt8)
-extern fn __mir_mmio_write32(base CStr, off USize, val UInt32)
-extern fn __mir_ptr_read8(base CStr, off USize) UInt8
-extern fn __mir_ptr_read32(base CStr, off USize) UInt32
-extern fn __mir_ptr_write32(base CStr, off USize, val UInt32)
+extern fn __mir_mmio_write8(base CStr, off usize, val u8)
+extern fn __mir_mmio_write32(base CStr, off usize, val u32)
+extern fn __mir_ptr_read8(base CStr, off usize) u8
+extern fn __mir_ptr_read32(base CStr, off usize) u32
+extern fn __mir_ptr_write32(base CStr, off usize, val u32)
 
 pub record RomDigest {
-    pub magic UInt32
-    pub checksum UInt32
-    pub byte_len UInt32
+    pub magic u32
+    pub checksum u32
+    pub byte_len u32
 }
 
-pub fn boot_romfs_digest(n USize) RomDigest {
+pub fn boot_romfs_digest(n usize) RomDigest {
     let rom = __mir_blob_romfs()
-    let m0 = __mir_ptr_read8(rom, 0usize).as(UInt32)
-    let m1 = __mir_ptr_read8(rom, 1usize).as(UInt32)
-    let m2 = __mir_ptr_read8(rom, 2usize).as(UInt32)
-    let m3 = __mir_ptr_read8(rom, 3usize).as(UInt32)
+    let m0 = __mir_ptr_read8(rom, 0usize).as(u32)
+    let m1 = __mir_ptr_read8(rom, 1usize).as(u32)
+    let m2 = __mir_ptr_read8(rom, 2usize).as(u32)
+    let m3 = __mir_ptr_read8(rom, 3usize).as(u32)
     let magic = wrapping { m0 | (m1 << 8u32) | (m2 << 16u32) | (m3 << 24u32) }
-    var acc UInt32 = 2166136261u32
-    var i USize = 0usize
+    var acc u32 = 2166136261u32
+    var i usize = 0usize
     while i < n {
-        let b = __mir_ptr_read8(rom, i).as(UInt32)
+        let b = __mir_ptr_read8(rom, i).as(u32)
         acc = wrapping { (acc ^ b) * 16777619u32 }
         i = wrapping { i + 1usize }
     }
     RomDigest { magic = magic, checksum = acc, byte_len = n }
 }
 
-pub fn mcu_putc(arch_id UInt32, uart CStr, ch UInt8) {
+pub fn mcu_putc(arch_id u32, uart CStr, ch u8) {
     if arch_id == 1u32 {
         __mir_mmio_write8(uart, 0usize, ch)
     } else {
-        __mir_mmio_write32(uart, 0usize, ch.as(UInt32))
+        __mir_mmio_write32(uart, 0usize, ch.as(u32))
     }
 }
 
-pub fn mcu_puts(arch_id UInt32, uart CStr, s CStr) {
-    var i USize = 0usize
+pub fn mcu_puts(arch_id u32, uart CStr, s CStr) {
+    var i usize = 0usize
     while i < 128usize {
         let ch = __mir_ptr_read8(s, i)
         if ch == 0u8 {
@@ -596,12 +602,12 @@ pub fn mcu_puts(arch_id UInt32, uart CStr, s CStr) {
 
 @ffi.export
 pub fn keel_mcu32_main(
-    arch_id UInt32,
+    arch_id u32,
     uart_base CStr,
     arena_addr CStr,
-    arena_bytes USize,
-    sram_bytes USize
-) UInt32 {
+    arena_bytes usize,
+    sram_bytes usize
+) u32 {
     mcu_puts(arch_id, uart_base, __mir_blob_greeting())
     if arch_id == 1u32 {
         mcu_puts(arch_id, uart_base, "RV32 ")
@@ -711,81 +717,90 @@ mcu_puts(arch_id, uart_base, "ROMFS=OK POD_SRET=OK SRAM=2560B\n[TAUT-MCU32] ALL_
         if !acm.is_ok() { io.println("kova as cm4 err: " ++ acm.stderr ++ acm.stdout) }
         assert acm.is_ok()
 
-        if let Some(lld) = lld_opt {
-            let lrv = process.Process.spawn_capture(lld, ["-T", keel_rv_ld, "-o", rv_elf, rv_hal, rv_app])
-            if !lrv.is_ok() { io.println("ld.lld rv32 err: " ++ lrv.stderr ++ lrv.stdout) }
-            assert lrv.is_ok()
-            let lcm = process.Process.spawn_capture(lld, ["-T", keel_cm_ld, "-o", cm_elf, cm_hal, cm_app])
-            if !lcm.is_ok() { io.println("ld.lld cm4 err: " ++ lcm.stderr ++ lcm.stdout) }
-            assert lcm.is_ok()
+        match lld_opt {
+            Some(lld) => {
+                let lrv = process.Process.spawn_capture(lld, ["-T", keel_rv_ld, "-o", rv_elf, rv_hal, rv_app])
+                if !lrv.is_ok() { io.println("ld.lld rv32 err: " ++ lrv.stderr ++ lrv.stdout) }
+                assert lrv.is_ok()
+                let lcm = process.Process.spawn_capture(lld, ["-T", keel_cm_ld, "-o", cm_elf, cm_hal, cm_app])
+                if !lcm.is_ok() { io.println("ld.lld cm4 err: " ++ lcm.stderr ++ lcm.stdout) }
+                assert lcm.is_ok()
 
-            // Verify Flash (< 4 KB) & SRAM (< 3 KiB) budgets directly on linked ELF32 images!
-            let verbose = !(env.Env.get("TAUT_MCU32_VERBOSE") ?? "").is_empty()
-            let Ok(rv_img) = fs.read_bytes(rv_elf) else { assert false return }
-            let Ok(cm_img) = fs.read_bytes(cm_elf) else { assert false return }
-            let (ok_rt, _, _, _, rv_text_sz, _) = mcu32_elf32_find_section(rv_img, ".text")
-            let (ok_rr, _, _, _, rv_ro_sz, _) = mcu32_elf32_find_section(rv_img, ".rodata")
-            let (ok_rb, _, _, _, rv_bss_sz, _) = mcu32_elf32_find_section(rv_img, ".bss")
-            assert ok_rt && ok_rr && ok_rb
-            assert (rv_text_sz + rv_ro_sz) < 4096
-            assert rv_bss_sz < 3072
+                // Verify Flash (< 4 KB) & SRAM (< 3 KiB) budgets directly on linked ELF32 images!
+                let verbose = !(env.Env.get("TAUT_MCU32_VERBOSE") ?? "").is_empty()
+                let Ok(rv_img) = fs.read_bytes(rv_elf) else { assert false return }
+                let Ok(cm_img) = fs.read_bytes(cm_elf) else { assert false return }
+                let (ok_rt, _, _, _, rv_text_sz, _) = mcu32_elf32_find_section(rv_img, ".text")
+                let (ok_rr, _, _, _, rv_ro_sz, _) = mcu32_elf32_find_section(rv_img, ".rodata")
+                let (ok_rb, _, _, _, rv_bss_sz, _) = mcu32_elf32_find_section(rv_img, ".bss")
+                assert ok_rt && ok_rr && ok_rb
+                assert (rv_text_sz + rv_ro_sz) < 4096
+                assert rv_bss_sz < 3072
 
-            let (ok_ct, _, _, _, cm_text_sz, _) = mcu32_elf32_find_section(cm_img, ".text")
-            let (ok_cr, _, _, _, cm_ro_sz, _) = mcu32_elf32_find_section(cm_img, ".rodata")
-            let (ok_cb, _, _, _, cm_bss_sz, _) = mcu32_elf32_find_section(cm_img, ".bss")
-            assert ok_ct && ok_cr && ok_cb
-            assert (cm_text_sz + cm_ro_sz) < 4096
-            assert cm_bss_sz < 3072
+                let (ok_ct, _, _, _, cm_text_sz, _) = mcu32_elf32_find_section(cm_img, ".text")
+                let (ok_cr, _, _, _, cm_ro_sz, _) = mcu32_elf32_find_section(cm_img, ".rodata")
+                let (ok_cb, _, _, _, cm_bss_sz, _) = mcu32_elf32_find_section(cm_img, ".bss")
+                assert ok_ct && ok_cr && ok_cb
+                assert (cm_text_sz + cm_ro_sz) < 4096
+                assert cm_bss_sz < 3072
 
-            if verbose {
-                io.println(
-                    "[MCU32_METRICS] RV32: .text=" ++ text.from_int(rv_text_sz) ++ "B .rodata="
-                        ++ text.from_int(rv_ro_sz) ++ "B flash=" ++ text.from_int(rv_text_sz + rv_ro_sz) ++ "B .bss="
-                        ++ text.from_int(rv_bss_sz) ++ "B"
-                )
-                io.println(
-                    "[MCU32_METRICS] CM4:  .text=" ++ text.from_int(cm_text_sz) ++ "B .rodata="
-                        ++ text.from_int(cm_ro_sz) ++ "B flash=" ++ text.from_int(cm_text_sz + cm_ro_sz) ++ "B .bss="
-                        ++ text.from_int(cm_bss_sz) ++ "B"
-                )
-            }
-
-            // 3. LIVE QEMU ZERO-LLVM BOOT on BOTH RV32 & ARM Cortex-M4!
-            if let Some(qrv) = mcu32_find_tool(["/opt/homebrew/bin/qemu-system-riscv32", "/usr/bin/qemu-system-riscv32"]) {
-                let run_rv = process.Process.spawn_capture(
-                    qrv,
-                    ["-machine", "virt", "-bios", "none", "-nographic", "-m", "4M", "-kernel", rv_elf]
-                )
-                if !run_rv.is_ok() {
-                    io.println("QEMU RV32 failed: rc=" ++ text.from_int(run_rv.exit_code) ++ " out=" ++ run_rv.stdout ++ run_rv.stderr)
+                if verbose {
+                    io.println(
+                        "[MCU32_METRICS] RV32: .text=" ++ text.from_int(rv_text_sz) ++ "B .rodata="
+                            ++ text.from_int(rv_ro_sz) ++ "B flash=" ++ text.from_int(rv_text_sz + rv_ro_sz) ++ "B .bss="
+                            ++ text.from_int(rv_bss_sz) ++ "B"
+                    )
+                    io.println(
+                        "[MCU32_METRICS] CM4:  .text=" ++ text.from_int(cm_text_sz) ++ "B .rodata="
+                            ++ text.from_int(cm_ro_sz) ++ "B flash=" ++ text.from_int(cm_text_sz + cm_ro_sz) ++ "B .bss="
+                            ++ text.from_int(cm_bss_sz) ++ "B"
+                    )
                 }
-                assert run_rv.is_ok()
-                if verbose { io.println("[QEMU_RV32_UART]\n" ++ run_rv.stdout.trim()) }
-                assert run_rv.stdout.contains("[TAUT-MCU32] ZERO-LLVM RV32 ROMFS=OK POD_SRET=OK SRAM=2560B")
-                assert run_rv.stdout.contains("[TAUT-MCU32] ALL_PASS")
-            }
 
-            if let Some(qarm) = mcu32_find_tool(["/opt/homebrew/bin/qemu-system-arm", "/usr/bin/qemu-system-arm"]) {
-                let run_cm = process.Process.spawn_capture(
-                    qarm,
-                    [
-                        "-machine",
-                        "mps2-an386",
-                        "-nographic",
-                        "-semihosting-config",
-                        "enable=on,target=native",
-                        "-kernel",
-                        cm_elf,
-                    ]
-                )
-                if !run_cm.is_ok() {
-                    io.println("QEMU CM4 failed: rc=" ++ text.from_int(run_cm.exit_code) ++ " out=" ++ run_cm.stdout ++ run_cm.stderr)
+                // 3. LIVE QEMU ZERO-LLVM BOOT on BOTH RV32 & ARM Cortex-M4!
+                match mcu32_find_tool(["/opt/homebrew/bin/qemu-system-riscv32", "/usr/bin/qemu-system-riscv32"]) {
+                    Some(qrv) => {
+                        let run_rv = process.Process.spawn_capture(
+                            qrv,
+                            ["-machine", "virt", "-bios", "none", "-nographic", "-m", "4M", "-kernel", rv_elf]
+                        )
+                        if !run_rv.is_ok() {
+                            io.println("QEMU RV32 failed: rc=" ++ text.from_int(run_rv.exit_code) ++ " out=" ++ run_rv.stdout ++ run_rv.stderr)
+                        }
+                        assert run_rv.is_ok()
+                        if verbose { io.println("[QEMU_RV32_UART]\n" ++ run_rv.stdout.trim()) }
+                        assert run_rv.stdout.contains("[TAUT-MCU32] ZERO-LLVM RV32 ROMFS=OK POD_SRET=OK SRAM=2560B")
+                        assert run_rv.stdout.contains("[TAUT-MCU32] ALL_PASS")
+                    }
+                    None => {}
                 }
-                assert run_cm.is_ok()
-                if verbose { io.println("[QEMU_CM4_UART]\n" ++ run_cm.stdout.trim()) }
-                assert run_cm.stdout.contains("[TAUT-MCU32] ZERO-LLVM CM4 ROMFS=OK POD_SRET=OK SRAM=2560B")
-                assert run_cm.stdout.contains("[TAUT-MCU32] ALL_PASS")
+
+                match mcu32_find_tool(["/opt/homebrew/bin/qemu-system-arm", "/usr/bin/qemu-system-arm"]) {
+                    Some(qarm) => {
+                        let run_cm = process.Process.spawn_capture(
+                            qarm,
+                            [
+                                "-machine",
+                                "mps2-an386",
+                                "-nographic",
+                                "-semihosting-config",
+                                "enable=on,target=native",
+                                "-kernel",
+                                cm_elf,
+                            ]
+                        )
+                        if !run_cm.is_ok() {
+                            io.println("QEMU CM4 failed: rc=" ++ text.from_int(run_cm.exit_code) ++ " out=" ++ run_cm.stdout ++ run_cm.stderr)
+                        }
+                        assert run_cm.is_ok()
+                        if verbose { io.println("[QEMU_CM4_UART]\n" ++ run_cm.stdout.trim()) }
+                        assert run_cm.stdout.contains("[TAUT-MCU32] ZERO-LLVM CM4 ROMFS=OK POD_SRET=OK SRAM=2560B")
+                        assert run_cm.stdout.contains("[TAUT-MCU32] ALL_PASS")
+                    }
+                    None => {}
+                }
             }
+            None => {}
         }
     }
 
@@ -796,7 +811,7 @@ mcu_puts(arch_id, uart_base, "ROMFS=OK POD_SRET=OK SRAM=2560B\n[TAUT-MCU32] ALL_
 fn test_mcu32_fail_closed_negative_controls() {
     // 1. Unsupported `f64` on RV32IMAC & Cortex-M4 MUST fail closed!
     let src_f64 = """
-pub pure fn bad_f64(a Float, b Float) Float {
+pub pure fn bad_f64(a float, b float) float {
     a + b
 }
 """
@@ -818,7 +833,7 @@ pub pure fn bad_f64(a Float, b Float) Float {
 
     // 2. Soft-float `f32` on RV32IMAC & Cortex-M4 MUST fail closed!
     let src_f32 = """
-pub pure fn bad_f32(a Float32, b Float32) Float32 {
+pub pure fn bad_f32(a f32, b f32) f32 {
     a + b
 }
 """
@@ -831,9 +846,9 @@ pub pure fn bad_f32(a Float32, b Float32) Float32 {
 
     // 3. Dynamic heap allocation (`List`) in freestanding 32-bit MUST fail closed!
     let src_heap = """
-pub fn bad_heap() USize {
+pub fn bad_heap() usize {
     let xs = [1u32, 2u32, 3u32]
-    len(xs).as!(USize)
+    len(xs).as!(usize)
 }
 """
     let m_heap = match mir.AstLowerer.lower_source_for_target("bad_heap32", src_heap, 32) {
@@ -845,7 +860,7 @@ pub fn bad_heap() USize {
 
     // 4. Bad / W^X-violating custom section names MUST fail closed!
     let src_ok = """
-pub pure fn tiny(x UInt32) UInt32 {
+pub pure fn tiny(x u32) u32 {
     wrapping { x + 1u32 }
 }
 """
@@ -898,9 +913,9 @@ pub pure fn tiny(x UInt32) UInt32 {
 
     let src_missing_blob = """
 extern fn __mir_blob_does_not_exist() CStr
-extern fn __mir_ptr_read8(base CStr, off USize) UInt8
+extern fn __mir_ptr_read8(base CStr, off usize) u8
 
-pub fn read_missing() UInt8 {
+pub fn read_missing() u8 {
     __mir_ptr_read8(__mir_blob_does_not_exist(), 0usize)
 }
 """

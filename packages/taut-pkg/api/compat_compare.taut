@@ -10,12 +10,12 @@ pure fn cc_push_violation(
     pkg Text,
     sym Text,
     msg Text,
-    has_base Bool,
+    has_base bool,
     base_line Text,
-    has_live Bool,
+    has_live bool,
     live_line Text
 ) {
-    if !api_diff_is_breaking(kind.tag().as(Int)) {
+    if !api_diff_is_breaking(kind.tag().as(int)) {
         return
     }
     vs.push(ApiViolation {
@@ -131,7 +131,7 @@ pure fn cc_check_liskov(
     new_ens List[Text],
     base_line Text,
     live_line Text,
-    inout checks_counter Int,
+    inout checks_counter int,
     inout vs List[ApiViolation]
 ) {
     let old_map = cc_build_alpha_map(old_params)
@@ -240,7 +240,7 @@ pure fn cc_check_liskov(
     discard api_contract_liskov_ok(req_ok, ens_ok)
 }
 
-pure fn cc_texts_contains(xs List[Text], target Text) Bool {
+pure fn cc_texts_contains(xs List[Text], target Text) bool {
     var i = 0
     while i < xs.len() {
         if xs[i] == target {
@@ -251,7 +251,7 @@ pure fn cc_texts_contains(xs List[Text], target Text) Bool {
     false
 }
 
-pure fn cc_texts_equal(a List[Text], b List[Text]) Bool {
+pure fn cc_texts_equal(a List[Text], b List[Text]) bool {
     if a.len() != b.len() {
         return false
     }
@@ -265,7 +265,7 @@ pure fn cc_texts_equal(a List[Text], b List[Text]) Bool {
     true
 }
 
-pure fn cc_params_types_match(a List[ApiParam], b List[ApiParam]) Bool {
+pure fn cc_params_types_match(a List[ApiParam], b List[ApiParam]) bool {
     if !api_arity_compatible(a.len(), b.len()) {
         return false
     }
@@ -282,7 +282,7 @@ pure fn cc_params_types_match(a List[ApiParam], b List[ApiParam]) Bool {
 pure fn cc_compare_entries(
     old ApiEntry,
     live ApiEntry,
-    inout checks_counter Int,
+    inout checks_counter int,
     inout vs List[ApiViolation]
 ) {
     let sym = old.display_symbol()
@@ -403,7 +403,7 @@ pure fn cc_compare_entries(
                     ll
                 )
             } else if !old.is_opaque && !live.is_opaque {
-                var nmap collections.Map[Text, Int] = collections.Map.new()
+                var nmap collections.Map[Text, int] = collections.Map.new()
                 var ni = 0
                 while ni < live.fields.len() {
                     nmap.set(live.fields[ni].name, ni)
@@ -427,7 +427,7 @@ pure fn cc_compare_entries(
                             )
                         }
                         Some(nidx) => {
-                            let idx Int = nidx
+                            let idx int = nidx
                             if idx >= 0 && idx < live.fields.len() {
                                 let nf = live.fields[idx]
                                 if of.ty != nf.ty {
@@ -524,7 +524,7 @@ pure fn cc_compare_entries(
                     ll
                 )
             }
-            var nmap collections.Map[Text, Int] = collections.Map.new()
+            var nmap collections.Map[Text, int] = collections.Map.new()
             var ni = 0
             while ni < live.variants.len() {
                 nmap.set(live.variants[ni].name, ni)
@@ -548,7 +548,7 @@ pure fn cc_compare_entries(
                         )
                     }
                     Some(nidx) => {
-                        let idx Int = nidx
+                        let idx int = nidx
                         if idx >= 0 && idx < live.variants.len() {
                             if !cc_texts_equal(ov.payload_tys, live.variants[idx].payload_tys) {
                                 cc_push_violation(
@@ -634,8 +634,8 @@ pure fn cc_compare_entries(
                 }
                 ai = api_step_inc(ai)
             }
-            var nmap collections.Map[Text, Int] = collections.Map.new()
-            var omap collections.Map[Text, Int] = collections.Map.new()
+            var nmap collections.Map[Text, int] = collections.Map.new()
+            var omap collections.Map[Text, int] = collections.Map.new()
             var mi = 0
             while mi < live.trait_methods.len() {
                 nmap.set(live.trait_methods[mi].name, mi)
@@ -664,7 +664,7 @@ pure fn cc_compare_entries(
                         )
                     }
                     Some(nidx) => {
-                        let idx Int = nidx
+                        let idx int = nidx
                         if idx >= 0 && idx < live.trait_methods.len() {
                             let nm = live.trait_methods[idx]
                             let msig = sym ++ "." ++ om.name

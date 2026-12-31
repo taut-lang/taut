@@ -16,13 +16,13 @@ pub enum TrRej {
 }
 
 pub record TrState {
-    head Int
-    ver Int
-    depth Int
-    t0_obs_head Int
-    t0_obs_ver Int
-    t0_active Bool
-    aba_corrupted Bool
+    head int
+    ver int
+    depth int
+    t0_obs_head int
+    t0_obs_ver int
+    t0_active bool
+    aba_corrupted bool
     where 0 <= head && head <= 3 && 0 <= ver && ver <= 6 && 0 <= depth && depth <= 3
         && 0 <= t0_obs_head && t0_obs_head <= 3 && 0 <= t0_obs_ver && t0_obs_ver <= 6
 }
@@ -38,7 +38,7 @@ pub pure fn tr_evs(_s TrState) List[TrEv] {
     [T0LoadHead, T0CasPop, T1Pop, T1Push]
 }
 
-pub pure fn inv_tr_no_aba(s TrState) Bool {
+pub pure fn inv_tr_no_aba(s TrState) bool {
     !s.aba_corrupted && s.depth >= 0
 }
 
@@ -75,4 +75,4 @@ impl StateMachine for TrState {
     }
 }
 
-pub fn main() Int { 0 }
+pub fn main() int { 0 }

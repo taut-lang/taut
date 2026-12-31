@@ -7,13 +7,13 @@ import std.text
 import std.text as builder
 import std.collections
 
-pure fn cr_u32(x Int) Int
+pure fn cr_u32(x int) int
     ensures result >= 0 && result <= 4294967295
 {
     x & 4294967295
 }
 
-pure fn cr_rotr32(x Int, n Int) Int
+pure fn cr_rotr32(x int, n int) int
     requires n >= 1 && n <= 31
     ensures result >= 0 && result <= 4294967295
 {
@@ -21,7 +21,7 @@ pure fn cr_rotr32(x Int, n Int) Int
     cr_u32((v >> n) | (v << (32 - n)))
 }
 
-pure fn cr_rotl32(x Int, n Int) Int
+pure fn cr_rotl32(x int, n int) int
     requires n >= 1 && n <= 31
     ensures result >= 0 && result <= 4294967295
 {
@@ -29,7 +29,7 @@ pure fn cr_rotl32(x Int, n Int) Int
     cr_u32((v << n) | (v >> (32 - n)))
 }
 
-pure fn cr_hex_digit(n Int) Int
+pure fn cr_hex_digit(n int) int
     requires n >= 0 && n <= 15
 {
     if n < 10 { 48 + n } else { 87 + n }
@@ -42,7 +42,7 @@ pure fn _crypto_bytes_to_hex_impl(data Bytes) Text {
     while i < n
         invariant 0 <= i && i <= n
     {
-        let b = bytes_get(data, i).as(Int)
+        let b = bytes_get(data, i).as(int)
         tb.push_byte(cr_hex_digit((b >> 4) & 15))
         tb.push_byte(cr_hex_digit(b & 15))
         i += 1
@@ -58,7 +58,7 @@ pub pure fn crypto_bytes_to_hex(data Bytes) Text {
 /// Always scans `max(la, lb)` iterations (never stopping at `min(la, lb)` or differing bytes)
 /// and folds differences through an opaque volatile compiler barrier (`ct_barrier_int`) so
 /// optimizing backends cannot convert the loop into an early-exit `memcmp`.
-pub pure fn ct_eq_bytes(a Bytes, b Bytes) Bool
+pub pure fn ct_eq_bytes(a Bytes, b Bytes) bool
     ensures !result || a.len() == b.len()
 {
     let la = a.len()
@@ -69,8 +69,8 @@ pub pure fn ct_eq_bytes(a Bytes, b Bytes) Bool
     while i < n
         invariant 0 <= i && i <= n
     {
-        let ba = if i < la { bytes_get(a, i).as(Int) } else { 0 }
-        let bb = if i < lb { bytes_get(b, i).as(Int) } else { 0 }
+        let ba = if i < la { bytes_get(a, i).as(int) } else { 0 }
+        let bb = if i < lb { bytes_get(b, i).as(int) } else { 0 }
         diff = ct_barrier_int(diff | (ba ^ bb))
         i += 1
     }
@@ -81,7 +81,7 @@ pub pure fn ct_eq_bytes(a Bytes, b Bytes) Bool
 }
 
 /// Constant-time equality over two `Text` strings.
-pub pure fn ct_eq(a Text, b Text) Bool
+pub pure fn ct_eq(a Text, b Text) bool
     ensures !result || a.len() == b.len()
 {
     let ok = ct_eq_bytes(text_to_bytes(a), text_to_bytes(b))
@@ -91,7 +91,7 @@ pub pure fn ct_eq(a Text, b Text) Bool
     ok
 }
 
-const SHA256_K List[Int] = [
+const SHA256_K List[int] = [
     1116352408, 1899447441, 3049323471, 3921009573, 961987163, 1508970993, 2453635748, 2870763221,
     3624381080, 310598401, 607225278, 1426881987, 1925078388, 2162078206, 2614888103, 3248222580,
     3835390401, 4022224774, 264347078, 604807628, 770255983, 1249150122, 1555081692, 1996064986,
@@ -135,7 +135,7 @@ pure fn _crypto_sha256_bytes_impl(msg Bytes) Bytes {
     var h6 = 528734635
     var h7 = 1541459225
 
-    var w List[Int] = list_filled(64, 0)
+    var w List[int] = list_filled(64, 0)
     var phase = 0
     while phase < 2
         invariant 0 <= phase && phase <= 2 && w.len() == 64
@@ -150,7 +150,7 @@ pure fn _crypto_sha256_bytes_impl(msg Bytes) Bytes {
             while t < 16
                 invariant 0 <= t && t <= 16 && w.len() == 64
             {
-                w[t] = bytes_read_u32_be(cur_buf, off + t * 4).as(Int)
+                w[t] = bytes_read_u32_be(cur_buf, off + t * 4).as(int)
                 t += 1
             }
             while t < 64
@@ -242,12 +242,12 @@ pure fn _crypto_sha1_bytes_impl(msg Bytes) Bytes
     let init_cap = if orig_len <= 9223372036854775807 - 72 { orig_len + 72 } else { orig_len }
     var padded = bytes_new(init_cap)
     padded = bytes_append(padded, msg)
-    padded = bytes_push(padded, 128.as(UInt8))
+    padded = bytes_push(padded, 128.as(u8))
     var pad_steps = 0
     while (padded.len() % 64) != 56 && pad_steps < 64
         invariant 0 <= pad_steps && pad_steps <= 64
     {
-        padded = bytes_push(padded, 0.as(UInt8))
+        padded = bytes_push(padded, 0.as(u8))
         pad_steps += 1
     }
     padded = bytes_push_u64_be(padded, bit_len)
@@ -256,7 +256,7 @@ pure fn _crypto_sha1_bytes_impl(msg Bytes) Bytes
     var h2 = 2562383102
     var h3 = 271733878
     var h4 = 3285377520
-    var w List[Int] = list_filled(80, 0)
+    var w List[int] = list_filled(80, 0)
     let total = padded.len()
     var off = 0
     while off >= 0 && total - off >= 64
@@ -266,7 +266,7 @@ pure fn _crypto_sha1_bytes_impl(msg Bytes) Bytes
         while t < 16
             invariant 0 <= t && t <= 16 && w.len() == 80
         {
-            w[t] = bytes_read_u32_be(padded, off + t * 4).as(Int)
+            w[t] = bytes_read_u32_be(padded, off + t * 4).as(int)
             t += 1
         }
         while t < 80
@@ -329,7 +329,7 @@ pure fn _crypto_sha1_bytes_impl(msg Bytes) Bytes
     {
         let hw = hs[bi >> 2]
         let sh = (3 - (bi & 3)) * 8
-        out.push(((hw >> sh) & 255).as(UInt8))
+        out.push(((hw >> sh) & 255).as(u8))
         bi += 1
     }
     out
@@ -362,7 +362,7 @@ pure fn _crypto_hmac_sha256_impl(key Bytes, msg Bytes) Bytes {
     while i < 64
         invariant 0 <= i && i <= 64
     {
-        let kb = if i < klen { bytes_get(kbuf, i).as(Int) } else { 0 }
+        let kb = if i < klen { bytes_get(kbuf, i).as(int) } else { 0 }
         ipad = bytes_push(ipad, kb ^ 54)
         opad = bytes_push(opad, kb ^ 92)
         i += 1
@@ -386,7 +386,7 @@ pub pure fn crypto_hmac_sha256_hex(key Text, msg Text) Text {
     _crypto_hmac_sha256_hex_impl(key, msg)
 }
 
-pure fn _crypto_pbkdf2_hmac_sha256_impl(password Text, salt Bytes, iterations Int where self >= 1) Bytes {
+pure fn _crypto_pbkdf2_hmac_sha256_impl(password Text, salt Bytes, iterations int where self >= 1) Bytes {
     let pwd_b = text_to_bytes(password)
     let slen = salt.len()
     let s_cap = if slen <= 9223372036854775807 - 4 { slen + 4 } else { slen }
@@ -397,12 +397,12 @@ pure fn _crypto_pbkdf2_hmac_sha256_impl(password Text, salt Bytes, iterations In
     salt1 = bytes_push(salt1, 0)
     salt1 = bytes_push(salt1, 1)
     var u = crypto_hmac_sha256(pwd_b, salt1)
-    var acc List[Int] = list_filled(32, 0)
+    var acc List[int] = list_filled(32, 0)
     var k = 0
     while k < 32
         invariant 0 <= k && k <= 32 && acc.len() == 32
     {
-        acc[k] = bytes_get(u, k).as(Int)
+        acc[k] = bytes_get(u, k).as(int)
         k += 1
     }
     var it = 1
@@ -414,7 +414,7 @@ pure fn _crypto_pbkdf2_hmac_sha256_impl(password Text, salt Bytes, iterations In
         while j < 32
             invariant 0 <= j && j <= 32 && acc.len() == 32
         {
-            acc[j] = acc[j] ^ (bytes_get(u, j).as(Int))
+            acc[j] = acc[j] ^ (bytes_get(u, j).as(int))
             j += 1
         }
         it += 1
@@ -431,11 +431,11 @@ pure fn _crypto_pbkdf2_hmac_sha256_impl(password Text, salt Bytes, iterations In
 }
 
 /// RFC 2898 PBKDF2-HMAC-SHA-256 (32-byte derived key).
-pub pure fn crypto_pbkdf2_hmac_sha256(password Text, salt Bytes, iterations Int where self >= 1) Bytes {
+pub pure fn crypto_pbkdf2_hmac_sha256(password Text, salt Bytes, iterations int where self >= 1) Bytes {
     _crypto_pbkdf2_hmac_sha256_impl(password, salt, iterations)
 }
 
-pure fn b64_val_any(c Int) Int {
+pure fn b64_val_any(c int) int {
     if c >= b'A' && c <= b'Z' { return c - b'A' }
     if c >= b'a' && c <= b'z' { return c - b'a' + 26 }
     if c >= b'0' && c <= b'9' { return c - b'0' + 52 }
@@ -444,7 +444,7 @@ pure fn b64_val_any(c Int) Int {
     -1
 }
 
-pure fn cr_b64_char(v Int, url_safe Bool) Int
+pure fn cr_b64_char(v int, url_safe bool) int
     requires 0 <= v && v <= 63
     ensures 43 <= result && result <= 122
 {
@@ -455,7 +455,7 @@ pure fn cr_b64_char(v Int, url_safe Bool) Int
     if url_safe { 95 } else { 47 }
 }
 
-pure fn _cr_b64_encode_impl(data Bytes, url_safe Bool, pad Bool) Text {
+pure fn _cr_b64_encode_impl(data Bytes, url_safe bool, pad bool) Text {
     let n = data.len()
     if n == 0 {
         return ""
@@ -465,9 +465,9 @@ pure fn _cr_b64_encode_impl(data Bytes, url_safe Bool, pad Bool) Text {
     while i < n - 2
         invariant 0 <= i && i <= n
     {
-        let x0 = (bytes_get(data, i).as(Int)) & 255
-        let x1 = (bytes_get(data, i + 1).as(Int)) & 255
-        let x2 = (bytes_get(data, i + 2).as(Int)) & 255
+        let x0 = (bytes_get(data, i).as(int)) & 255
+        let x1 = (bytes_get(data, i + 1).as(int)) & 255
+        let x2 = (bytes_get(data, i + 2).as(int)) & 255
         let triple = (x0 << 16) | (x1 << 8) | x2
         b.push_byte(cr_b64_char((triple >> 18) & 63, url_safe))
         b.push_byte(cr_b64_char((triple >> 12) & 63, url_safe))
@@ -477,7 +477,7 @@ pure fn _cr_b64_encode_impl(data Bytes, url_safe Bool, pad Bool) Text {
     }
     let rem = n - i
     if rem == 1 {
-        let x0 = bytes_get(data, i).as(Int)
+        let x0 = bytes_get(data, i).as(int)
         b.push_byte(cr_b64_char((x0 >> 2) & 63, url_safe))
         b.push_byte(cr_b64_char((x0 & 3) << 4, url_safe))
         if pad {
@@ -485,8 +485,8 @@ pure fn _cr_b64_encode_impl(data Bytes, url_safe Bool, pad Bool) Text {
             b.push_byte(61)
         }
     } else if rem == 2 {
-        let x0 = bytes_get(data, i).as(Int)
-        let x1 = bytes_get(data, i + 1).as(Int)
+        let x0 = bytes_get(data, i).as(int)
+        let x1 = bytes_get(data, i + 1).as(int)
         b.push_byte(cr_b64_char((x0 >> 2) & 63, url_safe))
         b.push_byte(cr_b64_char(((x0 & 3) << 4) | ((x1 >> 4) & 15), url_safe))
         b.push_byte(cr_b64_char((x1 & 15) << 2, url_safe))
@@ -530,7 +530,7 @@ pure fn _base64_decode_any_impl(s Text) Bytes {
             }
             if bits >= 8 && bits < 64 {
                 bits -= 8
-                out.push(((acc >> bits) & 255).as(UInt8))
+                out.push(((acc >> bits) & 255).as(u8))
             }
         }
         i += 1

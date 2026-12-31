@@ -17,21 +17,21 @@ import taut_compiler.syntax
 pure fn ext_key_hit_by_clear(
     k Text,
     target Text,
-    reset_own_binding Bool,
-    reset_own_len Bool,
-    reset_nested Bool
-) Bool {
+    reset_own_binding bool,
+    reset_own_len bool,
+    reset_nested bool
+) bool {
     ext_key_hit_by_clear_d(k, target, reset_own_binding, reset_own_len, reset_nested, 0)
 }
 
 pure fn ext_key_hit_by_clear_d(
     k Text,
     target Text,
-    reset_own_binding Bool,
-    reset_own_len Bool,
-    reset_nested Bool,
-    depth Int
-) Bool {
+    reset_own_binding bool,
+    reset_own_len bool,
+    reset_nested bool,
+    depth int
+) bool {
     if depth > 16 { return true }
     let klen = k.len()
     if klen > 0 && k.byte_at(0) == b'#' {
@@ -204,8 +204,8 @@ impl L0EnvExt {
 pure fn shift_lin_le_facts_on_delta(
     pre_facts List[LinLeFact],
     term_name Text,
-    delta Int,
-    exact_delta Bool,
+    delta int,
+    exact_delta bool,
     inout env L0Env
 ) {
     if delta == 0 || pre_facts.len() == 0 { return }
@@ -242,7 +242,7 @@ pure fn shift_lin_le_facts_on_delta(
 pub pure fn shift_local_rel_le_on_delta(
     pre_lrel List[RelDiffBound],
     var_name Text,
-    delta Int,
+    delta int,
     inout env L0Env
 ) {
     if delta == 0 || pre_lrel.len() == 0 { return }
@@ -302,7 +302,7 @@ pure fn tighten_add_assign_general(
     rhs_eid syntax.ExprId,
     cur_iv Interval,
     rhs_iv Interval
-) (Option[Int], Bool) {
+) (Option[int], bool) {
     if pre_env.ext.lin_le_facts.len() == 0 { return (None, false) }
     var cands List[LinExpr] = []
     let lhs_t = LinExpr.var_term(lhs_name)
@@ -330,7 +330,7 @@ pure fn tighten_add_assign_general(
         None => {}
     }
     if cands.len() == 0 { return (None, false) }
-    var best_hi Option[Int] = None
+    var best_hi Option[int] = None
     var fi = 0
     while fi < pre_env.ext.lin_le_facts.len() {
         let fn_norm = pre_env.ext.lin_le_facts[fi].lin.normalize_unmut_old_terms(pre_env)
@@ -366,7 +366,7 @@ pure fn env_proves_idx_lt_len_via_eq_len(
     idx_p1 LinExpr,
     arr_name Text,
     env L0Env
-) Bool {
+) bool {
     match extract_var_plus_const(arena, idx_eid, env) {
         Some((v, k)) => {
             var ei = 0
@@ -407,13 +407,13 @@ pure fn env_proves_idx_lt_len_ext(
     idx_p1 LinExpr,
     arr_name Text,
     env L0Env
-) Bool {
+) bool {
     env_proves_slice_idx_lt_len_lin(arena, idx_eid, arr_name, env)
         || env_proves_idx_lt_len_via_eq_len(arena, idx_eid, idx_p1, arr_name, env)
 }
 
 /// True iff `callee_nm` is a pure builtin constructor, 1-arg `len`, or pure value-returning `StdIntrinsic`.
-pure fn is_pure_val_call_or_ctor(callee_nm Text, arg_count Int, has_inout List[Text]) Bool {
+pure fn is_pure_val_call_or_ctor(callee_nm Text, arg_count int, has_inout List[Text]) bool {
     if callee_nm == "len" && arg_count == 1 { return true }
     if callee_nm.is_empty() || sorted_text_contains(has_inout, callee_nm) { return false }
     let is_ctor = (callee_nm.byte_at(0) >= b'A' && callee_nm.byte_at(0) <= b'Z')
@@ -447,8 +447,8 @@ impl L0Env {
         self,
         name Text,
         rhs_iv Interval,
-        in_wrapping Bool,
-        eff_ovf_ok Bool,
+        in_wrapping bool,
+        eff_ovf_ok bool,
         inout env L0Env
     ) {
         if (!in_wrapping || eff_ovf_ok) && eff_ovf_ok && rhs_iv.is_point() && rhs_iv.lo != 0 {
@@ -493,7 +493,7 @@ pub pure fn merge_if_branch_name_rels(name Text, t_env L0Env, e_env L0Env, inout
 }
 
 /// Pure non-mutating value-returning `StdIntrinsic` names (cannot mutate arguments via `inout`).
-pub pure fn is_pure_val_intrinsic_name(callee_nm Text, has_inout List[Text]) Bool
+pub pure fn is_pure_val_intrinsic_name(callee_nm Text, has_inout List[Text]) bool
     ensures callee_nm.len() == 0 => !result
 {
     let ok = !sorted_text_contains(has_inout, callee_nm) && callee_nm.match(
@@ -506,7 +506,7 @@ pub pure fn is_pure_val_intrinsic_name(callee_nm Text, has_inout List[Text]) Boo
 
 /// Sound non-emptiness check for `.pop()`: `len(arr) >= 1` holds if `cur.lo >= 1` OR
 /// any `eq_len`/`le_len` variable has `lo >= 1` OR any `lt_len` variable has `lo >= 0`.
-pure fn env_proves_arr_nonempty(arr_key Text, cur Interval, env L0Env) Bool {
+pure fn env_proves_arr_nonempty(arr_key Text, cur Interval, env L0Env) bool {
     if !cur.empty && cur.lo >= 1 { return true }
     var i = 0
     while i < env.eq_len.len() {
@@ -590,7 +590,7 @@ impl L0Env {
 
 /// Verifies from AST body (ZERO function-name trust!) that `fn_name` is a unique non-opaque
 /// pure 1-arg `Int` function computing `if p < 0 { return 0 }; p`.
-pure fn decl_is_verified_clamp_non_neg(arena syntax.AstArena, fn_name Text) Bool {
+pure fn decl_is_verified_clamp_non_neg(arena syntax.AstArena, fn_name Text) bool {
     if fn_name.is_empty() { return false }
     var matched_idx = -1
     var match_cnt = 0
@@ -600,8 +600,7 @@ pure fn decl_is_verified_clamp_non_neg(arena syntax.AstArena, fn_name Text) Bool
         if d.kind.tag() == syntax.DeclKind.DkFn.tag() && d.name == fn_name && d.params.len() == 1 {
             let p_is_int = if d.params[0].ty.is_some() {
                 let tidx = d.params[0].ty.raw() - 1
-                tidx >= 0 && tidx < arena.types.len()
-                    && canonical_prim_type_name(arena.types[tidx].name).match("Int" | "Int64")
+                tidx >= 0 && tidx < arena.types.len() && canonical_prim_type_name(arena.types[tidx].name).match("Int" | "Int64")
             } else { false }
             if p_is_int {
                 matched_idx = di
@@ -644,7 +643,7 @@ pure fn decl_is_verified_clamp_non_neg(arena syntax.AstArena, fn_name Text) Bool
 
 /// Records `name - v == k` plus 1-hop `rel_le` composition (`next_count - self.count == 1` +
 /// `self.count - self.cap <= -1` => `next_count - self.cap <= 0`).
-pure fn seed_name_var_offset_rels_composed(name Text, v Text, k Int, inout env L0Env) {
+pure fn seed_name_var_offset_rels_composed(name Text, v Text, k int, inout env L0Env) {
     if v == name { return }
     env.add_rel_le(name, v, k)
     env.add_local_rel_le(name, v, k)
@@ -655,8 +654,8 @@ pure fn seed_name_var_offset_rels_composed(name Text, v Text, k Int, inout env L
         }
         None => {}
     }
-    var add_rhs List[(Text, Int)] = []
-    var add_lhs List[(Text, Int)] = []
+    var add_rhs List[(Text, int)] = []
+    var add_lhs List[(Text, int)] = []
     var ri = 0
     while ri < env.rel_le.len() {
         let r = env.rel_le[ri]
@@ -744,8 +743,8 @@ pure fn seed_const_branch_rel_le_exact(name Text, inout env L0Env) {
     let niv = env.get(name)
     if !niv.is_point() { return }
     let c = niv.lo
-    var to_le List[(Text, Int)] = []
-    var to_ge List[(Text, Int)] = []
+    var to_le List[(Text, int)] = []
+    var to_ge List[(Text, int)] = []
     var i = 0
     while i < env.bindings.len() {
         let b = env.bindings[i]
@@ -821,7 +820,7 @@ pure fn seed_record_field_len_lin_facts(
 }
 
 /// True iff `eid` is `result` or `result.<field>` (enables pure let-chain symbolic verification on `result.len`).
-pub pure fn expr_is_result_or_field(arena syntax.AstArena, eid syntax.ExprId) Bool {
+pub pure fn expr_is_result_or_field(arena syntax.AstArena, eid syntax.ExprId) bool {
     if expr_is_ident_named(arena, eid, "result") { return true }
     match arena_get_expr(arena, eid) {
         Some(en) => en.kind.tag() == syntax.ExprKind.ExField.tag()
@@ -833,7 +832,7 @@ pub pure fn expr_is_result_or_field(arena syntax.AstArena, eid syntax.ExprId) Bo
 impl LinExpr {
     /// Records `#len:` AND non-zero-offset / mutated integer 2-term linear facts in `refine_env_from_cond_subst`
     /// (e.g. `len(out) <= i`, `len(out) == kept`, and `i < n - 1` => `i - n <= -2`!).
-    pure fn refine_len_diff_pair_facts(self, op_tag UInt8, inout env L0Env) {
+    pure fn refine_len_diff_pair_facts(self, op_tag u8, inout env L0Env) {
         var has_len = false
         var i = 0
         while i < self.terms.len() {
@@ -1009,8 +1008,8 @@ impl L0Verifier {
         body_locals List[Text],
         body_writes List[Text],
         types TypeTable,
-        depth Int
-    ) Bool {
+        depth int
+    ) bool {
         var non_forall List[syntax.ExprId] = []
         var ii = 0
         while ii < st.invariants.len() {
@@ -1101,7 +1100,7 @@ impl L0Verifier {
         owner_tn Text,
         method_name Text,
         types TypeTable
-    ) Bool {
+    ) bool {
         let qn = owner_tn ++ "." ++ method_name
         if self.has_failed_ensures(qn) { return false }
         let mi = match types.find_method(owner_tn, method_name) { Some(m) => m, None => { return false } }
@@ -1138,7 +1137,7 @@ impl L0Verifier {
         mname Text,
         recv_eid syntax.ExprId,
         pf ParamFrame,
-        is_pub Bool,
+        is_pub bool,
         types TypeTable,
         inout env L0Env
     ) {

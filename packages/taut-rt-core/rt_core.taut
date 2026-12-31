@@ -18,20 +18,20 @@ import std.verify
 import std.mem
 import std.ffi
 
-pub const MAX_LIST_CAP Int = 268435456
-pub const MAX_ALLOC_BYTES Int = 68719476736
-pub const DEQUE_MASK Int = 4095
+pub const MAX_LIST_CAP int = 268435456
+pub const MAX_ALLOC_BYTES int = 68719476736
+pub const DEQUE_MASK int = 4095
 
-pub const P_IDLE Int = 0
-pub const P_SCHED Int = 1
-pub const P_USER Int = 2
-pub const P_SYSCALL Int = 3
-pub const P_HANDOFF Int = 4
+pub const P_IDLE int = 0
+pub const P_SCHED int = 1
+pub const P_USER int = 2
+pub const P_SYSCALL int = 3
+pub const P_HANDOFF int = 4
 
-pub const SYSMON_NONE Int = 0
-pub const SYSMON_PREEMPT Int = 1
-pub const SYSMON_DETACH_ACTIVE Int = 2
-pub const SYSMON_DETACH_PASSIVE Int = 3
+pub const SYSMON_NONE int = 0
+pub const SYSMON_PREEMPT int = 1
+pub const SYSMON_DETACH_ACTIVE int = 2
+pub const SYSMON_DETACH_PASSIVE int = 3
 
 /// CWE-190 overflow-safe List capacity growth (`taut_perceus_core.c`).
 /// Guarantees exact doubling up to `MAX_LIST_CAP`, `min_needed <= result`, `8 <= result <= MAX_LIST_CAP`, and 0 overflow traps.
@@ -39,7 +39,7 @@ pub const SYSMON_DETACH_PASSIVE Int = 3
 @verify.checkfree
 @verify.unique_result
 @ffi.export
-pub pure fn taut_rt_core_next_list_cap(cur_cap Int, min_needed Int) Int
+pub pure fn taut_rt_core_next_list_cap(cur_cap int, min_needed int) int
     requires 0 <= cur_cap && cur_cap <= 268435456
     requires 1 <= min_needed && min_needed <= 268435456
     ensures (cur_cap >= 134217728) => result == 268435456
@@ -65,7 +65,7 @@ pub pure fn taut_rt_core_next_list_cap(cur_cap Int, min_needed Int) Int
 @verify.checkfree
 @verify.unique_result
 @ffi.export
-pub pure fn taut_rt_core_checked_alloc_bytes(header_bytes Int, count Int, elem_size Int) Int
+pub pure fn taut_rt_core_checked_alloc_bytes(header_bytes int, count int, elem_size int) int
     requires 0 <= header_bytes && header_bytes <= 1024
     requires 1 <= elem_size && elem_size <= 64
     ensures result == (if count < 0 || count > 1073741800 { -1 } else { header_bytes + count * elem_size })
@@ -82,7 +82,7 @@ pub pure fn taut_rt_core_checked_alloc_bytes(header_bytes Int, count Int, elem_s
 @verify.checkfree
 @verify.unique_result
 @ffi.export
-pub pure fn taut_rt_core_clamp_slice_start(olen Int, start Int) Int
+pub pure fn taut_rt_core_clamp_slice_start(olen int, start int) int
     requires 0 <= olen
     ensures (start < 0) => result == 0
     ensures (start > olen) => result == olen
@@ -103,7 +103,7 @@ pub pure fn taut_rt_core_clamp_slice_start(olen Int, start Int) Int
 @verify.checkfree
 @verify.unique_result
 @ffi.export
-pub pure fn taut_rt_core_clamp_slice_end(olen Int, start_clamped Int, end_idx Int) Int
+pub pure fn taut_rt_core_clamp_slice_end(olen int, start_clamped int, end_idx int) int
     requires 0 <= olen
     requires 0 <= start_clamped && start_clamped <= olen
     ensures (end_idx < start_clamped) => result == start_clamped
@@ -125,7 +125,7 @@ pub pure fn taut_rt_core_clamp_slice_end(olen Int, start_clamped Int, end_idx In
 @mem.no_heap
 @verify.checkfree
 @ffi.export
-pub pure fn taut_rt_core_ring_slot(idx Int) Int
+pub pure fn taut_rt_core_ring_slot(idx int) int
     ensures 0 <= result && result <= 4095
 {
     idx & 4095
@@ -138,7 +138,7 @@ pub pure fn taut_rt_core_ring_slot(idx Int) Int
 @verify.checkfree
 @verify.unique_result
 @ffi.export
-pub pure fn taut_rt_core_ring_batch_take(avail Int, is_steal Int, max_batch Int, priv_count Int) Int
+pub pure fn taut_rt_core_ring_batch_take(avail int, is_steal int, max_batch int, priv_count int) int
     requires 1 <= avail && avail <= 65536
     requires 1 <= max_batch && max_batch <= 256
     requires 0 <= priv_count && priv_count <= max_batch
@@ -187,13 +187,13 @@ ensures (is_steal == 0 || avail >= 32) => (
 @verify.unique_result
 @ffi.export
 pub pure fn taut_rt_core_sysmon_action(
-    status Int,
-    same_epoch Int,
-    elapsed_ns Int,
-    preempt_ns Int,
-    active_ns Int,
-    passive_ns Int
-) Int
+    status int,
+    same_epoch int,
+    elapsed_ns int,
+    preempt_ns int,
+    active_ns int,
+    passive_ns int
+) int
     requires 0 <= status && status <= 4
     requires 0 <= elapsed_ns
     requires 0 < preempt_ns && preempt_ns < passive_ns
@@ -232,7 +232,7 @@ pub pure fn taut_rt_core_sysmon_action(
 @verify.checkfree
 @verify.unique_result
 @ffi.export
-pub pure fn taut_rt_core_pack_wait_hint(tag Int, payload Int) Int
+pub pure fn taut_rt_core_pack_wait_hint(tag int, payload int) int
     requires 0 <= tag && tag <= 127
     requires 0 <= payload && payload <= 72057594037927935
     ensures (result >> 56) == tag
@@ -244,7 +244,7 @@ pub pure fn taut_rt_core_pack_wait_hint(tag Int, payload Int) Int
 @mem.no_heap
 @verify.checkfree
 @ffi.export
-pub pure fn taut_rt_core_unpack_wait_tag(hint Int) Int
+pub pure fn taut_rt_core_unpack_wait_tag(hint int) int
     requires 0 <= hint
     ensures 0 <= result && result <= 127
 {
@@ -277,10 +277,10 @@ pub enum PmRej {
 }
 
 pub record PmState {
-    status Int
-    m_old_ring Bool
-    m_new_ring Bool
-    sysmon_holds Bool
+    status int
+    m_old_ring bool
+    m_new_ring bool
+    sysmon_holds bool
     where 0 <= status && status <= 4
 }
 
@@ -308,13 +308,13 @@ pub pure fn pm_evs(s PmState) List[PmEv] {
     ]
 }
 
-pub pure fn inv_pm_ring_mutex(s PmState) Bool {
+pub pure fn inv_pm_ring_mutex(s PmState) bool {
     !(s.m_old_ring && s.m_new_ring)
         && !(s.sysmon_holds && s.m_old_ring)
         && !(s.sysmon_holds && s.m_new_ring)
 }
 
-pub pure fn inv_pm_sched_exclusivity(s PmState) Bool {
+pub pure fn inv_pm_sched_exclusivity(s PmState) bool {
     (s.status != 1) || ((s.m_old_ring || s.m_new_ring) && !s.sysmon_holds)
 }
 
@@ -370,7 +370,7 @@ impl StateMachine for PmState {
     }
 }
 
-pub fn main() Int {
+pub fn main() int {
     assert taut_rt_core_next_list_cap(0, 1) == 8
     assert taut_rt_core_next_list_cap(8, 9) == 16
     assert taut_rt_core_next_list_cap(200000000, 200000001) == 268435456

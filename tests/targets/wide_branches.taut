@@ -1,4 +1,4 @@
-pub fn wide_branch(x Int, n Int) Int {
+pub fn wide_branch(x int, n int) int {
     var y = x
     var i = 0
     while i < n {
@@ -8,7 +8,7 @@ pub fn wide_branch(x Int, n Int) Int {
     }
     y
 }
-pub fn main() Int {
+pub fn main() int {
     if wide_branch(68719476736, 3) != 68719476740 { return 1 }
     if wide_branch(-68719476736, 2) != -68719476737 { return 2 }
     0

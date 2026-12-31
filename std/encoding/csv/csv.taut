@@ -7,10 +7,10 @@ import std.mem
 
 record CsvRowStep {
     row  List[Text]
-    next Int
+    next int
 }
 
-pure fn csv_parse_one_row(src Text, start Int) CsvRowStep {
+pure fn csv_parse_one_row(src Text, start int) CsvRowStep {
     let n = len(src)
     if start < 0 || start > n {
         let empty List[Text] = []
@@ -108,7 +108,7 @@ pub pure fn csv_parse(src Text) List[List[Text]]
 }
 
 @mem.no_cow
-pure fn csv_needs_quotes(field Text) Bool {
+pure fn csv_needs_quotes(field Text) bool {
     let n = len(field)
     var i = 0
     while i < n

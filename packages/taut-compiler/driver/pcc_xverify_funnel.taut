@@ -25,7 +25,7 @@ pub const PCC_FUNNEL_MUTATOR_VERSION Text = "pcc-spec-mutate-funnel-v2"
 // 1. Fail-Closed `PccFunnelStrength` & 4-Component Content-Addressed Key
 // ============================================================================
 
-@ffi.repr(UInt8)
+@ffi.repr(u8)
 @derive(Eq)
 pub enum PccFunnelStrength {
     Strong   = 0
@@ -52,7 +52,7 @@ impl PccFunnelStrength {
         }
     }
 
-    pub pure fn classify(total Int, killed Int, equiv Int, survived Int, unknown Int) PccFunnelStrength
+    pub pure fn classify(total int, killed int, equiv int, survived int, unknown int) PccFunnelStrength
         requires total >= 0 && killed >= 0 && equiv >= 0 && survived >= 0 && unknown >= 0
     {
         if survived > 0 {
@@ -164,13 +164,13 @@ impl PccFunnelCacheKey {
 pub record PccFunnelBoundaryProbe {}
 
 impl PccFunnelBoundaryProbe {
-    pub pure fn vector_boundary_bank() List[List[Int]]
+    pub pure fn vector_boundary_bank() List[List[int]]
         ensures result.len() == 5
     {
         [[3, 1, 2], [2, 1], [1, 1, 2], [], [5]]
     }
 
-    pub pure fn scalar_boundary_bank() List[Int]
+    pub pure fn scalar_boundary_bank() List[int]
         ensures result.len() == 9
     {
         [0, 1, -1, 2, -2, 7, -7, 1000000, -1000000]
@@ -241,17 +241,17 @@ impl PccFunnelBoundaryProbe {
 pub record PccFunnelReport {
     pub fn_name             Text
     pub cache_key_digest    Text
-    pub total               Int
-    pub killed              Int
-    pub equivalent          Int
-    pub survived_weak_spec  Int
-    pub unknown_fail_closed Int
-    pub effective_kill_pct  Int
-    pub elapsed_us          Int
-    pub lean_invocations    Int
-    pub concrete_kills      Int
-    pub concrete_witnesses  Int
-    pub cache_hit           Bool
+    pub total               int
+    pub killed              int
+    pub equivalent          int
+    pub survived_weak_spec  int
+    pub unknown_fail_closed int
+    pub effective_kill_pct  int
+    pub elapsed_us          int
+    pub lean_invocations    int
+    pub concrete_kills      int
+    pub concrete_witnesses  int
+    pub cache_hit           bool
     pub strength            PccFunnelStrength
     pub seal_sha256         Text
     pub entries             List[MutantEntry]
@@ -261,11 +261,11 @@ impl PccFunnelReport {
     pub pure fn compute_seal(
         key_digest Text,
         fn_name Text,
-        total Int,
-        killed Int,
-        equiv Int,
-        weak Int,
-        unknown Int,
+        total int,
+        killed int,
+        equiv int,
+        weak int,
+        unknown int,
         strength PccFunnelStrength
     ) Text {
         let b = text.TextBuilder.new()
@@ -280,7 +280,7 @@ impl PccFunnelReport {
         crypto.crypto_sha256_hex(b.finish())
     }
 
-    pub pure fn verify_seal(self, expected_key_digest Text) Bool
+    pub pure fn verify_seal(self, expected_key_digest Text) bool
         ensures self.total < 0 => !result
     {
         if self.total < 0 || self.killed < 0 || self.equivalent < 0
@@ -310,7 +310,7 @@ impl PccFunnelReport {
     }
 
     /// Fail-closed `--require-strong-specs` enforcement: rejects `WeakSpec` AND `Partial`!
-    pub pure fn require_strong_specs(self) Result[Bool, Text]
+    pub pure fn require_strong_specs(self) Result[bool, Text]
         ensures match result {
         Ok(_) => self.total > 0 && self.survived_weak_spec == 0 && self.unknown_fail_closed == 0
         Err(_) => true
@@ -353,9 +353,9 @@ impl PccFunnelReport {
 pub record PccFunnelMemoCache {
     keys        List[Text]
     reports     List[PccFunnelReport]
-    hit_cnt     Int
-    miss_cnt    Int
-    corrupt_cnt Int
+    hit_cnt     int
+    miss_cnt    int
+    corrupt_cnt int
 }
 
 impl PccFunnelMemoCache {
@@ -363,9 +363,9 @@ impl PccFunnelMemoCache {
         PccFunnelMemoCache { keys = [], reports = [], hit_cnt = 0, miss_cnt = 0, corrupt_cnt = 0 }
     }
 
-    pub pure fn hits(self) Int { self.hit_cnt }
-    pub pure fn misses(self) Int { self.miss_cnt }
-    pub pure fn corrupt_rejects(self) Int { self.corrupt_cnt }
+    pub pure fn hits(self) int { self.hit_cnt }
+    pub pure fn misses(self) int { self.miss_cnt }
+    pub pure fn corrupt_rejects(self) int { self.corrupt_cnt }
 
     pub pure fn lookup(inout self, key PccFunnelCacheKey) Option[PccFunnelReport]
         ensures self.keys.len() == old(self.keys.len()) && self.reports.len() == old(self.reports.len())
@@ -437,23 +437,23 @@ impl PccFunnelMemoCache {
 
 pub record PccFunnelBenchResult {
     pub fn_name                Text
-    pub total_mutants          Int
-    pub baseline_us            Int
-    pub funnel_cold_us         Int
-    pub funnel_warm_us         Int
-    pub baseline_lean_calls    Int
-    pub funnel_cold_lean_calls Int
-    pub funnel_warm_lean_calls Int
-    pub concrete_kills         Int
-    pub concrete_witnesses     Int
-    pub cold_speedup_x10       Int
-    pub warm_speedup_x10       Int
+    pub total_mutants          int
+    pub baseline_us            int
+    pub funnel_cold_us         int
+    pub funnel_warm_us         int
+    pub baseline_lean_calls    int
+    pub funnel_cold_lean_calls int
+    pub funnel_warm_lean_calls int
+    pub concrete_kills         int
+    pub concrete_witnesses     int
+    pub cold_speedup_x10       int
+    pub warm_speedup_x10       int
 }
 
 pub record PccFastFunnelAuditor {}
 
 impl PccFastFunnelAuditor {
-    pure fn count_fail_closed_entries(entries List[MutantEntry]) Int
+    pure fn count_fail_closed_entries(entries List[MutantEntry]) int
         ensures result >= 0
     {
         var cnt = 0

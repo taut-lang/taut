@@ -28,15 +28,15 @@ pub enum WmBadRej {
 }
 
 pub record WmBadState {
-    mem_f0 Bool
-    mem_f1 Bool
-    sb0_f Bool
-    sb1_f Bool
-    sb0_t Int
-    sb1_t Int
-    turn Int
-    pc0 Int
-    pc1 Int
+    mem_f0 bool
+    mem_f1 bool
+    sb0_f bool
+    sb1_f bool
+    sb0_t int
+    sb1_t int
+    turn int
+    pc0 int
+    pc1 int
     where (turn == 0 || turn == 1)
         && -1 <= sb0_t && sb0_t <= 1
         && -1 <= sb1_t && sb1_t <= 1
@@ -73,7 +73,7 @@ pub pure fn wm_bad_evs(s WmBadState) List[WmBadEv] {
     ]
 }
 
-pub pure fn inv_wm_bad_mutex(s WmBadState) Bool {
+pub pure fn inv_wm_bad_mutex(s WmBadState) bool {
     !(s.pc0 == 3 && s.pc1 == 3)
 }
 
@@ -136,4 +136,4 @@ impl StateMachine for WmBadState {
     }
 }
 
-pub fn main() Int { 0 }
+pub fn main() int { 0 }

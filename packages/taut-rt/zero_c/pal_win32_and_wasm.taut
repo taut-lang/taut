@@ -15,14 +15,14 @@ import std.verify
 // =========================================================================
 
 @target(os = "windows")
-extern "C" fn GetStdHandle(std_handle UInt32) WinHandle
+extern "C" fn GetStdHandle(std_handle u32) WinHandle
 
 @target(os = "windows")
 extern "C" fn WriteFile(
     handle WinHandle,
     buf Ptr[CVoid],
-    bytes_to_write UInt32,
-    bytes_written MutPtr[UInt32],
+    bytes_to_write u32,
+    bytes_written MutPtr[u32],
     overlapped MutPtr[CVoid]
 ) CInt
 
@@ -30,19 +30,19 @@ extern "C" fn WriteFile(
 extern "C" fn ReadFile(
     handle WinHandle,
     buf MutPtr[CVoid],
-    bytes_to_read UInt32,
-    bytes_read MutPtr[UInt32],
+    bytes_to_read u32,
+    bytes_read MutPtr[u32],
     overlapped MutPtr[CVoid]
 ) CInt
 
 @target(os = "windows")
 extern "C" fn CreateFileA(
     file_name CStr,
-    desired_access UInt32,
-    share_mode UInt32,
+    desired_access u32,
+    share_mode u32,
     security_attrs Ptr[CVoid],
-    creation_disp UInt32,
-    flags_and_attrs UInt32,
+    creation_disp u32,
+    flags_and_attrs u32,
     template_file WinHandle
 ) WinHandle
 
@@ -52,9 +52,9 @@ extern "C" fn CloseHandle(handle WinHandle) CInt
 @target(os = "windows")
 extern "C" fn SetFilePointerEx(
     handle WinHandle,
-    distance Int64,
-    new_pos MutPtr[Int64],
-    move_method UInt32
+    distance i64,
+    new_pos MutPtr[i64],
+    move_method u32
 ) CInt
 
 @target(os = "windows")
@@ -64,10 +64,10 @@ extern "C" fn SetEndOfFile(handle WinHandle) CInt
 extern "C" fn SetEnvironmentVariableA(name CStr, value CStr) CInt
 
 @target(os = "windows")
-extern "C" fn GetEnvironmentVariableA(name CStr, buf MutPtr[UInt8], size UInt32) UInt32
+extern "C" fn GetEnvironmentVariableA(name CStr, buf MutPtr[u8], size u32) u32
 
 @target(os = "windows")
-extern "C" fn GetCurrentDirectoryA(buf_len UInt32, buf MutPtr[UInt8]) UInt32
+extern "C" fn GetCurrentDirectoryA(buf_len u32, buf MutPtr[u8]) u32
 
 @target(os = "windows")
 extern "C" fn DeleteFileA(path CStr) CInt
@@ -80,11 +80,11 @@ extern "C" fn RemoveDirectoryA(path CStr) CInt
 
 @target(os = "windows")
 @mem.no_heap
-extern "C" fn VirtualAlloc(addr MutPtr[CVoid], size USize, alloc_type UInt32, protect UInt32) MutPtr[CVoid]
+extern "C" fn VirtualAlloc(addr MutPtr[CVoid], size usize, alloc_type u32, protect u32) MutPtr[CVoid]
 
 @target(os = "windows")
 @mem.no_heap
-extern "C" fn VirtualFree(addr MutPtr[CVoid], size USize, free_type UInt32) CInt
+extern "C" fn VirtualFree(addr MutPtr[CVoid], size usize, free_type u32) CInt
 
 @target(os = "windows")
 @mem.no_heap
@@ -92,27 +92,27 @@ extern "C" fn GetProcessHeap() WinHandle
 
 @target(os = "windows")
 @mem.no_heap
-extern "C" fn HeapAlloc(heap WinHandle, flags UInt32, bytes USize) MutPtr[CVoid]
+extern "C" fn HeapAlloc(heap WinHandle, flags u32, bytes usize) MutPtr[CVoid]
 
 @target(os = "windows")
 @mem.no_heap
-extern "C" fn HeapReAlloc(heap WinHandle, flags UInt32, mem MutPtr[CVoid], bytes USize) MutPtr[CVoid]
+extern "C" fn HeapReAlloc(heap WinHandle, flags u32, mem MutPtr[CVoid], bytes usize) MutPtr[CVoid]
 
 @target(os = "windows")
 @mem.no_heap
-extern "C" fn HeapFree(heap WinHandle, flags UInt32, mem MutPtr[CVoid]) CInt
+extern "C" fn HeapFree(heap WinHandle, flags u32, mem MutPtr[CVoid]) CInt
 
 @target(os = "windows")
-extern "C" fn FlsAlloc(callback Ptr[CVoid]) UInt32
+extern "C" fn FlsAlloc(callback Ptr[CVoid]) u32
 
 @target(os = "windows")
-extern "C" fn GetModuleHandleExA(flags UInt32, module_name Ptr[CVoid], out_module MutPtr[WinHandle]) CInt
+extern "C" fn GetModuleHandleExA(flags u32, module_name Ptr[CVoid], out_module MutPtr[WinHandle]) CInt
 
 @target(os = "windows")
-extern "C" fn FlsGetValue(fls_idx UInt32) MutPtr[CVoid]
+extern "C" fn FlsGetValue(fls_idx u32) MutPtr[CVoid]
 
 @target(os = "windows")
-extern "C" fn FlsSetValue(fls_idx UInt32, val MutPtr[CVoid]) CInt
+extern "C" fn FlsSetValue(fls_idx u32, val MutPtr[CVoid]) CInt
 
 @target(os = "windows")
 extern "C" fn InitializeSRWLock(lock MutPtr[CVoid])
@@ -129,18 +129,18 @@ extern "C" fn ReleaseSRWLockExclusive(lock MutPtr[CVoid])
 extern "C" fn SetConsoleCtrlHandler(handler Ptr[CVoid], add CInt) CInt
 
 @target(os = "windows")
-extern "C" fn ExitProcess(exit_code UInt32)
+extern "C" fn ExitProcess(exit_code u32)
 
 @target(os = "windows")
-@static_global var g_win_atexit_cb Int = 0
+@static_global var g_win_atexit_cb int = 0
 
 @target(os = "windows")
-@static_global var g_win_cov_env_buf Int = 0
+@static_global var g_win_cov_env_buf int = 0
 
 /// Pure Win32 `kernel32.dll` OOP facade (zero UCRT dependencies).
 @target(os = "windows")
 pub record Win32KernelPal {
-    ready Bool
+    ready bool
 }
 
 @target(os = "windows")
@@ -149,37 +149,37 @@ impl Win32KernelPal {
         Win32KernelPal { ready = true }
     }
 
-    pub fn set_env(self, name CStr, val CStr) Bool {
+    pub fn set_env(self, name CStr, val CStr) bool {
         discard self.ready
         unsafe { SetEnvironmentVariableA(name, val) != 0i32 }
     }
 
-    pub fn get_cwd(self, buf MutPtr[UInt8], cap UInt32) UInt32 {
+    pub fn get_cwd(self, buf MutPtr[u8], cap u32) u32 {
         discard self.ready
         unsafe { GetCurrentDirectoryA(cap, buf) }
     }
 
-    pub fn delete_file(self, path CStr) Bool {
+    pub fn delete_file(self, path CStr) bool {
         discard self.ready
         unsafe { DeleteFileA(path) != 0i32 }
     }
 
-    pub fn create_dir(self, path CStr) Bool {
+    pub fn create_dir(self, path CStr) bool {
         discard self.ready
         unsafe { CreateDirectoryA(path, null_const_cvoid()) != 0i32 }
     }
 
-    pub fn remove_dir(self, path CStr) Bool {
+    pub fn remove_dir(self, path CStr) bool {
         discard self.ready
         unsafe { RemoveDirectoryA(path) != 0i32 }
     }
 
-    pub fn open_file(self, path CStr, access UInt32, creation UInt32) Option[WinHandle] {
+    pub fn open_file(self, path CStr, access u32, creation u32) Option[WinHandle] {
         discard self.ready
         let h = unsafe {
             CreateFileA(path, access, 3u32, null_const_cvoid(), creation, 128u32, WinHandle.from(null_cvoid()))
         }
-        let raw = h.raw().as(ISize)
+        let raw = h.raw().as(isize)
         if raw == -1isize || raw == 0isize {
             None
         } else {
@@ -187,23 +187,23 @@ impl Win32KernelPal {
         }
     }
 
-    pub fn read_handle(self, h WinHandle, buf MutPtr[UInt8], cap UInt32) Option[UInt32] {
+    pub fn read_handle(self, h WinHandle, buf MutPtr[u8], cap u32) Option[u32] {
         discard self.ready
-        var got UInt32 = 0u32
+        var got u32 = 0u32
         let ok = unsafe { ReadFile(h, buf.as(MutPtr[CVoid]), cap, MutPtr.of(got), null_cvoid()) }
         if ok != 0i32 { Some(got) } else { None }
     }
 
-    pub fn write_handle(self, h WinHandle, buf Ptr[UInt8], count UInt32) Option[UInt32] {
+    pub fn write_handle(self, h WinHandle, buf Ptr[u8], count u32) Option[u32] {
         discard self.ready
-        var wrote UInt32 = 0u32
+        var wrote u32 = 0u32
         let ok = unsafe { WriteFile(h, buf.as(Ptr[CVoid]), count, MutPtr.of(wrote), null_cvoid()) }
         if ok != 0i32 { Some(wrote) } else { None }
     }
 
-    pub fn truncate_handle(self, h WinHandle, size Int64) Bool {
+    pub fn truncate_handle(self, h WinHandle, size i64) bool {
         discard self.ready
-        var out_pos Int64 = 0i64
+        var out_pos i64 = 0i64
         let seek_ok = unsafe { SetFilePointerEx(h, size, MutPtr.of(out_pos), 0u32) }
         if seek_ok == 0i32 {
             return false
@@ -211,7 +211,7 @@ impl Win32KernelPal {
         unsafe { SetEndOfFile(h) != 0i32 }
     }
 
-    pub fn close_handle(self, h WinHandle) Bool {
+    pub fn close_handle(self, h WinHandle) bool {
         discard self.ready
         unsafe { CloseHandle(h) != 0i32 }
     }
@@ -223,21 +223,21 @@ pub pure fn pal_active_platform() TargetPlatform {
 }
 
 @target(os = "windows")
-fn pal_install_shutdown_handlers() Bool {
+fn pal_install_shutdown_handlers() bool {
     let cb = unsafe { c_fn_ptr(zc_win32_ctrl_handler) }
     unsafe { SetConsoleCtrlHandler(cb, 1i32) != 0i32 }
 }
 
 @target(os = "windows")
-fn pal_write_stderr_bytes(buf Ptr[UInt8], n USize) ISize {
+fn pal_write_stderr_bytes(buf Ptr[u8], n usize) isize {
     if n == 0usize {
         return 0isize
     }
     let h = unsafe { GetStdHandle(0xFFFFFFF4u32) }
-    let chunk = if n > 0x7FFFFFFFusize { 0x7FFFFFFFu32 } else { n.wrapping_as(UInt32) }
-    var wrote UInt32 = 0u32
+    let chunk = if n > 0x7FFFFFFFusize { 0x7FFFFFFFu32 } else { n.wrapping_as(u32) }
+    var wrote u32 = 0u32
     let ok = unsafe { WriteFile(h, buf.as(Ptr[CVoid]), chunk, MutPtr.of(wrote), null_cvoid()) }
-    if ok != 0i32 { wrote.as(ISize) } else { -1isize }
+    if ok != 0i32 { wrote.as(isize) } else { -1isize }
 }
 
 @target(os = "windows")
@@ -246,7 +246,7 @@ fn pal_exit_process(code CInt) {
     if cb != 0 {
         unsafe { discard c_call_ptr(cb) }
     }
-    unsafe { ExitProcess(code.wrapping_as(UInt32)) }
+    unsafe { ExitProcess(code.wrapping_as(u32)) }
 }
 
 @target(os = "windows")
@@ -260,10 +260,10 @@ fn pal_getenv_raw(name CStr) CStr {
     var buf_raw = unsafe { atomic_load_raw(p_slot, 1) }
     if buf_raw == 0 {
         let alloc_p = pal_heap_calloc(4096usize, 1usize)
-        if (alloc_p.as(USize)) == 0usize {
+        if (alloc_p.as(usize)) == 0usize {
             return null_cvoid().as(CStr)
         }
-        let alloc_i = alloc_p.as(USize).wrapping_as(Int)
+        let alloc_i = alloc_p.as(usize).wrapping_as(int)
         if unsafe { atomic_cas_raw(p_slot, 0, alloc_i, 3, 1) } {
             buf_raw = alloc_i
         } else {
@@ -271,7 +271,7 @@ fn pal_getenv_raw(name CStr) CStr {
             buf_raw = unsafe { atomic_load_raw(p_slot, 1) }
         }
     }
-    let buf_u8 = buf_raw.wrapping_as(USize).as(MutPtr[UInt8])
+    let buf_u8 = buf_raw.wrapping_as(usize).as(MutPtr[u8])
     let n = unsafe { GetEnvironmentVariableA(name, buf_u8, 4096u32) }
     if n == 0u32 || n >= 4096u32 {
         null_cvoid().as(CStr)
@@ -282,19 +282,19 @@ fn pal_getenv_raw(name CStr) CStr {
 
 @target(os = "windows")
 @mem.no_heap
-fn pal_register_atexit(cb Ptr[CVoid]) Bool {
+fn pal_register_atexit(cb Ptr[CVoid]) bool {
     let p = unsafe { static_addr(g_win_atexit_cb) }
-    unsafe { discard atomic_store_raw(p, cb.as(USize).wrapping_as(Int), 2) }
+    unsafe { discard atomic_store_raw(p, cb.as(usize).wrapping_as(int), 2) }
     true
 }
 
 @target(os = "windows")
-fn pal_append_open_raw(path CStr, out_fd MutPtr[Int32], out_win MutPtr[WinHandle]) Bool {
+fn pal_append_open_raw(path CStr, out_fd MutPtr[i32], out_win MutPtr[WinHandle]) bool {
     // FILE_APPEND_DATA=4, FILE_SHARE_READ|FILE_SHARE_WRITE=3, OPEN_ALWAYS=4, FILE_ATTRIBUTE_NORMAL=128
     let h = unsafe {
         CreateFileA(path, 4u32, 3u32, null_const_cvoid(), 4u32, 128u32, WinHandle.from(null_cvoid()))
     }
-    let raw = h.raw().as(ISize)
+    let raw = h.raw().as(isize)
     if raw == -1isize || raw == 0isize {
         return false
     }
@@ -306,28 +306,28 @@ fn pal_append_open_raw(path CStr, out_fd MutPtr[Int32], out_win MutPtr[WinHandle
 }
 
 @target(os = "windows")
-fn pal_append_write_raw(posix_fd Int32, win_handle WinHandle, buf Ptr[UInt8], n USize) Bool {
+fn pal_append_write_raw(posix_fd i32, win_handle WinHandle, buf Ptr[u8], n usize) bool {
     discard posix_fd
     if n == 0usize {
         return true
     }
-    let chunk = if n > 0x7FFFFFFFusize { 0x7FFFFFFFu32 } else { n.wrapping_as(UInt32) }
-    var wrote UInt32 = 0u32
+    let chunk = if n > 0x7FFFFFFFusize { 0x7FFFFFFFu32 } else { n.wrapping_as(u32) }
+    var wrote u32 = 0u32
     let ok = unsafe { WriteFile(win_handle, buf.as(Ptr[CVoid]), chunk, MutPtr.of(wrote), null_cvoid()) }
     ok != 0i32 && wrote == chunk
 }
 
 @target(os = "windows")
-fn pal_append_close_raw(posix_fd Int32, win_handle WinHandle) {
+fn pal_append_close_raw(posix_fd i32, win_handle WinHandle) {
     discard posix_fd
-    if (win_handle.raw().as(USize)) != 0usize {
+    if (win_handle.raw().as(usize)) != 0usize {
         unsafe { discard CloseHandle(win_handle) }
     }
 }
 
 @target(os = "windows")
 @mem.no_heap
-fn pal_heap_calloc(count USize, elem_size USize) MutPtr[CVoid] {
+fn pal_heap_calloc(count usize, elem_size usize) MutPtr[CVoid] {
     let total = count.wrapping_mul(elem_size)
     let req = if total == 0usize { 1usize } else { total }
     unsafe { HeapAlloc(GetProcessHeap(), 8u32, req) }
@@ -335,9 +335,9 @@ fn pal_heap_calloc(count USize, elem_size USize) MutPtr[CVoid] {
 
 @target(os = "windows")
 @mem.no_heap
-fn pal_heap_realloc(ptr MutPtr[CVoid], new_size USize) MutPtr[CVoid] {
+fn pal_heap_realloc(ptr MutPtr[CVoid], new_size usize) MutPtr[CVoid] {
     let req = if new_size == 0usize { 1usize } else { new_size }
-    if (ptr.as(USize)) == 0usize {
+    if (ptr.as(usize)) == 0usize {
         return pal_heap_calloc(1usize, req)
     }
     unsafe { HeapReAlloc(GetProcessHeap(), 8u32, ptr, req) }
@@ -346,19 +346,19 @@ fn pal_heap_realloc(ptr MutPtr[CVoid], new_size USize) MutPtr[CVoid] {
 @target(os = "windows")
 @mem.no_heap
 fn pal_heap_free(ptr MutPtr[CVoid]) {
-    if (ptr.as(USize)) != 0usize {
+    if (ptr.as(usize)) != 0usize {
         unsafe { discard HeapFree(GetProcessHeap(), 0u32, ptr) }
     }
 }
 
 @target(os = "windows")
 @mem.no_heap
-fn pal_mem_copy(dst MutPtr[CVoid], src Ptr[CVoid], n USize) {
-    let d = dst.as(MutPtr[UInt8])
-    let s = src.as(Ptr[UInt8])
-    var i USize = 0usize
+fn pal_mem_copy(dst MutPtr[CVoid], src Ptr[CVoid], n usize) {
+    let d = dst.as(MutPtr[u8])
+    let s = src.as(Ptr[u8])
+    var i usize = 0usize
     while i < n {
-        let idx = i.wrapping_as(Int)
+        let idx = i.wrapping_as(int)
         unsafe {
             let b = s.add(idx).read()
             d.add(idx).write(b)
@@ -369,18 +369,18 @@ fn pal_mem_copy(dst MutPtr[CVoid], src Ptr[CVoid], n USize) {
 
 @target(os = "windows")
 @mem.no_heap
-fn pal_mem_zero(dst MutPtr[CVoid], n USize) {
-    let d = dst.as(MutPtr[UInt8])
-    var i USize = 0usize
+fn pal_mem_zero(dst MutPtr[CVoid], n usize) {
+    let d = dst.as(MutPtr[u8])
+    var i usize = 0usize
     while i < n {
-        unsafe { d.add(i.wrapping_as(Int)).write(0u8) }
+        unsafe { d.add(i.wrapping_as(int)).write(0u8) }
         i = i.wrapping_add(1usize)
     }
 }
 
 @target(os = "windows")
 @mem.no_heap
-fn pal_alloc_aligned64(bytes USize) MutPtr[CVoid] {
+fn pal_alloc_aligned64(bytes usize) MutPtr[CVoid] {
     let req = if bytes == 0usize { 64usize } else { bytes }
     unsafe { VirtualAlloc(null_cvoid(), req, 12288u32, 4u32) }
 }
@@ -389,7 +389,7 @@ fn pal_alloc_aligned64(bytes USize) MutPtr[CVoid] {
 @mem.no_heap
 fn pal_vm_alloc_page_64k() MutPtr[CVoid] {
     let p = unsafe { VirtualAlloc(null_cvoid(), 65536usize, 12288u32, 4u32) }
-    let pu = p.as(USize)
+    let pu = p.as(usize)
     if pu == 0usize {
         return null_cvoid()
     }
@@ -403,7 +403,7 @@ fn pal_vm_alloc_page_64k() MutPtr[CVoid] {
 @target(os = "windows")
 @mem.no_heap
 fn pal_vm_free_page_64k(page MutPtr[CVoid]) {
-    if (page.as(USize)) != 0usize {
+    if (page.as(usize)) != 0usize {
         unsafe { discard VirtualFree(page, 0usize, 32768u32) }
     }
 }
@@ -417,11 +417,11 @@ fn pal_free_aligned64(ptr MutPtr[CVoid]) {
 }
 
 @target(os = "windows")
-fn pal_tls_key_create_raw(dtor Ptr[CVoid], out_key MutPtr[UInt64]) Bool {
+fn pal_tls_key_create_raw(dtor Ptr[CVoid], out_key MutPtr[u64]) bool {
     // DEF-292: Pin the owning DLL (`GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_PIN`)
     // whenever registering a non-null FLS destructor so a host `FreeLibrary` cannot unmap `dtor`
     // before `ExitProcess` executes `ntdll!RtlProcessFlsData` (0 UCRT, pure `kernel32.dll`).
-    if (dtor.as(USize)) != 0usize {
+    if (dtor.as(usize)) != 0usize {
         var pinned = WinHandle.from(null_cvoid())
         unsafe {
             discard GetModuleHandleExA(
@@ -437,25 +437,25 @@ fn pal_tls_key_create_raw(dtor Ptr[CVoid], out_key MutPtr[UInt64]) Bool {
     if !tls_key_win32_fls_ok(idx) {
         false
     } else {
-        unsafe { out_key.write(idx.as(UInt64)) }
+        unsafe { out_key.write(idx.as(u64)) }
         true
     }
 }
 
 @target(os = "windows")
 fn pal_tls_get(key OsTlsKey) MutPtr[CVoid] {
-    unsafe { FlsGetValue(key.raw().wrapping_as(UInt32)) }
+    unsafe { FlsGetValue(key.raw().wrapping_as(u32)) }
 }
 
 @target(os = "windows")
-fn pal_tls_set(key OsTlsKey, val MutPtr[CVoid]) Bool {
-    unsafe { FlsSetValue(key.raw().wrapping_as(UInt32), val) != 0i32 }
+fn pal_tls_set(key OsTlsKey, val MutPtr[CVoid]) bool {
+    unsafe { FlsSetValue(key.raw().wrapping_as(u32), val) != 0i32 }
 }
 
 @target(os = "windows")
 fn pal_mutex_alloc_init() MutPtr[CVoid] {
     let mu = pal_heap_calloc(1usize, 8usize)
-    if (mu.as(USize)) != 0usize {
+    if (mu.as(usize)) != 0usize {
         unsafe { InitializeSRWLock(mu) }
     }
     mu
@@ -464,7 +464,7 @@ fn pal_mutex_alloc_init() MutPtr[CVoid] {
 @target(os = "windows")
 @mem.no_heap
 fn pal_mutex_lock(mu MutPtr[CVoid]) {
-    if (mu.as(USize)) != 0usize {
+    if (mu.as(usize)) != 0usize {
         unsafe { AcquireSRWLockExclusive(mu) }
     }
 }
@@ -472,7 +472,7 @@ fn pal_mutex_lock(mu MutPtr[CVoid]) {
 @target(os = "windows")
 @mem.no_heap
 fn pal_mutex_unlock(mu MutPtr[CVoid]) {
-    if (mu.as(USize)) != 0usize {
+    if (mu.as(usize)) != 0usize {
         unsafe { ReleaseSRWLockExclusive(mu) }
     }
 }
@@ -482,19 +482,19 @@ fn pal_mutex_unlock(mu MutPtr[CVoid]) {
 // =========================================================================
 
 @target(arch = "wasm32")
-@static_global var g_wasm_tls_key_next Int = 1
+@static_global var g_wasm_tls_key_next int = 1
 
 @target(arch = "wasm32")
-@static_global var g_wasm_tls_slot0 Int = 0
+@static_global var g_wasm_tls_slot0 int = 0
 
 @target(arch = "wasm32")
-@static_global var g_wasm_tls_slot1 Int = 0
+@static_global var g_wasm_tls_slot1 int = 0
 
 @target(arch = "wasm32")
-@static_global var g_wasm_tls_slot2 Int = 0
+@static_global var g_wasm_tls_slot2 int = 0
 
 @target(arch = "wasm32")
-@static_global var g_wasm_tls_slot3 Int = 0
+@static_global var g_wasm_tls_slot3 int = 0
 
 @target(arch = "wasm32")
 pub pure fn pal_active_platform() TargetPlatform {
@@ -502,14 +502,14 @@ pub pure fn pal_active_platform() TargetPlatform {
 }
 
 @target(arch = "wasm32")
-fn pal_install_shutdown_handlers() Bool {
+fn pal_install_shutdown_handlers() bool {
     true
 }
 
 @target(arch = "wasm32")
-fn pal_write_stderr_bytes(buf Ptr[UInt8], n USize) ISize {
+fn pal_write_stderr_bytes(buf Ptr[u8], n usize) isize {
     discard buf
-    n.wrapping_as(ISize)
+    n.wrapping_as(isize)
 }
 
 @target(arch = "wasm32")
@@ -527,12 +527,12 @@ fn pal_abort_process() {
 // =========================================================================
 
 @mem.no_heap
-fn wasi_env_cstr_len(s Ptr[UInt8]) USize {
-    if (s.as(USize)) == 0usize {
+fn wasi_env_cstr_len(s Ptr[u8]) usize {
+    if (s.as(usize)) == 0usize {
         return 0usize
     }
-    var n USize = 0usize
-    while unsafe { s.add(n.wrapping_as(Int)).read() } != 0u8 {
+    var n usize = 0usize
+    while unsafe { s.add(n.wrapping_as(int)).read() } != 0u8 {
         n = n.wrapping_add(1usize)
     }
     n
@@ -542,136 +542,136 @@ fn wasi_env_cstr_len(s Ptr[UInt8]) USize {
 /// Enforces exact `entry[key_len] == '='` (defeating prefix traps like `FOO` vs `FOOBAR=1`)
 /// and returns a pointer immediately after the FIRST `'='` (preserving `KEY=a=b` and empty `KEY=`).
 @mem.no_heap
-fn wasi_env_match_entry(entry Ptr[UInt8], key Ptr[UInt8], key_len USize) Ptr[UInt8] {
-    if (entry.as(USize)) == 0usize || (key.as(USize)) == 0usize || key_len == 0usize {
-        return 0usize.as(Ptr[UInt8])
+fn wasi_env_match_entry(entry Ptr[u8], key Ptr[u8], key_len usize) Ptr[u8] {
+    if (entry.as(usize)) == 0usize || (key.as(usize)) == 0usize || key_len == 0usize {
+        return 0usize.as(Ptr[u8])
     }
-    var i USize = 0usize
+    var i usize = 0usize
     while i < key_len {
-        let idx = i.wrapping_as(Int)
+        let idx = i.wrapping_as(int)
         let eb = unsafe { entry.add(idx).read() }
         let kb = unsafe { key.add(idx).read() }
         if eb == 0u8 || eb != kb {
-            return 0usize.as(Ptr[UInt8])
+            return 0usize.as(Ptr[u8])
         }
         i = i.wrapping_add(1usize)
     }
-    let sep = unsafe { entry.add(key_len.wrapping_as(Int)).read() }
+    let sep = unsafe { entry.add(key_len.wrapping_as(int)).read() }
     if sep != 61u8 {
-        return 0usize.as(Ptr[UInt8])
+        return 0usize.as(Ptr[u8])
     }
-    unsafe { entry.add(key_len.wrapping_add(1usize).wrapping_as(Int)) }
+    unsafe { entry.add(key_len.wrapping_add(1usize).wrapping_as(int)) }
 }
 
 /// Scans a WASI `environ_get` 32-bit pointer table (`count` entries relative to `base_addr`,
 /// where `base_addr == 0usize` on wasm32 linear memory) for `key[0..key_len]`.
 @mem.no_heap
 fn wasi_env_find_in_table(
-    env_ptrs Ptr[UInt32],
-    count USize,
-    base_addr USize,
-    key Ptr[UInt8],
-    key_len USize
-) Ptr[UInt8] {
-    if count == 0usize || (env_ptrs.as(USize)) == 0usize || (key.as(USize)) == 0usize || key_len == 0usize {
-        return 0usize.as(Ptr[UInt8])
+    env_ptrs Ptr[u32],
+    count usize,
+    base_addr usize,
+    key Ptr[u8],
+    key_len usize
+) Ptr[u8] {
+    if count == 0usize || (env_ptrs.as(usize)) == 0usize || (key.as(usize)) == 0usize || key_len == 0usize {
+        return 0usize.as(Ptr[u8])
     }
-    var i USize = 0usize
+    var i usize = 0usize
     while i < count {
-        let raw_off = unsafe { env_ptrs.add(i.wrapping_as(Int)).read() }
-        let addr = base_addr.wrapping_add(raw_off.as(USize))
+        let raw_off = unsafe { env_ptrs.add(i.wrapping_as(int)).read() }
+        let addr = base_addr.wrapping_add(raw_off.as(usize))
         if addr != 0usize {
-            let hit = wasi_env_match_entry(addr.as(Ptr[UInt8]), key, key_len)
-            if (hit.as(USize)) != 0usize {
+            let hit = wasi_env_match_entry(addr.as(Ptr[u8]), key, key_len)
+            if (hit.as(usize)) != 0usize {
                 return hit
             }
         }
         i = i.wrapping_add(1usize)
     }
-    0usize.as(Ptr[UInt8])
+    0usize.as(Ptr[u8])
 }
 
 /// Looks up `key` in a WASI `environ_get` table and copies its NUL-terminated value into `out_buf`.
 /// Returns copied byte length (`>= 0`, including `0` for `KEY=`), or `-1isize` on miss / empty table.
 @mem.no_heap
 fn wasi_env_lookup_into_buf(
-    env_ptrs Ptr[UInt32],
-    count USize,
-    base_addr USize,
+    env_ptrs Ptr[u32],
+    count usize,
+    base_addr usize,
     key CStr,
-    out_buf MutPtr[UInt8],
-    out_cap USize
-) ISize {
-    let key_p = key.as(Ptr[UInt8])
+    out_buf MutPtr[u8],
+    out_cap usize
+) isize {
+    let key_p = key.as(Ptr[u8])
     let klen = wasi_env_cstr_len(key_p)
-    if klen == 0usize || out_cap == 0usize || (out_buf.as(USize)) == 0usize {
+    if klen == 0usize || out_cap == 0usize || (out_buf.as(usize)) == 0usize {
         return -1isize
     }
     let val_p = wasi_env_find_in_table(env_ptrs, count, base_addr, key_p, klen)
-    if (val_p.as(USize)) == 0usize {
+    if (val_p.as(usize)) == 0usize {
         return -1isize
     }
     let vlen = wasi_env_cstr_len(val_p)
     let max_copy = out_cap.wrapping_sub(1usize)
     let n = if vlen < max_copy { vlen } else { max_copy }
-    var i USize = 0usize
+    var i usize = 0usize
     while i < n {
-        let idx = i.wrapping_as(Int)
+        let idx = i.wrapping_as(int)
         unsafe { out_buf.add(idx).write(val_p.add(idx).read()) }
         i = i.wrapping_add(1usize)
     }
-    unsafe { out_buf.add(n.wrapping_as(Int)).write(0u8) }
-    n.wrapping_as(ISize)
+    unsafe { out_buf.add(n.wrapping_as(int)).write(0u8) }
+    n.wrapping_as(isize)
 }
 
 @target(arch = "wasm32")
-extern "C" fn environ_sizes_get(count_ptr MutPtr[UInt32], buf_size_ptr MutPtr[UInt32]) UInt32
+extern "C" fn environ_sizes_get(count_ptr MutPtr[u32], buf_size_ptr MutPtr[u32]) u32
 
 @target(arch = "wasm32")
-extern "C" fn environ_get(environ_ptr MutPtr[UInt32], environ_buf_ptr MutPtr[UInt8]) UInt32
+extern "C" fn environ_get(environ_ptr MutPtr[u32], environ_buf_ptr MutPtr[u8]) u32
 
 @target(arch = "wasm32")
-extern "C" fn malloc(n USize) MutPtr[CVoid]
+extern "C" fn malloc(n usize) MutPtr[CVoid]
 
 @target(arch = "wasm32")
 extern "C" fn free(p MutPtr[CVoid])
 
 @target(arch = "wasm32")
 fn pal_getenv_raw(name CStr) CStr {
-    let key_p = name.as(Ptr[UInt8])
+    let key_p = name.as(Ptr[u8])
     let klen = wasi_env_cstr_len(key_p)
     if klen == 0usize {
         return null_cvoid().as(CStr)
     }
-    var count UInt32 = 0u32
-    var buf_size UInt32 = 0u32
+    var count u32 = 0u32
+    var buf_size u32 = 0u32
     let rc1 = unsafe { environ_sizes_get(mut_ptr_of(count), mut_ptr_of(buf_size)) }
     if rc1 != 0u32 || count == 0u32 || buf_size == 0u32 {
         return null_cvoid().as(CStr)
     }
-    let ptr_bytes = (count.as(USize)).wrapping_mul(4usize)
-    let ptrs = unsafe { malloc(ptr_bytes) }.as(MutPtr[UInt32])
-    let buf = unsafe { malloc(buf_size.as(USize)) }.as(MutPtr[UInt8])
-    if (ptrs.as(USize)) == 0usize || (buf.as(USize)) == 0usize {
-        if (buf.as(USize)) != 0usize { unsafe { free(buf.as(MutPtr[CVoid])) } }
-        if (ptrs.as(USize)) != 0usize { unsafe { free(ptrs.as(MutPtr[CVoid])) } }
+    let ptr_bytes = (count.as(usize)).wrapping_mul(4usize)
+    let ptrs = unsafe { malloc(ptr_bytes) }.as(MutPtr[u32])
+    let buf = unsafe { malloc(buf_size.as(usize)) }.as(MutPtr[u8])
+    if (ptrs.as(usize)) == 0usize || (buf.as(usize)) == 0usize {
+        if (buf.as(usize)) != 0usize { unsafe { free(buf.as(MutPtr[CVoid])) } }
+        if (ptrs.as(usize)) != 0usize { unsafe { free(ptrs.as(MutPtr[CVoid])) } }
         return null_cvoid().as(CStr)
     }
     let rc2 = unsafe { environ_get(ptrs, buf) }
     var res = null_cvoid().as(CStr)
     if rc2 == 0u32 {
-        let hit = wasi_env_find_in_table(ptrs.as(Ptr[UInt32]), count.as(USize), 0usize, key_p, klen)
-        if (hit.as(USize)) != 0usize {
+        let hit = wasi_env_find_in_table(ptrs.as(Ptr[u32]), count.as(usize), 0usize, key_p, klen)
+        if (hit.as(usize)) != 0usize {
             let vlen = wasi_env_cstr_len(hit)
-            let out = unsafe { malloc(vlen.wrapping_add(1usize)) }.as(MutPtr[UInt8])
-            if (out.as(USize)) != 0usize {
-                var i USize = 0usize
+            let out = unsafe { malloc(vlen.wrapping_add(1usize)) }.as(MutPtr[u8])
+            if (out.as(usize)) != 0usize {
+                var i usize = 0usize
                 while i < vlen {
-                    let idx = i.wrapping_as(Int)
+                    let idx = i.wrapping_as(int)
                     unsafe { out.add(idx).write(hit.add(idx).read()) }
                     i = i.wrapping_add(1usize)
                 }
-                unsafe { out.add(vlen.wrapping_as(Int)).write(0u8) }
+                unsafe { out.add(vlen.wrapping_as(int)).write(0u8) }
                 res = out.as(CStr)
             }
         }
@@ -685,13 +685,13 @@ fn pal_getenv_raw(name CStr) CStr {
 
 @target(arch = "wasm32")
 @mem.no_heap
-fn pal_register_atexit(cb Ptr[CVoid]) Bool {
+fn pal_register_atexit(cb Ptr[CVoid]) bool {
     discard cb
     true
 }
 
 @target(arch = "wasm32")
-fn pal_append_open_raw(path CStr, out_fd MutPtr[Int32], out_win MutPtr[WinHandle]) Bool {
+fn pal_append_open_raw(path CStr, out_fd MutPtr[i32], out_win MutPtr[WinHandle]) bool {
     discard path
     discard out_fd
     discard out_win
@@ -699,7 +699,7 @@ fn pal_append_open_raw(path CStr, out_fd MutPtr[Int32], out_win MutPtr[WinHandle
 }
 
 @target(arch = "wasm32")
-fn pal_append_write_raw(posix_fd Int32, win_handle WinHandle, buf Ptr[UInt8], n USize) Bool {
+fn pal_append_write_raw(posix_fd i32, win_handle WinHandle, buf Ptr[u8], n usize) bool {
     discard posix_fd
     discard win_handle
     discard buf
@@ -708,14 +708,14 @@ fn pal_append_write_raw(posix_fd Int32, win_handle WinHandle, buf Ptr[UInt8], n 
 }
 
 @target(arch = "wasm32")
-fn pal_append_close_raw(posix_fd Int32, win_handle WinHandle) {
+fn pal_append_close_raw(posix_fd i32, win_handle WinHandle) {
     discard posix_fd
     discard win_handle
 }
 
 @target(arch = "wasm32")
 @mem.no_heap
-fn pal_heap_calloc(count USize, elem_size USize) MutPtr[CVoid] {
+fn pal_heap_calloc(count usize, elem_size usize) MutPtr[CVoid] {
     discard count
     discard elem_size
     null_cvoid()
@@ -723,7 +723,7 @@ fn pal_heap_calloc(count USize, elem_size USize) MutPtr[CVoid] {
 
 @target(arch = "wasm32")
 @mem.no_heap
-fn pal_heap_realloc(ptr MutPtr[CVoid], new_size USize) MutPtr[CVoid] {
+fn pal_heap_realloc(ptr MutPtr[CVoid], new_size usize) MutPtr[CVoid] {
     discard ptr
     discard new_size
     null_cvoid()
@@ -737,12 +737,12 @@ fn pal_heap_free(ptr MutPtr[CVoid]) {
 
 @target(arch = "wasm32")
 @mem.no_heap
-fn pal_mem_copy(dst MutPtr[CVoid], src Ptr[CVoid], n USize) {
-    let d = dst.as(MutPtr[UInt8])
-    let s = src.as(Ptr[UInt8])
-    var i USize = 0usize
+fn pal_mem_copy(dst MutPtr[CVoid], src Ptr[CVoid], n usize) {
+    let d = dst.as(MutPtr[u8])
+    let s = src.as(Ptr[u8])
+    var i usize = 0usize
     while i < n {
-        let idx = i.wrapping_as(Int)
+        let idx = i.wrapping_as(int)
         unsafe {
             let b = s.add(idx).read()
             d.add(idx).write(b)
@@ -753,18 +753,18 @@ fn pal_mem_copy(dst MutPtr[CVoid], src Ptr[CVoid], n USize) {
 
 @target(arch = "wasm32")
 @mem.no_heap
-fn pal_mem_zero(dst MutPtr[CVoid], n USize) {
-    let d = dst.as(MutPtr[UInt8])
-    var i USize = 0usize
+fn pal_mem_zero(dst MutPtr[CVoid], n usize) {
+    let d = dst.as(MutPtr[u8])
+    var i usize = 0usize
     while i < n {
-        unsafe { d.add(i.wrapping_as(Int)).write(0u8) }
+        unsafe { d.add(i.wrapping_as(int)).write(0u8) }
         i = i.wrapping_add(1usize)
     }
 }
 
 @target(arch = "wasm32")
 @mem.no_heap
-fn pal_alloc_aligned64(bytes USize) MutPtr[CVoid] {
+fn pal_alloc_aligned64(bytes usize) MutPtr[CVoid] {
     discard bytes
     null_cvoid()
 }
@@ -789,12 +789,12 @@ fn pal_free_aligned64(ptr MutPtr[CVoid]) {
 }
 
 @target(arch = "wasm32")
-fn pal_tls_key_create_raw(dtor Ptr[CVoid], out_key MutPtr[UInt64]) Bool {
+fn pal_tls_key_create_raw(dtor Ptr[CVoid], out_key MutPtr[u64]) bool {
     discard dtor
     let p = unsafe { static_addr(g_wasm_tls_key_next) }
     let id = unsafe { atomic_fetch_add_raw(p, 1, 0) }
     if tls_key_wasm_slot_ok(id) {
-        unsafe { out_key.write(id.wrapping_as(UInt64)) }
+        unsafe { out_key.write(id.wrapping_as(u64)) }
         true
     } else {
         false
@@ -810,12 +810,12 @@ fn pal_tls_get(key OsTlsKey) MutPtr[CVoid] {
         4u64 => unsafe { atomic_load_raw(static_addr(g_wasm_tls_slot3), 0) }
         _ => 0
     }
-    raw.wrapping_as(USize).as(MutPtr[CVoid])
+    raw.wrapping_as(usize).as(MutPtr[CVoid])
 }
 
 @target(arch = "wasm32")
-fn pal_tls_set(key OsTlsKey, val MutPtr[CVoid]) Bool {
-    let v = val.as(USize).wrapping_as(Int)
+fn pal_tls_set(key OsTlsKey, val MutPtr[CVoid]) bool {
+    let v = val.as(usize).wrapping_as(int)
     match key.raw() {
         1u64 => {
             unsafe { discard atomic_store_raw(static_addr(g_wasm_tls_slot0), v, 0) }

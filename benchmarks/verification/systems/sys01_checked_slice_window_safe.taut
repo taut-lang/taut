@@ -2,9 +2,9 @@
 // Provenance: Clean-room Taut port inspired by MIT/Apache-2.0 Rust std slice bounds challenges.
 // License: MIT
 
-pub alias SmallBufElem = Int where 0 <= self && self <= 1000
+pub alias SmallBufElem = int where 0 <= self && self <= 1000
 
-pub pure fn sum_slice_window(buf List[SmallBufElem], off Int, win Int) Int
+pub pure fn sum_slice_window(buf List[SmallBufElem], off int, win int) int
     requires len(buf) <= 100000
     requires 0 <= off && 0 <= win && off + win <= len(buf)
     ensures result >= 0 && result <= win * 1000
@@ -22,7 +22,7 @@ pub pure fn sum_slice_window(buf List[SmallBufElem], off Int, win Int) Int
     acc
 }
 
-pub fn main() Int {
+pub fn main() int {
     let b List[SmallBufElem] = [10, 20, 30, 40, 50]
     assert sum_slice_window(b, 1, 3) == 90
     0

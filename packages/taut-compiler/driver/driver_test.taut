@@ -67,35 +67,35 @@ fn test_driver_pinned_kernels_and_stage_progression() {
 @test
 fn test_fail_closed_verification_gate_rejects_all_unsafe_classes() {
     // 1. Refinement / postcondition violation (E0414 / E0411)
-    let bad_percent = "pub pure fn remaining(used Int) Int\n    requires used >= 0 && used <= 110\n    ensures result >= 0 && result <= 100\n{\n    100 - used\n}\n"
+    let bad_percent = "pub pure fn remaining(used int) int\n    requires used >= 0 && used <= 110\n    ensures result >= 0 && result <= 100\n{\n    100 - used\n}\n"
     match CompilerPipeline.compile_source_to_kbc("bad_percent", bad_percent, false, false) {
         Ok(_) => { assert false }
         Err(msg) => { assert msg.contains("FAIL-CLOSED") }
     }
 
     // 2. Bounds check violation (E0410)
-    let bad_bounds = "pub pure fn oob_read(xs List[Int], i Int) Int\n    requires i >= 0 && i <= 10\n{\n    xs[i]\n}\n"
+    let bad_bounds = "pub pure fn oob_read(xs List[int], i int) int\n    requires i >= 0 && i <= 10\n{\n    xs[i]\n}\n"
     match CompilerPipeline.compile_source_to_kbc("bad_bounds", bad_bounds, false, false) {
         Ok(_) => { assert false }
         Err(msg) => { assert msg.contains("FAIL-CLOSED") }
     }
 
     // 3. Strict-overflow violation (E0412)
-    let bad_ovf = "pub pure fn unchecked_add(a Int, b Int) Int {\n    a + b\n}\n"
+    let bad_ovf = "pub pure fn unchecked_add(a int, b int) int {\n    a + b\n}\n"
     match CompilerPipeline.compile_source_to_kbc("bad_ovf", bad_ovf, true, false) {
         Ok(_) => { assert false }
         Err(msg) => { assert msg.contains("FAIL-CLOSED") }
     }
 
     // 4. @linear double-consume (E0821)
-    let bad_linear = "@linear\npub record Cap { pub v Int }\n@mem.consume\npub fn spend(c Cap) Int { c.v }\npub fn bad_dbl(c Cap) Int {\n    let x = spend(c)\n    let y = spend(c)\n    x + y\n}\n"
+    let bad_linear = "@linear\npub record Cap { pub v int }\n@mem.consume\npub fn spend(c Cap) int { c.v }\npub fn bad_dbl(c Cap) int {\n    let x = spend(c)\n    let y = spend(c)\n    x + y\n}\n"
     match CompilerPipeline.compile_source_to_kbc("bad_linear", bad_linear, false, false) {
         Ok(_) => { assert false }
         Err(msg) => { assert msg.contains("FAIL-CLOSED") && msg.contains("E0821") }
     }
 
     // 5. @verify.gate bypass (E0763)
-    let bad_gate = "@verify.gate\npub fn check_ok(u Int) Bool { u > 0 }\n@verify.requires_gate(check_ok)\npub fn sensitive_op(u Int) Int { u }\npub fn bypass(u Int) Int { sensitive_op(u) }\n"
+    let bad_gate = "@verify.gate\npub fn check_ok(u int) bool { u > 0 }\n@verify.requires_gate(check_ok)\npub fn sensitive_op(u int) int { u }\npub fn bypass(u int) int { sensitive_op(u) }\n"
     match CompilerPipeline.compile_source_to_kbc("bad_gate", bad_gate, false, false) {
         Ok(_) => { assert false }
         Err(msg) => { assert msg.contains("FAIL-CLOSED") && msg.contains("E0763") }
@@ -113,7 +113,7 @@ fn test_fail_closed_verification_gate_rejects_all_unsafe_classes() {
 
 @test
 fn test_positive_verify_kernel_farkas_bv_and_kbc_determinism() {
-    let safe_src = "pub pure fn safe_div_add(a Int, b Int, d Int) Int\n    requires a >= 0 && a <= 1000 && b >= 0 && b <= 1000 && d >= 1 && d <= 10\n    ensures result >= 0\n{\n    let s = a + b\n    s / d\n}\n\npub fn main() Int {\n    safe_div_add(40, 44, 2)\n}\n"
+    let safe_src = "pub pure fn safe_div_add(a int, b int, d int) int\n    requires a >= 0 && a <= 1000 && b >= 0 && b <= 1000 && d >= 1 && d <= 10\n    ensures result >= 0\n{\n    let s = a + b\n    s / d\n}\n\npub fn main() int {\n    safe_div_add(40, 44, 2)\n}\n"
     let r1 = match CompilerPipeline.compile_source_to_kbc("safe_mod", safe_src, true, false) {
         Ok(v) => v
         Err(_) => {
@@ -227,7 +227,7 @@ fn test_receipt_auditor_formatter_and_lsp_integration() {
 @test
 fn test_def228_stage3_gate_rejects_5_buggy_bounded_relational_contracts_and_accepts_valid() {
     // --- Positive controls: valid relational & bounded-arithmetic contracts -> GatePassed + .kbc ---
-    let ok_id = "pub pure fn id_ok(x Int) Int\n    requires x >= 0 && x <= 10\n    ensures result == x\n{\n    x\n}\npub fn main() Int { id_ok(7) }\n"
+    let ok_id = "pub pure fn id_ok(x int) int\n    requires x >= 0 && x <= 10\n    ensures result == x\n{\n    x\n}\npub fn main() int { id_ok(7) }\n"
     match CompilerPipeline.compile_source_to_kbc("ok_id", ok_id, true, false) {
         Err(_) => { assert false }
         Ok(res) => {
@@ -237,7 +237,7 @@ fn test_def228_stage3_gate_rejects_5_buggy_bounded_relational_contracts_and_acce
         }
     }
 
-    let ok_clamp = "pub pure fn clamp_ok(x Int, lo Int, hi Int) Int\n    requires lo <= hi\n    ensures result >= lo && result <= hi\n{\n    if x < lo { lo } else if x > hi { hi } else { x }\n}\npub pure fn add_ok(a Int, b Int) Int\n    requires a >= 0 && a <= 50 && b >= 0 && b <= 50\n    ensures result == a + b && result >= 0 && result <= 100\n{\n    a + b\n}\npub fn main() Int { clamp_ok(add_ok(20, 22), 0, 50) }\n"
+    let ok_clamp = "pub pure fn clamp_ok(x int, lo int, hi int) int\n    requires lo <= hi\n    ensures result >= lo && result <= hi\n{\n    if x < lo { lo } else if x > hi { hi } else { x }\n}\npub pure fn add_ok(a int, b int) int\n    requires a >= 0 && a <= 50 && b >= 0 && b <= 50\n    ensures result == a + b && result >= 0 && result <= 100\n{\n    a + b\n}\npub fn main() int { clamp_ok(add_ok(20, 22), 0, 50) }\n"
     match CompilerPipeline.compile_source_to_kbc("ok_clamp_add", ok_clamp, true, false) {
         Err(_) => { assert false }
         Ok(res) => {
@@ -249,7 +249,7 @@ fn test_def228_stage3_gate_rejects_5_buggy_bounded_relational_contracts_and_acce
 
     // --- Negative controls: ALL 5 buggy bounded-arithmetic / relational contracts MUST fail closed ---
     // 1. Minimal DEF-228 reproducer: `ensures result == x` with body `0`
-    let bug1 = "pub pure fn f(x Int) Int\n    requires x >= 0 && x <= 10\n    ensures result == x\n{\n    0\n}\npub fn main() Int { f(5) }\n"
+    let bug1 = "pub pure fn f(x int) int\n    requires x >= 0 && x <= 10\n    ensures result == x\n{\n    0\n}\npub fn main() int { f(5) }\n"
     let s1 = CompilerPipeline.check_source(bug1, false)
     assert !s1.ok && !s1.all_clauses_proved() && s1.clauses_refuted.raw() >= 1
     match CompilerPipeline.compile_source_to_kbc("bug1_zero", bug1, false, false) {
@@ -258,7 +258,7 @@ fn test_def228_stage3_gate_rejects_5_buggy_bounded_relational_contracts_and_acce
     }
 
     // 2. Wrong constant: `ensures result == x + 1` with body `x + 2`
-    let bug2 = "pub pure fn bad_const(x Int) Int\n    requires x >= 0 && x <= 10\n    ensures result == x + 1\n{\n    x + 2\n}\npub fn main() Int { bad_const(3) }\n"
+    let bug2 = "pub pure fn bad_const(x int) int\n    requires x >= 0 && x <= 10\n    ensures result == x + 1\n{\n    x + 2\n}\npub fn main() int { bad_const(3) }\n"
     let s2 = CompilerPipeline.check_source(bug2, false)
     assert !s2.ok && !s2.all_clauses_proved() && s2.clauses_refuted.raw() >= 1
     match CompilerPipeline.compile_source_to_kbc("bug2_const", bug2, false, false) {
@@ -267,7 +267,7 @@ fn test_def228_stage3_gate_rejects_5_buggy_bounded_relational_contracts_and_acce
     }
 
     // 3. Wrong sign/operator: `ensures result == a + b` with body `a - b`
-    let bug3 = "pub pure fn bad_op(a Int, b Int) Int\n    requires a >= 0 && a <= 50 && b >= 0 && b <= 50\n    ensures result == a + b\n{\n    a - b\n}\npub fn main() Int { bad_op(10, 5) }\n"
+    let bug3 = "pub pure fn bad_op(a int, b int) int\n    requires a >= 0 && a <= 50 && b >= 0 && b <= 50\n    ensures result == a + b\n{\n    a - b\n}\npub fn main() int { bad_op(10, 5) }\n"
     let s3 = CompilerPipeline.check_source(bug3, false)
     assert !s3.ok && !s3.all_clauses_proved() && s3.clauses_refuted.raw() >= 1
     match CompilerPipeline.compile_source_to_kbc("bug3_op", bug3, false, false) {
@@ -276,7 +276,7 @@ fn test_def228_stage3_gate_rejects_5_buggy_bounded_relational_contracts_and_acce
     }
 
     // 4. Off-by-one violating upper bound: `ensures result >= 0 && result <= 10` with body `x + 1`
-    let bug4 = "pub pure fn bad_upper(x Int) Int\n    requires x >= 0 && x <= 10\n    ensures result >= 0 && result <= 10\n{\n    x + 1\n}\npub fn main() Int { bad_upper(10) }\n"
+    let bug4 = "pub pure fn bad_upper(x int) int\n    requires x >= 0 && x <= 10\n    ensures result >= 0 && result <= 10\n{\n    x + 1\n}\npub fn main() int { bad_upper(10) }\n"
     let s4 = CompilerPipeline.check_source(bug4, false)
     assert !s4.ok && !s4.all_clauses_proved() && s4.clauses_refuted.raw() >= 1
     match CompilerPipeline.compile_source_to_kbc("bug4_upper", bug4, false, false) {
@@ -285,7 +285,7 @@ fn test_def228_stage3_gate_rejects_5_buggy_bounded_relational_contracts_and_acce
     }
 
     // 5. Unsupported / complex relational `ensures` that L0 cannot prove -> fail-closed E0411 (ZERO .kbc!)
-    let bug5 = "pub pure fn unproved_rel(x Int) Int\n    requires x >= 0 && x <= 10\n    ensures (result + x) % 2 == 0\n{\n    x\n}\npub fn main() Int { unproved_rel(4) }\n"
+    let bug5 = "pub pure fn unproved_rel(x int) int\n    requires x >= 0 && x <= 10\n    ensures (result + x) % 2 == 0\n{\n    x\n}\npub fn main() int { unproved_rel(4) }\n"
     let s5 = CompilerPipeline.check_source(bug5, false)
     assert !s5.ok && !s5.all_clauses_proved() && s5.clauses_unsupported.raw() >= 1
     match CompilerPipeline.compile_source_to_kbc("bug5_unsupported", bug5, false, false) {
@@ -300,19 +300,19 @@ fn test_def228_stage3_gate_rejects_5_buggy_bounded_relational_contracts_and_acce
     assert !spec.verify_gate_all_clauses_proved(false, 0, 0)
 
     // 7. DEF-230 & DEF-231 Stage-3 gate regression: early-return fallthrough + 1-arm/2-arm/block/match mutation MUST fail closed
-    let def230 = "pub pure fn bug_main(x Int, y Int) Int\n    requires x >= 0 && x <= 10 && y >= 0 && y <= 10\n    ensures result >= x\n{\n    if x < y {\n        return x + 1\n    }\n    y\n}\npub fn main() Int { bug_main(1, 0) }\n"
+    let def230 = "pub pure fn bug_main(x int, y int) int\n    requires x >= 0 && x <= 10 && y >= 0 && y <= 10\n    ensures result >= x\n{\n    if x < y {\n        return x + 1\n    }\n    y\n}\npub fn main() int { bug_main(1, 0) }\n"
     match CompilerPipeline.compile_source_to_kbc("def230_bug_main", def230, false, false) {
         Ok(_) => { assert false }
         Err(msg) => { assert msg.contains("FAIL-CLOSED") && msg.contains("E0414") }
     }
 
-    let def231_a = "pub pure fn bug_s3_a(x Int, y Int) Int\n    requires x >= 0 && x <= 10 && y >= 0 && y <= 10\n    ensures result == x\n{\n    var z = x\n    if y > 0 {\n        z = z + 1\n    }\n    z\n}\npub fn main() Int { bug_s3_a(0, 1) }\n"
+    let def231_a = "pub pure fn bug_s3_a(x int, y int) int\n    requires x >= 0 && x <= 10 && y >= 0 && y <= 10\n    ensures result == x\n{\n    var z = x\n    if y > 0 {\n        z = z + 1\n    }\n    z\n}\npub fn main() int { bug_s3_a(0, 1) }\n"
     match CompilerPipeline.compile_source_to_kbc("def231_s3_a", def231_a, false, false) {
         Ok(_) => { assert false }
         Err(msg) => { assert msg.contains("FAIL-CLOSED") && msg.contains("E0414") }
     }
 
-    let def231_b = "pub pure fn bug_s3_b(x Int, y Int) Int\n    requires x >= 0 && x <= 10 && y >= 0 && y <= 10\n    ensures result == x\n{\n    var z = x\n    if y > 0 {\n        z = z + 1\n    } else {\n        z = z + 2\n    }\n    z\n}\npub fn main() Int { bug_s3_b(0, 1) }\n"
+    let def231_b = "pub pure fn bug_s3_b(x int, y int) int\n    requires x >= 0 && x <= 10 && y >= 0 && y <= 10\n    ensures result == x\n{\n    var z = x\n    if y > 0 {\n        z = z + 1\n    } else {\n        z = z + 2\n    }\n    z\n}\npub fn main() int { bug_s3_b(0, 1) }\n"
     match CompilerPipeline.compile_source_to_kbc("def231_s3_b", def231_b, false, false) {
         Ok(_) => { assert false }
         Err(msg) => { assert msg.contains("FAIL-CLOSED") && msg.contains("E0414") }
@@ -441,7 +441,7 @@ fn test_w2_stackless_coro_lowering_obs_compression_native_exec_and_ddc() {
 
 @test
 fn test_d82_slice4_mir_frame_metadata_and_kbc_compat() {
-    let src = "pub record Account {\n    pub id Int\n    pub balance Int\n}\npub pure fn identity(x Int) Int {\n    x\n}\npub pure fn add_one_trapping(x Int) Int {\n    x + 1\n}\npub pure fn safe_add_one(x Int) Int\n    requires x >= 0\n    requires x < 9223372036854775807\n{\n    x + 1\n}\npub pure fn read_id(acc Account) Int {\n    acc.id\n}\npub fn bump_balance(inout acc Account, d Int) {\n    acc.balance += d\n}\npub fn main() Int {\n    identity(42)\n}\n"
+    let src = "pub record Account {\n    pub id int\n    pub balance int\n}\npub pure fn identity(x int) int {\n    x\n}\npub pure fn add_one_trapping(x int) int {\n    x + 1\n}\npub pure fn safe_add_one(x int) int\n    requires x >= 0\n    requires x < 9223372036854775807\n{\n    x + 1\n}\npub pure fn read_id(acc Account) int {\n    acc.id\n}\npub fn bump_balance(inout acc Account, d int) {\n    acc.balance += d\n}\npub fn main() int {\n    identity(42)\n}\n"
     let vrep = taut_verify_pure.PureVerifier.check_source(src, false)
     assert vrep.ok
     let m = match CompilerPipeline.lower_source_with_frames("frame_mir_demo", src, vrep.hir.frames, vrep.hir.effects) {
@@ -536,7 +536,7 @@ fn test_t3a_fail_closed_receipt_emission_and_kernel_roundtrip() {
     }
 
     // 1. Covered program (`requires` + proved `ensures`, 0 `unspec_pub_fns`) -> `PROVED_CLEAN` + strict PASS!
-    let covered_src = "pub pure fn add_safe(a Int, b Int) Int\n    requires a >= 0 && a <= 100 && b >= 0 && b <= 100\n    ensures result == a + b\n{\n    a + b\n}\npub fn main() Int { add_safe(20, 22) }\n"
+    let covered_src = "pub pure fn add_safe(a int, b int) int\n    requires a >= 0 && a <= 100 && b >= 0 && b <= 100\n    ensures result == a + b\n{\n    a + b\n}\npub fn main() int { add_safe(20, 22) }\n"
     let rep_cov = taut_verify_pure.PureVerifier.check_source(covered_src, true)
     assert rep_cov.ok
     let r_cov = ReceiptEmitter.emit_source_receipt("covered.taut", covered_src, rep_cov, false, true, false)
@@ -564,7 +564,7 @@ fn test_t3a_fail_closed_receipt_emission_and_kernel_roundtrip() {
 
     // 2. Zero-obligation program (`expected == 0`, even with 0 `unspec_pub_fns`) ->
     //    `NO_OBLIGATIONS`, NEVER `PROVED_CLEAN`, strict gate MUST REJECT!
-    let zero_obl_src = "pub fn main() Int { 0 }\n"
+    let zero_obl_src = "pub fn main() int { 0 }\n"
     let rep_zero = taut_verify_pure.PureVerifier.check_source(zero_obl_src, false)
     assert rep_zero.ok
     let r_zero = ReceiptEmitter.emit_source_receipt("zero_obl.taut", zero_obl_src, rep_zero, false, true, false)
@@ -581,7 +581,7 @@ fn test_t3a_fail_closed_receipt_emission_and_kernel_roundtrip() {
 
     // 3. Split endpoint contrast: 1 proved `pub pure fn` + 1 unspecified `pub fn helper` ->
     //    `safety_lowering_endpoint == Some(Hir)` (Covered), `functional_spec_endpoint == None` (Uncovered)!
-    let split_src = "pub pure fn add_safe(a Int, b Int) Int\n    requires a >= 0 && a <= 100 && b >= 0 && b <= 100\n    ensures result == a + b\n{\n    a + b\n}\npub fn helper(x Int) Int { x }\npub fn main() Int { helper(add_safe(1, 2)) }\n"
+    let split_src = "pub pure fn add_safe(a int, b int) int\n    requires a >= 0 && a <= 100 && b >= 0 && b <= 100\n    ensures result == a + b\n{\n    a + b\n}\npub fn helper(x int) int { x }\npub fn main() int { helper(add_safe(1, 2)) }\n"
     let rep_split = taut_verify_pure.PureVerifier.check_source(split_src, true)
     assert rep_split.ok
     let r_split = ReceiptEmitter.emit_source_receipt("split.taut", split_src, rep_split, false, true, false)
@@ -595,7 +595,7 @@ fn test_t3a_fail_closed_receipt_emission_and_kernel_roundtrip() {
     assert aud.audit_json_strict(r_split.receipt_json).status() == taut_kernel.AuditStatus.Rejected
 
     // 4. Refuted program -> `FAILED`, both endpoints `None`, strict gate REJECTS!
-    let bad_src = "pub pure fn broken(x Int) Int\n    requires x >= 0 && x <= 10\n    ensures result == x\n{\n    0\n}\n"
+    let bad_src = "pub pure fn broken(x int) int\n    requires x >= 0 && x <= 10\n    ensures result == x\n{\n    0\n}\n"
     let rep_bad = taut_verify_pure.PureVerifier.check_source(bad_src, false)
     assert !rep_bad.ok
     let r_bad = ReceiptEmitter.emit_source_receipt("broken.taut", bad_src, rep_bad, false, true, false)
@@ -609,7 +609,7 @@ fn test_t3a_fail_closed_receipt_emission_and_kernel_roundtrip() {
     assert aud.audit_json_strict(r_bad.receipt_json).status() == taut_kernel.AuditStatus.Rejected
 
     // 4b. Unsupported / incomplete clause (`c_unsup > 0`, `c_refuted == 0`) -> layer `UNCOVERED`, receipt `FAILED`, strict gate REJECTS!
-    let unsup_src = "pub pure fn unproved_rel(x Int) Int\n    requires x >= 0 && x <= 10\n    ensures (result + x) % 2 == 0\n{\n    x\n}\n"
+    let unsup_src = "pub pure fn unproved_rel(x int) int\n    requires x >= 0 && x <= 10\n    ensures (result + x) % 2 == 0\n{\n    x\n}\n"
     let rep_unsup = taut_verify_pure.PureVerifier.check_source(unsup_src, false)
     assert !rep_unsup.ok && rep_unsup.clauses_unsupported >= 1
     let r_unsup = ReceiptEmitter.emit_source_receipt("unsup.taut", unsup_src, rep_unsup, false, true, false)
@@ -667,7 +667,7 @@ fn test_t3a_fail_closed_receipt_emission_and_kernel_roundtrip() {
     }
 
     //    6b. `unsafe` in match guards & transitive `unsafe`/`extern "C"` assumptions MUST be recorded!
-    let guard_src = "pub fn probe(x Int) Int ensures result == 0 { match x { _ if unsafe { true } => 0, _ => 0 } }\n"
+    let guard_src = "pub fn probe(x int) int ensures result == 0 { match x { _ if unsafe { true } => 0, _ => 0 } }\n"
     let r_guard = ReceiptEmitter.emit_source_receipt(
         "guard.taut",
         guard_src,
@@ -680,7 +680,7 @@ fn test_t3a_fail_closed_receipt_emission_and_kernel_roundtrip() {
     assert r_guard.receipt_json.contains("\"unsafe_block\"")
     assert aud.audit_json_strict(r_guard.receipt_json).status() == taut_kernel.AuditStatus.Verified
 
-    let indirect_src = "fn inner() Int { discard unsafe { true }; 0 }\npub fn probe(x Int) Int ensures result == 0 { discard inner(); 0 }\n"
+    let indirect_src = "fn inner() int { discard unsafe { true }; 0 }\npub fn probe(x int) int ensures result == 0 { discard inner(); 0 }\n"
     let r_ind = ReceiptEmitter.emit_source_receipt(
         "indirect.taut",
         indirect_src,
@@ -694,7 +694,7 @@ fn test_t3a_fail_closed_receipt_emission_and_kernel_roundtrip() {
         || (r_ind.receipt_json.contains("\"transitive\":true") && r_ind.receipt_json.contains("\"target_symbol\":\"inner\""))
     assert aud.audit_json_strict(r_ind.receipt_json).status() == taut_kernel.AuditStatus.Verified
 
-    let ext_src = "extern \"C\" { fn my_func() Int }\npub fn probe() Int ensures result == 0 { discard my_func(); 0 }\n"
+    let ext_src = "extern \"C\" { fn my_func() int }\npub fn probe() int ensures result == 0 { discard my_func(); 0 }\n"
     let r_ext = ReceiptEmitter.emit_source_receipt(
         "ext.taut",
         ext_src,
@@ -708,8 +708,8 @@ fn test_t3a_fail_closed_receipt_emission_and_kernel_roundtrip() {
     assert aud.audit_json_strict(r_ext.receipt_json).status() == taut_kernel.AuditStatus.Verified
 
     //    6c. `spec_surface_sha256` & `receipt_sha256` MUST change on postcondition, const, and helper edits!
-    let p1_src = "pub fn probe() Int ensures result == 1 { 1 }\n"
-    let p2_src = "pub fn probe() Int ensures result == 2 { 2 }\n"
+    let p1_src = "pub fn probe() int ensures result == 1 { 1 }\n"
+    let p2_src = "pub fn probe() int ensures result == 2 { 2 }\n"
     let rp1 = ReceiptEmitter.emit_source_receipt(
         "p.taut",
         p1_src,
@@ -732,8 +732,8 @@ fn test_t3a_fail_closed_receipt_emission_and_kernel_roundtrip() {
     assert jp1.get_str("spec_surface_sha256") != jp2.get_str("spec_surface_sha256")
     assert jp1.get_str("receipt_sha256") != jp2.get_str("receipt_sha256")
 
-    let c1_src = "const K Int = 1\npub fn probe() Int ensures result <= K { 0 }\n"
-    let c2_src = "const K Int = 2\npub fn probe() Int ensures result <= K { 0 }\n"
+    let c1_src = "const K int = 1\npub fn probe() int ensures result <= K { 0 }\n"
+    let c2_src = "const K int = 2\npub fn probe() int ensures result <= K { 0 }\n"
     let rc1 = ReceiptEmitter.emit_source_receipt(
         "c.taut",
         c1_src,
@@ -755,8 +755,8 @@ fn test_t3a_fail_closed_receipt_emission_and_kernel_roundtrip() {
     assert jc1.get_str("spec_surface_sha256") != jc2.get_str("spec_surface_sha256")
     assert jc1.get_str("receipt_sha256") != jc2.get_str("receipt_sha256")
 
-    let h1_src = "pure fn limit() Int { 1 }\npub fn probe() Int ensures result <= limit() { 0 }\n"
-    let h2_src = "pure fn limit() Int { 2 }\npub fn probe() Int ensures result <= limit() { 0 }\n"
+    let h1_src = "pure fn limit() int { 1 }\npub fn probe() int ensures result <= limit() { 0 }\n"
+    let h2_src = "pure fn limit() int { 2 }\npub fn probe() int ensures result <= limit() { 0 }\n"
     let rh1 = ReceiptEmitter.emit_source_receipt(
         "h.taut",
         h1_src,
@@ -779,7 +779,7 @@ fn test_t3a_fail_closed_receipt_emission_and_kernel_roundtrip() {
     assert jh1.get_str("receipt_sha256") != jh2.get_str("receipt_sha256")
 
     //    6d. Codex R2 receipt regressions: 34-deep nested `unsafe` (`deep2`) & trait default body `unsafe` (`traitunsafe`)!
-    let deep_src = "pub fn probe() Int ensures result == 0 { discard !!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!unsafe { false }; 0 }\n"
+    let deep_src = "pub fn probe() int ensures result == 0 { discard !!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!unsafe { false }; 0 }\n"
     let r_deep = ReceiptEmitter.emit_source_receipt(
         "deep2.taut",
         deep_src,
@@ -792,7 +792,7 @@ fn test_t3a_fail_closed_receipt_emission_and_kernel_roundtrip() {
     assert r_deep.receipt_json.contains("\"unsafe_block\"")
     assert aud.audit_json_strict(r_deep.receipt_json).status() == taut_kernel.AuditStatus.Verified
 
-    let trait_u_src = "pub trait Run { fn get(self) Int { discard unsafe { true }; 0 } }\npub fn probe() Int ensures result == 0 { 0 }\n"
+    let trait_u_src = "pub trait Run { fn get(self) int { discard unsafe { true }; 0 } }\npub fn probe() int ensures result == 0 { 0 }\n"
     let r_tu = ReceiptEmitter.emit_source_receipt(
         "traitunsafe.taut",
         trait_u_src,
@@ -807,8 +807,8 @@ fn test_t3a_fail_closed_receipt_emission_and_kernel_roundtrip() {
 
     //    6e. Codex R3 receipt regressions:
     //        (1) Trait/fn parameter default `x Int = unsafe { 7 }` MUST record `unsafe_block` & perturb `spec_surface_sha256`!
-    let pdef1_src = "pub trait Run { fn get(self, x Int = unsafe { 7 }) Int }\npub fn probe(b dyn Run) Int ensures result == 0 { discard b.get(); 0 }\n"
-    let pdef2_src = "pub trait Run { fn get(self, x Int = unsafe { 8 }) Int }\npub fn probe(b dyn Run) Int ensures result == 0 { discard b.get(); 0 }\n"
+    let pdef1_src = "pub trait Run { fn get(self, x int = unsafe { 7 }) int }\npub fn probe(b dyn Run) int ensures result == 0 { discard b.get(); 0 }\n"
+    let pdef2_src = "pub trait Run { fn get(self, x int = unsafe { 8 }) int }\npub fn probe(b dyn Run) int ensures result == 0 { discard b.get(); 0 }\n"
     let r_pd1 = ReceiptEmitter.emit_source_receipt(
         "pdef.taut",
         pdef1_src,
@@ -834,8 +834,8 @@ fn test_t3a_fail_closed_receipt_emission_and_kernel_roundtrip() {
 
     //        (2) Concrete receiver `probe(x X)` using inherited trait default `unsafe { foreign() }` MUST include
     //            `Run.get` & `foreign` in `spec_cone_deps`, BOTH transitive assumptions, AND change `spec_surface_sha256` on edit!
-    let inh1_src = "extern \"C\" { fn foreign() Int }\npub trait Run { fn get(self) Int { unsafe { foreign() } } }\npub record X {}\nimpl Run for X {}\npub fn probe(x X) Int ensures result == 0 { discard x.get(); 0 }\n"
-    let inh2_src = "extern \"C\" { fn foreign() Int }\npub trait Run { fn get(self) Int { 0 } }\npub record X {}\nimpl Run for X {}\npub fn probe(x X) Int ensures result == 0 { discard x.get(); 0 }\n"
+    let inh1_src = "extern \"C\" { fn foreign() int }\npub trait Run { fn get(self) int { unsafe { foreign() } } }\npub record X {}\nimpl Run for X {}\npub fn probe(x X) int ensures result == 0 { discard x.get(); 0 }\n"
+    let inh2_src = "extern \"C\" { fn foreign() int }\npub trait Run { fn get(self) int { 0 } }\npub record X {}\nimpl Run for X {}\npub fn probe(x X) int ensures result == 0 { discard x.get(); 0 }\n"
     let r_inh1 = ReceiptEmitter.emit_source_receipt(
         "inh.taut",
         inh1_src,
@@ -949,7 +949,7 @@ pure fn join_expanded_sources(mods List[ct.ExpandedModuleSource]) Text {
     b.finish()
 }
 
-pure fn messages_contain(msgs List[Text], needle Text) Bool {
+pure fn messages_contain(msgs List[Text], needle Text) bool {
     var i = 0
     while i < msgs.len() {
         if msgs[i].contains(needle) {
@@ -978,9 +978,9 @@ pub macro twice(x) {
     quote expr { unquote(x) + unquote(x) }
 }
 
-pub comptime fn gen_const(nm Text, v Int) {
+pub comptime fn gen_const(nm Text, v int) {
     quote items {
-        pub const unquote_ident(nm) Int = unquote(v)
+        pub const unquote_ident(nm) int = unquote(v)
     }
 }
 
@@ -994,7 +994,7 @@ pub comptime fn derive_tag_meta(info TypeInfo) {
             pub pure fn meta_name() Text {
                 unquote(tname)
             }
-            pub pure fn meta_fields() Int {
+            pub pure fn meta_fields() int {
                 unquote(nfields)
             }
         }
@@ -1004,13 +1004,13 @@ pub comptime fn derive_tag_meta(info TypeInfo) {
     let main_src = """
 @derive(TagMeta)
 pub record Packet {
-    pub a Int
-    pub b Int
+    pub a int
+    pub b int
 }
 
 gen_const!("BASE_MAGIC", 21)
 
-pub pure fn classify_tag(k Int) Int {
+pub pure fn classify_tag(k int) int {
     match k {
         comptime {
             quote match_arms {
@@ -1022,7 +1022,7 @@ pub pure fn classify_tag(k Int) Int {
     }
 }
 
-pub pure fn probe_packet() Int {
+pub pure fn probe_packet() int {
     let sz = Packet.type.size
     twice!(BASE_MAGIC) + classify_tag(2) + sz
 }
@@ -1039,7 +1039,7 @@ pub pure fn probe_packet() Int {
             assert mods.len() >= 2
             let expanded = join_expanded_sources(mods)
             assert expanded.contains("// @expanded-from")
-            assert expanded.contains("pub const BASE_MAGIC Int = 21")
+            assert expanded.contains("pub const BASE_MAGIC int = 21")
             assert expanded.contains("impl Packet {")
             assert expanded.contains("meta_name") && expanded.contains("\"Packet\"")
             assert expanded.contains("meta_fields") && expanded.contains("100") && expanded.contains("200")
@@ -1056,7 +1056,7 @@ pub pure fn probe_packet() Int {
             let clean_exp = join_expanded_sources(mods)
             assert !clean_exp.contains("// @expanded-from")
             assert !clean_exp.contains("twice!") && !clean_exp.contains("gen_const!")
-            assert clean_exp.contains("pub const BASE_MAGIC Int = 21")
+            assert clean_exp.contains("pub const BASE_MAGIC int = 21")
             assert clean_exp.contains("impl Packet {")
             assert clean_exp.contains("meta_name")
         }
@@ -1076,7 +1076,7 @@ pub pure fn probe_packet() Int {
                 assert web_exp.contains("pub pure fn dispatch_api_endpoint(method_path Text)")
                 assert web_exp.contains("impl ApiEnvelope {")
                 assert web_exp.contains("pub pure fn api_type_name() Text") && web_exp.contains("\"ApiEnvelope\"")
-                assert web_exp.contains("pub pure fn api_field_count() Int")
+                assert web_exp.contains("pub pure fn api_field_count() int")
             }
         }
     }
@@ -1088,13 +1088,13 @@ pub pure fn probe_packet() Int {
 import std.text
 
 pub record Pair {
-    pub x Int
-    pub y Int
+    pub x int
+    pub y int
 }
 
-pub comptime fn emit_adder(fn_name Text, delta Int) {
+pub comptime fn emit_adder(fn_name Text, delta int) {
     quote items {
-        pub pure fn unquote_ident(fn_name)(v Int) Int
+        pub pure fn unquote_ident(fn_name)(v int) int
             requires v >= 0 && v <= 1000
             ensures result == v + unquote(delta)
         {
@@ -1109,7 +1109,7 @@ macro scale2(e) {
 
 emit_adder!("add_magic", 15)
 
-pub fn main() Int {
+pub fn main() int {
     let a = add_magic(10)
     let b = scale2!(a)
     let sz = Pair.type.size
@@ -1140,7 +1140,7 @@ pub fn main() Int {
 
     // 3. Fail-closed comptime negative controls rejected across `expand`, `check`, AND `compile_source_to_kbc`:
     //    3a. E0905: `comptime record` leaking into runtime function signature (exact code preserved in JSON!)
-    let bad_e0905 = "comptime record CtOnly { pub n Int }\npub fn leak(x CtOnly) Int { x.n }\n"
+    let bad_e0905 = "comptime record CtOnly { pub n int }\npub fn leak(x CtOnly) int { x.n }\n"
     let s_905 = CompilerPipeline.check_source(bad_e0905, false)
     assert !s_905.ok && messages_contain(s_905.messages, "E0905") && s_905.json_body.contains("\"code\":\"E0905\"")
     match CompilerPipeline.compile_source_to_kbc("bad_905", bad_e0905, false, false) {
@@ -1152,7 +1152,7 @@ pub fn main() Int {
     assert CompilerPipeline.expand_path(bad_905_path, clean_opts).is_err()
 
     //    3b. E0904: unresolved / unexpanded macro call (exact code preserved in JSON!)
-    let bad_e0904 = "pub fn main() Int { nonexistent_macro!(1) }\n"
+    let bad_e0904 = "pub fn main() int { nonexistent_macro!(1) }\n"
     let s_904 = CompilerPipeline.check_source(bad_e0904, false)
     assert !s_904.ok && messages_contain(s_904.messages, "E0904") && s_904.json_body.contains("\"code\":\"E0904\"")
     match CompilerPipeline.compile_source_to_kbc("bad_904", bad_e0904, false, false) {
@@ -1164,7 +1164,7 @@ pub fn main() Int {
     assert CompilerPipeline.expand_path(bad_904_path, clean_opts).is_err()
 
     //    3c. E0900: comptime block capturing runtime local variable
-    let bad_e0900 = "pub fn main() Int {\n    let rt_val = 7\n    let x = comptime { rt_val + 1 }\n    x\n}\n"
+    let bad_e0900 = "pub fn main() int {\n    let rt_val = 7\n    let x = comptime { rt_val + 1 }\n    x\n}\n"
     let s_900 = CompilerPipeline.check_source(bad_e0900, false)
     assert !s_900.ok && messages_contain(s_900.messages, "E0900") && s_900.json_body.contains("\"code\":\"E0900\"")
     match CompilerPipeline.compile_source_to_kbc("bad_900", bad_e0900, false, false) {
@@ -1178,8 +1178,8 @@ pub fn main() Int {
     //    3d. #26: Multi-module local import `E0905` caught by BOTH `check_path` AND `check_file_with_receipt`!
     let imp_bad_dep = "/tmp/tautc_t4_imp_bad_dep.taut"
     let imp_bad_main = "/tmp/tautc_t4_imp_bad_main.taut"
-    assert fs.write(imp_bad_dep, "comptime record SecretCt { pub v Int }\npub fn leak_dep(s SecretCt) Int { s.v }\n").is_ok()
-    assert fs.write(imp_bad_main, "import \"./tautc_t4_imp_bad_dep.taut\"\npub fn main() Int { 0 }\n").is_ok()
+    assert fs.write(imp_bad_dep, "comptime record SecretCt { pub v int }\npub fn leak_dep(s SecretCt) int { s.v }\n").is_ok()
+    assert fs.write(imp_bad_main, "import \"./tautc_t4_imp_bad_dep.taut\"\npub fn main() int { 0 }\n").is_ok()
     let s_imp = CompilerPipeline.check_path(imp_bad_main, false, "")
     assert !s_imp.ok && messages_contain(s_imp.messages, "E0905") && s_imp.json_body.contains("\"code\":\"E0905\"")
     let rec_opts = CompileOptions.default()
@@ -1206,7 +1206,7 @@ pub fn main() Int {
             "import \"./m_" ++ text.from_int(li + 1) ++ ".taut\"\npub pure fn f_" ++ text.from_int(li) ++ "() Int { "
                 ++ text.from_int(li) ++ " }\n"
         } else {
-            "pub pure fn f_256() Int { 256 }\n"
+            "pub pure fn f_256() int { 256 }\n"
         }
         assert fs.write(lp, lsrc).is_ok()
         li = d_inc(li)
@@ -1235,10 +1235,10 @@ pub fn main() Int {
 
 @test
 fn test_s3b_driver_per_property_root_id_receipt_endpoints_and_tamper_rejection() {
-    let mixed_src = "pub record Acct { pub id Int, pub bal Int }\n"
-        ++ "pub pure fn arith_only(a Int, b Int) Int requires a >= 0 && a <= 50 && b >= 0 && b <= 50 { a + b }\n"
-        ++ "pub pure fn business_rule(x Int) Int requires x >= 0 && x <= 100 ensures result == x + 1 { x + 1 }\n"
-        ++ "fn bump_acct(inout a Acct, d Int) requires a.bal >= 0 && a.bal <= 1000 && d >= 0 && d <= 100 { a.bal = a.bal + d }\n"
+    let mixed_src = "pub record Acct { pub id int, pub bal int }\n"
+        ++ "pub pure fn arith_only(a int, b int) int requires a >= 0 && a <= 50 && b >= 0 && b <= 50 { a + b }\n"
+        ++ "pub pure fn business_rule(x int) int requires x >= 0 && x <= 100 ensures result == x + 1 { x + 1 }\n"
+        ++ "fn bump_acct(inout a Acct, d int) requires a.bal >= 0 && a.bal <= 1000 && d >= 0 && d <= 100 { a.bal = a.bal + d }\n"
     let vrep = taut_verify_pure.PureVerifier.check_source(mixed_src, true)
     assert vrep.ok
     let r = ReceiptEmitter.emit_source_receipt("mixed_s3b.taut", mixed_src, vrep, true, false, false)
@@ -1269,8 +1269,8 @@ fn test_s3b_driver_per_property_root_id_receipt_endpoints_and_tamper_rejection()
     assert ReceiptPropertyBuilder.query_sealed_receipt(tampered, "business_rule::ensures::0").is_err()
 
     // Partial failure: refuted `bad_fn::ensures::0` -> Unproved (`None`), `ok_fn::ensures::0` -> Hir!
-    let pf_src = "pub pure fn ok_fn(x Int) Int requires x >= 0 && x <= 10 ensures result == x + 1 { x + 1 }\n"
-        ++ "pub pure fn bad_fn(x Int) Int requires x >= 0 && x <= 10 ensures result == x + 1 { x + 2 }\n"
+    let pf_src = "pub pure fn ok_fn(x int) int requires x >= 0 && x <= 10 ensures result == x + 1 { x + 1 }\n"
+        ++ "pub pure fn bad_fn(x int) int requires x >= 0 && x <= 10 ensures result == x + 1 { x + 2 }\n"
     let vrep_pf = taut_verify_pure.PureVerifier.check_source(pf_src, true)
     assert !vrep_pf.ok
     let r_pf = ReceiptEmitter.emit_source_receipt("partial_fail.taut", pf_src, vrep_pf, false, false, false)
@@ -1281,15 +1281,15 @@ fn test_s3b_driver_per_property_root_id_receipt_endpoints_and_tamper_rejection()
 
 @test
 fn test_stage1_expand_cli_spans_show_erased_and_verified_json_derive() {
-    let derive_src = "pub alias Positive = Int where self > 0\n"
-        ++ "pub trait Eq { pure fn eq(self, other Self) Bool }\n"
-        ++ "pub trait JsonCheck { pure fn validate_fields(raw_id Int, raw_age Int) Bool }\n"
+    let derive_src = "pub alias Positive = int where self > 0\n"
+        ++ "pub trait Eq { pure fn eq(self, other Self) bool }\n"
+        ++ "pub trait JsonCheck { pure fn validate_fields(raw_id int, raw_age int) bool }\n"
         ++ "@derive_impl(Eq)\n"
         ++ "pub comptime fn derive_eq(info TypeInfo) {\n"
         ++ "    let Target = type_of(info.name)\n"
         ++ "    quote items {\n"
         ++ "        impl Eq for Target {\n"
-        ++ "            pub pure fn eq(self, other Target) Bool {\n"
+        ++ "            pub pure fn eq(self, other Target) bool {\n"
         ++ "                var same = true\n"
         ++ "                comptime for f in info.fields {\n"
         ++ "                    if same && self.unquote_ident(f.name) != other.unquote_ident(f.name) {\n"
@@ -1310,7 +1310,7 @@ fn test_stage1_expand_cli_spans_show_erased_and_verified_json_derive() {
         ++ "                comptime for f in info.fields {\n"
         ++ "                    unquote_ident(\"raw_\" ++ f.name) unquote_path(f.base_ty)\n"
         ++ "                }\n"
-        ++ "            ) Bool {\n"
+        ++ "            ) bool {\n"
         ++ "                comptime for f in info.fields {\n"
         ++ "                    comptime if let Some(pred) = f.refinement_ast {\n"
         ++ "                        if !(unquote(rebind_ident(pred, \"self\", \"raw_\" ++ f.name))) {\n"
@@ -1326,9 +1326,9 @@ fn test_stage1_expand_cli_spans_show_erased_and_verified_json_derive() {
         ++ "@derive(Eq, JsonCheck)\n"
         ++ "pub record Account {\n"
         ++ "    pub id Positive\n"
-        ++ "    pub age Int where self >= 18 && self <= 120\n"
+        ++ "    pub age int where self >= 18 && self <= 120\n"
         ++ "}\n"
-        ++ "pub pure fn check_account(a Account, b Account) Bool {\n"
+        ++ "pub pure fn check_account(a Account, b Account) bool {\n"
         ++ "    a.eq(b) && Account.validate_fields(1, 25)\n"
         ++ "}\n"
     let tmp_path = "/tmp/tautc_stage1_expand_dogfood.taut"
@@ -1399,12 +1399,12 @@ fn test_prd_pcc_cli_standalone_and_argv_dispatch() {
     let ok_file = loader.PathUtil.join(tmp_dir, "ok_abs.taut")
     assert fs.write(
         ok_file,
-        "pub pure fn abs_i64(x Int) Int\n    requires x >= -1000 && x <= 1000\n    ensures result >= 0\n    ensures x < 0 => result == -x\n    ensures x >= 0 => result == x\n{\n    if x < 0 { -x } else { x }\n}\n"
+        "pub pure fn abs_i64(x int) int\n    requires x >= -1000 && x <= 1000\n    ensures result >= 0\n    ensures x < 0 => result == -x\n    ensures x >= 0 => result == x\n{\n    if x < 0 { -x } else { x }\n}\n"
     ).is_ok()
     let bug_file = loader.PathUtil.join(tmp_dir, "bug_abs.taut")
     assert fs.write(
         bug_file,
-        "pub pure fn bug_abs(val Int) Int\n    ensures result >= 0\n{\n    val - 1\n}\n"
+        "pub pure fn bug_abs(val int) int\n    ensures result >= 0\n{\n    val - 1\n}\n"
     ).is_ok()
 
     // 1. Standalone `tautc check --verify-pcc --json` PASS
@@ -1436,15 +1436,15 @@ fn test_s8_expr_density_full_driver_pipeline_and_proof_coverage() {
         return
     }
     let tq = "\"\"\""
-    let full_src = "@ffi.repr(UInt8)\npub enum Status {\n    Idle = 10\n    Ready = 20\n    Done = 30\n}\n"
-        ++ "pub type Bounded = Int where self >= 0 && self <= 100\n"
-        ++ "pub record Packet { pub kind Int\n pub payload Int }\n"
-        ++ "pub pure fn parse_plus_one(n Int) Option[Int] {\n"
+    let full_src = "@ffi.repr(u8)\npub enum Status {\n    Idle = 10\n    Ready = 20\n    Done = 30\n}\n"
+        ++ "pub type Bounded = int where self >= 0 && self <= 100\n"
+        ++ "pub record Packet { pub kind int\n pub payload int }\n"
+        ++ "pub pure fn parse_plus_one(n int) Option[int] {\n"
         ++ "    let b = Bounded.try_from(n)?\n"
         ++ "    assert b.raw() >= 0 && b.raw() <= 100\n"
         ++ "    Some(b.raw() + 1)\n"
         ++ "}\n"
-        ++ "pub pure fn status_code(s Status) Int\n"
+        ++ "pub pure fn status_code(s Status) int\n"
         ++ "    ensures s == Status.Idle => result == 10\n"
         ++ "    ensures result >= 10 && result <= 30\n"
         ++ "{\n"
@@ -1457,7 +1457,7 @@ fn test_s8_expr_density_full_driver_pipeline_and_proof_coverage() {
         ++ "        20\n"
         ++ "    }\n"
         ++ "}\n"
-        ++ "pub pure fn decode_pkt(p Packet) Int\n"
+        ++ "pub pure fn decode_pkt(p Packet) int\n"
         ++ "    requires p.payload >= 0 && p.payload <= 50\n"
         ++ "    ensures result >= -1 && result <= 57\n"
         ++ "{\n"
@@ -1465,7 +1465,7 @@ fn test_s8_expr_density_full_driver_pipeline_and_proof_coverage() {
         ++ "    assert p.kind == 7\n"
         ++ "    p.kind + payload\n"
         ++ "}\n"
-        ++ "pub fn main() Int {\n"
+        ++ "pub fn main() int {\n"
         ++ "    let a = parse_plus_one(41) ?? -1\n"
         ++ "    let b = parse_plus_one(200) ?? 99\n"
         ++ "    let c = status_code(Status.Idle) + status_code(Status.Ready) + status_code(Status.Done)\n"
@@ -1510,19 +1510,19 @@ fn test_s8_expr_density_full_driver_pipeline_and_proof_coverage() {
         }
     }
     // Also verify default-ON `CoveragePolicy.FullRequired` on a fully contracted S8 program!
-    let cov_src = "@ffi.repr(UInt8)\npub enum State { A = 0\n B = 1 }\n"
-        ++ "pub pure fn step_state(s State) Int\n"
+    let cov_src = "@ffi.repr(u8)\npub enum State { A = 0\n B = 1 }\n"
+        ++ "pub pure fn step_state(s State) int\n"
         ++ "    ensures result >= 0 && result <= 1\n"
         ++ "{\n"
         ++ "    if s == State.A { 0 } else { 1 }\n"
         ++ "}\n"
-        ++ "pub pure fn opt_clamp(x Option[Int]) Int\n"
+        ++ "pub pure fn opt_clamp(x Option[int]) int\n"
         ++ "    ensures result >= 0\n"
         ++ "{\n"
         ++ "    let Some(v) = x else { return 0 }\n"
         ++ "    if v < 0 { 0 } else { v }\n"
         ++ "}\n"
-        ++ "pure fn opt_try_fwd(x Option[Int]) Option[Int] {\n"
+        ++ "pure fn opt_try_fwd(x Option[int]) Option[int] {\n"
         ++ "    let v = x?\n"
         ++ "    Some(v)\n"
         ++ "}\n"
@@ -1566,7 +1566,7 @@ fn test_s8_expr_density_full_driver_pipeline_and_proof_coverage() {
 fn test_driver_three_surface_receipt_wiring_smoke() {
     // Smoke wiring check linking `driver_test.taut` directly to `ThreeSurfaceReceiptEmitter`
     // (full 4-scenario sorting/tautology/tamper suite runs in `three_surface_receipt_test.taut`).
-    let ok_src = "pub pure fn eq_refl_smoke(x Int)\n    ensures x == x\n{\n    assert x == x\n}\n"
+    let ok_src = "pub pure fn eq_refl_smoke(x int)\n    ensures x == x\n{\n    assert x == x\n}\n"
     let r = match ThreeSurfaceReceiptEmitter.emit_source(
         "smoke.taut", ok_src, ThreeSurfaceOptions.default().with_pcc_lean(false)
     ) {
@@ -1660,18 +1660,18 @@ fn test_v07_package_dir_proof_coverage_cohesive_and_vacuous_fail_closed() {
     ).is_ok()
     assert fs.write(
         types_f,
-        "pub record Pair {\n    pub a Int\n    pub b Int\n}\nimpl Pair {\n    pub pure fn new(a Int, b Int) Pair { Pair { a, b } }\n}\n"
+        "pub record Pair {\n    pub a int\n    pub b int\n}\nimpl Pair {\n    pub pure fn new(a int, b int) Pair { Pair { a, b } }\n}\n"
     ).is_ok()
     assert fs.write(
         sub_f,
-        "pub const MAX_VAL Int = 100\npub pure fn clamp_sub(x Int) Int\n    ensures result >= 0 && result <= MAX_VAL\n{\n    if x < 0 { 0 } else if x > MAX_VAL { MAX_VAL } else { x }\n}\n"
+        "pub const MAX_VAL int = 100\npub pure fn clamp_sub(x int) int\n    ensures result >= 0 && result <= MAX_VAL\n{\n    if x < 0 { 0 } else if x > MAX_VAL { MAX_VAL } else { x }\n}\n"
     ).is_ok()
     assert fs.write(
         main_f,
-        "import my_pkg.sub as sub_c\npub pure fn pair_sum_bounded(p Pair) Int\n    requires p.a >= 0 && p.a <= sub_c.MAX_VAL && p.b >= 0 && p.b <= sub_c.MAX_VAL\n    ensures result >= 0 && result <= 200\n{\n    p.a + p.b\n}\n"
+        "import my_pkg.sub as sub_c\npub pure fn pair_sum_bounded(p Pair) int\n    requires p.a >= 0 && p.a <= sub_c.MAX_VAL && p.b >= 0 && p.b <= sub_c.MAX_VAL\n    ensures result >= 0 && result <= 200\n{\n    p.a + p.b\n}\n"
     ).is_ok()
     // Uncontracted `_test.taut` MUST be skipped!
-    assert fs.write(test_f, "@test\nfn test_uncontracted() { assert true }\npub fn test_helper(x Int) Int { x + 1 }\n").is_ok()
+    assert fs.write(test_f, "@test\nfn test_uncontracted() { assert true }\npub fn test_helper(x int) int { x + 1 }\n").is_ok()
 
     let cov = match ProofCoverageReporter.analyze_file(pkg_dir, CompileOptions.default()) {
         Ok(r) => r
@@ -1757,7 +1757,7 @@ fn test_v07_stale_cache_soundness_negative_controls() {
     let ovf_file = loader.PathUtil.join(tmp, "ovf_policy.taut")
     assert fs.write(
         ovf_file,
-        "pub pure fn add_unbounded(x Int) Int\n    ensures result >= x\n{\n    x + 1\n}\n"
+        "pub pure fn add_unbounded(x int) int\n    ensures result >= x\n{\n    x + 1\n}\n"
     ).is_ok()
     var pcache = ProofCheckCache.with_dir(cache_dir)
     var loose_opts = CompileOptions.default()
@@ -1818,10 +1818,10 @@ fn test_v07_stale_cache_soundness_negative_controls() {
     let sig_f = loader.PathUtil.join(tmp, "dep.taut.sig")
     let pin_taut = loader.PathUtil.join(tmp, "pinned_mod.taut")
     assert fs.write(lean_f, "theorem thm_ok_pin (x : Int) : x = x := rfl\n").is_ok()
-    assert fs.write(sig_f, "// taut.sig v1\npub pure fn dep_fn(x Int) Int { ... }\n").is_ok()
+    assert fs.write(sig_f, "// taut.sig v1\npub pure fn dep_fn(x int) int { ... }\n").is_ok()
     assert fs.write(
         pin_taut,
-        "@verify.lean(\"proofs/OkPin.lean#thm_ok_pin\")\npub pure fn pinned_fn(x Int) Int { x }\n"
+        "@verify.lean(\"proofs/OkPin.lean#thm_ok_pin\")\npub pure fn pinned_fn(x int) int { x }\n"
     ).is_ok()
     let full_opts = CompileOptions.default()
     let (p1, ph1, _) = match pcache.check_file_cached(pin_taut, full_opts) {
@@ -1867,7 +1867,7 @@ fn test_v07_stale_cache_soundness_negative_controls() {
         }
     }
     assert ph4 && p4.ok
-    assert fs.write(sig_f, "// taut.sig v2\npub pure fn dep_fn(x Int) Int requires x > 0 { ... }\n").is_ok()
+    assert fs.write(sig_f, "// taut.sig v2\npub pure fn dep_fn(x int) int requires x > 0 { ... }\n").is_ok()
     let (p5, ph5, _) = match pcache.check_file_cached(pin_taut, full_opts) {
         Ok(v) => v
         Err(_) => {
@@ -1911,7 +1911,7 @@ fn test_v07_stale_cache_soundness_negative_controls() {
     let pol_a = CachePolicyContext.default()
     let pol_b = pol_a.with_solver("lean4:std-axioms")
     var mcache_a = MutationAuditCache.with_dir_and_policy(mut_cache_dir, pol_a)
-    let mkey = mcache_a.key_for("weak_fn", "pub pure fn weak_fn(x Int) Int ensures result >= 0 { x }")
+    let mkey = mcache_a.key_for("weak_fn", "pub pure fn weak_fn(x int) int ensures result >= 0 { x }")
     let weak_rep = MutationAuditReport {
         fn_name = "weak_fn"
         total = 1
@@ -1936,7 +1936,7 @@ fn test_v07_stale_cache_soundness_negative_controls() {
 
     // Policy change (`pol_b` != `pol_a`) MUST produce a different key and miss!
     var mcache_b = MutationAuditCache.with_dir_and_policy(mut_cache_dir, pol_b)
-    let mkey_b = mcache_b.key_for("weak_fn", "pub pure fn weak_fn(x Int) Int ensures result >= 0 { x }")
+    let mkey_b = mcache_b.key_for("weak_fn", "pub pure fn weak_fn(x int) int ensures result >= 0 { x }")
     assert mkey != mkey_b && mcache_b.lookup(mkey_b).is_none()
 
     // Forge `MutKilled` / `survived_weak_spec: 0` in disk JSON -> MUST be rejected fail-closed!
@@ -1972,11 +1972,11 @@ fn test_v07_stale_cache_soundness_negative_controls() {
     let exp_dir = loader.PathUtil.join(tmp, "lean_exp")
     assert fs.write(
         help_f,
-        "pub pure fn add_one(x Int) Int\n    requires x >= 0 && x <= 100\n    ensures result == x + 1\n{\n    x + 1\n}\n"
+        "pub pure fn add_one(x int) int\n    requires x >= 0 && x <= 100\n    ensures result == x + 1\n{\n    x + 1\n}\n"
     ).is_ok()
     assert fs.write(
         main_imp,
-        "import \"./helper.taut\"\npub pure fn add_two(x Int) Int\n    requires x >= 0 && x <= 50\n    ensures result >= 0\n{\n    add_one(x)\n}\n"
+        "import \"./helper.taut\"\npub pure fn add_two(x int) int\n    requires x >= 0 && x <= 50\n    ensures result >= 0\n{\n    add_one(x)\n}\n"
     ).is_ok()
     var eopts = CompileOptions.default()
     eopts.export_lean4_dir = exp_dir
@@ -1987,7 +1987,7 @@ fn test_v07_stale_cache_soundness_negative_controls() {
             // Mutate imported `./helper.taut` -> live provenance MUST reject stale bundle!
             assert fs.write(
                 help_f,
-                "pub pure fn add_one(x Int) Int\n    requires x >= 0 && x <= 100\n    ensures result == x + 2\n{\n    x + 2\n}\n"
+                "pub pure fn add_one(x int) int\n    requires x >= 0 && x <= 100\n    ensures result == x + 2\n{\n    x + 2\n}\n"
             ).is_ok()
             let stale_vp = CompilerPipeline.verify_proofs_dir(exp_dir, spec.ProofSolver.SolverKernel)
             assert !stale_vp.ok && stale_vp.detail.contains("source_sha256 mismatch")
@@ -2055,7 +2055,7 @@ fn test_arch1b_watchdog_cli_flags_and_driver_advisory() {
     let fast_f = loader.PathUtil.join(tmp, "fast_clean.taut")
     assert fs.write(
         fast_f,
-        "pub pure fn add_ok(a Int, b Int) Int\n    requires a >= 0 && a <= 100 && b >= 0 && b <= 100\n    ensures result >= 0\n{\n    a + b\n}\n"
+        "pub pure fn add_ok(a int, b int) int\n    requires a >= 0 && a <= 100 && b >= 0 && b <= 100\n    ensures result >= 0\n{\n    a + b\n}\n"
     ).is_ok()
     var opts_fast = CompileOptions.default()
     opts_fast.coverage_policy = CoveragePolicy.PartialAllowed
@@ -2072,7 +2072,7 @@ fn test_arch1b_watchdog_cli_flags_and_driver_advisory() {
     let hard_f = loader.PathUtil.join(tmp, "hard_loop.taut")
     assert fs.write(
         hard_f,
-        "pub pure fn loop_unsup(a Int, b Int) Int\n    requires a >= 0 && a <= 50 && b >= 0 && b <= 50\n    ensures result == a * b\n{\n    var i = 0\n    var acc = 0\n    while i < b {\n        acc = acc + a\n        i = i + 1\n    }\n    acc\n}\n"
+        "pub pure fn loop_unsup(a int, b int) int\n    requires a >= 0 && a <= 50 && b >= 0 && b <= 50\n    ensures result == a * b\n{\n    var i = 0\n    var acc = 0\n    while i < b {\n        acc = acc + a\n        i = i + 1\n    }\n    acc\n}\n"
     ).is_ok()
     var opts_wd = CompileOptions.default()
     opts_wd.coverage_policy = CoveragePolicy.PartialAllowed
@@ -2118,11 +2118,11 @@ fn test_d88_multifile_isolation_lean4_dot_len_and_fmt_semi_splitting_e2e() {
     let file_b = loader.PathUtil.join(tmp, "file_b.taut")
     assert fs.write(
         file_a,
-        "@file(mem.no_heap)\npub pure fn a_ok(x Int) Int\n    requires x >= 0 && x < 100\n{\n    x + 1\n}\n"
+        "@file(mem.no_heap)\npub pure fn a_ok(x int) int\n    requires x >= 0 && x < 100\n{\n    x + 1\n}\n"
     ).is_ok()
     assert fs.write(
         file_b,
-        "import \"./file_a.taut\"\npub fn b_alloc() List[Int] {\n    var xs List[Int] = []\n    xs.push(a_ok(1))\n    xs\n}\n"
+        "import \"./file_a.taut\"\npub fn b_alloc() List[int] {\n    var xs List[int] = []\n    xs.push(a_ok(1))\n    xs\n}\n"
     ).is_ok()
     var opts = CompileOptions.default()
     opts.coverage_policy = CoveragePolicy.PartialAllowed
@@ -2150,11 +2150,11 @@ fn test_d88_multifile_isolation_lean4_dot_len_and_fmt_semi_splitting_e2e() {
     let file_c = loader.PathUtil.join(tmp, "file_c.taut")
     assert fs.write(
         file_bh,
-        "pub fn b_make() List[Int] {\n    var xs List[Int] = []\n    xs.push(1)\n    xs\n}\n"
+        "pub fn b_make() List[int] {\n    var xs List[int] = []\n    xs.push(1)\n    xs\n}\n"
     ).is_ok()
     assert fs.write(
         file_c,
-        "@file(mem.no_heap)\nimport \"./b_helper.taut\"\npub fn c_calls_heap() List[Int] {\n    b_make()\n}\n"
+        "@file(mem.no_heap)\nimport \"./b_helper.taut\"\npub fn c_calls_heap() List[int] {\n    b_make()\n}\n"
     ).is_ok()
     let r_bad_c = VerifyFineCache.check_file_with_policy_and_profile(file_c, opts)
     let s_bad_c = r_bad_c.summary
@@ -2165,11 +2165,11 @@ fn test_d88_multifile_isolation_lean4_dot_len_and_fmt_semi_splitting_e2e() {
     assert fs.mkdir_all(pkg_dir)
     assert fs.write(
         loader.PathUtil.join(pkg_dir, "a.taut"),
-        "@file(mem.no_heap)\npub pure fn pa_pure(x Int) Int\n    requires x >= 0 && x < 100\n{\n    x + 1\n}\n"
+        "@file(mem.no_heap)\npub pure fn pa_pure(x int) int\n    requires x >= 0 && x < 100\n{\n    x + 1\n}\n"
     ).is_ok()
     assert fs.write(
         loader.PathUtil.join(pkg_dir, "b.taut"),
-        "pub fn pb_heap() List[Int] {\n    var xs List[Int] = []\n    xs.push(pa_pure(2))\n    xs\n}\n"
+        "pub fn pb_heap() List[int] {\n    var xs List[int] = []\n    xs.push(pa_pure(2))\n    xs\n}\n"
     ).is_ok()
     match CompilerPipeline.bundle_package_dir(pkg_dir, "", false) {
         Ok(bp_pkg) => {
@@ -2187,7 +2187,7 @@ fn test_d88_multifile_isolation_lean4_dot_len_and_fmt_semi_splitting_e2e() {
     let exp_dir = loader.PathUtil.join(tmp, "dot_len_exp")
     assert fs.write(
         len_f,
-        "pub pure fn len_plus_one(xs List[Int]) Int\n    requires xs.len() <= 1000\n    ensures result == xs.len() + 1 && result >= 1\n{\n    xs.len() + 1\n}\n"
+        "pub pure fn len_plus_one(xs List[int]) int\n    requires xs.len() <= 1000\n    ensures result == xs.len() + 1 && result >= 1\n{\n    xs.len() + 1\n}\n"
     ).is_ok()
     var eopts = CompileOptions.default()
     eopts.export_lean4_dir = exp_dir
@@ -2201,7 +2201,7 @@ fn test_d88_multifile_isolation_lean4_dot_len_and_fmt_semi_splitting_e2e() {
     }
 
     // 5. `SourceFormatter.format_source` (`tautc fmt`) semicolon statement splitting E2E + idempotence
-    let unfmt = "pub pure fn f(ok Bool, ev Int) Int {\n    var x = 0\n    if ok { x = 1; return x }\n    discard ev; x\n}\n"
+    let unfmt = "pub pure fn f(ok bool, ev int) int {\n    var x = 0\n    if ok { x = 1; return x }\n    discard ev; x\n}\n"
     match SourceFormatter.format_source(unfmt) {
         Ok(fmted) => {
             assert !fmted.contains("x = 1; return x")
@@ -2317,7 +2317,7 @@ fn test_def286_live_lean4_enum_decidable_eq_and_or_pattern_e2e() {
         ++ "    Div\n"
         ++ "}\n"
         ++ "impl Op {\n"
-        ++ "    pub pure fn is_additive(self) Bool\n"
+        ++ "    pub pure fn is_additive(self) bool\n"
         ++ "        ensures result == (self.match(Op.Add | Op.Sub))\n"
         ++ "    {\n"
         ++ "        match self {\n"
@@ -2326,7 +2326,7 @@ fn test_def286_live_lean4_enum_decidable_eq_and_or_pattern_e2e() {
         ++ "        }\n"
         ++ "    }\n"
         ++ "}\n"
-        ++ "pub pure fn op_prec(op Op) Int\n"
+        ++ "pub pure fn op_prec(op Op) int\n"
         ++ "    ensures result >= 1 && result <= 2\n"
         ++ "{\n"
         ++ "    match op {\n"
@@ -2334,7 +2334,7 @@ fn test_def286_live_lean4_enum_decidable_eq_and_or_pattern_e2e() {
         ++ "        Op.Mul | Op.Div => 2\n"
         ++ "    }\n"
         ++ "}\n"
-        ++ "pub pure fn op_decidable_or(op Op) Int\n"
+        ++ "pub pure fn op_decidable_or(op Op) int\n"
         ++ "    ensures result >= 1 && result <= 3\n"
         ++ "{\n"
         ++ "    if op == Op.Add || op == Op.Sub {\n"
@@ -2375,13 +2375,13 @@ fn test_def286_live_lean4_enum_decidable_eq_and_or_pattern_e2e() {
 
 @test
 fn test_d84_full_pipeline_hir_escape_hints_dyn_and_closures_e2e() {
-    let src = "pub trait Scorer { fn score(self, x Int) Int }\n"
-        ++ "pub record Linear { pub m Int }\n"
-        ++ "impl Scorer for Linear { pub fn score(self, x Int) Int { wrapping { self.m * x } } }\n"
-        ++ "pub record Pair { pub a Int, pub b Int }\n"
-        ++ "pub fn sum_pair(p Pair) Int { wrapping { p.a + p.b } }\n"
-        ++ "pub fn make_offset(k Int) fn(Int) Int { |x Int| wrapping { x + k } }\n"
-        ++ "pub fn main() Int {\n"
+    let src = "pub trait Scorer { fn score(self, x int) int }\n"
+        ++ "pub record Linear { pub m int }\n"
+        ++ "impl Scorer for Linear { pub fn score(self, x int) int { wrapping { self.m * x } } }\n"
+        ++ "pub record Pair { pub a int, pub b int }\n"
+        ++ "pub fn sum_pair(p Pair) int { wrapping { p.a + p.b } }\n"
+        ++ "pub fn make_offset(k int) fn(int) int { |x int| wrapping { x + k } }\n"
+        ++ "pub fn main() int {\n"
         ++ "    let p = Pair { a = 4, b = 6 }\n"
         ++ "    let s1 = sum_pair(p)\n"
         ++ "    let s2 = (Linear { m = 3 }.as(dyn Scorer)).score(5)\n"
@@ -2445,7 +2445,7 @@ fn test_wasi_taut_sys_env_zero_env_imports_and_live_wasmtime() {
         ++ "        None => \"MISSING\"\n"
         ++ "    }\n"
         ++ "}\n"
-        ++ "pub fn main() Int {\n"
+        ++ "pub fn main() int {\n"
         ++ "    let a = fmt_opt(env.Env.get(\"BENCH_QUICK\"))\n"
         ++ "    let b = fmt_opt(env.Env.get(\"MULTI\"))\n"
         ++ "    let c = fmt_opt(env.Env.get(\"FOO\"))\n"
@@ -2588,7 +2588,7 @@ fn test_def304_shared_lib_link_flags_linux_nodelete_and_cross_os_parity() {
 
 @test
 fn test_cov_strip_imports_hoists_pub_import_alias() {
-    let src = "pub import taut_gpu.common as hal\n\npub pure fn id_val(x Int) Int ensures result == x { x }\n"
+    let src = "pub import taut_gpu.common as hal\n\npub pure fn id_val(x int) int ensures result == x { x }\n"
     let parsed = match syntax.Parser.parse_source(src) {
         Ok(p) => p
         Err(_) => {
@@ -2610,7 +2610,7 @@ fn test_gpu_kernel_lean_model_discharges_e0410_only_fail_closed() {
     let pos_src = hdr
         ++ "@gpu.kernel\n"
         ++ "@lean_model(\"proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_ai_gpu_common_moe_contract\")\n"
-        ++ "pub fn k_ok(x List[Float32], inout out List[Float32], n Int) {\n"
+        ++ "pub fn k_ok(x List[f32], inout out List[f32], n int) {\n"
         ++ "    var i = 0\n"
         ++ "    while i < n invariant 0 <= i {\n"
         ++ "        out[i] = x[i]\n"
@@ -2620,7 +2620,7 @@ fn test_gpu_kernel_lean_model_discharges_e0410_only_fail_closed() {
     let neg_src = hdr
         ++ "@gpu.kernel\n"
         ++ "@lean_model(\"proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_ai_gpu_common_moe_contract\")\n"
-        ++ "pub fn k_bad_div(x List[Int], inout out List[Int], d Int) {\n"
+        ++ "pub fn k_bad_div(x List[int], inout out List[int], d int) {\n"
         ++ "    out[0] = x[0] / d\n"
         ++ "}\n"
     match ProofCoverageReporter.analyze_source(target_file, pos_src, repo_root, false) {
@@ -2643,11 +2643,11 @@ fn test_bare_fn_and_method_same_name_clause_isolation() {
     let target_file = loader.PathUtil.join(repo_root, "packages/taut-nn/autograd.taut")
     // 1. Positive control: unproved method `Other.same_op` MUST NOT poison proved top-level `same_op`
     let pos_src =
-    "pub record Other { pub v Int }\n"
+    "pub record Other { pub v int }\n"
         ++ "impl Other {\n"
-        ++ "    pub pure fn same_op(self, x Int) Int ensures result > x { x }\n"
+        ++ "    pub pure fn same_op(self, x int) int ensures result > x { x }\n"
         ++ "}\n"
-        ++ "pub pure fn same_op(x Int) Int ensures result == x { x }\n"
+        ++ "pub pure fn same_op(x int) int ensures result == x { x }\n"
     match ProofCoverageReporter.analyze_source(target_file, pos_src, repo_root, false) {
         Ok(rep) => {
             assert rep.total_fns == 2 && rep.auto_proved == 1 && rep.needs_proof == 1
@@ -2671,11 +2671,11 @@ fn test_bare_fn_and_method_same_name_clause_isolation() {
     }
     // 2. Negative control: proved method `Good.bad_op` MUST NOT mask unproved top-level `bad_op`
     let neg_src =
-    "pub record Good { pub v Int }\n"
+    "pub record Good { pub v int }\n"
         ++ "impl Good {\n"
-        ++ "    pub pure fn bad_op(self, x Int) Int ensures result == x { x }\n"
+        ++ "    pub pure fn bad_op(self, x int) int ensures result == x { x }\n"
         ++ "}\n"
-        ++ "pub pure fn bad_op(x Int) Int ensures result > x { x }\n"
+        ++ "pub pure fn bad_op(x int) int ensures result > x { x }\n"
     match ProofCoverageReporter.analyze_source(target_file, neg_src, repo_root, false) {
         Ok(rep) => {
             assert rep.total_fns == 2 && rep.auto_proved == 1 && rep.needs_proof == 1
@@ -2698,10 +2698,10 @@ fn test_bare_fn_and_method_same_name_clause_isolation() {
 fn test_stage3_unit_delegation_end_to_end_controls() {
     let root = find_driver_dir_for_tests()
     let pos_src = """
-pub fn helper_nonneg(x Int) Int
+pub fn helper_nonneg(x int) int
     ensures result >= 0
 {
-    var b UInt8 = 0u8
+    var b u8 = 0u8
     let mp = MutPtr.of(b)
     let a = AtomicInt.new(0)
     a.store(1, 0)
@@ -2710,7 +2710,7 @@ pub fn helper_nonneg(x Int) Int
 }
 
 @ffi.export("c_entry_helper")
-pub fn c_entry_helper(x Int) {
+pub fn c_entry_helper(x int) {
     discard helper_nonneg(x)
 }
 """
@@ -2725,10 +2725,10 @@ pub fn c_entry_helper(x Int) {
         && cov_ok.require_full_coverage().is_ok()
 
     let neg_src = """
-extern "C" { fn ext_side_effect(x Int) }
-pub fn unproved_body(x Int) Int { x + 1 }
-pub fn bad_wrap_unproved(x Int) { discard unproved_body(x) }
-pub fn bad_wrap_extern(x Int) { ext_side_effect(x) }
+extern "C" { fn ext_side_effect(x int) }
+pub fn unproved_body(x int) int { x + 1 }
+pub fn bad_wrap_unproved(x int) { discard unproved_body(x) }
+pub fn bad_wrap_extern(x int) { ext_side_effect(x) }
 """
     let cov_bad = match ProofCoverageReporter.analyze_source("e2e_unit_bad.taut", neg_src, root, false) {
         Ok(r) => r
@@ -2744,7 +2744,7 @@ pub fn bad_wrap_extern(x Int) { ext_side_effect(x) }
 @test
 fn test_d89_driver_main_return_contract_pipeline() {
     let ok_ru = """
-pure fn divide_ok(a Int, b Int) Result[Int, Text]
+pure fn divide_ok(a int, b int) Result[int, Text]
     requires b != 0 && a >= 0 && a <= 100 && b >= 1 && b <= 100
     ensures match result { Ok(v) => v >= 0, Err(_) => true }
 {
@@ -2759,18 +2759,18 @@ fn main() Result[Unit, Text] {
     assert CompilerPipeline.compile_source_to_kbc("d89_drv_ru", ok_ru, false, false).is_ok()
 
     let ok_ri = """
-pub record CliErr { pub code Int }
+pub record CliErr { pub code int }
 impl CliErr {
     pub pure fn to_text(self) Text { "cli error" }
 }
-fn main() Result[Int, CliErr] {
+fn main() Result[int, CliErr] {
     Ok(42)
 }
 """
     assert CompilerPipeline.compile_source_to_kbc("d89_drv_ri", ok_ri, false, false).is_ok()
 
     // Negative controls: Float, Text, and Result[Text, Text] fail closed in driver verify gate
-    assert CompilerPipeline.compile_source_to_kbc("d89_drv_bf", "fn main() Float { 1.0 }\n", false, false).is_err()
+    assert CompilerPipeline.compile_source_to_kbc("d89_drv_bf", "fn main() float { 1.0 }\n", false, false).is_err()
     assert CompilerPipeline.compile_source_to_kbc("d89_drv_bt", "fn main() Text { \"x\" }\n", false, false).is_err()
     assert CompilerPipeline.compile_source_to_kbc(
         "d89_drv_brt",
@@ -2784,7 +2784,7 @@ fn main() Result[Int, CliErr] {
         "d89_drv_fs_ru", ok_ru, false, 0, false, "", false, true, []
     ).is_err()
     assert CompilerPipeline.compile_source_to_kbc_full_with_embeds(
-        "d89_drv_fs_ok", "fn main() Int { 0 }\n", false, 0, false, "", false, true, []
+        "d89_drv_fs_ok", "fn main() int { 0 }\n", false, 0, false, "", false, true, []
     ).is_ok()
 }
 

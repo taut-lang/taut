@@ -16,37 +16,37 @@ import taut_compiler.syntax
 
 /// Returns true iff a `@linear` binding in `state` (`0=Uninit, 1=Live, 2=Consumed`) may be consumed.
 @verify.lean("proofs/lean4/VerifyMetatheory.lean#thm_lin_can_consume_sound")
-pub pure fn lin_can_consume(state Int) Bool {
+pub pure fn lin_can_consume(state int) bool {
     state == 1
 }
 
 /// Computes the next linear state after consuming a binding (`Live(1) -> Consumed(2)`).
 @verify.lean("proofs/lean4/VerifyMetatheory.lean#thm_lin_consume_next_sound")
-pub pure fn lin_consume_next(state Int) Int {
+pub pure fn lin_consume_next(state int) int {
     if state == 1 { 2 } else { state }
 }
 
 /// Returns true iff a `@linear` binding is legally discharged at scope exit (`Uninit` or `Consumed`).
 @verify.lean("proofs/lean4/VerifyMetatheory.lean#thm_lin_must_be_consumed_sound")
-pub pure fn lin_must_be_consumed(state Int) Bool {
+pub pure fn lin_must_be_consumed(state int) bool {
     state == 0 || state == 2
 }
 
 /// Returns true iff two control-flow join branches agree on a `@linear` binding's state.
 @verify.lean("proofs/lean4/VerifyMetatheory.lean#thm_lin_branch_consistent_sound")
-pub pure fn lin_branch_consistent(s1 Int, s2 Int) Bool {
+pub pure fn lin_branch_consistent(s1 int, s2 int) bool {
     s1 == s2
 }
 
 /// Returns true iff a gate's dominating polarity (`0=None, 1=Positive, 2=Negative`) allows a sink.
 @verify.lean("proofs/lean4/VerifyMetatheory.lean#thm_gate_allows_sink_sound")
-pub pure fn gate_allows_sink(pol Int) Bool {
+pub pure fn gate_allows_sink(pol int) bool {
     pol == 1
 }
 
 /// Negates a gate outcome polarity across boolean negation / `else` branches (`1 <-> 2`, `0 -> 0`).
 @verify.lean("proofs/lean4/VerifyMetatheory.lean#thm_gate_negate_polarity_sound")
-pub pure fn gate_negate_polarity(pol Int) Int {
+pub pure fn gate_negate_polarity(pol int) int {
     if pol == 1 {
         2
     } else if pol == 2 {
@@ -58,7 +58,7 @@ pub pure fn gate_negate_polarity(pol Int) Int {
 
 /// Ghost non-interference kernel: a ghost expression may flow only into a ghost context.
 @verify.lean("proofs/lean4/VerifyMetatheory.lean#thm_ghost_flow_allowed_sound")
-pub pure fn ghost_flow_allowed(in_ghost_ctx Bool, expr_is_ghost Bool) Bool {
+pub pure fn ghost_flow_allowed(in_ghost_ctx bool, expr_is_ghost bool) bool {
     in_ghost_ctx || !expr_is_ghost
 }
 
@@ -69,34 +69,34 @@ pub pure fn ghost_flow_allowed(in_ghost_ctx Bool, expr_is_ghost Bool) Bool {
 pub record GateDeclMeta {
     pub id           GateId
     pub name         Text
-    pub ok_kind      Int
-    pub ok_bool      Bool
+    pub ok_kind      int
+    pub ok_bool      bool
     pub ok_tag       Text
-    pub ok_int       Int
-    pub has_ok_arg   Bool
-    pub valid_ret    Bool
-    pub mints_linear Bool
+    pub ok_int       int
+    pub has_ok_arg   bool
+    pub valid_ret    bool
+    pub mints_linear bool
 }
 
 pub record SinkReqMeta {
     pub fn_name       Text
     pub req_gates     List[Text]
-    pub is_any_sink   Bool
+    pub is_any_sink   bool
 }
 
 pub record UnauthMinterEntry {
     pub fn_name   Text
     pub lin_type  Text
-    pub is_direct Bool
+    pub is_direct bool
 }
 
 pub record LinearSlot {
     pub name          Text
     pub ty_name       Text
     pub state         LinearState
-    pub loop_depth    Int
-    pub minted_local  Bool
-    pub minted_unauth Bool
+    pub loop_depth    int
+    pub minted_local  bool
+    pub minted_unauth bool
     pub decl_span     syntax.Span
 }
 
@@ -108,13 +108,13 @@ pub record GateFact {
 pub record GateVarWitness {
     pub var_name  Text
     pub gate_name Text
-    pub valid     Bool
+    pub valid     bool
 }
 
 pub record GhostVarEntry {
     pub name         Text
-    pub is_ghost     Bool
-    pub is_lin_ghost Bool
+    pub is_ghost     bool
+    pub is_lin_ghost bool
 }
 
 pub record SafetyEnv {
@@ -122,7 +122,7 @@ pub record SafetyEnv {
     pub gates       List[GateFact]
     pub gate_vars   List[GateVarWitness]
     pub ghosts      List[GhostVarEntry]
-    pub diverged    Bool
+    pub diverged    bool
 }
 
 impl SafetyEnv {
@@ -170,7 +170,7 @@ impl SafetyEnv {
         }
     }
 
-    pure fn find_linear_idx(self, name Text) Int {
+    pure fn find_linear_idx(self, name Text) int {
         var i = len(self.linears)
         while i > 0 {
             let idx = v_dec(i)
@@ -186,9 +186,9 @@ impl SafetyEnv {
         inout self,
         name Text,
         ty_name Text,
-        loop_depth Int,
-        minted_local Bool,
-        minted_unauth Bool,
+        loop_depth int,
+        minted_local bool,
+        minted_unauth bool,
         sp syntax.Span
     ) {
         self.linears.push(LinearSlot {
@@ -225,10 +225,10 @@ impl SafetyEnv {
         GatePolarity.GateNone
     }
 
-    pure fn has_any_positive_gate(self) Bool {
+    pure fn has_any_positive_gate(self) bool {
         var i = 0
         while i < len(self.gates) {
-            if gate_allows_sink(self.gates[i].pol.tag().as(Int)) {
+            if gate_allows_sink(self.gates[i].pol.tag().as(int)) {
                 return true
             }
             i = v_inc(i)
@@ -277,15 +277,15 @@ impl SafetyEnv {
         ""
     }
 
-    pure fn set_ghost_var(inout self, name Text, is_ghost Bool) {
+    pure fn set_ghost_var(inout self, name Text, is_ghost bool) {
         self.ghosts.push(GhostVarEntry { name = name, is_ghost = is_ghost, is_lin_ghost = false })
     }
 
-    pure fn set_ghost_var_ex(inout self, name Text, is_ghost Bool, is_lin_ghost Bool) {
+    pure fn set_ghost_var_ex(inout self, name Text, is_ghost bool, is_lin_ghost bool) {
         self.ghosts.push(GhostVarEntry { name = name, is_ghost = is_ghost, is_lin_ghost = is_lin_ghost })
     }
 
-    pure fn is_lin_ghost_var(self, name Text) Bool {
+    pure fn is_lin_ghost_var(self, name Text) bool {
         var i = len(self.ghosts)
         while i > 0 {
             let idx = v_dec(i)
@@ -297,7 +297,7 @@ impl SafetyEnv {
         false
     }
 
-    pure fn is_ghost_var(self, name Text) Bool {
+    pure fn is_ghost_var(self, name Text) bool {
         var i = len(self.ghosts)
         while i > 0 {
             let idx = v_dec(i)
@@ -309,7 +309,7 @@ impl SafetyEnv {
         false
     }
 
-    pure fn is_runtime_var(self, name Text) Bool {
+    pure fn is_runtime_var(self, name Text) bool {
         var i = len(self.ghosts)
         while i > 0 {
             let idx = v_dec(i)
@@ -333,7 +333,7 @@ pub record SafetyChecker {
     pub gate_minted_types       List[Text]
     pub unauth_minters          List[UnauthMinterEntry]
     pub mc_invariants           List[Text]
-    pub active_ret_is_lin_ghost Bool
+    pub active_ret_is_lin_ghost bool
 }
 
 impl SafetyChecker {
@@ -350,7 +350,7 @@ impl SafetyChecker {
     }
 
     /// True iff `id` resolves to a zero-byte `@linear ghost record` typestate capability token (`D-62`/`DEF-242`).
-    pure fn is_linear_ghost_record(self, id SemTypeId, types TypeTable) Bool {
+    pure fn is_linear_ghost_record(self, id SemTypeId, types TypeTable) bool {
         let t = types.get(id)
         if t.kind.tag() == TyKind.TyRecord.tag() {
             match types.find_record(t.name) {
@@ -361,7 +361,7 @@ impl SafetyChecker {
         false
     }
 
-    pure fn is_linear_ghost_record_name(self, name Text, types TypeTable) Bool {
+    pure fn is_linear_ghost_record_name(self, name Text, types TypeTable) bool {
         if name.is_empty() {
             return false
         }
@@ -379,7 +379,7 @@ impl SafetyChecker {
         eid syntax.ExprId,
         hir VerifiedHir,
         env SafetyEnv
-    ) Bool {
+    ) bool {
         let types = hir.types
         let en = match arena_get_expr(arena, eid) {
             Some(n) => n
@@ -442,7 +442,7 @@ impl SafetyChecker {
         }
     }
 
-    pure fn is_mc_invariant(self, name Text) Bool {
+    pure fn is_mc_invariant(self, name Text) bool {
         var i = 0
         while i < len(self.mc_invariants) {
             if self.mc_invariants[i] == name {
@@ -579,7 +579,7 @@ impl SafetyChecker {
         None
     }
 
-    pure fn is_gate_minted_type(self, ty_name Text) Bool {
+    pure fn is_gate_minted_type(self, ty_name Text) bool {
         var i = 0
         while i < len(self.gate_minted_types) {
             if self.gate_minted_types[i] == ty_name {
@@ -705,7 +705,7 @@ impl SafetyChecker {
                 self.gates.push(GateDeclMeta {
                         id = gid
                         name = d.name
-                        ok_kind = rty.kind.tag().as(Int)
+                        ok_kind = rty.kind.tag().as(int)
                         ok_bool = ok_b
                         ok_tag = ok_tag
                         ok_int = ok_int
@@ -806,8 +806,8 @@ impl SafetyChecker {
         arena syntax.AstArena,
         d syntax.DeclNode,
         types TypeTable,
-        is_pub_impl_ctor Bool
-    ) Bool {
+        is_pub_impl_ctor bool
+    ) bool {
         if !self.find_unauth_minter(d.name).is_empty() {
             return false
         }
@@ -855,7 +855,7 @@ impl SafetyChecker {
         false
     }
 
-    pure fn stmts_call_any_gate(self, arena syntax.AstArena, stmts List[syntax.StmtId], depth Int) Bool {
+    pure fn stmts_call_any_gate(self, arena syntax.AstArena, stmts List[syntax.StmtId], depth int) bool {
         if depth > 24 { return false }
         var i = 0
         while i < len(stmts) {
@@ -871,7 +871,7 @@ impl SafetyChecker {
         false
     }
 
-    pure fn expr_calls_any_gate(self, arena syntax.AstArena, eid syntax.ExprId, depth Int) Bool {
+    pure fn expr_calls_any_gate(self, arena syntax.AstArena, eid syntax.ExprId, depth int) bool {
         if depth > 24 { return false }
         match arena_get_expr(arena, eid) {
             Some(en) => {
@@ -907,8 +907,8 @@ impl SafetyChecker {
         arena syntax.AstArena,
         stmts List[syntax.StmtId],
         lin_name Text,
-        depth Int
-    ) Bool {
+        depth int
+    ) bool {
         if depth > 24 { return false }
         var i = 0
         while i < len(stmts) {
@@ -924,7 +924,7 @@ impl SafetyChecker {
         false
     }
 
-    pure fn expr_mints_linear_lit(self, arena syntax.AstArena, eid syntax.ExprId, lin_name Text, depth Int) Bool {
+    pure fn expr_mints_linear_lit(self, arena syntax.AstArena, eid syntax.ExprId, lin_name Text, depth int) bool {
         if depth > 24 { return false }
         match arena_get_expr(arena, eid) {
             Some(en) => {
@@ -945,7 +945,7 @@ impl SafetyChecker {
         }
     }
 
-    pure fn stmts_call_unauth_minter(self, arena syntax.AstArena, stmts List[syntax.StmtId], depth Int) Text {
+    pure fn stmts_call_unauth_minter(self, arena syntax.AstArena, stmts List[syntax.StmtId], depth int) Text {
         if depth > 24 { return "" }
         var i = 0
         while i < len(stmts) {
@@ -963,7 +963,7 @@ impl SafetyChecker {
         ""
     }
 
-    pure fn expr_calls_unauth_minter(self, arena syntax.AstArena, eid syntax.ExprId, depth Int) Text {
+    pure fn expr_calls_unauth_minter(self, arena syntax.AstArena, eid syntax.ExprId, depth int) Text {
         if depth > 24 { return "" }
         match arena_get_expr(arena, eid) {
             Some(en) => {
@@ -1004,7 +1004,7 @@ pure fn match_list_push_pop_loop(
     fs L0FrameIndex,
     nio List[Text],
     hio List[Text],
-    d Int
+    d int
 ) Option[CountedLoopInfo] {
     if d > 8 || !cond.is_some() || len(body) == 0 { return None }
     let en = match arena_get_expr(a, cond) { Some(v) => v, None => { return None } }
@@ -1087,7 +1087,7 @@ impl SafetyChecker {
         arena syntax.AstArena,
         callee_name Text,
         callee_sig Option[FnSigInfo],
-        in_ghost Bool,
+        in_ghost bool,
         sp syntax.Span
     ) {
         if in_ghost { return }

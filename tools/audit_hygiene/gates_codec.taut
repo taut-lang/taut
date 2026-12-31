@@ -1,7 +1,7 @@
 // tools/audit_hygiene/gates_codec.taut — Hygiene gates H1–H4, H6–H8, H11 (codecs, GPU HAL, perf hot-paths, BPE).
 
 pub record CodecGates {
-    pub unit Int
+    pub unit int
 }
 
 impl CodecGates {
@@ -96,7 +96,7 @@ impl CodecGates {
         }
     }
 
-    pure fn parse_num_item(txt Text, start Int) Option[Int] {
+    pure fn parse_num_item(txt Text, start int) Option[int] {
         let n = txt.len()
         if start < 0 || start >= n {
             return None
@@ -140,7 +140,7 @@ impl CodecGates {
         Some(j)
     }
 
-    pure fn count_bracket_nums(txt Text, start Int) Int {
+    pure fn count_bracket_nums(txt Text, start int) int {
         let n = txt.len()
         var cur = start
         var count = 0
@@ -189,8 +189,8 @@ impl CodecGates {
         0
     }
 
-    pure fn scan_hot_const_tables(txt Text) List[Int] {
-        var hits List[Int] = []
+    pure fn scan_hot_const_tables(txt Text) List[int] {
+        var hits List[int] = []
         if !txt.contains("[") {
             return hits
         }
@@ -272,7 +272,7 @@ impl CodecGates {
         }
     }
 
-    pure fn match_loop_header(trimmed Text) Bool {
+    pure fn match_loop_header(trimmed Text) bool {
         if trimmed.starts_with("while") {
             let n = trimmed.len()
             return n == 5 || !SourceScanner.is_word_byte(trimmed.byte_at(5))
@@ -353,7 +353,7 @@ impl CodecGates {
 
     pure fn scan_h4_file(rel Text, raw Text, inout errors List[Text]) {
         let n = raw.len()
-        var loop_indents List[Int] = []
+        var loop_indents List[int] = []
         var line_start = 0
         var lineno = 1
         while line_start < n {
@@ -584,7 +584,7 @@ impl CodecGates {
         }
     }
 
-    pure fn has_gpt2_byte_range(txt Text) Bool {
+    pure fn has_gpt2_byte_range(txt Text) bool {
         if !txt.contains("161") || !txt.contains("172") {
             return false
         }

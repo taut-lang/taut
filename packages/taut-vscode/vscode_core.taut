@@ -6,7 +6,7 @@
 
 import std.text
 
-pure fn find_idx(s Text, needle Text) Int {
+pure fn find_idx(s Text, needle Text) int {
     match s.find(needle) {
         Some(pos) => pos
         None => -1
@@ -14,7 +14,7 @@ pure fn find_idx(s Text, needle Text) Int {
 }
 
 /// Byte-level shell-safety classifier (POSIX when `is_win == 0`, Windows when `is_win == 1`).
-pub pure fn is_safe_shell_byte(b Int, is_win Int) Int
+pub pure fn is_safe_shell_byte(b int, is_win int) int
     requires 0 <= b && b <= 255
     requires 0 <= is_win && is_win <= 1
     ensures result == 0 || result == 1
@@ -35,7 +35,7 @@ pub pure fn is_safe_shell_byte(b Int, is_win Int) Int
 }
 
 /// Returns `1` iff `arg` requires shell quoting on the target platform.
-pub pure fn needs_shell_quote(arg Text, is_win Int) Int
+pub pure fn needs_shell_quote(arg Text, is_win int) int
     requires 0 <= is_win && is_win <= 1
     ensures result == 0 || result == 1
 {
@@ -57,7 +57,7 @@ pub pure fn needs_shell_quote(arg Text, is_win Int) Int
 }
 
 /// Shell-quotes a single CLI argument for POSIX (`is_win == 0`) or Windows (`is_win == 1`).
-pub pure fn shell_quote(arg Text, is_win Int) Text
+pub pure fn shell_quote(arg Text, is_win int) Text
     requires 0 <= is_win && is_win <= 1
 {
     if needs_shell_quote(arg, is_win) == 0 {
@@ -73,7 +73,7 @@ pub pure fn shell_quote(arg Text, is_win Int) Text
 }
 
 /// Builds a shell-safe `taut run <file> [--backend <backend>]` command string.
-pub pure fn build_run_command(taut_bin Text, file_path Text, backend Text, is_win Int) Text
+pub pure fn build_run_command(taut_bin Text, file_path Text, backend Text, is_win int) Text
     requires 0 <= is_win && is_win <= 1
 {
     var cmd = shell_quote(taut_bin, is_win) ++ " run " ++ shell_quote(file_path, is_win)
@@ -89,8 +89,8 @@ pub pure fn build_test_command(
     file_path Text,
     test_name Text,
     backend Text,
-    exact Int,
-    is_win Int,
+    exact int,
+    is_win int,
 ) Text
     requires 0 <= exact && exact <= 1
     requires 0 <= is_win && is_win <= 1
@@ -109,13 +109,13 @@ pub pure fn build_test_command(
 }
 
 /// Returns `1` iff `file_path` ends with `_test.taut`.
-pub pure fn is_test_filename(file_path Text) Int
+pub pure fn is_test_filename(file_path Text) int
     ensures result == 0 || result == 1
 {
     if file_path.ends_with("_test.taut") { 1 } else { 0 }
 }
 
-pure fn count_leading_spaces(s Text) Int
+pure fn count_leading_spaces(s Text) int
     ensures 0 <= result && result <= len(s)
 {
     let n = len(s)
@@ -133,14 +133,14 @@ pure fn count_leading_spaces(s Text) Int
     i
 }
 
-pure fn is_ident_start_byte(b Int) Int
+pure fn is_ident_start_byte(b int) int
     requires 0 <= b && b <= 255
     ensures result == 0 || result == 1
 {
     if (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 95 { 1 } else { 0 }
 }
 
-pure fn is_ident_cont_byte(b Int) Int
+pure fn is_ident_cont_byte(b int) int
     requires 0 <= b && b <= 255
     ensures result == 0 || result == 1
 {
@@ -154,7 +154,7 @@ pure fn is_ident_cont_byte(b Int) Int
 /// - `3`: summary line (`test result: ...`)
 /// - `4`: indented failure detail line (`    <non-space>...`)
 /// - `5`: global verification / compiler error (`FAIL-CLOSED:`, `FAIL \``, `error[`, `error:`)
-pub pure fn classify_test_line(line Text) Int
+pub pure fn classify_test_line(line Text) int
     ensures 0 <= result && result <= 5
 {
     let n = len(line)
@@ -246,7 +246,7 @@ pub pure fn extract_failure_reason(line Text) Text {
 }
 
 /// Extracts duration in microseconds (`0..=3600000000`) from `... ok (12.34ms ...)`.
-pub pure fn extract_test_duration_us(line Text) Int
+pub pure fn extract_test_duration_us(line Text) int
     ensures 0 <= result && result <= 3600000000
 {
     let ok_idx = find_idx(line, " ... ok")
@@ -320,7 +320,7 @@ pub pure fn extract_test_duration_us(line Text) Int
     if total > 3600000000 { 3600000000 } else { total }
 }
 
-pure fn extract_fn_name_after_kw(line Text, from_idx Int) Text {
+pure fn extract_fn_name_after_kw(line Text, from_idx int) Text {
     let n = len(line)
     if from_idx < 0 || from_idx >= n {
         return ""
@@ -377,7 +377,7 @@ pure fn extract_fn_name_after_kw(line Text, from_idx Int) Text {
     }
 }
 
-pure fn has_standalone_test_kw(trimmed Text) Bool {
+pure fn has_standalone_test_kw(trimmed Text) bool {
     if trimmed.starts_with("test ") {
         return true
     }
@@ -446,6 +446,6 @@ pub pure fn discover_tests_tsv(source Text) Text {
     out
 }
 
-pub fn main() Int {
+pub fn main() int {
     0
 }

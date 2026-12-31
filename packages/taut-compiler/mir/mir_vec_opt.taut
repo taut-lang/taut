@@ -15,7 +15,7 @@
 ///   - Case A: `if s > dst[idx] { dst[idx] = s }` (in-place proved-safe list max update)
 ///   - Case B: `let r = if v > c { expr_t } else { expr_f }` (pure Float32 value select)
 ///   - Case C: `if s > loc { loc = s }` (in-place scalar Float32 local max update)
-pure fn mir_try_flatten_f32_gt_diamond(inout f MirFunc, body_bi Int, preds List[Int]) Bool {
+pure fn mir_try_flatten_f32_gt_diamond(inout f MirFunc, body_bi int, preds List[int]) bool {
     if body_bi < 0 || body_bi >= f.blocks.len() { return false }
     let bblk = f.blocks[body_bi]
     if bblk.term.kind.tag() != MirTermKind.TermBranch.tag()
@@ -258,11 +258,11 @@ pure fn mir_try_flatten_f32_gt_diamond(inout f MirFunc, body_bi Int, preds List[
 /// Returns `(ok, pre_bi, body_bi, exit_bi, k_lid, trip_n, body_end)`.
 pure fn mir_match_const_f32_vec_loop(
     f MirFunc,
-    hdr_bi Int,
-    preds List[Int],
-    const_has List[Bool],
-    const_vals List[Int]
-) (Bool, Int, Int, Int, Int, Int, Int) {
+    hdr_bi int,
+    preds List[int],
+    const_has List[bool],
+    const_vals List[int]
+) (bool, int, int, int, int, int, int) {
     if hdr_bi <= 0 || hdr_bi >= f.blocks.len() || vec_int_at(preds, hdr_bi, 0) != 2 {
         return (false, -1, -1, -1, -1, 0, -1)
     }
@@ -407,12 +407,12 @@ pure fn mir_vec_get_f32x4(
     inout f MirFunc,
     inout out_insts List[MirInst],
     v MirValId,
-    inout vec_of List[Int],
-    l0 List[Int],
-    l1 List[Int],
-    l2 List[Int],
-    l3 List[Int],
-    inv_splat List[Int]
+    inout vec_of List[int],
+    l0 List[int],
+    l1 List[int],
+    l2 List[int],
+    l3 List[int],
+    inv_splat List[int]
 ) MirValId {
     let vr = v.raw()
     if vr >= 0 && vr < vec_of.len() && vec_of[vr] > 0 {
@@ -461,13 +461,13 @@ pure fn mir_vec_get_4lanes(
     inout f MirFunc,
     inout out_insts List[MirInst],
     v MirValId,
-    vec_of List[Int],
-    vec_is_i32 List[Bool],
-    inout l0 List[Int],
-    inout l1 List[Int],
-    inout l2 List[Int],
-    inout l3 List[Int],
-    inv_map List[Int]
+    vec_of List[int],
+    vec_is_i32 List[bool],
+    inout l0 List[int],
+    inout l1 List[int],
+    inout l2 List[int],
+    inout l3 List[int],
+    inv_map List[int]
 ) (MirValId, MirValId, MirValId, MirValId) {
     let vr = v.raw()
     let r0 = vec_int_at(l0, vr, 0)
@@ -518,29 +518,29 @@ pure fn mir_vec_get_4lanes(
 pure fn mir_emit_f32_vec_chunk(
     inout f MirFunc,
     bblk MirBlock,
-    body_end Int,
-    k_lid Int,
-    body_bi Int,
-    lane_base Int,
+    body_end int,
+    k_lid int,
+    body_bi int,
+    lane_base int,
     lane_base_v MirValId,
-    orig_cap Int,
-    loc_stored_in_body List[Bool],
-    const_has List[Bool],
-    const_vals List[Int],
-    def_b List[Int],
-    def_i List[Int],
-    idom List[Int],
-    inv_map List[Int],
-    inv_splat List[Int],
-    inv_splat_is_i32 List[Bool],
-    red_lid Int,
-    red_ld_ii Int,
-    red_add_ii Int,
-    red_st_ii Int,
+    orig_cap int,
+    loc_stored_in_body List[bool],
+    const_has List[bool],
+    const_vals List[int],
+    def_b List[int],
+    def_i List[int],
+    idom List[int],
+    inv_map List[int],
+    inv_splat List[int],
+    inv_splat_is_i32 List[bool],
+    red_lid int,
+    red_ld_ii int,
+    red_add_ii int,
+    red_st_ii int,
     red_term_v MirValId,
     red_acc_in MirValId,
     inout out_insts List[MirInst]
-) (Bool, MirValId) {
+) (bool, MirValId) {
     let nl = if f.locals.len() > 0 { f.locals.len() } else { 1 }
     var vec_of = List.filled(orig_cap, 0)
     var vec_is_i32 = List.filled(orig_cap, false)
@@ -827,7 +827,7 @@ pure fn mir_emit_f32_vec_chunk(
                 }
             }
             MirOpKind.OpIntrin => {
-                if ins.imm_int == MirIntrinKind.MiF32SelectGt.tag().as(Int) && ins.args.len() == 4
+                if ins.imm_int == MirIntrinKind.MiF32SelectGt.tag().as(int) && ins.args.len() == 4
                     && dr >= 0 && dr < orig_cap {
                     let va = mir_vec_get_f32x4(f, out_insts, ins.args[0], vec_of, l0, l1, l2, l3, inv_splat)
                     let vb = mir_vec_get_f32x4(f, out_insts, ins.args[1], vec_of, l0, l1, l2, l3, inv_splat)
@@ -868,7 +868,7 @@ pure fn mir_emit_f32_vec_chunk(
 
 /// Validates and vectorizes one constant-trip (`4 <= N <= 64`, `N % 4 == 0`) unit-stride `Float32`
 /// inner loop in `f`. Returns `true` iff `f` was rewritten.
-pure fn mir_try_vectorize_one_f32_loop(inout f MirFunc, hdr_bi Int) Bool {
+pure fn mir_try_vectorize_one_f32_loop(inout f MirFunc, hdr_bi int) bool {
     let (const_has, const_vals) = mir_collect_const_ints(f)
     let preds = mir_count_block_preds(f)
     let (ok_loop, _, body_bi, exit_bi, k_lid, trip_n, body_end) = mir_match_const_f32_vec_loop(
@@ -912,10 +912,10 @@ pure fn mir_try_vectorize_one_f32_loop(inout f MirFunc, hdr_bi Int) Bool {
 
     var rd_list List[MirValId] = []
     var rd_base List[MirValId] = []
-    var rd_off List[Int] = []
+    var rd_off List[int] = []
     var wr_list List[MirValId] = []
     var wr_base List[MirValId] = []
-    var wr_off List[Int] = []
+    var wr_off List[int] = []
     var any_k_get_or_set = false
     let orig_cap = if f.next_val >= 0 { mir_inc(f.next_val) } else { 1 }
     var inv_base_need = List.filled(orig_cap, false)
@@ -981,7 +981,7 @@ pure fn mir_try_vectorize_one_f32_loop(inout f MirFunc, hdr_bi Int) Bool {
                 if !ins.ty.is_float32() || ins.imm_str.is_empty() { return false }
             }
             MirOpKind.OpIntrin => {
-                if ins.imm_int != MirIntrinKind.MiF32SelectGt.tag().as(Int) { return false }
+                if ins.imm_int != MirIntrinKind.MiF32SelectGt.tag().as(int) { return false }
             }
             MirOpKind.OpConstInt | MirOpKind.OpConstStr | MirOpKind.OpConstUnit | MirOpKind.OpConstBool
                 | MirOpKind.OpCopy | MirOpKind.OpLocalLoad | MirOpKind.OpLocalStore

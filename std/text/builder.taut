@@ -5,7 +5,7 @@ import std.core as types
 import std.core as ops
 
 pub record TextBuilder {
-    handle Int
+    handle int
 }
 
 impl TextBuilder {
@@ -17,21 +17,21 @@ impl TextBuilder {
         buf_push_str(self.handle, s)
     }
 
-    pub pure fn push_byte(self, b Int) {
+    pub pure fn push_byte(self, b int) {
         buf_push_byte(self.handle, b)
     }
 
-    pub pure fn push_slice(self, s Text, start Int, end Int) {
+    pub pure fn push_slice(self, s Text, start int, end int) {
         buf_push_slice(self.handle, s, start, end)
     }
 
-    pub pure fn push_int(self, n Int) {
+    pub pure fn push_int(self, n int) {
         buf_push_int(self.handle, n)
     }
 
     /// Appends bytes from `src` in the half-open byte range `[start, end)`
     /// (clamped to `[0, src.len()]`, matching `push_slice` and `taut_buf_push_bytes_range`).
-    pub pure fn push_bytes_range(self, src Bytes, start Int, end Int) {
+    pub pure fn push_bytes_range(self, src Bytes, start int, end int) {
         buf_push_bytes_range(self.handle, src, start, end)
     }
 
@@ -40,10 +40,10 @@ impl TextBuilder {
         buf_push_byte(self.handle, 10)
     }
 
-    pub pure fn push_str(self, s Text) types.NonNegative[Int]
+    pub pure fn push_str(self, s Text) types.NonNegative[int]
         ensures result >= 0
     {
-        let n Int = buf_push_str(self.handle, s)
+        let n int = buf_push_str(self.handle, s)
         if n >= 0 { n } else { 0 }
     }
 
@@ -53,17 +53,17 @@ impl TextBuilder {
 }
 
 impl ops.Writer for TextBuilder {
-    fn write_str(inout self, s Text) Int
+    fn write_str(inout self, s Text) int
         ensures result >= 0
     {
-        let n Int = buf_push_str(self.handle, s)
+        let n int = buf_push_str(self.handle, s)
         if n >= 0 { n } else { 0 }
     }
 
-    fn write_byte(inout self, b types.ByteVal) Int
+    fn write_byte(inout self, b types.ByteVal) int
         ensures result >= 0
     {
-        let n Int = buf_push_byte(self.handle, b)
+        let n int = buf_push_byte(self.handle, b)
         if n >= 0 { n } else { 0 }
     }
 }

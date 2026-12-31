@@ -17,7 +17,7 @@ impl[K ops.Ord, V] OrderedMap[K, V] {
         while cur >= 0 && cur < nmeta
             invariant nmeta <= self.meta.len()
         {
-            let m = self.meta[cur].as(Int)
+            let m = self.meta[cur].as(int)
             let base = cur * 32
             if m >= 32 {
                 if (m & 31) == 0 || base < 0 || base >= self.keys.len() || base >= self.vals.len() {
@@ -28,7 +28,7 @@ impl[K ops.Ord, V] OrderedMap[K, V] {
             if base < 0 || base >= self.children.len() {
                 return None
             }
-            cur = self.children[base].as(Int)
+            cur = self.children[base].as(int)
         }
         None
     }
@@ -45,7 +45,7 @@ impl[K ops.Ord, V] OrderedMap[K, V] {
         while cur >= 0 && cur < nmeta
             invariant nmeta <= self.meta.len()
         {
-            let m = self.meta[cur].as(Int)
+            let m = self.meta[cur].as(int)
             let nkeys = m & 31
             let base = cur * 32
             if m >= 32 {
@@ -59,7 +59,7 @@ impl[K ops.Ord, V] OrderedMap[K, V] {
             if cidx < 0 || cidx >= self.children.len() {
                 return None
             }
-            cur = self.children[cidx].as(Int)
+            cur = self.children[cidx].as(int)
         }
         None
     }
@@ -81,7 +81,7 @@ impl[K ops.Ord, V] OrderedMap[K, V] {
         while cur >= 0 && cur < nmeta
             invariant nmeta <= self.meta.len()
         {
-            let m = self.meta[cur].as(Int)
+            let m = self.meta[cur].as(int)
             let is_leaf = m >= 32
             let nkeys = m & 31
             let base = cur * 32
@@ -99,7 +99,7 @@ impl[K ops.Ord, V] OrderedMap[K, V] {
                 break
             }
             if pos >= 0 && pos <= 31 && base + pos < clen {
-                cur = self.children[base + pos].as(Int)
+                cur = self.children[base + pos].as(int)
             } else {
                 break
             }
@@ -127,7 +127,7 @@ impl[K ops.Ord, V] OrderedMap[K, V] {
         while cur >= 0 && cur < nmeta
             invariant nmeta <= self.meta.len()
         {
-            let m = self.meta[cur].as(Int)
+            let m = self.meta[cur].as(int)
             let is_leaf = m >= 32
             let nkeys = m & 31
             let base = cur * 32
@@ -145,7 +145,7 @@ impl[K ops.Ord, V] OrderedMap[K, V] {
                 break
             }
             if pos >= 0 && pos <= 31 && base + pos < clen {
-                cur = self.children[base + pos].as(Int)
+                cur = self.children[base + pos].as(int)
             } else {
                 break
             }
@@ -174,7 +174,7 @@ impl[K ops.Ord, V] OrderedMap[K, V] {
         while cur >= 0 && cur < nmeta && sp >= 0 && sp < 32
             invariant 0 <= sp && sp <= 32 && stk.len() == 32
         {
-            let m = self.meta[cur].as(Int)
+            let m = self.meta[cur].as(int)
             if (m & 31) > 0 {
                 stk[sp] = cur << 5
                 sp += 1
@@ -186,7 +186,7 @@ impl[K ops.Ord, V] OrderedMap[K, V] {
             if c0 < 0 || c0 >= clen {
                 break
             }
-            cur = self.children[c0].as(Int)
+            cur = self.children[c0].as(int)
         }
         while sp > 0
             invariant 0 <= sp && sp <= 32 && stk.len() == 32
@@ -198,7 +198,7 @@ impl[K ops.Ord, V] OrderedMap[K, V] {
             if u < 0 || u >= nmeta {
                 break
             }
-            let m = self.meta[u].as(Int)
+            let m = self.meta[u].as(int)
             let nkeys = m & 31
             let base = u * 32
             if base + idx >= 0 && base + idx < klen {
@@ -209,11 +209,11 @@ impl[K ops.Ord, V] OrderedMap[K, V] {
                 sp += 1
             }
             if m < 32 && base + idx + 1 >= 0 && base + idx + 1 < clen {
-                var c = self.children[base + idx + 1].as(Int)
+                var c = self.children[base + idx + 1].as(int)
                 while c >= 0 && c < nmeta && sp >= 0 && sp < 32
                     invariant 0 <= sp && sp <= 32 && stk.len() == 32
                 {
-                    let cm = self.meta[c].as(Int)
+                    let cm = self.meta[c].as(int)
                     if (cm & 31) > 0 {
                         stk[sp] = c << 5
                         sp += 1
@@ -225,7 +225,7 @@ impl[K ops.Ord, V] OrderedMap[K, V] {
                     if cc0 < 0 || cc0 >= clen {
                         break
                     }
-                    c = self.children[cc0].as(Int)
+                    c = self.children[cc0].as(int)
                 }
             }
         }
@@ -250,7 +250,7 @@ impl[K ops.Ord, V] OrderedMap[K, V] {
         while cur >= 0 && cur < nmeta && sp >= 0 && sp < 32
             invariant 0 <= sp && sp <= 32 && stk.len() == 32
         {
-            let m = self.meta[cur].as(Int)
+            let m = self.meta[cur].as(int)
             if (m & 31) > 0 {
                 stk[sp] = cur << 5
                 sp += 1
@@ -262,7 +262,7 @@ impl[K ops.Ord, V] OrderedMap[K, V] {
             if c0 < 0 || c0 >= clen {
                 break
             }
-            cur = self.children[c0].as(Int)
+            cur = self.children[c0].as(int)
         }
         while sp > 0
             invariant 0 <= sp && sp <= 32 && stk.len() == 32
@@ -274,7 +274,7 @@ impl[K ops.Ord, V] OrderedMap[K, V] {
             if u < 0 || u >= nmeta {
                 break
             }
-            let m = self.meta[u].as(Int)
+            let m = self.meta[u].as(int)
             let nkeys = m & 31
             let base = u * 32
             if base + idx >= 0 && base + idx < vlen {
@@ -285,11 +285,11 @@ impl[K ops.Ord, V] OrderedMap[K, V] {
                 sp += 1
             }
             if m < 32 && base + idx + 1 >= 0 && base + idx + 1 < clen {
-                var c = self.children[base + idx + 1].as(Int)
+                var c = self.children[base + idx + 1].as(int)
                 while c >= 0 && c < nmeta && sp >= 0 && sp < 32
                     invariant 0 <= sp && sp <= 32 && stk.len() == 32
                 {
-                    let cm = self.meta[c].as(Int)
+                    let cm = self.meta[c].as(int)
                     if (cm & 31) > 0 {
                         stk[sp] = c << 5
                         sp += 1
@@ -301,7 +301,7 @@ impl[K ops.Ord, V] OrderedMap[K, V] {
                     if cc0 < 0 || cc0 >= clen {
                         break
                     }
-                    c = self.children[cc0].as(Int)
+                    c = self.children[cc0].as(int)
                 }
             }
         }
@@ -329,7 +329,7 @@ impl[K ops.Ord, V] OrderedMap[K, V] {
         while cur >= 0 && cur < nmeta && sp >= 0 && sp < 32
             invariant 0 <= sp && sp <= 32 && stk.len() == 32
         {
-            let m = self.meta[cur].as(Int)
+            let m = self.meta[cur].as(int)
             let nkeys = m & 31
             let base = cur * 32
             if base < 0 || base + 32 > klen || base + 32 > clen {
@@ -344,7 +344,7 @@ impl[K ops.Ord, V] OrderedMap[K, V] {
                 break
             }
             if pos >= 0 && pos <= 31 && base + pos < clen {
-                cur = self.children[base + pos].as(Int)
+                cur = self.children[base + pos].as(int)
             } else {
                 break
             }
@@ -359,7 +359,7 @@ impl[K ops.Ord, V] OrderedMap[K, V] {
             if u < 0 || u >= nmeta {
                 break
             }
-            let m = self.meta[u].as(Int)
+            let m = self.meta[u].as(int)
             let nkeys = m & 31
             let base = u * 32
             if base + idx < 0 || base + idx >= klen {
@@ -375,11 +375,11 @@ impl[K ops.Ord, V] OrderedMap[K, V] {
                 sp += 1
             }
             if m < 32 && base + idx + 1 >= 0 && base + idx + 1 < clen {
-                var c = self.children[base + idx + 1].as(Int)
+                var c = self.children[base + idx + 1].as(int)
                 while c >= 0 && c < nmeta && sp >= 0 && sp < 32
                     invariant 0 <= sp && sp <= 32 && stk.len() == 32
                 {
-                    let cm = self.meta[c].as(Int)
+                    let cm = self.meta[c].as(int)
                     if (cm & 31) > 0 {
                         stk[sp] = c << 5
                         sp += 1
@@ -391,7 +391,7 @@ impl[K ops.Ord, V] OrderedMap[K, V] {
                     if cc0 < 0 || cc0 >= clen {
                         break
                     }
-                    c = self.children[cc0].as(Int)
+                    c = self.children[cc0].as(int)
                 }
             }
         }
@@ -403,8 +403,8 @@ impl[K ops.Ord, V] OrderedMap[K, V] {
     {
         let ek List[K] = []
         let ev List[V] = []
-        let ec List[Int32] = []
-        let em List[Int32] = []
+        let ec List[i32] = []
+        let em List[i32] = []
         self.keys = ek
         self.vals = ev
         self.children = ec
@@ -418,7 +418,7 @@ impl[K ops.Ord, V] OrderedMap[K, V] {
     pub pure fn iter(self) OrderedMapIter[K, V]
         ensures self.root >= 0 || result.stack.len() == 0
     {
-        var stk List[Int] = []
+        var stk List[int] = []
         if self.root < 0 {
             return OrderedMapIter { map = self, stack = [] }
         }
@@ -428,7 +428,7 @@ impl[K ops.Ord, V] OrderedMap[K, V] {
         while cur >= 0 && cur < nmeta
             invariant nmeta <= self.meta.len()
         {
-            let m = self.meta[cur].as(Int)
+            let m = self.meta[cur].as(int)
             if (m & 31) > 0 {
                 stk.push(cur << 5)
             }
@@ -439,7 +439,7 @@ impl[K ops.Ord, V] OrderedMap[K, V] {
             if c0 < 0 || c0 >= self.children.len() {
                 break
             }
-            cur = self.children[c0].as(Int)
+            cur = self.children[c0].as(int)
         }
         OrderedMapIter { map = self, stack = stk }
     }

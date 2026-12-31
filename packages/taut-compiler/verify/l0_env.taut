@@ -22,12 +22,12 @@ pub record SymLenBound {
 
 pub record VarNeConst {
     pub name Text
-    pub val  Int
+    pub val  int
 }
 
 pub record DeferEntry {
     pub stmt        syntax.StmtId
-    pub conditional Bool
+    pub conditional bool
 }
 
 pub record L0Env {
@@ -44,18 +44,18 @@ pub record L0Env {
     pub shadowed_inout        List[Text]
     pub finite_vars           List[Text]
     pub defers                List[DeferEntry]
-    pub has_user_raw_override Bool
+    pub has_user_raw_override bool
     pub nominal_raw_vars      List[Text]
     pub where_preserved       List[Text]
     pub ext                   L0EnvExt
     pub consts                L0ConstTable
     pub repr_enums            L0ReprEnumIndex
-    pub unreachable           Bool
+    pub unreachable           bool
 }
 
 /// True iff `key` equals `target`, is nested beneath `target` (`target.*` or `target[...]`),
 /// or indexes a container by `target` (`arr[target]`).
-pure fn env_key_is_or_under(key Text, target Text) Bool {
+pure fn env_key_is_or_under(key Text, target Text) bool {
     if env_key_depends_on_index(key, target) {
         return true
     }
@@ -72,7 +72,7 @@ pure fn env_key_is_or_under(key Text, target Text) Bool {
 }
 
 /// True iff `a` and `b` overlap in either direction (`a` is/under `b` OR `b` is/under `a`).
-pure fn env_key_overlaps(a Text, b Text) Bool {
+pure fn env_key_overlaps(a Text, b Text) bool {
     let a_hash = a.len() > 0 && a.byte_at(0) == b'#'
     let b_hash = b.len() > 0 && b.byte_at(0) == b'#'
     let a_beq = a.len() > 0 && a.byte_at(0) == b'$'
@@ -168,7 +168,7 @@ impl L0Env {
         if !list_has_text(self.where_preserved, tag) { self.where_preserved.push(tag) }
     }
 
-    pure fn is_where_preserved(self, prefix Text, rec_nm Text) Bool {
+    pure fn is_where_preserved(self, prefix Text, rec_nm Text) bool {
         list_has_text(self.where_preserved, prefix ++ ":" ++ rec_nm)
     }
 
@@ -209,7 +209,7 @@ impl L0Env {
         self.nominal_raw_vars = kept
     }
 
-    pure fn allows_raw_identity(self, arena syntax.AstArena, lhs syntax.ExprId) Bool {
+    pure fn allows_raw_identity(self, arena syntax.AstArena, lhs syntax.ExprId) bool {
         if !self.has_user_raw_override {
             return true
         }
@@ -219,7 +219,7 @@ impl L0Env {
         }
     }
 
-    pure fn has_any_mutation_under(self, prefix Text) Bool {
+    pure fn has_any_mutation_under(self, prefix Text) bool {
         var i = 0
         while i < self.mutated_vars.len() {
             let m = self.mutated_vars[i]
@@ -422,7 +422,7 @@ impl L0Env {
         self.finite_vars = kept
     }
 
-    pure fn is_finite_var(self, name Text) Bool {
+    pure fn is_finite_var(self, name Text) bool {
         list_has_text(self.finite_vars, name)
     }
 
@@ -432,7 +432,7 @@ impl L0Env {
         }
     }
 
-    pure fn is_shadowed_inout(self, name Text) Bool {
+    pure fn is_shadowed_inout(self, name Text) bool {
         list_has_text(self.shadowed_inout, name)
     }
 
@@ -446,11 +446,11 @@ impl L0Env {
         }
     }
 
-    pure fn has_const_name(self, name Text) Bool {
+    pure fn has_const_name(self, name Text) bool {
         self.consts.has_int(name) || list_has_text(self.const_names, name)
     }
 
-    pure fn has_local_binding(self, name Text) Bool {
+    pure fn has_local_binding(self, name Text) bool {
         var i = 0
         while i < self.bindings.len() {
             if self.bindings[i].name == name {
@@ -461,16 +461,16 @@ impl L0Env {
         false
     }
 
-    pure fn has_binding_name(self, name Text) Bool {
+    pure fn has_binding_name(self, name Text) bool {
         self.has_local_binding(name) || self.consts.has_int(name)
     }
 
-    pure fn is_i64_var(self, name Text) Bool {
+    pure fn is_i64_var(self, name Text) bool {
         list_has_text(self.ext.i64_vars, name)
             || (!self.has_local_binding(name) && self.consts.has_int(name))
     }
 
-    pure fn is_int_scalar_var(self, name Text) Bool {
+    pure fn is_int_scalar_var(self, name Text) bool {
         list_has_text(self.ext.int_scalar_vars, name)
             || (!self.has_local_binding(name) && self.has_const_name(name))
     }
@@ -485,9 +485,9 @@ impl L0Env {
     pure fn clear_facts_for_key(
         inout self,
         target Text,
-        reset_own_binding Bool,
-        reset_own_len Bool,
-        reset_nested Bool
+        reset_own_binding bool,
+        reset_own_len bool,
+        reset_nested bool
     ) {
         if reset_own_binding || reset_nested {
             var bi = 0
@@ -647,7 +647,7 @@ impl L0Env {
         self.ne_consts = kept
     }
 
-    pure fn has_ne_const(self, name Text, val Int) Bool {
+    pure fn has_ne_const(self, name Text, val int) bool {
         var i = 0
         while i < self.ne_consts.len() {
             if self.ne_consts[i].name == name && self.ne_consts[i].val == val {
@@ -658,7 +658,7 @@ impl L0Env {
         false
     }
 
-    pure fn excludes_const(self, name Text, val Int) Bool {
+    pure fn excludes_const(self, name Text, val int) bool {
         let iv = self.get(name)
         if iv.empty || !iv.contains(val) {
             return true
@@ -666,7 +666,7 @@ impl L0Env {
         self.has_ne_const(name, val)
     }
 
-    pure fn add_ne_const(inout self, name Text, val Int) {
+    pure fn add_ne_const(inout self, name Text, val int) {
         if !self.has_ne_const(name, val) {
             self.ne_consts.push(VarNeConst { name = name, val = val })
         }
@@ -788,7 +788,7 @@ impl L0Env {
         }
     }
 
-    pure fn has_eq_len(self, len_var Text, arr_var Text) Bool {
+    pure fn has_eq_len(self, len_var Text, arr_var Text) bool {
         var i = 0
         while i < self.eq_len.len() {
             if self.eq_len[i].idx_var == len_var && self.eq_len[i].arr_var == arr_var {
@@ -799,7 +799,7 @@ impl L0Env {
         false
     }
 
-    pure fn proves_rel_eq_vars(self, v1 Text, v2 Text) Bool {
+    pure fn proves_rel_eq_vars(self, v1 Text, v2 Text) bool {
         if v1 == v2 { return true }
         var le12 = false
         var le21 = false
@@ -815,7 +815,7 @@ impl L0Env {
         le12 && le21
     }
 
-    pure fn proves_arrs_eq_len(self, a1 Text, a2 Text) Bool {
+    pure fn proves_arrs_eq_len(self, a1 Text, a2 Text) bool {
         if a1 == a2 { return true }
         var i = 0
         while i < self.eq_len.len() {
@@ -834,7 +834,7 @@ impl L0Env {
         false
     }
 
-    pure fn has_any_eq_len_idx(self, idx_var Text) Bool {
+    pure fn has_any_eq_len_idx(self, idx_var Text) bool {
         var i = 0
         while i < self.eq_len.len() {
             if self.eq_len[i].idx_var == idx_var { return true }
@@ -859,7 +859,7 @@ impl L0Env {
         self.ext.clear_for_key(arr_var, false, true, false)
     }
 
-    pure fn has_lt_len(self, idx_var Text, arr_var Text) Bool {
+    pure fn has_lt_len(self, idx_var Text, arr_var Text) bool {
         var i = 0
         while i < self.lt_len.len() {
             if self.lt_len[i].idx_var == idx_var && self.lt_len[i].arr_var == arr_var {
@@ -876,7 +876,7 @@ impl L0Env {
         }
     }
 
-    pure fn has_le_len(self, idx_var Text, arr_var Text) Bool {
+    pure fn has_le_len(self, idx_var Text, arr_var Text) bool {
         var i = 0
         let n_le = self.le_len.len()
         while i < n_le && i < self.le_len.len() {
@@ -888,7 +888,7 @@ impl L0Env {
         false
     }
 
-    pure fn proves_lt_len(self, idx_var Text, arr_var Text) Bool {
+    pure fn proves_lt_len(self, idx_var Text, arr_var Text) bool {
         if self.has_lt_len(idx_var, arr_var) {
             return true
         }
@@ -900,7 +900,7 @@ impl L0Env {
         self.proves_lt_len_trans(idx_var, arr_var)
     }
 
-    pure fn proves_le_len(self, idx_var Text, arr_var Text) Bool {
+    pure fn proves_le_len(self, idx_var Text, arr_var Text) bool {
         if self.has_le_len(idx_var, arr_var) || self.has_lt_len(idx_var, arr_var) {
             return true
         }
@@ -1213,7 +1213,7 @@ impl L0Env {
         }
     }
 
-    pure fn has_len_key(self, name Text) Bool {
+    pure fn has_len_key(self, name Text) bool {
         var i = 0
         while i < self.len_map.len() {
             if self.len_map[i].name == name {
@@ -1224,7 +1224,7 @@ impl L0Env {
         false
     }
 
-    pure fn merge_sym_bounds(self, other L0Env, strict_lt Bool) List[SymLenBound] {
+    pure fn merge_sym_bounds(self, other L0Env, strict_lt bool) List[SymLenBound] {
         let src_a = if strict_lt { self.lt_len } else { self.le_len }
         let src_b = if strict_lt { other.lt_len } else { other.le_len }
         if src_a.len() == 0 && src_b.len() == 0 {

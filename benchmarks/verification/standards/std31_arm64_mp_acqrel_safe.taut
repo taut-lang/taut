@@ -24,16 +24,16 @@ pub enum MpAcqRelRej {
 }
 
 pub record MpAcqRelState {
-    buf_data Int
-    rel_data_snap Int
-    buf_flag Bool
-    vis_data Int
-    vis_flag Bool
-    vis_flag_snap Int
-    t1_acq_data Int
-    pc0 Int
-    pc1 Int
-    obs_data Int
+    buf_data int
+    rel_data_snap int
+    buf_flag bool
+    vis_data int
+    vis_flag bool
+    vis_flag_snap int
+    t1_acq_data int
+    pc0 int
+    pc1 int
+    obs_data int
     where (buf_data == 0 || buf_data == 42)
         && (rel_data_snap == 0 || rel_data_snap == 42)
         && (vis_data == 0 || vis_data == 42)
@@ -70,7 +70,7 @@ pub pure fn mp_acqrel_evs(s MpAcqRelState) List[MpAcqRelEv] {
     ]
 }
 
-pub pure fn inv_mp_acqrel_data_visible(s MpAcqRelState) Bool {
+pub pure fn inv_mp_acqrel_data_visible(s MpAcqRelState) bool {
     !(s.pc1 == 2 && s.obs_data != 42)
 }
 
@@ -122,7 +122,7 @@ pub pure fn step_ok(s MpAcqRelState, ev MpAcqRelEv) MpAcqRelState {
     }
 }
 
-pub fn main() Int {
+pub fn main() int {
     let s0 = init_mp_acqrel()
     let s1 = step_ok(s0, T0StoreData)
     let s2 = step_ok(s1, T0StoreRelFlag)

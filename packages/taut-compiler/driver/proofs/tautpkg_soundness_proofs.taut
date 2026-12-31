@@ -28,11 +28,11 @@ import std.verify
 /// RF-1: Stale source edit without bumping `source_tree_sha256` (`cached_src != live_src`)
 /// MUST fail closed (`accepted == false`), never false-accept!
 pub pure fn red_formal_stale_source_must_reject(
-    src_sha_eq Bool,
-    dep_sha_eq Bool,
-    policy_eq Bool,
-    seal_ok Bool
-) Bool
+    src_sha_eq bool,
+    dep_sha_eq bool,
+    policy_eq bool,
+    seal_ok bool
+) bool
     requires !src_sha_eq
     ensures !result
 {
@@ -42,11 +42,11 @@ pub pure fn red_formal_stale_source_must_reject(
 /// RF-2: Transitive dependency mutation without invalidating `dep_closure_sha256`
 /// MUST fail closed (`accepted == false`).
 pub pure fn red_formal_stale_dep_closure_must_reject(
-    src_sha_eq Bool,
-    dep_sha_eq Bool,
-    policy_eq Bool,
-    seal_ok Bool
-) Bool
+    src_sha_eq bool,
+    dep_sha_eq bool,
+    policy_eq bool,
+    seal_ok bool
+) bool
     requires !dep_sha_eq
     ensures !result
 {
@@ -55,9 +55,9 @@ pub pure fn red_formal_stale_dep_closure_must_reject(
 
 /// RF-3: `strict_overflow` policy mismatch (`cached_so != req_so`) MUST fail closed.
 pub pure fn red_formal_strict_overflow_mismatch_reject(
-    cached_so Bool,
-    req_so Bool
-) Bool
+    cached_so bool,
+    req_so bool
+) bool
     requires cached_so != req_so
     ensures !result
 {
@@ -65,7 +65,7 @@ pub pure fn red_formal_strict_overflow_mismatch_reject(
 }
 
 /// RF-4: `opt_level` policy mismatch (`cached_opt < req_opt`, e.g. `O0` vs `O2`) yields strict gap `>= 1`.
-pub pure fn red_formal_opt_level_mismatch_reject(cached_opt Int, req_opt Int) Int
+pub pure fn red_formal_opt_level_mismatch_reject(cached_opt int, req_opt int) int
     requires cached_opt >= 0 && cached_opt < req_opt && req_opt <= 5
     ensures result >= 1
 {
@@ -74,10 +74,10 @@ pub pure fn red_formal_opt_level_mismatch_reject(cached_opt Int, req_opt Int) In
 
 /// RF-5: `target_triple` mismatch (`cached_tgt != req_tgt`) MUST fail closed.
 pub pure fn red_formal_target_mismatch_reject(
-    target_eq Bool,
-    opt_eq Bool,
-    abi_eq Bool
-) Bool
+    target_eq bool,
+    opt_eq bool,
+    abi_eq bool
+) bool
     requires !target_eq
     ensures !result
 {
@@ -85,7 +85,7 @@ pub pure fn red_formal_target_mismatch_reject(
 }
 
 /// RF-6: `abi_ver` mismatch (`cached_abi < cur_abi`) produces strict ABI drift `>= 1` and MUST reject.
-pub pure fn red_formal_abi_ver_mismatch_reject(cached_abi Int, cur_abi Int) Int
+pub pure fn red_formal_abi_ver_mismatch_reject(cached_abi int, cur_abi int) int
     requires cached_abi >= 1 && cached_abi < cur_abi && cur_abi <= 65535
     ensures result >= 1
 {
@@ -94,9 +94,9 @@ pub pure fn red_formal_abi_ver_mismatch_reject(cached_abi Int, cur_abi Int) Int
 
 /// RF-7: `no_runtime` flag mismatch (`cached_nrt != req_nrt`) MUST fail closed.
 pub pure fn red_formal_no_runtime_mismatch_reject(
-    cached_nrt Bool,
-    req_nrt Bool
-) Bool
+    cached_nrt bool,
+    req_nrt bool
+) bool
     requires cached_nrt != req_nrt
     ensures !result
 {
@@ -104,7 +104,7 @@ pub pure fn red_formal_no_runtime_mismatch_reject(
 }
 
 /// RF-8: Truncated binary payload (`buf_len < min_frame_bytes`) MUST fail closed (deficit >= 1).
-pub pure fn red_formal_truncated_buf_must_reject(buf_len Int, min_frame Int) Int
+pub pure fn red_formal_truncated_buf_must_reject(buf_len int, min_frame int) int
     requires buf_len >= 0 && min_frame >= 165 && buf_len < min_frame
     ensures result >= 1
 {
@@ -113,10 +113,10 @@ pub pure fn red_formal_truncated_buf_must_reject(buf_len Int, min_frame Int) Int
 
 /// RF-9: Section length overflow (`sec_off + sec_len > payload_end`) exceeds bounds by >= 1 byte and MUST reject.
 pub pure fn red_formal_section_overflow_must_reject(
-    sec_off Int,
-    sec_len Int,
-    payload_end Int
-) Int
+    sec_off int,
+    sec_len int,
+    payload_end int
+) int
     requires sec_off >= 0 && sec_off <= 268435456
     requires sec_len >= 0 && sec_len <= 268435456
     requires payload_end >= 0 && payload_end <= 268435456
@@ -128,10 +128,10 @@ pub pure fn red_formal_section_overflow_must_reject(
 
 /// RF-10: Corrupted `payload_sha256` or `section_table_sha256` or `header_seal_sha256` MUST fail closed.
 pub pure fn red_formal_corrupt_seal_must_reject(
-    header_seal_ok Bool,
-    table_sha_ok Bool,
-    payload_sha_ok Bool
-) Bool
+    header_seal_ok bool,
+    table_sha_ok bool,
+    payload_sha_ok bool
+) bool
     requires !header_seal_ok || !table_sha_ok || !payload_sha_ok
     ensures !result
 {
@@ -140,9 +140,9 @@ pub pure fn red_formal_corrupt_seal_must_reject(
 
 /// RF-11: Unsound proof receipt claiming `ProofLocked100` while `has_needs_proof_gap == true` MUST reject.
 pub pure fn red_formal_unsound_locked100_upgrade_reject(
-    claimed_locked100 Bool,
-    has_needs_proof_gap Bool
-) Bool
+    claimed_locked100 bool,
+    has_needs_proof_gap bool
+) bool
     requires claimed_locked100 && has_needs_proof_gap
     ensures !result
 {
@@ -151,9 +151,9 @@ pub pure fn red_formal_unsound_locked100_upgrade_reject(
 
 /// RF-12: `sorry`-tainted dependency (`has_sorry == true`) claiming `ProvedClean` / `Locked100` MUST reject.
 pub pure fn red_formal_sorry_tainted_pkg_must_reject(
-    has_sorry Bool,
-    claimed_clean Bool
-) Bool
+    has_sorry bool,
+    claimed_clean bool
+) bool
     requires has_sorry && claimed_clean
     ensures !result
 {
@@ -166,7 +166,7 @@ pub pure fn red_formal_sorry_tainted_pkg_must_reject(
 
 /// Magic `"TPKG\x01"` (5 bytes) + fixed header fields + 3 section-table entries (126 bytes) + 32-byte seal
 /// yields a strict positive minimum frame size >= 163 bytes.
-pub pure fn thm_codec_min_frame_size_positive(hdr_bytes Int, table_bytes Int) Int
+pub pure fn thm_codec_min_frame_size_positive(hdr_bytes int, table_bytes int) int
     requires hdr_bytes >= 5 && hdr_bytes <= 65536 && table_bytes == 126
     ensures result >= 163 && result > 0
 {
@@ -174,7 +174,7 @@ pub pure fn thm_codec_min_frame_size_positive(hdr_bytes Int, table_bytes Int) In
 }
 
 /// Cursor `remaining = lim - pos` is always non-negative when `0 <= pos <= lim <= buf_len`.
-pub pure fn thm_codec_cursor_remaining_nonneg(pos Int, lim Int, buf_len Int) Int
+pub pure fn thm_codec_cursor_remaining_nonneg(pos int, lim int, buf_len int) int
     requires pos >= 0 && pos <= lim && lim <= buf_len && buf_len <= 268435456
     ensures result >= 0 && result <= buf_len
 {
@@ -182,7 +182,7 @@ pub pure fn thm_codec_cursor_remaining_nonneg(pos Int, lim Int, buf_len Int) Int
 }
 
 /// Reading 1 byte (`read_u8`) advances `pos` strictly by 1 without exceeding `lim`.
-pub pure fn thm_codec_read_u8_progress(pos Int, lim Int) Int
+pub pure fn thm_codec_read_u8_progress(pos int, lim int) int
     requires pos >= 0 && pos < lim && lim <= 268435456
     ensures result == pos + 1 && result <= lim
 {
@@ -190,7 +190,7 @@ pub pure fn thm_codec_read_u8_progress(pos Int, lim Int) Int
 }
 
 /// Reading 2 bytes (`read_u16_le`) when `lim - pos >= 2` advances `pos` by 2 within bounds.
-pub pure fn thm_codec_read_u16_progress(pos Int, lim Int) Int
+pub pure fn thm_codec_read_u16_progress(pos int, lim int) int
     requires pos >= 0 && lim <= 268435456 && pos + 2 <= lim
     ensures result == pos + 2 && result <= lim
 {
@@ -198,7 +198,7 @@ pub pure fn thm_codec_read_u16_progress(pos Int, lim Int) Int
 }
 
 /// Reading 4 bytes (`read_u32_le`) when `lim - pos >= 4` advances `pos` by 4 within bounds.
-pub pure fn thm_codec_read_u32_progress(pos Int, lim Int) Int
+pub pure fn thm_codec_read_u32_progress(pos int, lim int) int
     requires pos >= 0 && lim <= 268435456 && pos + 4 <= lim
     ensures result == pos + 4 && result <= lim
 {
@@ -206,7 +206,7 @@ pub pure fn thm_codec_read_u32_progress(pos Int, lim Int) Int
 }
 
 /// Reading 8 bytes (`read_i64_le`) when `lim - pos >= 8` advances `pos` by 8 within bounds.
-pub pure fn thm_codec_read_i64_progress(pos Int, lim Int) Int
+pub pure fn thm_codec_read_i64_progress(pos int, lim int) int
     requires pos >= 0 && lim <= 268435456 && pos + 8 <= lim
     ensures result == pos + 8 && result <= lim
 {
@@ -214,7 +214,7 @@ pub pure fn thm_codec_read_i64_progress(pos Int, lim Int) Int
 }
 
 /// Reading a length-prefixed byte slice (`4 + slen`) stays strictly within `lim` with zero overflow.
-pub pure fn thm_codec_read_bytes_no_overflow(pos Int, slen Int, lim Int) Int
+pub pure fn thm_codec_read_bytes_no_overflow(pos int, slen int, lim int) int
     requires pos >= 0 && slen >= 0 && slen <= 268435456
     requires lim <= 268435456 && pos + 4 + slen <= lim
     ensures result == pos + 4 + slen && result <= lim && result >= pos + 4
@@ -223,7 +223,7 @@ pub pure fn thm_codec_read_bytes_no_overflow(pos Int, slen Int, lim Int) Int
 }
 
 /// Reading a 32-byte raw SHA-256 digest stays strictly within `lim` and advances by 32.
-pub pure fn thm_codec_read_sha256_progress(pos Int, lim Int) Int
+pub pure fn thm_codec_read_sha256_progress(pos int, lim int) int
     requires pos >= 0 && lim <= 268435456 && pos + 32 <= lim
     ensures result == pos + 32 && result <= lim
 {
@@ -232,7 +232,7 @@ pub pure fn thm_codec_read_sha256_progress(pos Int, lim Int) Int
 
 /// Exact 3-section contiguous layout: `sec0 = [sec_off, sec_off + sec_len)`
 /// guarantees `sec_off <= sec_off + sec_len <= 134217728` (pairwise disjoint, zero overlap!).
-pub pure fn thm_codec_sections_disjoint_p0_p1(sec_off Int, sec_len Int) Int
+pub pure fn thm_codec_sections_disjoint_p0_p1(sec_off int, sec_len int) int
     requires sec_off >= 0 && sec_off <= 67108864 && sec_len >= 0 && sec_len <= 67108864
     ensures result >= sec_off && result <= 134217728
 {
@@ -240,7 +240,7 @@ pub pure fn thm_codec_sections_disjoint_p0_p1(sec_off Int, sec_len Int) Int
 }
 
 /// Contiguous section 1 -> section 2 boundary preserves non-overlap and bounded sum.
-pub pure fn thm_codec_sections_disjoint_p1_p2(sec1_off Int, sec1_len Int) Int
+pub pure fn thm_codec_sections_disjoint_p1_p2(sec1_off int, sec1_len int) int
     requires sec1_off >= 0 && sec1_off <= 134217728 && sec1_len >= 0 && sec1_len <= 67108864
     ensures result >= sec1_off && result <= 201326592
 {
@@ -249,7 +249,7 @@ pub pure fn thm_codec_sections_disjoint_p1_p2(sec1_off Int, sec1_len Int) Int
 
 /// Total payload length `s01 + s2` across all 3 capped sections (composing `s01 = s0 + s1 <= 134217728`)
 /// never overflows `Int64`.
-pub pure fn thm_codec_total_payload_no_overflow(s01 Int, s2 Int) Int
+pub pure fn thm_codec_total_payload_no_overflow(s01 int, s2 int) int
     requires s01 >= 0 && s01 <= 134217728
     requires s2 >= 0 && s2 <= 67108864
     ensures result >= 0 && result <= 201326592
@@ -258,7 +258,7 @@ pub pure fn thm_codec_total_payload_no_overflow(s01 Int, s2 Int) Int
 }
 
 /// Full frame size `w_hdr + 126 + w_pay + 32` stays bounded with zero arithmetic wrap.
-pub pure fn thm_codec_full_frame_len_bounded(w_hdr Int, w_pay Int) Int
+pub pure fn thm_codec_full_frame_len_bounded(w_hdr int, w_pay int) int
     requires w_hdr >= 5 && w_hdr <= 65536
     requires w_pay >= 0 && w_pay <= 201326592
     ensures result == w_hdr + w_pay + 158 && result >= 163 && result <= 201392286
@@ -267,7 +267,7 @@ pub pure fn thm_codec_full_frame_len_bounded(w_hdr Int, w_pay Int) Int
 }
 
 /// Exact consumption invariant: after decoding `consumed == payload_len`, remaining trailing bytes == `0`.
-pub pure fn thm_codec_zero_trailing_bytes(payload_len Int, consumed Int) Int
+pub pure fn thm_codec_zero_trailing_bytes(payload_len int, consumed int) int
     requires payload_len >= 0 && consumed == payload_len
     ensures result == 0
 {
@@ -275,7 +275,7 @@ pub pure fn thm_codec_zero_trailing_bytes(payload_len Int, consumed Int) Int
 }
 
 /// Little-endian `u16` round-trip bounds (`u0 + u1 * 256` fits in `0..=65535`).
-pub pure fn thm_codec_u16_le_bounds(u0 Int, u1 Int) Int
+pub pure fn thm_codec_u16_le_bounds(u0 int, u1 int) int
     requires u0 >= 0 && u0 <= 255 && u1 >= 0 && u1 <= 255
     ensures result >= 0 && result <= 65535
 {
@@ -283,7 +283,7 @@ pub pure fn thm_codec_u16_le_bounds(u0 Int, u1 Int) Int
 }
 
 /// Little-endian `u32` composition (`u_lo16 + u_hi16 * 65536` from two `u16` halves fits in `0..=4294967295`).
-pub pure fn thm_codec_u32_le_bounds(u_lo16 Int, u_hi16 Int) Int
+pub pure fn thm_codec_u32_le_bounds(u_lo16 int, u_hi16 int) int
     requires u_lo16 >= 0 && u_lo16 <= 65535
     requires u_hi16 >= 0 && u_hi16 <= 65535
     ensures result >= 0 && result <= 4294967295
@@ -292,7 +292,7 @@ pub pure fn thm_codec_u32_le_bounds(u_lo16 Int, u_hi16 Int) Int
 }
 
 /// Section count validation: valid v1 `.tautpkg` ALWAYS has `section_count == 3` (`sc - 3 == 0`).
-pub pure fn thm_codec_section_count_exact_three(sc Int) Int
+pub pure fn thm_codec_section_count_exact_three(sc int) int
     requires sc == 3
     ensures result == 0
 {
@@ -304,7 +304,7 @@ pub pure fn thm_codec_section_count_exact_three(sc Int) Int
 // ============================================================================
 
 /// Policy bit-packing (`u_lo_flags + 4 * u_opt`, where `u_lo_flags = so + 2*nrt in [0, 3]`) fits cleanly in `[0, 23]`.
-pub pure fn thm_policy_flags_pack_bounds(u_lo_flags Int, u_opt Int) Int
+pub pure fn thm_policy_flags_pack_bounds(u_lo_flags int, u_opt int) int
     requires u_lo_flags >= 0 && u_lo_flags <= 3 && u_opt >= 0 && u_opt <= 5
     ensures result >= 0 && result <= 23
 {
@@ -312,7 +312,7 @@ pub pure fn thm_policy_flags_pack_bounds(u_lo_flags Int, u_opt Int) Int
 }
 
 /// Policy non-aliasing #1: flipping `strict_overflow` (`0` vs `1`) changes packed key by exact gap `1`.
-pub pure fn thm_policy_strict_overflow_non_aliasing(u_hi Int) Int
+pub pure fn thm_policy_strict_overflow_non_aliasing(u_hi int) int
     requires u_hi >= 0 && u_hi <= 22
     ensures result == 1 && result > 0
 {
@@ -320,7 +320,7 @@ pub pure fn thm_policy_strict_overflow_non_aliasing(u_hi Int) Int
 }
 
 /// Policy non-aliasing #2: flipping `no_runtime` (`0` vs `1`) changes packed key by exact gap `2`.
-pub pure fn thm_policy_no_runtime_non_aliasing(u_base Int) Int
+pub pure fn thm_policy_no_runtime_non_aliasing(u_base int) int
     requires u_base >= 0 && u_base <= 21
     ensures result == 2 && result > 0
 {
@@ -329,7 +329,7 @@ pub pure fn thm_policy_no_runtime_non_aliasing(u_base Int) Int
 
 /// Policy non-aliasing #3: distinct `opt_level` (`u_opt1 < u_opt2`) strictly separates packed policy codes:
 /// for fixed `u_opt_gap = u_opt2 - u_opt1 >= 1`, `4 * u_opt_gap - 3 >= 1`!
-pub pure fn thm_policy_opt_level_strict_separation(u_f_diff Int, u_opt_gap Int) Int
+pub pure fn thm_policy_opt_level_strict_separation(u_f_diff int, u_opt_gap int) int
     requires u_f_diff >= -3 && u_f_diff <= 3
     requires u_opt_gap >= 1 && u_opt_gap <= 5
     ensures result >= 1
@@ -338,7 +338,7 @@ pub pure fn thm_policy_opt_level_strict_separation(u_f_diff Int, u_opt_gap Int) 
 }
 
 /// Policy non-aliasing #4: `abi_ver` lane (`u_abi_gap >= 1`, `u_f_diff in [-23, 23]`) separates distinct ABI versions by `>= 9`.
-pub pure fn thm_policy_abi_ver_strict_separation(u_f_diff Int, u_abi_gap Int) Int
+pub pure fn thm_policy_abi_ver_strict_separation(u_f_diff int, u_abi_gap int) int
     requires u_f_diff >= -23 && u_f_diff <= 23
     requires u_abi_gap >= 1 && u_abi_gap <= 65534
     ensures result >= 9
@@ -347,7 +347,7 @@ pub pure fn thm_policy_abi_ver_strict_separation(u_f_diff Int, u_abi_gap Int) In
 }
 
 /// Policy bijectivity #1: equal `(u_abi, u_flags)` yields identical packed policy word (`diff == 0`).
-pub pure fn thm_policy_key_deterministic(u_abi Int, u_flags Int) Int
+pub pure fn thm_policy_key_deterministic(u_abi int, u_flags int) int
     requires u_abi >= 1 && u_abi <= 65535 && u_flags >= 0 && u_flags <= 23
     ensures result == 0
 {
@@ -356,13 +356,13 @@ pub pure fn thm_policy_key_deterministic(u_abi Int, u_flags Int) Int
 
 /// Policy bijectivity #2: full policy match is conjunctive across all 6 dimensions (RUP certified).
 pub pure fn thm_policy_match_all_six_required(
-    abi_eq Bool,
-    cver_eq Bool,
-    tgt_eq Bool,
-    opt_eq Bool,
-    so_eq Bool,
-    nrt_eq Bool
-) Bool
+    abi_eq bool,
+    cver_eq bool,
+    tgt_eq bool,
+    opt_eq bool,
+    so_eq bool,
+    nrt_eq bool
+) bool
     requires abi_eq && cver_eq && tgt_eq && opt_eq && so_eq && nrt_eq
     ensures result
 {
@@ -371,10 +371,10 @@ pub pure fn thm_policy_match_all_six_required(
 
 /// Policy fail-closed #1: any mismatch among `(abi_eq, cver_eq, tgt_eq)` rejects.
 pub pure fn thm_policy_fail_closed_first_three(
-    abi_eq Bool,
-    cver_eq Bool,
-    tgt_eq Bool
-) Bool
+    abi_eq bool,
+    cver_eq bool,
+    tgt_eq bool
+) bool
     requires !abi_eq || !cver_eq || !tgt_eq
     ensures !result
 {
@@ -383,10 +383,10 @@ pub pure fn thm_policy_fail_closed_first_three(
 
 /// Policy fail-closed #2: any mismatch among `(opt_eq, so_eq, nrt_eq)` rejects.
 pub pure fn thm_policy_fail_closed_last_three(
-    opt_eq Bool,
-    so_eq Bool,
-    nrt_eq Bool
-) Bool
+    opt_eq bool,
+    so_eq bool,
+    nrt_eq bool
+) bool
     requires !opt_eq || !so_eq || !nrt_eq
     ensures !result
 {
@@ -394,7 +394,7 @@ pub pure fn thm_policy_fail_closed_last_three(
 }
 
 /// Policy symmetry: matching `p1 == p2` is symmetric (`(a - b) + (b - a) == 0`).
-pub pure fn thm_policy_key_symmetric(k1 Int, k2 Int) Int
+pub pure fn thm_policy_key_symmetric(k1 int, k2 int) int
     requires k1 >= 0 && k1 <= 1000000000 && k2 >= 0 && k2 <= 1000000000
     ensures result == 0
 {
@@ -402,7 +402,7 @@ pub pure fn thm_policy_key_symmetric(k1 Int, k2 Int) Int
 }
 
 /// Policy `O0` (`0`) vs `O2` (`2`) separation: `O2` policy word strictly exceeds `O0` by `8`.
-pub pure fn thm_policy_o0_o2_disjoint(so Int, nrt Int) Int
+pub pure fn thm_policy_o0_o2_disjoint(so int, nrt int) int
     requires so >= 0 && so <= 1 && nrt >= 0 && nrt <= 1
     ensures result == 8 && result > 0
 {
@@ -410,7 +410,7 @@ pub pure fn thm_policy_o0_o2_disjoint(so Int, nrt Int) Int
 }
 
 /// Format flags decoding: extracting bit0 (`strict_overflow`) from `so + 2*nrt` recovers exact `so`.
-pub pure fn thm_policy_decode_so_roundtrip(so Int, nrt Int) Int
+pub pure fn thm_policy_decode_so_roundtrip(so int, nrt int) int
     requires so >= 0 && so <= 1 && nrt >= 0 && nrt <= 1
     ensures result == so
 {
@@ -422,7 +422,7 @@ pub pure fn thm_policy_decode_so_roundtrip(so Int, nrt Int) Int
 // ============================================================================
 
 /// Direct dependency mutation (`!dep_fresh`) invalidates importer (`!importer_fresh`).
-pub pure fn thm_trans_direct_dep_invalidates(own_fresh Bool, dep_fresh Bool) Bool
+pub pure fn thm_trans_direct_dep_invalidates(own_fresh bool, dep_fresh bool) bool
     requires !dep_fresh
     ensures !result
 {
@@ -431,10 +431,10 @@ pub pure fn thm_trans_direct_dep_invalidates(own_fresh Bool, dep_fresh Bool) Boo
 
 /// Two-hop transitive invalidation (`D0 -> D1 -> User`): mutating `D0` invalidates `User`.
 pub pure fn thm_trans_two_hop_invalidates(
-    d0_fresh Bool,
-    d1_own_fresh Bool,
-    user_own_fresh Bool
-) Bool
+    d0_fresh bool,
+    d1_own_fresh bool,
+    user_own_fresh bool
+) bool
     requires !d0_fresh
     ensures !result
 {
@@ -443,11 +443,11 @@ pub pure fn thm_trans_two_hop_invalidates(
 
 /// Three-hop transitive invalidation (`D0 -> D1 -> D2 -> User`): mutating `D0` invalidates `User`.
 pub pure fn thm_trans_three_hop_invalidates(
-    d0_fresh Bool,
-    d1_own Bool,
-    d2_own Bool,
-    u_own Bool
-) Bool
+    d0_fresh bool,
+    d1_own bool,
+    d2_own bool,
+    u_own bool
+) bool
     requires !d0_fresh
     ensures !result
 {
@@ -457,11 +457,11 @@ pub pure fn thm_trans_three_hop_invalidates(
 /// Diamond-graph invalidation (`A -> B, A -> C, B -> D, C -> D`): mutating leaf `D` invalidates
 /// BOTH branches `B`, `C` AND root `A`!
 pub pure fn thm_trans_diamond_leaf_invalidates_root(
-    d_fresh Bool,
-    b_own Bool,
-    c_own Bool,
-    a_own Bool
-) Bool
+    d_fresh bool,
+    b_own bool,
+    c_own bool,
+    a_own bool
+) bool
     requires !d_fresh
     ensures !result
 {
@@ -470,11 +470,11 @@ pub pure fn thm_trans_diamond_leaf_invalidates_root(
 
 /// Diamond-graph consistency: when all 4 nodes (`A, B, C, D`) are fresh, root `A` is fresh.
 pub pure fn thm_trans_diamond_all_fresh_accepts(
-    d_fresh Bool,
-    b_own Bool,
-    c_own Bool,
-    a_own Bool
-) Bool
+    d_fresh bool,
+    b_own bool,
+    c_own bool,
+    a_own bool
+) bool
     requires d_fresh && b_own && c_own && a_own
     ensures result
 {
@@ -483,7 +483,7 @@ pub pure fn thm_trans_diamond_all_fresh_accepts(
 
 /// Diamond-graph order invariance: sorted canonical closure of `{B, C}` is identical regardless of
 /// DFS discovery order (`min(b, c) <= max(b, c)` and `first + second == b + c`).
-pub pure fn thm_trans_diamond_sort_order_invariant(b_id Int, c_id Int) Int
+pub pure fn thm_trans_diamond_sort_order_invariant(b_id int, c_id int) int
     requires b_id >= 0 && b_id <= 1000000000 && c_id >= 0 && c_id <= 1000000000
     ensures result == b_id + c_id
 {
@@ -491,7 +491,7 @@ pub pure fn thm_trans_diamond_sort_order_invariant(b_id Int, c_id Int) Int
 }
 
 /// Invalidating any single member of a 2-dep closure invalidates the whole closure.
-pub pure fn thm_trans_closure_monotone_2(d1 Bool, d2 Bool) Bool
+pub pure fn thm_trans_closure_monotone_2(d1 bool, d2 bool) bool
     requires !d1 || !d2
     ensures !result
 {
@@ -499,7 +499,7 @@ pub pure fn thm_trans_closure_monotone_2(d1 Bool, d2 Bool) Bool
 }
 
 /// Invalidating any single member of a 3-dep closure invalidates the whole closure.
-pub pure fn thm_trans_closure_monotone_3(d1 Bool, d2 Bool, d3 Bool) Bool
+pub pure fn thm_trans_closure_monotone_3(d1 bool, d2 bool, d3 bool) bool
     requires !d1 || !d2 || !d3
     ensures !result
 {
@@ -508,7 +508,7 @@ pub pure fn thm_trans_closure_monotone_3(d1 Bool, d2 Bool, d3 Bool) Bool
 
 /// Topological rank monotonicity: every dependency in `SecDepManifest` has strictly smaller rank
 /// than its importer (`dep_rank < pkg_rank => pkg_rank - dep_rank >= 1`).
-pub pure fn thm_trans_topo_rank_strict(dep_rank Int, pkg_rank Int) Int
+pub pure fn thm_trans_topo_rank_strict(dep_rank int, pkg_rank int) int
     requires dep_rank >= 0 && dep_rank < pkg_rank && pkg_rank <= 100000
     ensures result >= 1
 {
@@ -516,7 +516,7 @@ pub pure fn thm_trans_topo_rank_strict(dep_rank Int, pkg_rank Int) Int
 }
 
 /// Own source mutation ALWAYS invalidates even when all transitive dependencies remain fresh.
-pub pure fn thm_trans_own_edit_invalidates(own_fresh Bool, deps_fresh Bool) Bool
+pub pure fn thm_trans_own_edit_invalidates(own_fresh bool, deps_fresh bool) bool
     requires !own_fresh && deps_fresh
     ensures !result
 {
@@ -529,7 +529,7 @@ pub pure fn thm_trans_own_edit_invalidates(own_fresh Bool, deps_fresh Bool) Bool
 
 /// Non-Upgrade Barrier #1: If dependency has `sorry_count >= 1`, its effective status is NEVER `ProvedClean` or `Locked100`
 /// (clamped strictly to `ProofUnverified = 0`).
-pub pure fn thm_pubsigs_sorry_clamps_to_unverified(sorry_count Int) Int
+pub pure fn thm_pubsigs_sorry_clamps_to_unverified(sorry_count int) int
     requires sorry_count >= 1
     ensures result == 0
 {
@@ -538,7 +538,7 @@ pub pure fn thm_pubsigs_sorry_clamps_to_unverified(sorry_count Int) Int
 
 /// Non-Upgrade Barrier #2: If `needs_proof > 0`, `SecPubSigs` NEVER claims `ProofLocked100 (3)`
 /// (clamped strictly `<= 1 = ProofPartial`).
-pub pure fn thm_pubsigs_needs_proof_forbids_locked100(needs_proof Int) Int
+pub pure fn thm_pubsigs_needs_proof_forbids_locked100(needs_proof int) int
     requires needs_proof > 0
     ensures result <= 1 && result < 2
 {
@@ -546,7 +546,7 @@ pub pure fn thm_pubsigs_needs_proof_forbids_locked100(needs_proof Int) Int
 }
 
 /// Non-Upgrade Barrier #3: Vacuous package (`!has_any_fn`) NEVER claims `ProofLocked100`.
-pub pure fn thm_pubsigs_vacuous_zero_fns_forbids_locked100(has_any_fn Bool, claimed_locked Bool) Bool
+pub pure fn thm_pubsigs_vacuous_zero_fns_forbids_locked100(has_any_fn bool, claimed_locked bool) bool
     requires !has_any_fn
     ensures !result
 {
@@ -554,7 +554,7 @@ pub pure fn thm_pubsigs_vacuous_zero_fns_forbids_locked100(has_any_fn Bool, clai
 }
 
 /// Non-Upgrade Barrier #4: `proved_fns_cnt` cannot exceed `total_fns` (`proved <= total`).
-pub pure fn thm_pubsigs_proved_le_total(proved Int, total Int) Int
+pub pure fn thm_pubsigs_proved_le_total(proved int, total int) int
     requires proved >= 0 && total >= 0 && proved <= total
     ensures result >= 0 && result == total - proved
 {
@@ -563,10 +563,10 @@ pub pure fn thm_pubsigs_proved_le_total(proved Int, total Int) Int
 
 /// Non-Upgrade Barrier #5: `ProofLocked100` requires exact coverage (`has_any_fn && all_proved && !has_gap`).
 pub pure fn thm_pubsigs_locked100_exact_coverage(
-    has_any_fn Bool,
-    all_proved Bool,
-    has_gap Bool
-) Bool
+    has_any_fn bool,
+    all_proved bool,
+    has_gap bool
+) bool
     requires has_any_fn && all_proved && !has_gap
     ensures result
 {
@@ -575,7 +575,7 @@ pub pure fn thm_pubsigs_locked100_exact_coverage(
 
 /// Non-Upgrade Barrier #6: Importing an unverified (`status <= 1`) dependency NEVER allows trusting
 /// its `verified_ensures_fns` or `proved_fns` (`trusted_count == 0`).
-pub pure fn thm_pubsigs_unverified_exports_zero_trusted(status Int) Int
+pub pure fn thm_pubsigs_unverified_exports_zero_trusted(status int) int
     requires status <= 1
     ensures result == 0
 {
@@ -584,9 +584,9 @@ pub pure fn thm_pubsigs_unverified_exports_zero_trusted(status Int) Int
 
 /// Non-Upgrade Barrier #7: Importing a cached summary NEVER inflates `proved` over the live verifier's count.
 pub pure fn thm_pubsigs_cache_never_inflates_proved(
-    verified_live_proved Int,
-    sealed_proved Int
-) Int
+    verified_live_proved int,
+    sealed_proved int
+) int
     requires verified_live_proved >= 0 && sealed_proved >= 0 && sealed_proved <= verified_live_proved
     ensures result <= verified_live_proved && result >= 0
 {
@@ -594,7 +594,7 @@ pub pure fn thm_pubsigs_cache_never_inflates_proved(
 }
 
 /// Non-Upgrade Barrier #8: Combined importer coverage preserves exact `needs_proof` non-negativity and monotonicity.
-pub pure fn thm_pubsigs_importer_needs_proof_monotone(sub_dep_needs Int, user_own_needs Int) Int
+pub pure fn thm_pubsigs_importer_needs_proof_monotone(sub_dep_needs int, user_own_needs int) int
     requires sub_dep_needs >= 0 && sub_dep_needs <= 1000000 && user_own_needs >= 0 && user_own_needs <= 1000000
     ensures result >= sub_dep_needs && result >= user_own_needs
 {
@@ -603,7 +603,7 @@ pub pure fn thm_pubsigs_importer_needs_proof_monotone(sub_dep_needs Int, user_ow
 
 /// Non-Upgrade Barrier #9: If a dependency has `dep_needs > 0`, combined `dep_needs + own_needs > 0`
 /// so importer's full-coverage gate remains fail-closed!
-pub pure fn thm_pubsigs_dep_gap_blocks_full_coverage(dep_needs Int, own_needs Int) Int
+pub pure fn thm_pubsigs_dep_gap_blocks_full_coverage(dep_needs int, own_needs int) int
     requires dep_needs >= 1 && dep_needs <= 1000000 && own_needs >= 0 && own_needs <= 1000000
     ensures result >= 1
 {
@@ -611,7 +611,7 @@ pub pure fn thm_pubsigs_dep_gap_blocks_full_coverage(dep_needs Int, own_needs In
 }
 
 /// Non-Upgrade Barrier #10: `may_trap` propagation is monotone fail-closed (`dep_may_trap => caller_sees_may_trap`).
-pub pure fn thm_pubsigs_may_trap_monotone(dep_may_trap Bool, caller_local_trap Bool) Bool
+pub pure fn thm_pubsigs_may_trap_monotone(dep_may_trap bool, caller_local_trap bool) bool
     requires dep_may_trap
     ensures result
 {
@@ -619,7 +619,7 @@ pub pure fn thm_pubsigs_may_trap_monotone(dep_may_trap Bool, caller_local_trap B
 }
 
 /// Non-Upgrade Barrier #11: `--no-tautpkg` fallback ALWAYS bypasses cached `.tautpkg` (`used_tautpkg == false`).
-pub pure fn thm_pubsigs_no_tautpkg_flag_bypasses(no_tautpkg Bool, cache_present Bool) Bool
+pub pure fn thm_pubsigs_no_tautpkg_flag_bypasses(no_tautpkg bool, cache_present bool) bool
     requires no_tautpkg
     ensures !result
 {
@@ -629,11 +629,11 @@ pub pure fn thm_pubsigs_no_tautpkg_flag_bypasses(no_tautpkg Bool, cache_present 
 /// Non-Upgrade Barrier #12: Valid `SecPubSigs` acceptance requires ALL 4 gates:
 /// `!has_sorry`, `receipt_sha_ok`, `status_consistent`, and `fresh_and_policy_ok`.
 pub pure fn thm_pubsigs_accept_requires_all_four(
-    no_sorry Bool,
-    receipt_ok Bool,
-    status_ok Bool,
-    fresh_ok Bool
-) Bool
+    no_sorry bool,
+    receipt_ok bool,
+    status_ok bool,
+    fresh_ok bool
+) bool
     requires no_sorry && receipt_ok && status_ok && fresh_ok
     ensures result
 {

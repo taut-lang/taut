@@ -13,10 +13,10 @@
 import std.core as types
 
 /// Packed 64-bit unboxed generational node handle: upper 32 bits = odd generation, lower 32 bits = slot index.
-pub alias NodeId = Int
+pub alias NodeId = int
 
 @inline
-pub pure fn pack_node_id(slot Int, gen Int) NodeId
+pub pure fn pack_node_id(slot int, gen int) NodeId
     ensures gen != 0 || (result >= 0 && result <= 4294967295)
 {
     if gen == 0 {
@@ -26,14 +26,14 @@ pub pure fn pack_node_id(slot Int, gen Int) NodeId
 }
 
 @inline
-pub pure fn node_slot(id NodeId) Int
+pub pure fn node_slot(id NodeId) int
     ensures result >= 0 && result <= 4294967295
 {
     id & 4294967295
 }
 
 @inline
-pub pure fn node_gen(id NodeId) Int
+pub pure fn node_gen(id NodeId) int
     ensures result >= 0 && result <= 4294967295
 {
     (id >> 32) & 4294967295
@@ -57,23 +57,23 @@ pub pure fn handle_to_node_id(h Handle) NodeId
 
 /// 16-byte flat POD node slot: `val` (64-bit payload) + `gen_head` (upper 32b signed head/next-free, lower 32b gen).
 pub record NodeSlot {
-    val      Int
-    gen_head Int
+    val      int
+    gen_head int
 }
 
 /// 16-byte flat POD edge slot: packed `NodeId` target + signed `next` edge (or next-free when recycled).
 pub record EdgeSlot {
-    to   Int
-    next Int
+    to   int
+    next int
 }
 
 pub record CyclicGraph {
     nodes          List[NodeSlot]
     edges          List[EdgeSlot]
-    free_node_head Int
-    free_edge_head Int
-    live_nodes     Int
-    live_edges     Int
+    free_node_head int
+    free_edge_head int
+    live_nodes     int
+    live_edges     int
 }
 
 impl CyclicGraph {
@@ -92,17 +92,17 @@ impl CyclicGraph {
     }
 
     @inline
-    pub pure fn node_count(self) Int {
+    pub pure fn node_count(self) int {
         self.live_nodes
     }
 
     @inline
-    pub pure fn edge_count(self) Int {
+    pub pure fn edge_count(self) int {
         self.live_edges
     }
 
     @inline
-    pub pure fn is_valid(self, id NodeId) Bool
+    pub pure fn is_valid(self, id NodeId) bool
         ensures !result || len(self.nodes) > 0
     {
         let slot = id & 4294967295
@@ -114,7 +114,7 @@ impl CyclicGraph {
     }
 
     @inline
-    pub pure fn get_or(self, id NodeId, fallback Int) Int
+    pub pure fn get_or(self, id NodeId, fallback int) int
         ensures len(self.nodes) > 0 || result == fallback
     {
         let slot = id & 4294967295
@@ -130,7 +130,7 @@ impl CyclicGraph {
     }
 
     @inline
-    pub fn set_val(inout self, id NodeId, val Int) Bool
+    pub fn set_val(inout self, id NodeId, val int) bool
         ensures !result || len(self.nodes) > 0
         ensures len(self.nodes) == old(len(self.nodes))
         ensures self.live_nodes == old(self.live_nodes)
@@ -151,7 +151,7 @@ impl CyclicGraph {
 
     /// O(1) node insertion with intrusive LIFO freelist reuse and ABA-safe odd generation assignment.
     @inline
-    pub fn add_node(inout self, val Int) NodeId
+    pub fn add_node(inout self, val int) NodeId
         ensures len(self.nodes) >= old(len(self.nodes))
         ensures len(self.edges) == old(len(self.edges))
         ensures self.live_edges == old(self.live_edges)
@@ -177,7 +177,7 @@ impl CyclicGraph {
 
     /// O(1) directed edge insertion (allows arbitrary cycles, self-loops, and parent<->child links).
     @inline
-    pub fn add_edge(inout self, from_id NodeId, to_id NodeId) Bool
+    pub fn add_edge(inout self, from_id NodeId, to_id NodeId) bool
         ensures !result || len(self.nodes) > 0
         ensures len(self.nodes) == old(len(self.nodes))
         ensures self.live_nodes == old(self.live_nodes)
@@ -217,7 +217,7 @@ impl CyclicGraph {
     /// O(deg(id)) node deletion: bumps generation to even (invalidating ALL incoming cyclic edges
     /// in O(1) with zero reverse-edge scan!) and links outgoing edges into the intrusive freelist.
     @inline
-    pub fn remove_node(inout self, id NodeId) Bool
+    pub fn remove_node(inout self, id NodeId) bool
         ensures !result || len(self.nodes) > 0
         ensures len(self.nodes) == old(len(self.nodes))
         ensures len(self.edges) == old(len(self.edges))
@@ -259,7 +259,7 @@ impl CyclicGraph {
 
     /// Compacts outgoing adjacency list of `id`, recycling stale edges whose target was deleted.
     @inline
-    pub fn compact_node_edges(inout self, id NodeId) Int
+    pub fn compact_node_edges(inout self, id NodeId) int
         ensures result >= 0 && result <= len(self.edges)
         ensures len(self.nodes) == old(len(self.nodes))
         ensures len(self.edges) == old(len(self.edges))
@@ -318,7 +318,7 @@ impl CyclicGraph {
 
     /// Bounded 2-hop cyclic neighborhood read-only sum (safe on arbitrary cycles & stale edges).
     @inline
-    pub pure fn sum_2hop_from(self, start NodeId, max_edges Int) Int
+    pub pure fn sum_2hop_from(self, start NodeId, max_edges int) int
         ensures len(self.nodes) > 0 || result == 0
     {
         let s0 = start & 4294967295

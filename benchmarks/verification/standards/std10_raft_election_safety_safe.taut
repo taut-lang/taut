@@ -28,12 +28,12 @@ pub enum RaftRej {
 }
 
 pub record RaftTermState {
-    v0 Int
-    v1 Int
-    v2 Int
-    l0 Bool
-    l1 Bool
-    l2 Bool
+    v0 int
+    v1 int
+    v2 int
+    l0 bool
+    l1 bool
+    l2 bool
     where 0 <= v0 && v0 <= 3 && 0 <= v1 && v1 <= 3 && 0 <= v2 && v2 <= 3
 }
 
@@ -58,7 +58,7 @@ pub pure fn raft_evs(s RaftTermState) List[RaftEv] {
     ]
 }
 
-pub pure fn votes_for(s RaftTermState, cand Int) Int
+pub pure fn votes_for(s RaftTermState, cand int) int
     requires 1 <= cand && cand <= 3
     ensures 0 <= result && result <= 3
 {
@@ -68,7 +68,7 @@ pub pure fn votes_for(s RaftTermState, cand Int) Int
     a + b + c
 }
 
-pub pure fn leader_count(s RaftTermState) Int
+pub pure fn leader_count(s RaftTermState) int
     ensures 0 <= result && result <= 3
 {
     let a = if s.l0 { 1 } else { 0 }
@@ -78,7 +78,7 @@ pub pure fn leader_count(s RaftTermState) Int
 }
 
 // Raft Election Safety (Figure 3): at most one leader can be elected in a given term.
-pub pure fn inv_election_safety(s RaftTermState) Bool {
+pub pure fn inv_election_safety(s RaftTermState) bool {
     leader_count(s) <= 1
 }
 
@@ -135,7 +135,7 @@ impl StateMachine for RaftTermState {
     }
 }
 
-pub fn main() Int {
+pub fn main() int {
     let s0 = init_raft()
     let s1 = match s0.step(V0VoteN0) { Ok(v) => v, Err(_) => s0 }
     let s2 = match s1.step(V1VoteN0) { Ok(v) => v, Err(_) => s1 }

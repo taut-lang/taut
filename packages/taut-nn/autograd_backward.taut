@@ -1,7 +1,7 @@
 // packages/taut-nn/autograd_backward.taut
 // Private reverse-mode differentiation backward pass (`tape_backward`) for `AutogradTape`.
 
-pure fn tape_backward(inout tape AutogradTape, loss_id Int) {
+pure fn tape_backward(inout tape AutogradTape, loss_id int) {
     if loss_id < 0 || loss_id >= tape.nodes.len() { return }
     var root = tape.nodes[loss_id]
     if root.grad.len() > 0 {
@@ -221,7 +221,7 @@ pure fn tape_backward(inout tape AutogradTape, loss_id Int) {
             OpLayerNorm => {
                 if nd.lhs >= 0 && nd.lhs < tape.nodes.len() {
                     let x = tape.nodes[nd.lhs]
-                    let d_f = if nd.cols > 0 { (nd.cols.as(Float)) } else { 1.0 }
+                    let d_f = if nd.cols > 0 { (nd.cols.as(float)) } else { 1.0 }
                     let eps = nd.aux
                     var dx = ag_zeros_f64(dout.len())
                     var r = 0
@@ -275,7 +275,7 @@ pure fn tape_backward(inout tape AutogradTape, loss_id Int) {
                     let rows = lg.rows
                     let cols = lg.cols
                     let sz = lg.data.len()
-                    let scale = if rows > 0 && dout.len() > 0 { dout[0] / (rows.as(Float)) } else { 0.0 }
+                    let scale = if rows > 0 && dout.len() > 0 { dout[0] / (rows.as(float)) } else { 0.0 }
                     var dx = ag_zeros_f64(sz)
                     var r = 0
                     while r < rows && r < nd.targets.len() {
@@ -319,7 +319,7 @@ pure fn tape_backward(inout tape AutogradTape, loss_id Int) {
                     let p = tape.nodes[nd.lhs]
                     let t = tape.nodes[nd.rhs]
                     let sz = p.data.len()
-                    let scale = if sz > 0 && dout.len() > 0 { (2.0 * dout[0]) / (sz.as(Float)) } else { 0.0 }
+                    let scale = if sz > 0 && dout.len() > 0 { (2.0 * dout[0]) / (sz.as(float)) } else { 0.0 }
                     var dp = ag_zeros_f64(sz)
                     var i = 0
                     while i < sz && i < t.data.len() && i < dp.len() {

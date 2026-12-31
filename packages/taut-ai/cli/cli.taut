@@ -5,7 +5,7 @@ import std.os.io
 import std.text
 import taut_ai.llm as ai
 
-fn main() Int {
+fn main() int {
     let model_env = sys_env("TAUT_MODEL")
     let model_path = if len(model_env) > 0 {
         model_env

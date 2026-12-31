@@ -23,7 +23,7 @@ pub record EvolveMainConfig {
     pub mode           CompatMode
     pub lock_path      Text
     pub migration_path Text
-    pub as_json        Bool
+    pub as_json        bool
 }
 
 pub record EvolveMainCli {
@@ -148,7 +148,7 @@ impl EvolveMainCli {
 
     /// Executes the parsed CLI command against disk files, returning process exit code.
     @lean_model("proofs/lean4/Tier2PackagesSoundness.lean#thm_evolve_main_execute_contract")
-    pub fn execute(self, cfg EvolveMainConfig) Int
+    pub fn execute(self, cfg EvolveMainConfig) int
         ensures result == 0 || result == 1
     {
         match cfg.cmd {
@@ -287,7 +287,7 @@ impl EvolveMainCli {
     }
 }
 
-pub fn main() Int {
+pub fn main() int {
     let cli = EvolveMainCli.new()
     let raw_argv = args.argv()
     var cli_args List[Text] = []

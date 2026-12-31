@@ -7,7 +7,7 @@
 import std.core as types
 import std.core as ops
 
-pub pure fn is_sorted[T ops.Ord](xs List[T]) Bool
+pub pure fn is_sorted[T ops.Ord](xs List[T]) bool
     ensures len(xs) > 1 || result
 {
     let n = len(xs)
@@ -26,7 +26,7 @@ pub pure fn is_sorted[T ops.Ord](xs List[T]) Bool
     true
 }
 
-pub pure fn is_sorted_by[T](xs List[T], cmp fn(T, T) Int) Bool
+pub pure fn is_sorted_by[T](xs List[T], cmp fn(T, T) int) bool
     ensures len(xs) > 1 || result
 {
     let n = len(xs)
@@ -51,7 +51,7 @@ pub pure fn is_sorted_by[T](xs List[T], cmp fn(T, T) Int) Bool
 /// First index `i` in sorted `xs` where `xs[i] >= target`, or `len(xs)` if all elements are `< target`.
 /// Uses branchless `size -= half` reduction (`csel`, zero branch mispredictions) with Z3-verified bounds elision.
 @inline
-pub pure fn lower_bound[T ops.Ord](xs List[T], target T) types.NonNegative[Int]
+pub pure fn lower_bound[T ops.Ord](xs List[T], target T) types.NonNegative[int]
     ensures result >= 0 && result <= len(xs)
 {
     let n = len(xs)
@@ -77,7 +77,7 @@ pub pure fn lower_bound[T ops.Ord](xs List[T], target T) types.NonNegative[Int]
 /// First index `i` in sorted `xs` where `xs[i] > target`, or `len(xs)` if all elements are `<= target`.
 /// Uses branchless `size -= half` reduction (`csel`, zero branch mispredictions) with Z3-verified bounds elision.
 @inline
-pub pure fn upper_bound[T ops.Ord](xs List[T], target T) types.NonNegative[Int]
+pub pure fn upper_bound[T ops.Ord](xs List[T], target T) types.NonNegative[int]
     ensures result >= 0 && result <= len(xs)
 {
     let n = len(xs)
@@ -101,7 +101,7 @@ pub pure fn upper_bound[T ops.Ord](xs List[T], target T) types.NonNegative[Int]
 }
 
 /// Exact O(log n) binary search on ascending sorted `xs`.
-pub pure fn binary_search[T ops.Ord](xs List[T], target T) Option[types.NonNegative[Int]]
+pub pure fn binary_search[T ops.Ord](xs List[T], target T) Option[types.NonNegative[int]]
     ensures match result {
     Some(idx) => idx >= 0 && idx < len(xs)
     None => true
@@ -160,7 +160,7 @@ pub pure fn dedup[T ops.Eq](xs List[T]) List[T]
     out
 }
 
-pub pure fn contains_item[T ops.Eq](xs List[T], target T) Bool
+pub pure fn contains_item[T ops.Eq](xs List[T], target T) bool
     ensures !result || len(xs) > 0
 {
     let n = len(xs)
@@ -176,7 +176,7 @@ pub pure fn contains_item[T ops.Eq](xs List[T], target T) Bool
     false
 }
 
-pub pure fn index_of_item[T ops.Eq](xs List[T], target T) Option[types.NonNegative[Int]]
+pub pure fn index_of_item[T ops.Eq](xs List[T], target T) Option[types.NonNegative[int]]
     ensures match result {
     Some(idx) => idx >= 0 && idx < len(xs)
     None => true
@@ -263,7 +263,7 @@ pub pure fn list_map[T, U](xs List[T], f fn(T) U) List[U]
 }
 
 /// Filters `xs` by `pred`, statically proving `len(result) <= len(xs)`.
-pub pure fn list_filter[T](xs List[T], pred fn(T) Bool) List[T]
+pub pure fn list_filter[T](xs List[T], pred fn(T) bool) List[T]
     ensures len(result) <= len(xs)
 {
     let n = len(xs)
@@ -286,7 +286,7 @@ pub pure fn list_filter[T](xs List[T], pred fn(T) Bool) List[T]
 }
 
 /// Extracts sub-slice `xs[lo..hi]` with exact proven length `hi - lo`.
-pub pure fn list_slice[T](xs List[T], lo Int, hi Int) List[T]
+pub pure fn list_slice[T](xs List[T], lo int, hi int) List[T]
     requires 0 <= lo && lo <= hi && hi <= len(xs)
     ensures len(result) == hi - lo
 {
@@ -305,7 +305,7 @@ pub pure fn list_slice[T](xs List[T], lo Int, hi Int) List[T]
 /// Quantified bounds check: returning `true` mathematically proves
 /// `forall i in 0..len(xs) { lo <= xs[i] && xs[i] <= hi }` for downstream callers.
 // D-85: migrate `=>` implication to `==>` after v0.8.0 Stage-0 bootstrap cutover.
-pub pure fn list_all_in_range(xs List[Int], lo Int, hi Int) Bool
+pub pure fn list_all_in_range(xs List[int], lo int, hi int) bool
     ensures result => (forall i in 0..len(xs) { lo <= xs[i] && xs[i] <= hi })
 {
     let n = len(xs)
@@ -324,7 +324,7 @@ pub pure fn list_all_in_range(xs List[Int], lo Int, hi Int) Bool
 
 /// Clamps every element of `xs` into `[lo, hi]`, statically proving both exact length
 /// and the universal element-wise bound `forall i in 0..len(result) { lo <= result[i] && result[i] <= hi }`.
-pub pure fn list_clamp_all(xs List[Int], lo Int, hi Int) List[Int]
+pub pure fn list_clamp_all(xs List[int], lo int, hi int) List[int]
     requires lo <= hi
     ensures len(result) == len(xs)
     ensures forall i in 0..len(result) { lo <= result[i] && result[i] <= hi }
@@ -347,7 +347,7 @@ pub pure fn list_clamp_all(xs List[Int], lo Int, hi Int) List[Int]
 
 /// Quantified monotonicity check: returning `true` proves every adjacent pair is non-decreasing.
 // D-85: migrate `=>` implication to `==>` after v0.8.0 Stage-0 bootstrap cutover.
-pub pure fn list_is_nondecreasing(xs List[Int]) Bool
+pub pure fn list_is_nondecreasing(xs List[int]) bool
     ensures result => (forall i in 0..len(xs) - 1 { xs[i] <= xs[i + 1] })
 {
     let n = len(xs)

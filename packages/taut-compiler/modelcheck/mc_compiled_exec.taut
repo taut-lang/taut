@@ -12,23 +12,23 @@ import taut_comptime_pure as ct
 // ============================================================================
 
 pub record McFlatVm {
-    pub version Int
+    pub version int
 }
 
 impl McFlatVm {
-    pure fn checked_add(a Int, b Int) Option[Int] {
+    pure fn checked_add(a int, b int) Option[int] {
         if b > 0 && a > MAX_MC_INT - b { return None }
         if b < 0 && a < MIN_MC_INT - b { return None }
         Some(wrapping { a + b })
     }
 
-    pure fn checked_sub(a Int, b Int) Option[Int] {
+    pure fn checked_sub(a int, b int) Option[int] {
         if b < 0 && a > MAX_MC_INT + b { return None }
         if b > 0 && a < MIN_MC_INT + b { return None }
         Some(wrapping { a - b })
     }
 
-    pure fn checked_mul(a Int, b Int) Option[Int] {
+    pure fn checked_mul(a int, b int) Option[int] {
         if a == 0 || b == 0 { return Some(0) }
         if (a == MIN_MC_INT && b == -1) || (b == MIN_MC_INT && a == -1) { return None }
         let p = a.wrapping_mul(b)
@@ -36,12 +36,12 @@ impl McFlatVm {
         Some(p)
     }
 
-    pure fn checked_div(a Int, b Int) Option[Int] {
+    pure fn checked_div(a int, b int) Option[int] {
         if b == 0 || (a == MIN_MC_INT && b == -1) { return None }
         Some(a / b)
     }
 
-    pure fn checked_rem(a Int, b Int) Option[Int] {
+    pure fn checked_rem(a int, b int) Option[int] {
         if b == 0 || (a == MIN_MC_INT && b == -1) { return None }
         Some(a % b)
     }
@@ -49,13 +49,13 @@ impl McFlatVm {
     @deny(wildcard_match)
     pure fn exec_chunk_impl(
         chunk McBytecodeChunk,
-        cur_data List[UInt64],
-        cur_base Int,
-        inout next_row List[UInt64],
+        cur_data List[u64],
+        cur_base int,
+        inout next_row List[u64],
         ev FlatEvent,
-        stride Int,
-        inout stack List[Int],
-        inout locals List[Int]
+        stride int,
+        inout stack List[int],
+        inout locals List[int]
     ) McExecOutcome {
         let n_ops = chunk.ops.len()
         let stk_cap = stack.len()
@@ -87,14 +87,14 @@ impl McFlatVm {
                         || cur_data.len() - cur_base <= imm {
                         return McExecOutcome.ExecTrap
                     }
-                    stack[sp] = cur_data[cur_base + imm].wrapping_as(Int)
+                    stack[sp] = cur_data[cur_base + imm].wrapping_as(int)
                     sp = sp + 1
                 }
                 OpLoadNextSlot => {
                     if sp >= stk_cap || sp >= stack.len() || imm < 0 || imm >= stride || imm >= next_row.len() {
                         return McExecOutcome.ExecTrap
                     }
-                    stack[sp] = next_row[imm].wrapping_as(Int)
+                    stack[sp] = next_row[imm].wrapping_as(int)
                     sp = sp + 1
                 }
                 OpLoadLocal => {
@@ -291,7 +291,7 @@ impl McFlatVm {
                         return McExecOutcome.ExecTrap
                     }
                     sp = sp - 1
-                    next_row[imm] = stack[sp].wrapping_as(UInt64)
+                    next_row[imm] = stack[sp].wrapping_as(u64)
                 }
                 OpRetAccept => { return McExecOutcome.ExecAccept }
                 OpRetReject => { return McExecOutcome.ExecReject }
@@ -310,13 +310,13 @@ impl McFlatVm {
     /// Lean 4 proof: `proofs/lean4/ModelCheckCompiledRowSoundness.lean#thm_compile_multi_rule_step_simulation`.
     pub pure fn exec_chunk(
         chunk McBytecodeChunk,
-        cur_data List[UInt64],
-        cur_base Int,
-        inout next_row List[UInt64],
+        cur_data List[u64],
+        cur_base int,
+        inout next_row List[u64],
         ev FlatEvent,
-        stride Int,
-        inout stack List[Int],
-        inout locals List[Int]
+        stride int,
+        inout stack List[int],
+        inout locals List[int]
     ) McExecOutcome {
         McFlatVm.exec_chunk_impl(chunk, cur_data, cur_base, next_row, ev, stride, stack, locals)
     }
@@ -330,11 +330,11 @@ pub record McFlatExploreResult {
     pub program              CompiledMcProgram
     pub verdict              McVerdict
     pub table                FlatStateTable
-    pub edge_src             List[Int]
-    pub edge_dst             List[Int]
-    pub edge_ev_idx          List[Int]
-    pub transitions_explored Int
-    pub deadlock_states      Int
+    pub edge_src             List[int]
+    pub edge_dst             List[int]
+    pub edge_ev_idx          List[int]
+    pub transitions_explored int
+    pub deadlock_states      int
     pub violation            Option[McExploreViolation]
     pub reason               Option[Text]
 }
@@ -344,7 +344,7 @@ impl McFlatExploreResult {
     pure fn to_mc_explore_output_impl(
         self,
         inout vals McValArena,
-        materialize_graph Bool
+        materialize_graph bool
     ) McExploreOutput
         ensures result.states_checked >= 0
     {
@@ -433,7 +433,7 @@ impl McFlatExploreResult {
     pub pure fn to_mc_explore_output(
         self,
         inout vals McValArena,
-        materialize_graph Bool
+        materialize_graph bool
     ) McExploreOutput
         ensures result.states_checked >= 0
     {
@@ -443,7 +443,7 @@ impl McFlatExploreResult {
 }
 
 pub record McCompiledEngine {
-    pub version Int
+    pub version int
 }
 
 impl McCompiledEngine {
@@ -495,7 +495,7 @@ impl McCompiledEngine {
         table FlatStateTable,
         target FlatRowId,
         extra_ev Option[Text],
-        extra_words Option[List[UInt64]]
+        extra_words Option[List[u64]]
     ) (List[Text], List[Text], List[Text]) {
         let steps = table.stem_steps_to(target)
         let st = table.stride
@@ -684,14 +684,14 @@ impl McCompiledEngine {
     pure fn execute_compiled_impl(
         prog CompiledMcProgram,
         spec McSpec,
-        record_edges Bool
+        record_edges bool
     ) McFlatExploreResult {
         let st = prog.layout.stride
         let init_cap = if spec.max_states > 16 && spec.max_states <= 65536 { spec.max_states * 2 } else { 64 }
         var table = FlatStateTable.new(st, init_cap)
-        var edge_src List[Int] = []
-        var edge_dst List[Int] = []
-        var edge_ev_idx List[Int] = []
+        var edge_src List[int] = []
+        var edge_dst List[int] = []
+        var edge_ev_idx List[int] = []
         var transitions = 0
         var deadlocks = 0
 
@@ -1134,7 +1134,7 @@ impl McCompiledEngine {
     pub pure fn execute_compiled(
         prog CompiledMcProgram,
         spec McSpec,
-        record_edges Bool
+        record_edges bool
     ) McFlatExploreResult {
         McCompiledEngine.execute_compiled_impl(prog, spec, record_edges)
     }

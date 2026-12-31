@@ -2,12 +2,12 @@
 // Provenance: Clean-room MIT Taut port of VerifyThis 2025 (ETAPS McMaster) Challenge 1 (`mex`).
 // License: MIT
 
-pub pure fn compute_mex(xs List[Int]) Int
+pub pure fn compute_mex(xs List[int]) int
     requires len(xs) <= 4096
     ensures 0 <= result && result <= len(xs)
 {
     let n = len(xs)
-    var seen List[Int] = []
+    var seen List[int] = []
     var k = 0
     while k <= n
         invariant 0 <= k && k <= n + 1
@@ -47,7 +47,7 @@ pub pure fn compute_mex(xs List[Int]) Int
     m
 }
 
-pub fn main() Int {
+pub fn main() int {
     assert compute_mex([2, 0, 1, 5]) == 3
     assert compute_mex([0, 1, 2]) == 3
     assert compute_mex([1, 2, 3]) == 0

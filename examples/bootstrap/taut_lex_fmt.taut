@@ -6,26 +6,26 @@
 import std.text
 import std.text as builder
 
-pub const TOK_KW     Int = 1
-pub const TOK_IDENT  Int = 2
-pub const TOK_INT    Int = 3
-pub const TOK_STR    Int = 4
-pub const TOK_SYM    Int = 5
+pub const TOK_KW     int = 1
+pub const TOK_IDENT  int = 2
+pub const TOK_INT    int = 3
+pub const TOK_STR    int = 4
+pub const TOK_SYM    int = 5
 
 pub record Token {
-    kind Int
+    kind int
     lex  Text
 }
 
-pure fn is_alpha(b Int) Bool {
+pure fn is_alpha(b int) bool {
     (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 95
 }
 
-pure fn is_digit(b Int) Bool {
+pure fn is_digit(b int) bool {
     b >= 48 && b <= 57
 }
 
-pure fn is_keyword(s Text) Bool {
+pure fn is_keyword(s Text) bool {
     match s {
         "pub" | "fn" | "pure" | "let" | "var" | "record" | "enum" | "type"
             | "where" | "if" | "else" | "while" | "return" | "match"
@@ -112,7 +112,7 @@ pub pure fn format_taut_self(src Text) Text {
     out.finish()
 }
 
-pub fn main() Int {
+pub fn main() int {
     let sample = "// self-hosted pilot\npub pure fn add(a Int, b Int) Int {\nlet s = a + b\nreturn s\n}\n"
     let toks = lex_taut(sample)
     let formatted = format_taut_self(sample)

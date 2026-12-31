@@ -127,7 +127,7 @@ impl DiffSpecCliRunner {
     }
 
     /// CLI handler for `tautc check --diff-spec-guard <base> [--json|--ai-json] <head>`.
-    pub fn run_cli(base_path Text, head_path Text, opts CompileOptions) Int
+    pub fn run_cli(base_path Text, head_path Text, opts CompileOptions) int
         ensures result >= 0 && result <= 1
     {
         match DiffSpecCliRunner.compare_paths(base_path, head_path) {

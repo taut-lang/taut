@@ -17,25 +17,25 @@ pub record FusedStage {
     pub entry_name   Text
     pub inputs       List[Text]
     pub outputs      List[Text]
-    pub seq          Int
-    pub dim_in       Int
-    pub dim_out      Int
-    pub dim_kv       Int
-    pub fused_rope   Bool
-    pub causal       Bool
+    pub seq          int
+    pub dim_in       int
+    pub dim_out      int
+    pub dim_kv       int
+    pub fused_rope   bool
+    pub causal       bool
     pub dtype        tile.TileDType
     pub weight_dtype tile.TileDType
     pub single_op    GraphOpKind
-    pub single_axis  Int
-    pub slice_start  Int
-    pub slice_end    Int
-    pub grid_x       Int
-    pub grid_y       Int
-    pub grid_z       Int
-    pub th_x         Int
-    pub th_y         Int
-    pub th_z         Int
-    pub smem_bytes   Int
+    pub single_axis  int
+    pub slice_start  int
+    pub slice_end    int
+    pub grid_x       int
+    pub grid_y       int
+    pub grid_z       int
+    pub th_x         int
+    pub th_y         int
+    pub th_z         int
+    pub smem_bytes   int
 }
 
 impl FusedStage {
@@ -108,7 +108,7 @@ impl FusedStage {
 pub record CompiledGraph {
     pub module     GraphModule
     pub opt_mode   GraphOptMode
-    pub cse_saved  Int
+    pub cse_saved  int
     pub stages     List[FusedStage]
     pub mem_plan   GraphMemoryPlan
 }
@@ -149,7 +149,7 @@ pure fn gp_lookup_text(keys List[Text], vals List[Text], target Text) Option[Tex
     None
 }
 
-pure fn gp_cse_eliminate(g GraphModule) (GraphModule, Int) {
+pure fn gp_cse_eliminate(g GraphModule) (GraphModule, int) {
     var seen_keys List[Text] = []
     var seen_outs List[Text] = []
     var alias_from List[Text] = []
@@ -191,7 +191,7 @@ pure fn gp_cse_eliminate(g GraphModule) (GraphModule, Int) {
 // 3. Horizontal & Vertical Fusion Pass (`OptNone` vs `OptGeneralFusion`)
 // =========================================================================
 
-pure fn gp_count_uses(nodes List[GraphNode], ret_name Text, target Text) Int {
+pure fn gp_count_uses(nodes List[GraphNode], ret_name Text, target Text) int {
     var cnt = if ret_name == target { 1 } else { 0 }
     for nd in nodes {
         for inp in nd.inputs {
@@ -224,7 +224,7 @@ pure fn gp_find_tensor_shape(g GraphModule, target Text) TensorShape {
 }
 
 @verify.lean("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_gpu_tile_head_div_contract")
-pure fn gp_make_single_stage(g GraphModule, st_idx Int, nd GraphNode) FusedStage
+pure fn gp_make_single_stage(g GraphModule, st_idx int, nd GraphNode) FusedStage
     requires st_idx >= 0
 {
     let pfx = tile.tile_sanitize_ident(g.name) ++ "_stage" ++ st_idx.to_text() ++ "_"
@@ -381,7 +381,7 @@ pure fn gp_fuse_stages(g GraphModule, mode GraphOptMode) List[FusedStage] {
         OptGeneralFusion => {}
     }
 
-    var consumed List[Bool] = []
+    var consumed List[bool] = []
     var ci = 0
     while ci < n {
         consumed.push(false)
@@ -402,7 +402,7 @@ pure fn gp_fuse_stages(g GraphModule, mode GraphOptMode) List[FusedStage] {
             GoRmsNorm => {
                 let h_var = nd.out_name
                 let h_uses = gp_count_uses(nodes, g.ret_name, h_var)
-                var mm_indices List[Int] = []
+                var mm_indices List[int] = []
                 var j = i + 1
                 while j < n {
                     if !consumed[j] {

@@ -5,14 +5,14 @@
 import std.core as types
 
 pub record ArchetypePhysicsTable {
-    px       List[Float]
-    py       List[Float]
-    pz       List[Float]
-    vx       List[Float]
-    vy       List[Float]
-    vz       List[Float]
-    inv_mass List[Float]
-    radius   List[Float]
+    px       List[float]
+    py       List[float]
+    pz       List[float]
+    vx       List[float]
+    vy       List[float]
+    vz       List[float]
+    inv_mass List[float]
+    radius   List[float]
 }
 
 impl ArchetypePhysicsTable {
@@ -24,7 +24,7 @@ impl ArchetypePhysicsTable {
         }
     }
 
-    pub pure fn count(self) types.NonNegative[Int]
+    pub pure fn count(self) types.NonNegative[int]
         ensures result >= 0
     // @allow(S059: Stage-3 L0 tracks len(self.px) equality directly in refined return ensures)
         ensures result == len(self.px)
@@ -35,10 +35,10 @@ impl ArchetypePhysicsTable {
 
     pub pure fn spawn(
         self,
-        x Float, y Float, z Float,
-        vx Float, vy Float, vz Float,
-        inv_mass Float,
-        radius Float,
+        x float, y float, z float,
+        vx float, vy float, vz float,
+        inv_mass float,
+        radius float,
     ) ArchetypePhysicsTable
         requires inv_mass >= 0.0 && radius > 0.0
     {
@@ -55,7 +55,7 @@ impl ArchetypePhysicsTable {
     }
 
     /// Batch semi-implicit Euler integration over contiguous SoA arrays (`p += v * dt`).
-    pub pure fn integrate_all(self, dt Float, gravity_y Float) ArchetypePhysicsTable
+    pub pure fn integrate_all(self, dt float, gravity_y float) ArchetypePhysicsTable
         requires dt >= 0.0
         requires self.px.len() == self.py.len() && self.px.len() == self.pz.len()
         requires self.px.len() == self.vx.len() && self.px.len() == self.vy.len() && self.px.len() == self.vz.len()

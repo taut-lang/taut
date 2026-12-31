@@ -9,12 +9,12 @@ import std.core as ops
 import std.core as iter
 
 pub record OrderedSet[T ops.Ord] {
-    inner OrderedMap[T, Bool]
+    inner OrderedMap[T, bool]
 }
 
 impl[T ops.Ord] OrderedSet[T] {
     pub pure fn new() OrderedSet[T] {
-        OrderedSet { inner = OrderedMap[T, Bool].new() }
+        OrderedSet { inner = OrderedMap[T, bool].new() }
     }
 
     pub pure fn from_list(xs List[T]) OrderedSet[T] {
@@ -33,20 +33,20 @@ impl[T ops.Ord] OrderedSet[T] {
         s
     }
 
-    pub pure fn len(self) types.NonNegative[Int]
+    pub pure fn len(self) types.NonNegative[int]
         ensures result == self.inner.count
     {
         self.inner.len()
     }
 
-    pub pure fn is_empty(self) Bool
+    pub pure fn is_empty(self) bool
         ensures result == (self.inner.count == 0)
     {
         self.inner.is_empty()
     }
 
     /// Inserts `item`. Returns `true` if newly added, `false` if already present.
-    pub pure fn insert(inout self, item T) Bool
+    pub pure fn insert(inout self, item T) bool
         ensures result || self.inner.root >= 0
     {
         if self.inner.root >= 0 && self.inner.contains_key(item) {
@@ -56,7 +56,7 @@ impl[T ops.Ord] OrderedSet[T] {
         true
     }
 
-    pub pure fn contains(self, item T) Bool
+    pub pure fn contains(self, item T) bool
         ensures !result || self.inner.root >= 0
     {
         if self.inner.root < 0 {
@@ -66,7 +66,7 @@ impl[T ops.Ord] OrderedSet[T] {
     }
 
     /// Removes `item`. Returns `true` if present and removed.
-    pub pure fn remove(inout self, item T) Bool
+    pub pure fn remove(inout self, item T) bool
         ensures !result || self.inner.meta.len() > 0
     {
         if self.inner.root < 0 || self.inner.meta.len() == 0 {
@@ -222,7 +222,7 @@ impl[T ops.Ord] OrderedSet[T] {
 
 /// Lazy O(log n)-space sorted iterator over `OrderedSet[T]`.
 pub record OrderedSetIter[T ops.Ord] {
-    inner OrderedMapIter[T, Bool]
+    inner OrderedMapIter[T, bool]
 }
 
 impl[T ops.Ord] iter.Iterator for OrderedSetIter[T] {

@@ -23,7 +23,7 @@ import taut_verify_pure as tv
 pub record LeanDepDiskLoader {}
 
 impl LeanDepDiskLoader {
-    pure fn is_safe_rel_path(rel Text) Bool {
+    pure fn is_safe_rel_path(rel Text) bool {
         if rel.is_empty() || rel.starts_with("/") || rel.starts_with("\\") || rel.contains("\\") {
             return false
         }
@@ -41,9 +41,9 @@ impl LeanDepDiskLoader {
     fn collect_stubs_rec(
         pkg_dir Text,
         rel_dir Text,
-        depth Int,
+        depth int,
         inout out List[tv.LeanStubInput]
-    ) Result[Bool, Text]
+    ) Result[bool, Text]
         ensures match result { Ok(_) => depth <= 16, Err(_) => true }
     {
         if depth > 16 {
@@ -215,7 +215,7 @@ impl LeanDepDiskLoader {
     }
 
     /// Pure fail-closed check for any `..` path segment on a `/`-normalized path (zero allocation).
-    pub pure fn has_dotdot_segment(clean_raw Text) Bool
+    pub pure fn has_dotdot_segment(clean_raw Text) bool
         ensures clean_raw.len() == 0 => !result
     {
         if clean_raw.len() == 0 { return false }
@@ -231,7 +231,7 @@ impl LeanDepDiskLoader {
         raw_target Text,
         cwd Text,
         abs_std_dir Text
-    ) Bool
+    ) bool
         ensures raw_target.len() == 0 => !result
         ensures abs_std_dir.len() == 0 => !result
     {
@@ -263,7 +263,7 @@ impl LeanDepDiskLoader {
 
     /// Disk-backed fail-closed defining `std/proof` package identity check:
     /// validates canonical `std/` root (`text/text.taut`), exact directory equality, no `..`, and no symlinks.
-    pub fn is_defining_std_proof_target(target_path Text, std_override Text) Bool
+    pub fn is_defining_std_proof_target(target_path Text, std_override Text) bool
         ensures target_path.len() == 0 => !result
     {
         if target_path.len() == 0 { return false }
@@ -325,7 +325,7 @@ impl LeanDepDiskLoader {
 
     pub fn build_cache_vopts(
         opts CompileOptions,
-        eff_ptr_bits Int,
+        eff_ptr_bits int,
         embeds List[mir.MirEmbedBlob],
         target_path Text,
         exp_src Text
@@ -357,7 +357,7 @@ impl LeanDepDiskLoader {
     /// Per-file `E0750` isolation gate during multi-file package bundling:
     /// prevents a file importing `lean.<Mod>` from silently inheriting `import std.proof`
     /// from a sibling file in the same directory package (`D-26`).
-    pub pure fn check_file_lean_import_gate(lf loader.LoadedFile) Result[Bool, Text]
+    pub pure fn check_file_lean_import_gate(lf loader.LoadedFile) Result[bool, Text]
         ensures match result { Ok(_) => true, Err(_) => lf.imports.len() > 0 }
     {
         if lf.imports.len() == 0 {
@@ -391,7 +391,7 @@ impl LeanDepDiskLoader {
     pub fn check_bundled_with_lean(
         dir Text,
         bp BundledPackage,
-        strict_overflow Bool
+        strict_overflow bool
     ) CheckSummary
         ensures result.files_checked == bp.files_bundled && result.modules_loaded == bp.modules_loaded
     {
@@ -430,13 +430,13 @@ impl LeanDepDiskLoader {
 // ============================================================================
 
 pub record ProofParityReport {
-    pub ok                  Bool
-    pub parity_ok           Bool
+    pub ok                  bool
+    pub parity_ok           bool
     pub dir                 Text
     pub kernel_report       ProofVerifyReport
     pub lean_report         ProofVerifyReport
     pub detail              Text
-    pub obligations_checked Int
+    pub obligations_checked int
 }
 
 impl ProofParityReport {

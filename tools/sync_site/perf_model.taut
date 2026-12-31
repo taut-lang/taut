@@ -4,58 +4,58 @@ import std.collections
 import std.encoding.json
 
 pub record LangBenchMs {
-    pub taut Float
-    pub c    Float
-    pub rust Float
-    pub go   Float
+    pub taut float
+    pub c    float
+    pub rust float
+    pub go   float
 }
 
 pub record GeomeanGroup {
-    pub count               Int
-    pub taut_vs_c_geomean   Float
-    pub taut_vs_rust_geomean Float
-    pub taut_vs_go_geomean  Float
+    pub count               int
+    pub taut_vs_c_geomean   float
+    pub taut_vs_rust_geomean float
+    pub taut_vs_go_geomean  float
 }
 
 pub record SizeRangeKb {
-    pub min_kb    Float
-    pub median_kb Float
-    pub max_kb    Float
+    pub min_kb    float
+    pub median_kb float
+    pub max_kb    float
 }
 
 pub record FormalTotals {
-    pub loc                    Int
-    pub annotation_lines       Int
-    pub annotation_density_pct Float
-    pub zero_annotation_proofs Int
-    pub contract_proofs        Int
-    pub bounds_checks_elided   Int
-    pub overflow_free_ops      Int
-    pub nonzero_divs_proved    Int
-    pub farkas_kernel_audited  Int
+    pub loc                    int
+    pub annotation_lines       int
+    pub annotation_density_pct float
+    pub zero_annotation_proofs int
+    pub contract_proofs        int
+    pub bounds_checks_elided   int
+    pub overflow_free_ops      int
+    pub nonzero_divs_proved    int
+    pub farkas_kernel_audited  int
 }
 
 pub record C10kHttpSide {
-    pub binary_kb     Float
-    pub idle_0_rss_mb Float
-    pub low_100_rss_mb Float
-    pub peak_rss_mb   Float
-    pub qps           Float
-    pub p99_us        Float
+    pub binary_kb     float
+    pub idle_0_rss_mb float
+    pub low_100_rss_mb float
+    pub peak_rss_mb   float
+    pub qps           float
+    pub p99_us        float
 }
 
 pub record C10kTailSide {
-    pub p9999_ns Float
-    pub max_ns   Float
+    pub p9999_ns float
+    pub max_ns   float
 }
 
 pub record C50kTaskSide {
-    pub elapsed_us  Float
-    pub peak_rss_mb Float
+    pub elapsed_us  float
+    pub peak_rss_mb float
 }
 
 pub record C10kData {
-    pub present     Bool
+    pub present     bool
     pub http_taut   C10kHttpSide
     pub http_go     C10kHttpSide
     pub tail_taut   C10kTailSide
@@ -73,45 +73,45 @@ pub record PerfData {
     pub size_taut         SizeRangeKb
     pub size_rust         SizeRangeKb
     pub size_go           SizeRangeKb
-    pub http_rps_size_kb  Float
-    pub comp_taut_check_ms Float
-    pub comp_taut_ms      Float
-    pub comp_c_ms         Float
-    pub comp_rust_ms      Float
-    pub comp_go_ms        Float
+    pub http_rps_size_kb  float
+    pub comp_taut_check_ms float
+    pub comp_taut_ms      float
+    pub comp_c_ms         float
+    pub comp_rust_ms      float
+    pub comp_go_ms        float
     pub fc_bench          FormalTotals
     pub fc_stdlib         FormalTotals
-    pub gemm2k_taut_ms    Float
-    pub gemm2k_taut_tflops Float
-    pub gemm2k_mps_tflops Float
-    pub gemm2k_pct_of_mps Float
-    pub fa128_tflops      Float
-    pub rms_gbps          Float
-    pub q4_gbps           Float
-    pub py_build_ms       Float
-    pub py_so_kb          Float
-    pub py_1t_speedup     Float
-    pub py_dot_speedup    Float
-    pub py_scale_2        Float
-    pub py_scale_4        Float
-    pub py_scale_8        Float
-    pub scale_functions   Int
-    pub scale_proofs      Int
-    pub scale_cold_par_ms Float
-    pub scale_inc_1fn_ms  Float
-    pub scale_warm_ms     Float
-    pub scale_fastbin_ms  Float
-    pub scale_sp_par      Float
-    pub scale_sp_warm     Float
-    pub scale_sp_fastbin  Float
-    pub stage3_wall_ms    Float
-    pub compiler_bin_mb   Float
+    pub gemm2k_taut_ms    float
+    pub gemm2k_taut_tflops float
+    pub gemm2k_mps_tflops float
+    pub gemm2k_pct_of_mps float
+    pub fa128_tflops      float
+    pub rms_gbps          float
+    pub q4_gbps           float
+    pub py_build_ms       float
+    pub py_so_kb          float
+    pub py_1t_speedup     float
+    pub py_dot_speedup    float
+    pub py_scale_2        float
+    pub py_scale_4        float
+    pub py_scale_8        float
+    pub scale_functions   int
+    pub scale_proofs      int
+    pub scale_cold_par_ms float
+    pub scale_inc_1fn_ms  float
+    pub scale_warm_ms     float
+    pub scale_fastbin_ms  float
+    pub scale_sp_par      float
+    pub scale_sp_warm     float
+    pub scale_sp_fastbin  float
+    pub stage3_wall_ms    float
+    pub compiler_bin_mb   float
     pub benches           collections.Map[Text, LangBenchMs]
     pub c10k              C10kData
 }
 
 pub record PerfParser {
-    pub unit Int
+    pub unit int
 }
 
 impl PerfParser {
@@ -129,14 +129,14 @@ impl PerfParser {
         }
     }
 
-    pure fn req_int(v json.JsonValue, key Text) Result[Int, Text] {
+    pure fn req_int(v json.JsonValue, key Text) Result[int, Text] {
         match v.get_int(key) {
             Some(n) => Ok(n)
             None => Err("missing integer key `" ++ key ++ "`")
         }
     }
 
-    pure fn req_float(v json.JsonValue, key Text) Result[Float, Text] {
+    pure fn req_float(v json.JsonValue, key Text) Result[float, Text] {
         match v.get_float(key) {
             Some(x) => Ok(x)
             None => Err("missing numeric key `" ++ key ++ "`")
@@ -267,7 +267,7 @@ impl PerfParser {
         })
     }
 
-    pure fn find_http_rps_size_kb(dev json.JsonValue) Result[Float, Text] {
+    pure fn find_http_rps_size_kb(dev json.JsonValue) Result[float, Text] {
         let apps = PerfParser.req_obj(dev, "real_apps")?
         let n = apps.len()
         var i = 0

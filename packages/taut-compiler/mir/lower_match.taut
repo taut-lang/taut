@@ -10,7 +10,7 @@
 import std.text
 import taut_compiler.syntax
 
-pure fn mir_list_has_int(xs List[Int], v Int) Bool {
+pure fn mir_list_has_int(xs List[int], v int) bool {
     var i = 0
     while i < len(xs) {
         if xs[i] == v {
@@ -21,7 +21,7 @@ pure fn mir_list_has_int(xs List[Int], v Int) Bool {
     false
 }
 
-pure fn mir_list_index_text(xs List[Text], s Text) Int {
+pure fn mir_list_index_text(xs List[Text], s Text) int {
     var i = 0
     while i < len(xs) {
         if xs[i] == s {
@@ -33,7 +33,7 @@ pure fn mir_list_index_text(xs List[Text], s Text) Int {
 }
 
 impl AstLowerer {
-    pure fn lower_match_expr(inout self, e syntax.ExprNode, depth Int) Result[MirValId, Text] {
+    pure fn lower_match_expr(inout self, e syntax.ExprNode, depth int) Result[MirValId, Text] {
         let scrut = self.lower_expr(e.lhs, mir_inc(depth))?
         let sty = self.val_type(scrut)
         let is_enum = sty.kind.tag() == MirTypeKind.MtEnum.tag()
@@ -147,9 +147,9 @@ impl AstLowerer {
     pure fn flatten_coverage_pat(
         self,
         pid syntax.PatId,
-        depth Int,
+        depth int,
         inout out List[syntax.PatId]
-    ) Result[Bool, Text] {
+    ) Result[bool, Text] {
         if depth > 32 {
             return Err("pattern recursion depth limit exceeded")
         }
@@ -189,7 +189,7 @@ impl AstLowerer {
         }
     }
 
-    pure fn pid_is_col_wildcard(self, pid syntax.PatId) Bool {
+    pure fn pid_is_col_wildcard(self, pid syntax.PatId) bool {
         if !pid.is_some() {
             return true
         }
@@ -228,8 +228,8 @@ impl AstLowerer {
         self,
         rows List[List[syntax.PatId]],
         col_tys List[MirType],
-        depth Int
-    ) Result[Bool, Text] {
+        depth int
+    ) Result[bool, Text] {
         if len(rows) == 0 {
             return Ok(false)
         }
@@ -522,7 +522,7 @@ impl AstLowerer {
         if dot >= 0 && mir_inc(dot) < raw.len() { raw[mir_inc(dot)..raw.len()] } else { raw }
     }
 
-    pure fn pat_is_irrefutable(self, pid syntax.PatId, depth Int) Result[Bool, Text] {
+    pure fn pat_is_irrefutable(self, pid syntax.PatId, depth int) Result[bool, Text] {
         if depth > 32 {
             return Err("pattern recursion depth limit exceeded")
         }
@@ -571,7 +571,7 @@ impl AstLowerer {
         }
     }
 
-    pure fn pat_has_bindings(self, pid syntax.PatId, depth Int) Result[Bool, Text] {
+    pure fn pat_has_bindings(self, pid syntax.PatId, depth int) Result[bool, Text] {
         if depth > 32 {
             return Err("pattern recursion depth limit exceeded")
         }
@@ -616,10 +616,10 @@ impl AstLowerer {
         self,
         pid syntax.PatId,
         sty MirType,
-        depth Int,
+        depth int,
         inout names List[Text],
         inout tys List[MirType]
-    ) Result[Bool, Text] {
+    ) Result[bool, Text] {
         if depth > 32 {
             return Err("pattern recursion depth limit exceeded")
         }
@@ -764,8 +764,8 @@ impl AstLowerer {
         sty MirType,
         scrut MirValId,
         top_tag_val MirValId,
-        has_top_tag Bool,
-        depth Int
+        has_top_tag bool,
+        depth int
     ) Result[MirValId, Text] {
         if depth > 32 {
             return Err("pattern recursion depth limit exceeded")
@@ -1126,9 +1126,9 @@ impl AstLowerer {
         pid syntax.PatId,
         sty MirType,
         scrut MirValId,
-        is_mut Bool,
-        depth Int
-    ) Result[Bool, Text] {
+        is_mut bool,
+        depth int
+    ) Result[bool, Text] {
         self.lower_pat_bind_inner(pid, sty, scrut, is_mut, false, depth)
     }
 
@@ -1137,10 +1137,10 @@ impl AstLowerer {
         pid syntax.PatId,
         sty MirType,
         scrut MirValId,
-        is_mut Bool,
-        reuse_slots Bool,
-        depth Int
-    ) Result[Bool, Text] {
+        is_mut bool,
+        reuse_slots bool,
+        depth int
+    ) Result[bool, Text] {
         if depth > 32 {
             return Err("pattern recursion depth limit exceeded")
         }
@@ -1326,7 +1326,7 @@ impl AstLowerer {
         self.resolve_variant_payload_ty_at(sty, pid, 0)
     }
 
-    pure fn resolve_variant_payload_ty_at(self, sty MirType, pid syntax.PatId, field_idx Int) MirType {
+    pure fn resolve_variant_payload_ty_at(self, sty MirType, pid syntax.PatId, field_idx int) MirType {
         if sty.name == "Result" {
             if self.pat_is_err_variant(pid) {
                 return if !sty.err_name.is_empty() { self.resolve_type_name(sty.err_name, 0) } else { MirType.int64() }
@@ -1353,7 +1353,7 @@ impl AstLowerer {
         MirType.int64()
     }
 
-    pure fn pat_is_err_variant(self, pid syntax.PatId) Bool {
+    pure fn pat_is_err_variant(self, pid syntax.PatId) bool {
         if !pid.is_some() {
             return false
         }

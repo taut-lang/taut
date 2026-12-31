@@ -83,7 +83,7 @@ fn fs_test_audit_kbc_object(tag Text, kbc Bytes, opt_flag Text) (Text, Text) {
 }
 
 /// Audits `.kbc` (decode + check + compile + `nm -u`), links `.o` to native binary, and executes it.
-fn fs_test_audit_and_run_native(tag Text, kbc Bytes, opt_flag Text) (Int, Text, Text) {
+fn fs_test_audit_and_run_native(tag Text, kbc Bytes, opt_flag Text) (int, Text, Text) {
     let kova = find_kova_for_mir_test()
     assert kova == "kova" || fs.is_file(kova)
     let target = detect_kova_target_for_mir_test()
@@ -157,18 +157,18 @@ fn fs_test_assert_zero_runtime_syms(kir Text, nm_out Text) {
 fn test_freestanding_scalar_ffi_lib_zero_runtime_symbols() {
     let src = """
 @ffi.export
-pub pure fn add_u32(a UInt32, b UInt32) UInt32 {
+pub pure fn add_u32(a u32, b u32) u32 {
     wrapping { a + b }
 }
 
 @ffi.export
-pub pure fn crc_step(acc UInt32, byte UInt8) UInt32 {
-    let x = wrapping { acc ^ byte.as(UInt32) }
+pub pure fn crc_step(acc u32, byte u8) u32 {
+    let x = wrapping { acc ^ byte.as(u32) }
     wrapping { (x << 1u32) ^ (x >> 3u32) }
 }
 
 @ffi.export
-pub pure fn fib_iter(n Int) Int {
+pub pure fn fib_iter(n int) int {
     var a = 0
     var b = 1
     var i = 0
@@ -251,11 +251,11 @@ pub pure fn fib_iter(n Int) Int {
 fn test_freestanding_local_pod_records_enums_mvs_and_loops() {
     let src = """
 pub record Point {
-    pub x Int
-    pub y Int
+    pub x int
+    pub y int
 }
 
-@ffi.repr(UInt8)
+@ffi.repr(u8)
 pub enum Color {
     Red = 0
     Green = 1
@@ -263,11 +263,11 @@ pub enum Color {
 }
 
 pub enum Shape {
-    Circle(Int)
-    Rect(Int, Int)
+    Circle(int)
+    Rect(int, int)
 }
 
-pub pure fn color_score(c Color) Int {
+pub pure fn color_score(c Color) int {
     match c {
         Color.Red => 3
         Color.Green => 5
@@ -275,7 +275,7 @@ pub pure fn color_score(c Color) Int {
     }
 }
 
-pub pure fn shape_area_sum() Int {
+pub pure fn shape_area_sum() int {
     let s1 = Shape.Circle(4)
     let s2 = Shape.Rect(3, 5)
     let a1 = match s1 {
@@ -289,7 +289,7 @@ pub pure fn shape_area_sum() Int {
     a1 + a2
 }
 
-pub fn main() Int {
+pub fn main() int {
     // 1. Local non-escaping POD record
     let p = Point { x = 10, y = 20 }
     let s_pod = p.x + p.y
@@ -316,7 +316,7 @@ pub fn main() Int {
     // 4. Unit enum (`Color`) + payload enum (`Shape`) + `Option[Int]`
     let csum = color_score(Color.Red) + color_score(Color.Green) + color_score(Color.Blue)
     let sh = shape_area_sum()
-    let opt Option[Int] = Some(9)
+    let opt Option[int] = Some(9)
     let ov = match opt {
         Some(v) => v
         None => 0
@@ -374,11 +374,11 @@ pub fn main() Int {
 fn test_freestanding_pod_sret_returns_enums_inout_and_recursion() {
     let src = """
 pub record Point {
-    pub x Int
-    pub y Int
+    pub x int
+    pub y int
 }
 
-@ffi.repr(UInt8)
+@ffi.repr(u8)
 pub enum Color {
     Red = 0
     Green = 1
@@ -387,11 +387,11 @@ pub enum Color {
 
 pub enum Shape {
     Empty
-    Circle(Int)
-    Rect(Int, Int)
+    Circle(int)
+    Rect(int, int)
 }
 
-pub pure fn make_point(a Int, b Int) Point {
+pub pure fn make_point(a int, b int) Point {
     Point { x = a, y = b }
 }
 
@@ -399,7 +399,7 @@ pub pure fn add_points(p Point, q Point) Point {
     Point { x = p.x + q.x, y = p.y + q.y }
 }
 
-pub pure fn step_point_rec(n Int, base Point) Point {
+pub pure fn step_point_rec(n int, base Point) Point {
     if n <= 0 {
         base
     } else {
@@ -408,7 +408,7 @@ pub pure fn step_point_rec(n Int, base Point) Point {
     }
 }
 
-pub pure fn fib_point(n Int) Point {
+pub pure fn fib_point(n int) Point {
     if n <= 1 {
         Point { x = n, y = 1 }
     } else {
@@ -416,7 +416,7 @@ pub pure fn fib_point(n Int) Point {
     }
 }
 
-pub fn shift_point(inout p Point, dx Int, dy Int) {
+pub fn shift_point(inout p Point, dx int, dy int) {
     p.x = p.x + dx
     p.y = p.y + dy
 }
@@ -425,11 +425,11 @@ pub fn reset_point(inout p Point) {
     p = Point { x = 5, y = 6 }
 }
 
-pub pure fn pick_color(flag Bool) Color {
+pub pure fn pick_color(flag bool) Color {
     if flag { Color.Blue } else { Color.Green }
 }
 
-pub pure fn checked_div(a Int, b Int) Option[Int] {
+pub pure fn checked_div(a int, b int) Option[int] {
     if b == 0 {
         None
     } else {
@@ -437,7 +437,7 @@ pub pure fn checked_div(a Int, b Int) Option[Int] {
     }
 }
 
-pub pure fn make_shape(kind Int, a Int, b Int) Shape {
+pub pure fn make_shape(kind int, a int, b int) Shape {
     if kind == 0 {
         Shape.Empty
     } else if kind == 1 {
@@ -447,11 +447,11 @@ pub pure fn make_shape(kind Int, a Int, b Int) Shape {
     }
 }
 
-pub pure fn make_pair(a Int, b Int) (Int, Int) {
+pub pure fn make_pair(a int, b int) (int, int) {
     (a + 1, b + 2)
 }
 
-pub fn main() Int {
+pub fn main() int {
     // 1. POD record return (`make_point`) + composition (`add_points`) + recursion (`step_point_rec`)
     let p1 = make_point(3, 4)
     let p2 = make_point(5, 6)
@@ -562,16 +562,16 @@ pub fn main() Int {
 fn test_hosted_mode_non_escaping_pod_stack_promotion() {
     let src = """
 pub record Vec2 {
-    pub x Int
-    pub y Int
+    pub x int
+    pub y int
 }
 
-pub fn dot_local(a Int, b Int) Int {
+pub fn dot_local(a int, b int) int {
     let v = Vec2 { x = a, y = b }
     v.x * v.x + v.y * v.y
 }
 
-pub fn main() Int {
+pub fn main() int {
     dot_local(3, 4)
 }
 """
@@ -621,7 +621,7 @@ fn test_freestanding_fail_closed_negative_controls() {
 
     // 1. Dynamic heap `List` allocation MUST fail closed
     let src_list = """
-pub fn main() Int {
+pub fn main() int {
     let xs = [1, 2, 3]
     len(xs)
 }
@@ -635,7 +635,7 @@ pub fn main() Int {
 
     // 2. Heap `Text` concatenation MUST fail closed
     let src_text = """
-pub fn main() Int {
+pub fn main() int {
     let s = "hello" ++ "world"
     s.byte_at(0)
 }
@@ -649,7 +649,7 @@ pub fn main() Int {
 
     // 3. Hosted stdout `println` MUST fail closed
     let src_print = """
-pub fn main() Int {
+pub fn main() int {
     println(42)
     0
 }
@@ -699,14 +699,14 @@ pub fn main() Int {
     // 5. Escaping non-POD heap record (`record Bag { pub items List[Int] }`) MUST fail closed
     let src_bag = """
 pub record Bag {
-    pub items List[Int]
+    pub items List[int]
 }
 
 pub fn make_bag() Bag {
     Bag { items = [1, 2] }
 }
 
-pub fn main() Int {
+pub fn main() int {
     let b = make_bag()
     len(b.items)
 }
@@ -721,8 +721,8 @@ pub fn main() Int {
     // 6. Escaping nested record (`Outer { inner: Point }`) MUST fail closed (prevents dangling stack ptr!)
     let src_nested = """
 pub record Point {
-    pub x Int
-    pub y Int
+    pub x int
+    pub y int
 }
 
 pub record Outer {
@@ -733,7 +733,7 @@ pub fn make_outer() Outer {
     Outer { inner = Point { x = 1, y = 2 } }
 }
 
-pub fn main() Int {
+pub fn main() int {
     let o = make_outer()
     o.inner.x
 }
@@ -747,7 +747,7 @@ pub fn main() Int {
 
     // 7. Ordered `Text` comparison (`strcmp` call) MUST fail closed
     let src_tcmp = """
-pub fn cmp_str(a Text, b Text) Bool {
+pub fn cmp_str(a Text, b Text) bool {
     a < b
 }
 """
@@ -794,7 +794,7 @@ pub fn cmp_str(a Text, b Text) Bool {
 
     // 9. Dynamic `Bytes` allocation & libc `strtod` (`OpFloatParse`) MUST fail closed
     let src_bytes = """
-pub fn main() Int {
+pub fn main() int {
     var b = Bytes.with_capacity(8)
     b.push(1u8)
     len(b)
@@ -808,9 +808,9 @@ pub fn main() Int {
     assert mir.KbcEmitter.emit_mir_to_kbc_with_options(m_bytes, opts).is_err()
 
     let src_strtod = """
-pub fn main() Int {
+pub fn main() int {
     let x = 1.5
-    x.as!(Int)
+    x.as!(int)
 }
 """
     let m_strtod = match mir.AstLowerer.lower_source("bad_strtod", src_strtod) {

@@ -22,49 +22,49 @@ import taut_gpu.metal as gpu
 // #10A: Odd/Unaligned Dimension MatMul (1003 and 2003 are primes/non-multiples of 8!)
 @gpu.graph("tensor_dataflow")
 pub pure fn odd_gemm_1003(
-    a tensor.Matrix[512, 1003, DType = Float16],
-    b tensor.Matrix[1003, 2003, DType = Float16],
-) tensor.Matrix[512, 2003, DType = Float16] {
+    a tensor.Matrix[512, 1003, DType = f16],
+    b tensor.Matrix[1003, 2003, DType = f16],
+) tensor.Matrix[512, 2003, DType = f16] {
     tensor.tg_matmul(a, b)
 }
 
 // #10B: GPT-2 Exact Odd Vocabulary Cross-Entropy (`V = 50257` -> auto-padded to `50304`!)
 @gpu.graph("tensor_dataflow")
 pub pure fn gpt2_xent_50257(
-    logits  tensor.Matrix[128, 50257, DType = Float32],
-    targets tensor.Matrix[128, 1, DType = Float32],
-) tensor.Matrix[128, 50257, DType = Float32] {
+    logits  tensor.Matrix[128, 50257, DType = f32],
+    targets tensor.Matrix[128, 1, DType = f32],
+) tensor.Matrix[128, 50257, DType = f32] {
     tensor.tg_cross_entropy(logits, targets)
 }
 
 // #11A: Master-Weight-Free FP16 AdamW (`8 B/param` total vs `16 B/param` FP32 -> -50% VRAM, needs Philox SR!)
 @gpu.graph("tensor_dataflow")
 pub pure fn adamw_f16_sr(
-    p tensor.Matrix[1024, 4096, DType = Float16],
-    g tensor.Matrix[1024, 4096, DType = Float16],
-    m tensor.Matrix[1024, 4096, DType = Float16],
-    v tensor.Matrix[1024, 4096, DType = Float16],
-) tensor.Matrix[1024, 4096, DType = Float16] {
+    p tensor.Matrix[1024, 4096, DType = f16],
+    g tensor.Matrix[1024, 4096, DType = f16],
+    m tensor.Matrix[1024, 4096, DType = f16],
+    v tensor.Matrix[1024, 4096, DType = f16],
+) tensor.Matrix[1024, 4096, DType = f16] {
     tensor.tg_adamw_step(p, g, m, v)
 }
 
 // #11B & #13: FP32 AdamW (for FP32-vs-SR-FP16 speed comparison AND ZeRO-1 `spmd=4` sharding ablation!)
 @gpu.graph("tensor_dataflow")
 pub pure fn adamw_f32_4m(
-    p tensor.Matrix[1024, 4096, DType = Float32],
-    g tensor.Matrix[1024, 4096, DType = Float32],
-    m tensor.Matrix[1024, 4096, DType = Float32],
-    v tensor.Matrix[1024, 4096, DType = Float32],
-) tensor.Matrix[1024, 4096, DType = Float32] {
+    p tensor.Matrix[1024, 4096, DType = f32],
+    g tensor.Matrix[1024, 4096, DType = f32],
+    m tensor.Matrix[1024, 4096, DType = f32],
+    v tensor.Matrix[1024, 4096, DType = f32],
+) tensor.Matrix[1024, 4096, DType = f32] {
     tensor.tg_adamw_step(p, g, m, v)
 }
 
 // #12: Large 64MB Single-Use Streaming Elementwise Add (`16.77M` FP32 elems = `64 MB` per tensor!)
 @gpu.graph("tensor_dataflow")
 pub pure fn stream_add_64mb(
-    a tensor.Matrix[4096, 4096, DType = Float32],
-    b tensor.Matrix[4096, 4096, DType = Float32],
-) tensor.Matrix[4096, 4096, DType = Float32] {
+    a tensor.Matrix[4096, 4096, DType = f32],
+    b tensor.Matrix[4096, 4096, DType = f32],
+) tensor.Matrix[4096, 4096, DType = f32] {
     tensor.tg_add(a, b)
 }
 
@@ -72,50 +72,50 @@ pub pure fn stream_add_64mb(
 // Helpers: Synthetic Data & Exact CPU FP64 Verification
 // =========================================================================
 
-pure fn abs_f(x Float) Float {
+pure fn abs_f(x float) float {
     if x < 0.0 { -x } else { x }
 }
 
-fn synth_f16(n Int, seed Int, scale Float) List[Float16] {
-    var out List[Float16] = List.filled(n, 0.0.as!(Float16))
+fn synth_f16(n int, seed int, scale float) List[f16] {
+    var out List[f16] = List.filled(n, 0.0.as!(f16))
     var s = seed
     var i = 0
     while i < n {
         s = (s * 1103515245 + 12345) % 2147483647
-        let u = (((s % 2001) - 1000).as(Float)) / 1000.0
-        out[i] = (u * scale).as!(Float16)
+        let u = (((s % 2001) - 1000).as(float)) / 1000.0
+        out[i] = (u * scale).as!(f16)
         i += 1
     }
     out
 }
 
-fn synth_f32(n Int, seed Int, scale Float) List[Float32] {
-    var out List[Float32] = List.filled(n, 0.0)
+fn synth_f32(n int, seed int, scale float) List[f32] {
+    var out List[f32] = List.filled(n, 0.0)
     var s = seed
     var i = 0
     while i < n {
         s = (s * 1103515245 + 12345) % 2147483647
-        let u = (((s % 2001) - 1000).as(Float)) / 1000.0
-        out[i] = (u * scale).as!(Float32)
+        let u = (((s % 2001) - 1000).as(float)) / 1000.0
+        out[i] = (u * scale).as!(f32)
         i += 1
     }
     out
 }
 
-fn synth_pos_f32(n Int, seed Int, lo Float, span Float) List[Float32] {
-    var out List[Float32] = List.filled(n, 0.0)
+fn synth_pos_f32(n int, seed int, lo float, span float) List[f32] {
+    var out List[f32] = List.filled(n, 0.0)
     var s = seed
     var i = 0
     while i < n {
         s = (s * 1103515245 + 12345) % 2147483647
-        let u = ((s % 1000).as(Float)) / 1000.0
-        out[i] = (lo + u * span).as!(Float32)
+        let u = ((s % 1000).as(float)) / 1000.0
+        out[i] = (lo + u * span).as!(f32)
         i += 1
     }
     out
 }
 
-fn verify_matmul_sample(a List[Float16], b List[Float16], c List[Float16], m Int, k Int, n Int, n_rows Int, n_cols Int) Float {
+fn verify_matmul_sample(a List[f16], b List[f16], c List[f16], m int, k int, n int, n_rows int, n_cols int) float {
     var mx = 0.0
     var r = 0
     while r < n_rows && r < m {
@@ -124,10 +124,10 @@ fn verify_matmul_sample(a List[Float16], b List[Float16], c List[Float16], m Int
             var acc = 0.0
             var kk = 0
             while kk < k {
-                acc += (a[r * k + kk].as(Float)) * (b[kk * n + col].as(Float))
+                acc += (a[r * k + kk].as(float)) * (b[kk * n + col].as(float))
                 kk += 1
             }
-            let d = abs_f((c[r * n + col].as(Float)) - acc)
+            let d = abs_f((c[r * n + col].as(float)) - acc)
             if d > mx { mx = d }
             col += 1
         }
@@ -136,29 +136,29 @@ fn verify_matmul_sample(a List[Float16], b List[Float16], c List[Float16], m Int
     mx
 }
 
-fn max_diff_f16(a List[Float16], b List[Float16], n Int) Float {
+fn max_diff_f16(a List[f16], b List[f16], n int) float {
     var mx = 0.0
     var i = 0
     while i < n {
-        let d = abs_f((a[i].as(Float)) - (b[i].as(Float)))
+        let d = abs_f((a[i].as(float)) - (b[i].as(float)))
         if d > mx { mx = d }
         i += 1
     }
     mx
 }
 
-fn max_diff_f32(a List[Float32], b List[Float32], n Int) Float {
+fn max_diff_f32(a List[f32], b List[f32], n int) float {
     var mx = 0.0
     var i = 0
     while i < n {
-        let d = abs_f((a[i].as(Float)) - (b[i].as(Float)))
+        let d = abs_f((a[i].as(float)) - (b[i].as(float)))
         if d > mx { mx = d }
         i += 1
     }
     mx
 }
 
-fn main() Int {
+fn main() int {
     assert(gpu.gpu_init())
     io.println("=== Taut Universal Tile-IR Compiler — Stage 5 `llm.c`-Inspired 4 Default-ON Facilities Live Ablation ===")
     io.println("GPU_DEVICE name=\"" ++ gpu.gpu_device_name() ++ "\" ceiling_DRAM_GBs=468.4 peak_AMX_TFLOPS=16.2 (24 passes ALL Default-ON!)")
@@ -193,13 +193,13 @@ fn main() Int {
     var p_odd0 = gpu.GpuGraphPlan.compile(msl_no_pad, pln_no_pad, "odd_gemm_1003")
     p_odd0.bind_input(0, boa); p_odd0.bind_input(1, bob); p_odd0.bind_output(0, boo0)
     let odd_ms0 = p_odd0.bench_ms(4, 25)
-    var oh0 List[Float16] = List.filled(512 * 2003, 0.0.as!(Float16))
+    var oh0 List[f16] = List.filled(512 * 2003, 0.0.as!(f16))
     boo0.read_into_f16(oh0)
 
     var p_odd1 = gpu.GpuGraphPlan.compile(msl_def, pln_def, "odd_gemm_1003")
     p_odd1.bind_input(0, boa); p_odd1.bind_input(1, bob); p_odd1.bind_output(0, boo1)
     let odd_ms1 = p_odd1.bench_ms(4, 25)
-    var oh1 List[Float16] = List.filled(512 * 2003, 0.0.as!(Float16))
+    var oh1 List[f16] = List.filled(512 * 2003, 0.0.as!(f16))
     boo1.read_into_f16(oh1)
     // Check both front columns AND tail boundary column `2002` against exact CPU FP64!
     let odd_cpu_err = verify_matmul_sample(oa, ob, oh1, 512, 1003, 2003, 4, 16)
@@ -222,10 +222,10 @@ fn main() Int {
     let g_rows = 128
     let g_vocab = 50257
     let g_logits = synth_f32(g_rows * g_vocab, 29, 2.0)
-    var g_tgts List[Float32] = List.filled(g_rows, 0.0)
+    var g_tgts List[f32] = List.filled(g_rows, 0.0)
     var gr = 0
     while gr < g_rows {
-        g_tgts[gr] = (((gr * 389 + 7) % g_vocab).as(Float)).as!(Float32)
+        g_tgts[gr] = (((gr * 389 + 7) % g_vocab).as(float)).as!(f32)
         gr += 1
     }
     var bgl = gpu.GpuBuffer.from_f32_list(g_logits)
@@ -236,13 +236,13 @@ fn main() Int {
     var p_gv0 = gpu.GpuGraphPlan.compile(msl_no_pad_ce, pln_no_pad_ce, "gpt2_xent_50257")
     p_gv0.bind_input(0, bgl); p_gv0.bind_input(1, bgt); p_gv0.bind_output(0, bgo0)
     let gv_ms0 = p_gv0.bench_ms(4, 25)
-    var gh0 List[Float32] = List.filled(g_rows * g_vocab, 0.0)
+    var gh0 List[f32] = List.filled(g_rows * g_vocab, 0.0)
     bgo0.read_into_f32(gh0)
 
     var p_gv1 = gpu.GpuGraphPlan.compile(msl_def, pln_def, "gpt2_xent_50257")
     p_gv1.bind_input(0, bgl); p_gv1.bind_input(1, bgt); p_gv1.bind_output(0, bgo1)
     let gv_ms1 = p_gv1.bench_ms(4, 25)
-    var gh1 List[Float32] = List.filled(g_rows * g_vocab, 0.0)
+    var gh1 List[f32] = List.filled(g_rows * g_vocab, 0.0)
     bgo1.read_into_f32(gh1)
     let gv_diff = max_diff_f32(gh0, gh1, g_rows * g_vocab)
     assert(gv_diff < 1.0e-5)
@@ -261,10 +261,10 @@ fn main() Int {
     // Start at `p = 8.0` (stepping into `[4, 8)` where FP16 ULP = 3.906e-3, half-ULP = 1.953e-3),
     // apply normal-range gradient `g = 0.5` -> per-step AdamW delta ≈ -1.08e-3 < half-ULP!
     // RTNE freezes 100% at `8.0000` forever; Philox SR converges smoothly to exact FP64 truth!
-    let sr_p0 = List.filled(n_sr, 8.0.as!(Float16))
-    let sr_g  = List.filled(n_sr, 0.5.as!(Float16))
-    let sr_m0 = List.filled(n_sr, 0.0.as!(Float16))
-    let sr_v0 = List.filled(n_sr, 0.0.as!(Float16))
+    let sr_p0 = List.filled(n_sr, 8.0.as!(f16))
+    let sr_g  = List.filled(n_sr, 0.5.as!(f16))
+    let sr_m0 = List.filled(n_sr, 0.0.as!(f16))
+    let sr_v0 = List.filled(n_sr, 0.0.as!(f16))
 
     // Compute exact FP64 truth over 100 AdamW steps on 1 scalar
     var ref_p = 8.0
@@ -276,7 +276,7 @@ fn main() Int {
         ref_v = 0.999 * ref_v + 0.001 * 0.25
         let mh = ref_m * 10.0
         let vh = ref_v * 1000.0
-        ref_p = ref_p * (1.0 - 1.0e-5) - 1.0e-3 * mh / ((gpu_sqrt(vh.as!(Float32)).as(Float)) + 1.0e-8)
+        ref_p = ref_p * (1.0 - 1.0e-5) - 1.0e-3 * mh / ((gpu_sqrt(vh.as!(f32)).as(float)) + 1.0e-8)
         st_i += 1
     }
 
@@ -288,11 +288,11 @@ fn main() Int {
     var p_rtne = gpu.GpuGraphPlan.compile(msl_no_sr, pln_no_sr, "adamw_f16_sr")
     p_rtne.bind_input(0, b_rtne_p); p_rtne.bind_input(1, b_sr_g); p_rtne.bind_input(2, b_rtne_m); p_rtne.bind_input(3, b_rtne_v)
     p_rtne.bench_ms(0, 100)
-    var h_rtne List[Float16] = List.filled(n_sr, 0.0.as!(Float16))
+    var h_rtne List[f16] = List.filled(n_sr, 0.0.as!(f16))
     b_rtne_p.read_into_f16(h_rtne)
     var sum_rtne = 0.0
     var ri = 0
-    while ri < 65536 { sum_rtne += h_rtne[ri].as(Float); ri += 1 }
+    while ri < 65536 { sum_rtne += h_rtne[ri].as(float); ri += 1 }
     let mean_rtne = sum_rtne / 65536.0
 
     // (B) Stateless Philox Stochastic Rounding (`stochastic_round = true`) — 100 steps
@@ -302,11 +302,11 @@ fn main() Int {
     var p_sr = gpu.GpuGraphPlan.compile(msl_def, pln_def, "adamw_f16_sr")
     p_sr.bind_input(0, b_sr_p); p_sr.bind_input(1, b_sr_g); p_sr.bind_input(2, b_sr_m); p_sr.bind_input(3, b_sr_v)
     p_sr.bench_ms(0, 100)
-    var h_sr List[Float16] = List.filled(n_sr, 0.0.as!(Float16))
+    var h_sr List[f16] = List.filled(n_sr, 0.0.as!(f16))
     b_sr_p.read_into_f16(h_sr)
     var sum_sr = 0.0
     var si = 0
-    while si < 65536 { sum_sr += h_sr[si].as(Float); si += 1 }
+    while si < 65536 { sum_sr += h_sr[si].as(float); si += 1 }
     let mean_sr = sum_sr / 65536.0
 
     // Steady-state speed: SR-FP16 (56MB traffic) vs FP32 master weights (112MB traffic)!
@@ -352,13 +352,13 @@ fn main() Int {
     var p_st0 = gpu.GpuGraphPlan.compile(msl_no_stream, pln_no_stream, "stream_add_64mb")
     p_st0.bind_input(0, bsa); p_st0.bind_input(1, bsb); p_st0.bind_output(0, bso0)
     let st_ms0 = p_st0.bench_ms(5, 30)
-    var sh0 List[Float32] = List.filled(n_st, 0.0)
+    var sh0 List[f32] = List.filled(n_st, 0.0)
     bso0.read_into_f32(sh0)
 
     var p_st1 = gpu.GpuGraphPlan.compile(msl_def, pln_def, "stream_add_64mb")
     p_st1.bind_input(0, bsa); p_st1.bind_input(1, bsb); p_st1.bind_output(0, bso1)
     let st_ms1 = p_st1.bench_ms(5, 30)
-    var sh1 List[Float32] = List.filled(n_st, 0.0)
+    var sh1 List[f32] = List.filled(n_st, 0.0)
     bso1.read_into_f32(sh1)
     let st_diff = max_diff_f32(sh0, sh1, 65536)
     assert(st_diff < 1.0e-6)
@@ -385,7 +385,7 @@ fn main() Int {
     var p_ddp = gpu.GpuGraphPlan.compile(msl_ddp4, pln_ddp4, "adamw_f32_4m")
     p_ddp.bind_input(0, b_ddp_p); p_ddp.bind_input(1, b_ddp_g); p_ddp.bind_input(2, b_ddp_m); p_ddp.bind_input(3, b_ddp_v)
     p_ddp.bench_ms(0, 1)
-    var h_ddp List[Float32] = List.filled(n_sr, 0.0)
+    var h_ddp List[f32] = List.filled(n_sr, 0.0)
     b_ddp_p.read_into_f32(h_ddp)
     let ddp_ms = p_ddp.bench_ms(5, 40)
 
@@ -397,7 +397,7 @@ fn main() Int {
     var p_z1 = gpu.GpuGraphPlan.compile(msl_z1_4, pln_z1_4, "adamw_f32_4m")
     p_z1.bind_input(0, b_z1_p); p_z1.bind_input(1, b_z1_g); p_z1.bind_input(2, b_z1_m); p_z1.bind_input(3, b_z1_v)
     p_z1.bench_ms(0, 1)
-    var h_z1 List[Float32] = List.filled(n_sr, 0.0)
+    var h_z1 List[f32] = List.filled(n_sr, 0.0)
     b_z1_p.read_into_f32(h_z1)
     let z1_ms = p_z1.bench_ms(5, 40)
 

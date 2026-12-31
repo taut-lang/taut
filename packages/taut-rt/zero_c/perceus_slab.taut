@@ -12,38 +12,38 @@ import std.verify
 /// All pointer slots use `UInt64` so offsets are bit-identical across 64-bit & Wasm32 targets.
 @ffi.repr(C)
 pub record TautSlabPageHdr {
-    pub local_free UInt64
-    pub bump_cur UInt64
-    pub bump_end UInt64
-    pub next UInt64
-    pub prev UInt64
-    pub local_used UInt32
-    pub block_size UInt32
-    pub block_count UInt16
-    pub size_class UInt8
-    pub in_full_list UInt8
-    pub magic UInt32
-    pub pad_cl0 UInt64
-    pub owner_tid UInt64
-    pub thread_free UInt64
-    pub ab_next UInt64
-    pub ab_prev UInt64
-    pub pad_cl1_2 UInt64
-    pub pad_cl1_3 UInt64
-    pub pad_cl1_4 UInt64
-    pub pad_cl1_5 UInt64
+    pub local_free u64
+    pub bump_cur u64
+    pub bump_end u64
+    pub next u64
+    pub prev u64
+    pub local_used u32
+    pub block_size u32
+    pub block_count u16
+    pub size_class u8
+    pub in_full_list u8
+    pub magic u32
+    pub pad_cl0 u64
+    pub owner_tid u64
+    pub thread_free u64
+    pub ab_next u64
+    pub ab_prev u64
+    pub pad_cl1_2 u64
+    pub pad_cl1_3 u64
+    pub pad_cl1_4 u64
+    pub pad_cl1_5 u64
 }
 
-pub const SLAB_PAGE_HDR_BYTES Int = 128
-pub const SLAB_PAGE_BYTES Int = 65536
-pub const SLAB_MAX_BYTES Int = 2048
-pub const SLAB_NUM_CLASSES Int = 20
-pub const SLAB_HOT_RESERVE_PER_CLASS Int = 1
-pub const SLAB_HOT_RESERVE_PER_THREAD Int = 4
-pub const PAGE_MAGIC_TSLB UInt32 = 0x54534C42u32
+pub const SLAB_PAGE_HDR_BYTES int = 128
+pub const SLAB_PAGE_BYTES int = 65536
+pub const SLAB_MAX_BYTES int = 2048
+pub const SLAB_NUM_CLASSES int = 20
+pub const SLAB_HOT_RESERVE_PER_CLASS int = 1
+pub const SLAB_HOT_RESERVE_PER_THREAD int = 4
+pub const PAGE_MAGIC_TSLB u32 = 0x54534C42u32
 
-const DIR_SLOTS_COUNT Int = 4096
-const SLAB_LIST_TRAVERSE_LIMIT Int = 1048576
+const DIR_SLOTS_COUNT int = 4096
+const SLAB_LIST_TRAVERSE_LIMIT int = 1048576
 
 /// Packs an 8-byte-aligned raw allocation address (`raw_addr % 8 == 0`) and its 1-bit `is_slab`
 /// flag into a single zero-heap register scalar (`bit 0 = is_slab`).
@@ -51,7 +51,7 @@ const SLAB_LIST_TRAVERSE_LIMIT Int = 1048576
 @mem.no_heap
 @verify.checkfree
 @verify.lean("proofs/lean4/PerceusSlabBiasedRcSoundness.lean#thm_alloc_dispatch_sets_exact_slab_bit")
-pub pure fn slab_pack_alloc_result(raw_addr USize, is_slab Bool) USize {
+pub pure fn slab_pack_alloc_result(raw_addr usize, is_slab bool) usize {
     if is_slab && raw_addr != 0usize {
         raw_addr | 1usize
     } else {
@@ -63,7 +63,7 @@ pub pure fn slab_pack_alloc_result(raw_addr USize, is_slab Bool) USize {
 @mem.no_heap
 @verify.checkfree
 @verify.lean("proofs/lean4/PerceusSlabBiasedRcSoundness.lean#thm_alloc_dispatch_sets_exact_slab_bit")
-pub pure fn slab_unpack_alloc_addr(packed USize) VirtAddr {
+pub pure fn slab_unpack_alloc_addr(packed usize) VirtAddr {
     VirtAddr.from(packed & (~1usize))
 }
 
@@ -71,19 +71,19 @@ pub pure fn slab_unpack_alloc_addr(packed USize) VirtAddr {
 @mem.no_heap
 @verify.checkfree
 @verify.lean("proofs/lean4/PerceusSlabBiasedRcSoundness.lean#thm_alloc_dispatch_sets_exact_slab_bit")
-pub pure fn slab_unpack_alloc_is_slab(packed USize) Bool {
+pub pure fn slab_unpack_alloc_is_slab(packed usize) bool {
     (packed & 1usize) != 0usize
 }
-const TF_ABANDONED_BIT UInt64 = 1u64
-const TF_PTR_MASK UInt64 = 0xFFFFFFFFFFFFFFFEu64
+const TF_ABANDONED_BIT u64 = 1u64
+const TF_PTR_MASK u64 = 0xFFFFFFFFFFFFFFFEu64
 
-@static_global var g_zc_slab_dir Int = 0
-@static_global var g_zc_slab_dir_lock Int = 0
-@static_global var g_zc_slab_os_pages Int = 0
-@static_global var g_zc_ab_lock Int = 0
-@static_global var g_zc_ab_head Int = 0
-@static_global var g_zc_ab_tail Int = 0
-@static_global var g_zc_ab_count Int = 0
+@static_global var g_zc_slab_dir int = 0
+@static_global var g_zc_slab_dir_lock int = 0
+@static_global var g_zc_slab_os_pages int = 0
+@static_global var g_zc_ab_lock int = 0
+@static_global var g_zc_ab_head int = 0
+@static_global var g_zc_ab_tail int = 0
+@static_global var g_zc_ab_count int = 0
 
 // =========================================================================
 // 1. Formally Verified 20-Class Size Table & Page Geometry (`@verify.checkfree`)
@@ -91,7 +91,7 @@ const TF_PTR_MASK UInt64 = 0xFFFFFFFFFFFFFFFEu64
 
 @mem.no_heap
 @verify.checkfree
-pub pure fn slab_class_size_bytes(cls SlabClassIdx) Int
+pub pure fn slab_class_size_bytes(cls SlabClassIdx) int
     ensures 16 <= result && result <= 2048 && result % 8 == 0
 {
     match cls.raw() {
@@ -120,7 +120,7 @@ pub pure fn slab_class_size_bytes(cls SlabClassIdx) Int
 
 @mem.no_heap
 @verify.checkfree
-pure fn slab_class_for_bytes_raw(bytes Int) Int
+pure fn slab_class_for_bytes_raw(bytes int) int
     requires 0 <= bytes
     ensures -1 <= result && result < SLAB_NUM_CLASSES
 {
@@ -170,7 +170,7 @@ pure fn slab_class_for_bytes_raw(bytes Int) Int
 }
 
 @verify.checkfree
-pub pure fn slab_class_for_bytes(bytes Int) Option[SlabClassIdx]
+pub pure fn slab_class_for_bytes(bytes int) Option[SlabClassIdx]
     requires 0 <= bytes
 {
     let raw = slab_class_for_bytes_raw(bytes)
@@ -180,7 +180,7 @@ pub pure fn slab_class_for_bytes(bytes Int) Option[SlabClassIdx]
 @mem.no_heap
 @verify.checkfree
 @verify.lean("packages/taut-rt/proofs/ZeroCSubwordAtomic.lean#thm_slab_page_blocks_fit")
-pub pure fn slab_blocks_per_page(block_size Int) Int
+pub pure fn slab_blocks_per_page(block_size int) int
     requires 16 <= block_size && block_size <= 2048
     ensures result >= 31 && result <= 4088
     ensures 128 + result * block_size <= 65536
@@ -190,12 +190,12 @@ pub pure fn slab_blocks_per_page(block_size Int) Int
 
 @mem.no_heap
 @verify.checkfree
-pure fn slab_page_hash(page_base VirtAddr) Int
+pure fn slab_page_hash(page_base VirtAddr) int
     ensures 0 <= result && result < DIR_SLOTS_COUNT
 {
-    let vpn = page_base.raw().wrapping_as(UInt64) >> 16u64
+    let vpn = page_base.raw().wrapping_as(u64) >> 16u64
     let mixed = vpn.wrapping_mul(11400714819323198485u64) >> 52u64
-    let idx = (mixed & 4095u64).wrapping_as(Int)
+    let idx = (mixed & 4095u64).wrapping_as(int)
     if idx < 0 { 0 } else if idx >= DIR_SLOTS_COUNT { 0 } else { idx }
 }
 
@@ -204,30 +204,30 @@ pure fn slab_page_hash(page_base VirtAddr) Int
 // =========================================================================
 
 @mem.no_heap
-fn zc_spin_acquire(lock_ptr MutPtr[Int]) {
+fn zc_spin_acquire(lock_ptr MutPtr[int]) {
     while unsafe { atomic_xchg_raw(lock_ptr, 1, 1) } != 0 {}
 }
 
 @mem.no_heap
-fn zc_spin_release(lock_ptr MutPtr[Int]) {
+fn zc_spin_release(lock_ptr MutPtr[int]) {
     unsafe { discard atomic_store_raw(lock_ptr, 0, 2) }
 }
 
 @mem.no_heap
 fn slab_dir_load() VirtAddr {
     let raw = unsafe { atomic_load_raw(static_addr(g_zc_slab_dir), 1) }
-    VirtAddr.from(raw.wrapping_as(USize))
+    VirtAddr.from(raw.wrapping_as(usize))
 }
 
 @mem.no_heap
-fn slab_dir_register(page_base VirtAddr) Bool {
+fn slab_dir_register(page_base VirtAddr) bool {
     if page_base.is_null() {
         return false
     }
     // Pre-allocate the 4096-slot directory outside the spinlock (A-08 zero alloc under spinlock).
     var pre_dir = null_virt_addr()
     if slab_dir_load().is_null() {
-        pre_dir = VirtAddr.from_mut_cvoid(pal_heap_calloc(DIR_SLOTS_COUNT.wrapping_as(USize), 8usize))
+        pre_dir = VirtAddr.from_mut_cvoid(pal_heap_calloc(DIR_SLOTS_COUNT.wrapping_as(usize), 8usize))
     }
     let lock_p = unsafe { static_addr(g_zc_slab_dir_lock) }
     zc_spin_acquire(lock_p)
@@ -236,12 +236,12 @@ fn slab_dir_register(page_base VirtAddr) Bool {
     if dir.is_null() && !pre_dir.is_null() {
         dir = pre_dir
         unused_dir = null_virt_addr()
-        unsafe { discard atomic_store_raw(static_addr(g_zc_slab_dir), dir.raw().wrapping_as(Int), 2) }
+        unsafe { discard atomic_store_raw(static_addr(g_zc_slab_dir), dir.raw().wrapping_as(int), 2) }
     }
     var inserted = false
     if !dir.is_null() {
         let h0 = slab_page_hash(page_base)
-        let target = page_base.raw().wrapping_as(Int)
+        let target = page_base.raw().wrapping_as(int)
         var step = 0
         while step < DIR_SLOTS_COUNT
             invariant 0 <= step && step <= DIR_SLOTS_COUNT
@@ -273,7 +273,7 @@ fn slab_dir_unregister(page_base VirtAddr) {
     let lock_p = unsafe { static_addr(g_zc_slab_dir_lock) }
     zc_spin_acquire(lock_p)
     let h0 = slab_page_hash(page_base)
-    let target = page_base.raw().wrapping_as(Int)
+    let target = page_base.raw().wrapping_as(int)
     var step = 0
     while step < DIR_SLOTS_COUNT
         invariant 0 <= step && step <= DIR_SLOTS_COUNT
@@ -297,7 +297,7 @@ fn slab_dir_unregister(page_base VirtAddr) {
 /// Wait-free 100% UB-free check whether `ptr` resides inside a live 64 KiB L1 slab page.
 @mem.no_heap
 @lean_model("proofs/lean4/PerceusSlabBiasedRcSoundness.lean#thm_free_dispatch_equivalent_to_ideal_directory")
-fn slab_dir_contains_addr(ptr VirtAddr) Bool {
+fn slab_dir_contains_addr(ptr VirtAddr) bool {
     if ptr.is_null() {
         return false
     }
@@ -310,7 +310,7 @@ fn slab_dir_contains_addr(ptr VirtAddr) Bool {
     if page_base.is_null() {
         return false
     }
-    let target = page_base.raw().wrapping_as(Int)
+    let target = page_base.raw().wrapping_as(int)
     let h0 = slab_page_hash(page_base)
     var step = 0
     while step < DIR_SLOTS_COUNT
@@ -338,11 +338,11 @@ fn ab_list_push_locked(page VirtAddr) {
     let head_p = unsafe { static_addr(g_zc_ab_head) }
     let tail_p = unsafe { static_addr(g_zc_ab_tail) }
     let old_head = unsafe { atomic_load_raw(head_p, 0) }
-    let self_i = page.raw().wrapping_as(Int)
+    let self_i = page.raw().wrapping_as(int)
     page.add_offset(TautSlabPageHdr.type.offset_of(ab_prev)).write_i64(0)
     page.add_offset(TautSlabPageHdr.type.offset_of(ab_next)).write_i64(old_head)
     if old_head != 0 {
-        let oh = VirtAddr.from(old_head.wrapping_as(USize))
+        let oh = VirtAddr.from(old_head.wrapping_as(usize))
         oh.add_offset(TautSlabPageHdr.type.offset_of(ab_prev)).write_i64(self_i)
     } else {
         unsafe { discard atomic_store_raw(tail_p, self_i, 2) }
@@ -360,13 +360,13 @@ fn ab_list_remove_locked(page VirtAddr) {
     let prev_i = page.add_offset(TautSlabPageHdr.type.offset_of(ab_prev)).read_i64()
     let next_i = page.add_offset(TautSlabPageHdr.type.offset_of(ab_next)).read_i64()
     if prev_i != 0 {
-        let pv = VirtAddr.from(prev_i.wrapping_as(USize))
+        let pv = VirtAddr.from(prev_i.wrapping_as(usize))
         pv.add_offset(TautSlabPageHdr.type.offset_of(ab_next)).write_i64(next_i)
     } else {
         unsafe { discard atomic_store_raw(head_p, next_i, 2) }
     }
     if next_i != 0 {
-        let nv = VirtAddr.from(next_i.wrapping_as(USize))
+        let nv = VirtAddr.from(next_i.wrapping_as(usize))
         nv.add_offset(TautSlabPageHdr.type.offset_of(ab_prev)).write_i64(prev_i)
     } else {
         unsafe { discard atomic_store_raw(tail_p, prev_i, 2) }
@@ -387,21 +387,21 @@ fn slab_page_release_os_page(page VirtAddr) {
 }
 
 @mem.no_heap
-fn slab_page_size_class(page VirtAddr) Int {
+fn slab_page_size_class(page VirtAddr) int {
     let meta = page.add_offset(TautSlabPageHdr.type.offset_of(block_count)).read_u32()
-    let raw = ((meta >> 16u32) & 0xFFu32).as(Int)
+    let raw = ((meta >> 16u32) & 0xFFu32).as(int)
     if raw < 0 || raw >= SLAB_NUM_CLASSES { -1 } else { raw }
 }
 
 @mem.no_heap
 @lean_model("proofs/lean4/TautRtRuntimeSoundness.lean#thm_slab_cache_empty_counter_nonneg")
-fn slab_cache_empty_count(cache VirtAddr) Int {
+fn slab_cache_empty_count(cache VirtAddr) int {
     cache.add_offset(TautMtCacheHdr.type.offset_of(pad_end)).read_i64()
 }
 
 @mem.no_heap
 @lean_model("proofs/lean4/TautRtRuntimeSoundness.lean#thm_slab_cache_empty_counter_nonneg")
-fn slab_cache_empty_add(cache VirtAddr, delta Int) {
+fn slab_cache_empty_add(cache VirtAddr, delta int) {
     let p = cache.add_offset(TautMtCacheHdr.type.offset_of(pad_end))
     let next = p.read_i64().wrapping_add(delta)
     p.write_i64(if next < 0 { 0 } else { next })
@@ -409,23 +409,23 @@ fn slab_cache_empty_add(cache VirtAddr, delta Int) {
 
 @mem.no_heap
 @lean_model("proofs/lean4/TautRtRuntimeSoundness.lean#thm_slab_page_list_unlink_and_head")
-fn slab_page_unlink(cache VirtAddr, cls_raw Int, page VirtAddr)
+fn slab_page_unlink(cache VirtAddr, cls_raw int, page VirtAddr)
     requires 0 <= cls_raw && cls_raw < SLAB_NUM_CLASSES
 {
     let slot_addr = cache.add_offset(MT_CACHE_SLAB_OFF + cls_raw * 8)
     let prev = VirtAddr.from(
-        page.add_offset(TautSlabPageHdr.type.offset_of(prev)).read_i64().wrapping_as(USize),
+        page.add_offset(TautSlabPageHdr.type.offset_of(prev)).read_i64().wrapping_as(usize),
     )
     let next = VirtAddr.from(
-        page.add_offset(TautSlabPageHdr.type.offset_of(next)).read_i64().wrapping_as(USize),
+        page.add_offset(TautSlabPageHdr.type.offset_of(next)).read_i64().wrapping_as(usize),
     )
     if !prev.is_null() {
-        prev.add_offset(TautSlabPageHdr.type.offset_of(next)).write_i64(next.raw().wrapping_as(Int))
+        prev.add_offset(TautSlabPageHdr.type.offset_of(next)).write_i64(next.raw().wrapping_as(int))
     } else {
-        slot_addr.write_i64(next.raw().wrapping_as(Int))
+        slot_addr.write_i64(next.raw().wrapping_as(int))
     }
     if !next.is_null() {
-        next.add_offset(TautSlabPageHdr.type.offset_of(prev)).write_i64(prev.raw().wrapping_as(Int))
+        next.add_offset(TautSlabPageHdr.type.offset_of(prev)).write_i64(prev.raw().wrapping_as(int))
     }
     page.add_offset(TautSlabPageHdr.type.offset_of(prev)).write_i64(0)
     page.add_offset(TautSlabPageHdr.type.offset_of(next)).write_i64(0)
@@ -433,22 +433,22 @@ fn slab_page_unlink(cache VirtAddr, cls_raw Int, page VirtAddr)
 
 @mem.no_heap
 @lean_model("proofs/lean4/TautRtRuntimeSoundness.lean#thm_slab_page_list_unlink_and_head")
-fn slab_page_move_to_head(cache VirtAddr, cls_raw Int, page VirtAddr)
+fn slab_page_move_to_head(cache VirtAddr, cls_raw int, page VirtAddr)
     requires 0 <= cls_raw && cls_raw < SLAB_NUM_CLASSES
 {
     let slot_addr = cache.add_offset(MT_CACHE_SLAB_OFF + cls_raw * 8)
-    let head = VirtAddr.from(slot_addr.read_i64().wrapping_as(USize))
+    let head = VirtAddr.from(slot_addr.read_i64().wrapping_as(usize))
     if head == page {
         return
     }
     slab_page_unlink(cache, cls_raw, page)
-    let cur_head = VirtAddr.from(slot_addr.read_i64().wrapping_as(USize))
+    let cur_head = VirtAddr.from(slot_addr.read_i64().wrapping_as(usize))
     page.add_offset(TautSlabPageHdr.type.offset_of(prev)).write_i64(0)
-    page.add_offset(TautSlabPageHdr.type.offset_of(next)).write_i64(cur_head.raw().wrapping_as(Int))
+    page.add_offset(TautSlabPageHdr.type.offset_of(next)).write_i64(cur_head.raw().wrapping_as(int))
     if !cur_head.is_null() {
-        cur_head.add_offset(TautSlabPageHdr.type.offset_of(prev)).write_i64(page.raw().wrapping_as(Int))
+        cur_head.add_offset(TautSlabPageHdr.type.offset_of(prev)).write_i64(page.raw().wrapping_as(int))
     }
-    slot_addr.write_i64(page.raw().wrapping_as(Int))
+    slot_addr.write_i64(page.raw().wrapping_as(int))
 }
 
 @mem.no_heap
@@ -463,7 +463,7 @@ fn slab_page_unmark_empty(cache VirtAddr, page VirtAddr) {
 
 @mem.no_heap
 @lean_model("proofs/lean4/PerceusSlabBiasedRcSoundness.lean#thm_slab_page_dir_flag_selective_unregister")
-fn slab_page_detach_and_release(cache VirtAddr, cls_raw Int, page VirtAddr)
+fn slab_page_detach_and_release(cache VirtAddr, cls_raw int, page VirtAddr)
     requires 0 <= cls_raw && cls_raw < SLAB_NUM_CLASSES
 {
     slab_page_unmark_empty(cache, page)
@@ -474,14 +474,14 @@ fn slab_page_detach_and_release(cache VirtAddr, cls_raw Int, page VirtAddr)
 
 @mem.no_heap
 @lean_model("proofs/lean4/TautRtRuntimeSoundness.lean#thm_slab_page_empty_reserve_reclaim")
-fn slab_page_evict_one_empty(cache VirtAddr, skip_cls Int) Bool {
+fn slab_page_evict_one_empty(cache VirtAddr, skip_cls int) bool {
     var c = 0
     while c < SLAB_NUM_CLASSES
         invariant 0 <= c && c <= SLAB_NUM_CLASSES
     {
         if c != skip_cls {
             let slot_addr = cache.add_offset(MT_CACHE_SLAB_OFF + c * 8)
-            let head = VirtAddr.from(slot_addr.read_i64().wrapping_as(USize))
+            let head = VirtAddr.from(slot_addr.read_i64().wrapping_as(usize))
             if !head.is_null()
                 && head.add_offset(TautSlabPageHdr.type.offset_of(pad_cl0)).read_i64() != 0
                 && head.add_offset(TautSlabPageHdr.type.offset_of(local_used)).read_u32() == 0u32
@@ -513,7 +513,7 @@ fn slab_page_maybe_reclaim_empty(cache VirtAddr, page VirtAddr) {
         return
     }
     let slot_addr = cache.add_offset(MT_CACHE_SLAB_OFF + cls_raw * 8)
-    let head = VirtAddr.from(slot_addr.read_i64().wrapping_as(USize))
+    let head = VirtAddr.from(slot_addr.read_i64().wrapping_as(usize))
     let cls_has_other_empty = head != page
         && !head.is_null()
         && head.add_offset(TautSlabPageHdr.type.offset_of(pad_cl0)).read_i64() != 0
@@ -532,7 +532,7 @@ fn slab_page_maybe_reclaim_empty(cache VirtAddr, page VirtAddr) {
 /// (including the hot reserve), returning the number of OS pages released (`taut_zc_slab_trim`).
 @mem.no_heap
 @lean_model("proofs/lean4/TautRtRuntimeSoundness.lean#thm_slab_page_empty_reserve_reclaim")
-fn slab_trim_cache(cache VirtAddr) Int {
+fn slab_trim_cache(cache VirtAddr) int {
     if cache.is_null() {
         return 0
     }
@@ -542,13 +542,13 @@ fn slab_trim_cache(cache VirtAddr) Int {
         invariant 0 <= cls && cls <= SLAB_NUM_CLASSES
     {
         let slot_addr = cache.add_offset(MT_CACHE_SLAB_OFF + cls * 8)
-        var page = VirtAddr.from(slot_addr.read_i64().wrapping_as(USize))
+        var page = VirtAddr.from(slot_addr.read_i64().wrapping_as(usize))
         var guard = 0
         while !page.is_null() && guard < SLAB_LIST_TRAVERSE_LIMIT
             invariant 0 <= guard && guard <= SLAB_LIST_TRAVERSE_LIMIT
         {
             let nxt = VirtAddr.from(
-                page.add_offset(TautSlabPageHdr.type.offset_of(next)).read_i64().wrapping_as(USize),
+                page.add_offset(TautSlabPageHdr.type.offset_of(next)).read_i64().wrapping_as(usize),
             )
             slab_page_drain_remote(page)
             if page.add_offset(TautSlabPageHdr.type.offset_of(local_used)).read_u32() == 0u32 {
@@ -565,19 +565,19 @@ fn slab_trim_cache(cache VirtAddr) Int {
 
 @mem.no_heap
 @lean_model("proofs/lean4/TautRtRuntimeSoundness.lean#thm_slab_page_remote_splice_preserves_count")
-fn slab_page_splice_remote(page VirtAddr, raw_list UInt64) UInt32 {
+fn slab_page_splice_remote(page VirtAddr, raw_list u64) u32 {
     let head_u = raw_list & TF_PTR_MASK
-    var cur = VirtAddr.from(head_u.wrapping_as(USize))
-    var count UInt32 = 0u32
+    var cur = VirtAddr.from(head_u.wrapping_as(usize))
+    var count u32 = 0u32
     var steps = 0
     while !cur.is_null() && steps < 4096
         invariant 0 <= steps && steps <= 4096
     {
-        let nxt = VirtAddr.from(cur.read_i64().wrapping_as(USize))
+        let nxt = VirtAddr.from(cur.read_i64().wrapping_as(usize))
         let lf_off = TautSlabPageHdr.type.offset_of(local_free)
         let old_lf = page.add_offset(lf_off).read_i64()
         cur.write_i64(old_lf)
-        page.add_offset(lf_off).write_i64(cur.raw().wrapping_as(Int))
+        page.add_offset(lf_off).write_i64(cur.raw().wrapping_as(int))
         count = count.wrapping_add(1u32)
         cur = nxt
         steps += 1
@@ -591,11 +591,11 @@ fn slab_page_splice_remote(page VirtAddr, raw_list UInt64) UInt32 {
 @mem.no_heap
 fn slab_page_drain_remote(page VirtAddr) {
     let tf_p = page.add_offset(TautSlabPageHdr.type.offset_of(thread_free)).as_mut_i64()
-    let cur_tf = unsafe { atomic_load_raw(tf_p, 0) }.wrapping_as(UInt64)
+    let cur_tf = unsafe { atomic_load_raw(tf_p, 0) }.wrapping_as(u64)
     if (cur_tf & TF_PTR_MASK) == 0u64 {
         return
     }
-    let list_raw = unsafe { atomic_xchg_raw(tf_p, 0, 3) }.wrapping_as(UInt64)
+    let list_raw = unsafe { atomic_xchg_raw(tf_p, 0, 3) }.wrapping_as(u64)
     discard slab_page_splice_remote(page, list_raw)
 }
 
@@ -614,14 +614,14 @@ fn slab_abandon_cache_pages(cache VirtAddr) {
         invariant 0 <= cls && cls <= SLAB_NUM_CLASSES
     {
         let slot_addr = cache.add_offset(MT_CACHE_SLAB_OFF + cls * 8)
-        var page = VirtAddr.from(slot_addr.read_i64().wrapping_as(USize))
+        var page = VirtAddr.from(slot_addr.read_i64().wrapping_as(usize))
         slot_addr.write_i64(0)
         var guard = 0
         while !page.is_null() && guard < SLAB_LIST_TRAVERSE_LIMIT
             invariant 0 <= guard && guard <= SLAB_LIST_TRAVERSE_LIMIT
         {
             let nxt = VirtAddr.from(
-                page.add_offset(TautSlabPageHdr.type.offset_of(next)).read_i64().wrapping_as(USize),
+                page.add_offset(TautSlabPageHdr.type.offset_of(next)).read_i64().wrapping_as(usize),
             )
             page.add_offset(TautSlabPageHdr.type.offset_of(next)).write_i64(0)
             page.add_offset(TautSlabPageHdr.type.offset_of(prev)).write_i64(0)
@@ -630,7 +630,7 @@ fn slab_abandon_cache_pages(cache VirtAddr) {
             let own_p = page.add_offset(TautSlabPageHdr.type.offset_of(owner_tid)).as_mut_i64()
 
             zc_spin_acquire(ab_lock)
-            let old_tf = unsafe { atomic_xchg_raw(tf_p, TF_ABANDONED_BIT.wrapping_as(Int), 3) }.wrapping_as(UInt64)
+            let old_tf = unsafe { atomic_xchg_raw(tf_p, TF_ABANDONED_BIT.wrapping_as(int), 3) }.wrapping_as(u64)
             discard slab_page_splice_remote(page, old_tf)
             unsafe { discard atomic_store_raw(own_p, 0, 2) }
             let remaining = page.add_offset(TautSlabPageHdr.type.offset_of(local_used)).read_u32()
@@ -658,7 +658,7 @@ fn slab_abandon_cache_pages(cache VirtAddr) {
 @lean_model("proofs/lean4/TautRtRuntimeSoundness.lean#thm_slab_page_take_block_within_page")
 fn slab_page_take_block(cache VirtAddr, page VirtAddr) VirtAddr {
     let lf_addr = page.add_offset(TautSlabPageHdr.type.offset_of(local_free))
-    let blk = VirtAddr.from(lf_addr.read_i64().wrapping_as(USize))
+    let blk = VirtAddr.from(lf_addr.read_i64().wrapping_as(usize))
     if !blk.is_null() {
         lf_addr.write_i64(blk.read_i64())
         let u_addr = page.add_offset(TautSlabPageHdr.type.offset_of(local_used))
@@ -671,11 +671,11 @@ fn slab_page_take_block(cache VirtAddr, page VirtAddr) VirtAddr {
     }
     let cur_addr = page.add_offset(TautSlabPageHdr.type.offset_of(bump_cur))
     let end_addr = page.add_offset(TautSlabPageHdr.type.offset_of(bump_end))
-    let cur = VirtAddr.from(cur_addr.read_i64().wrapping_as(USize))
-    let end = VirtAddr.from(end_addr.read_i64().wrapping_as(USize))
+    let cur = VirtAddr.from(cur_addr.read_i64().wrapping_as(usize))
+    let end = VirtAddr.from(end_addr.read_i64().wrapping_as(usize))
     if cur.raw() < end.raw() {
-        let bs = page.add_offset(TautSlabPageHdr.type.offset_of(block_size)).read_u32().as(USize)
-        cur_addr.write_i64(cur.add_bytes(bs).raw().wrapping_as(Int))
+        let bs = page.add_offset(TautSlabPageHdr.type.offset_of(block_size)).read_u32().as(usize)
+        cur_addr.write_i64(cur.add_bytes(bs).raw().wrapping_as(int))
         let u_addr = page.add_offset(TautSlabPageHdr.type.offset_of(local_used))
         let u = u_addr.read_u32()
         u_addr.write_u32(u.wrapping_add(1u32))
@@ -688,19 +688,19 @@ fn slab_page_take_block(cache VirtAddr, page VirtAddr) VirtAddr {
 }
 
 @mem.no_heap
-fn slab_alloc_small_core(cache VirtAddr, bytes Int, register_dir Bool) USize {
+fn slab_alloc_small_core(cache VirtAddr, bytes int, register_dir bool) usize {
     if bytes < 0 {
         return 0usize
     }
     let cls_raw = slab_class_for_bytes_raw(bytes)
     if cls_raw < 0 {
-        let hp = VirtAddr.from_mut_cvoid(pal_heap_calloc(1usize, bytes.wrapping_as(USize)))
+        let hp = VirtAddr.from_mut_cvoid(pal_heap_calloc(1usize, bytes.wrapping_as(usize)))
         return slab_pack_alloc_result(hp.raw(), false)
     }
     let cls = SlabClassIdx.from(cls_raw)
     let bs = slab_class_size_bytes(cls)
     let slot_addr = cache.add_offset(MT_CACHE_SLAB_OFF + cls_raw * 8)
-    let active = VirtAddr.from(slot_addr.read_i64().wrapping_as(USize))
+    let active = VirtAddr.from(slot_addr.read_i64().wrapping_as(usize))
     if !active.is_null() {
         let blk = slab_page_take_block(cache, active)
         if !blk.is_null() {
@@ -713,14 +713,14 @@ fn slab_alloc_small_core(cache VirtAddr, bytes Int, register_dir Bool) USize {
         }
         // Cold path: scan existing class pages (draining remote frees) before mapping a new 64 KiB page.
         var scan = VirtAddr.from(
-            active.add_offset(TautSlabPageHdr.type.offset_of(next)).read_i64().wrapping_as(USize),
+            active.add_offset(TautSlabPageHdr.type.offset_of(next)).read_i64().wrapping_as(usize),
         )
         var steps = 0
         while !scan.is_null() && steps < 64
             invariant 0 <= steps && steps <= 64
         {
             let next_scan = VirtAddr.from(
-                scan.add_offset(TautSlabPageHdr.type.offset_of(next)).read_i64().wrapping_as(USize),
+                scan.add_offset(TautSlabPageHdr.type.offset_of(next)).read_i64().wrapping_as(usize),
             )
             var reused = slab_page_take_block(cache, scan)
             if reused.is_null() {
@@ -740,14 +740,14 @@ fn slab_alloc_small_core(cache VirtAddr, bytes Int, register_dir Bool) USize {
     let raw_page = pal_vm_alloc_page_64k()
     let page = VirtAddr.from_mut_cvoid(raw_page)
     if page.is_null() {
-        let hp = VirtAddr.from_mut_cvoid(pal_heap_calloc(1usize, bs.wrapping_as(USize)))
+        let hp = VirtAddr.from_mut_cvoid(pal_heap_calloc(1usize, bs.wrapping_as(usize)))
         return slab_pack_alloc_result(hp.raw(), false)
     }
-    var in_dir UInt64 = 0u64
+    var in_dir u64 = 0u64
     if register_dir {
         if !slab_dir_register(page) {
             pal_vm_free_page_64k(raw_page)
-            let hp = VirtAddr.from_mut_cvoid(pal_heap_calloc(1usize, bs.wrapping_as(USize)))
+            let hp = VirtAddr.from_mut_cvoid(pal_heap_calloc(1usize, bs.wrapping_as(usize)))
             return slab_pack_alloc_result(hp.raw(), false)
         }
         in_dir = 1u64
@@ -757,19 +757,19 @@ fn slab_alloc_small_core(cache VirtAddr, bytes Int, register_dir Bool) USize {
     let cnt = slab_blocks_per_page(bs)
     let start = page.add_offset(SLAB_PAGE_HDR_BYTES)
     let end = start.add_offset(cnt * bs)
-    let owner = cache.add_offset(TautMtCacheHdr.type.offset_of(owner_tid)).read_u32().as(Int)
-    let meta = (cnt.wrapping_as(UInt32) & 0xFFFFu32) | ((cls_raw.wrapping_as(UInt32) & 0xFFu32) << 16u32)
+    let owner = cache.add_offset(TautMtCacheHdr.type.offset_of(owner_tid)).read_u32().as(int)
+    let meta = (cnt.wrapping_as(u32) & 0xFFFFu32) | ((cls_raw.wrapping_as(u32) & 0xFFu32) << 16u32)
 
     page.add_offset(TautSlabPageHdr.type.offset_of(local_free)).write_i64(0)
-    page.add_offset(TautSlabPageHdr.type.offset_of(bump_cur)).write_i64(start.raw().wrapping_as(Int))
-    page.add_offset(TautSlabPageHdr.type.offset_of(bump_end)).write_i64(end.raw().wrapping_as(Int))
-    page.add_offset(TautSlabPageHdr.type.offset_of(next)).write_i64(active.raw().wrapping_as(Int))
+    page.add_offset(TautSlabPageHdr.type.offset_of(bump_cur)).write_i64(start.raw().wrapping_as(int))
+    page.add_offset(TautSlabPageHdr.type.offset_of(bump_end)).write_i64(end.raw().wrapping_as(int))
+    page.add_offset(TautSlabPageHdr.type.offset_of(next)).write_i64(active.raw().wrapping_as(int))
     page.add_offset(TautSlabPageHdr.type.offset_of(prev)).write_i64(0)
     if !active.is_null() {
-        active.add_offset(TautSlabPageHdr.type.offset_of(prev)).write_i64(page.raw().wrapping_as(Int))
+        active.add_offset(TautSlabPageHdr.type.offset_of(prev)).write_i64(page.raw().wrapping_as(int))
     }
     page.add_offset(TautSlabPageHdr.type.offset_of(local_used)).write_u32(0u32)
-    page.add_offset(TautSlabPageHdr.type.offset_of(block_size)).write_u32(bs.wrapping_as(UInt32))
+    page.add_offset(TautSlabPageHdr.type.offset_of(block_size)).write_u32(bs.wrapping_as(u32))
     page.add_offset(TautSlabPageHdr.type.offset_of(block_count)).write_u32(meta)
     page.add_offset(TautSlabPageHdr.type.offset_of(magic)).write_u32(PAGE_MAGIC_TSLB)
     page.add_offset(TautSlabPageHdr.type.offset_of(pad_cl0)).write_i64(0)
@@ -781,7 +781,7 @@ fn slab_alloc_small_core(cache VirtAddr, bytes Int, register_dir Bool) USize {
         discard atomic_store_raw(page.add_offset(TautSlabPageHdr.type.offset_of(owner_tid)).as_mut_i64(), owner, 2)
     }
 
-    slot_addr.write_i64(page.raw().wrapping_as(Int))
+    slot_addr.write_i64(page.raw().wrapping_as(int))
     slab_pack_alloc_result(slab_page_take_block(cache, page).raw(), true)
 }
 
@@ -790,14 +790,14 @@ fn slab_alloc_small_core(cache VirtAddr, bytes Int, register_dir Bool) USize {
 /// ZERO `g_zc_slab_dir_lock`, and ZERO 4,096-page (256 MiB) ceiling.
 @mem.no_heap
 @lean_model("proofs/lean4/PerceusSlabBiasedRcSoundness.lean#thm_unbounded_slab_pages_exceed_4096_ceiling")
-fn slab_alloc_small_obj(cache VirtAddr, bytes Int) USize {
+fn slab_alloc_small_obj(cache VirtAddr, bytes int) usize {
     slab_alloc_small_core(cache, bytes, false)
 }
 
 /// Legacy untyped raw slab allocator registering pages in the global 4,096-slot directory.
 @mem.no_heap
 @lean_model("proofs/lean4/TautRtRuntimeSoundness.lean#thm_slab_page_take_block_within_page")
-fn slab_alloc_small(cache VirtAddr, bytes Int) VirtAddr {
+fn slab_alloc_small(cache VirtAddr, bytes int) VirtAddr {
     slab_unpack_alloc_addr(slab_alloc_small_core(cache, bytes, true))
 }
 
@@ -810,12 +810,12 @@ fn slab_free_known_slab(cache VirtAddr, ptr VirtAddr) {
     }
     let page_mask = 65535usize
     let page_off = ptr.raw() & page_mask
-    if page_off < SLAB_PAGE_HDR_BYTES.wrapping_as(USize) {
+    if page_off < SLAB_PAGE_HDR_BYTES.wrapping_as(usize) {
         return
     }
     let page = VirtAddr.from(ptr.raw() & (~page_mask))
     let my_tid = if !cache.is_null() {
-        cache.add_offset(TautMtCacheHdr.type.offset_of(owner_tid)).read_u32().as(Int)
+        cache.add_offset(TautMtCacheHdr.type.offset_of(owner_tid)).read_u32().as(int)
     } else {
         0
     }
@@ -826,7 +826,7 @@ fn slab_free_known_slab(cache VirtAddr, ptr VirtAddr) {
     if my_tid != 0 && my_tid == own_tid {
         let lf_addr = page.add_offset(TautSlabPageHdr.type.offset_of(local_free))
         ptr.write_i64(lf_addr.read_i64())
-        lf_addr.write_i64(ptr.raw().wrapping_as(Int))
+        lf_addr.write_i64(ptr.raw().wrapping_as(int))
         let u_addr = page.add_offset(TautSlabPageHdr.type.offset_of(local_used))
         let u = u_addr.read_u32()
         let new_u = if u > 0u32 { u.wrapping_sub(1u32) } else { 0u32 }
@@ -839,19 +839,19 @@ fn slab_free_known_slab(cache VirtAddr, ptr VirtAddr) {
 
     // Cross-thread remote free: lock-free CAS on active owner, or serialized reclamation on abandoned page.
     let tf_p = page.add_offset(TautSlabPageHdr.type.offset_of(thread_free)).as_mut_i64()
-    let ptr_i = ptr.raw().wrapping_as(Int)
+    let ptr_i = ptr.raw().wrapping_as(int)
     while true {
-        let old_tf = unsafe { atomic_load_raw(tf_p, 1) }.wrapping_as(UInt64)
+        let old_tf = unsafe { atomic_load_raw(tf_p, 1) }.wrapping_as(u64)
         if (old_tf & TF_ABANDONED_BIT) == 0u64 {
-            ptr.write_i64((old_tf & TF_PTR_MASK).wrapping_as(Int))
-            let prev = unsafe { atomic_cas_val_raw(tf_p, old_tf.wrapping_as(Int), ptr_i, 3, 1) }
-            if prev == old_tf.wrapping_as(Int) {
+            ptr.write_i64((old_tf & TF_PTR_MASK).wrapping_as(int))
+            let prev = unsafe { atomic_cas_val_raw(tf_p, old_tf.wrapping_as(int), ptr_i, 3, 1) }
+            if prev == old_tf.wrapping_as(int) {
                 return
             }
         } else {
             let ab_lock = unsafe { static_addr(g_zc_ab_lock) }
             zc_spin_acquire(ab_lock)
-            let cur_tf = unsafe { atomic_load_raw(tf_p, 1) }.wrapping_as(UInt64)
+            let cur_tf = unsafe { atomic_load_raw(tf_p, 1) }.wrapping_as(u64)
             if (cur_tf & TF_ABANDONED_BIT) == 0u64 {
                 zc_spin_release(ab_lock)
                 continue

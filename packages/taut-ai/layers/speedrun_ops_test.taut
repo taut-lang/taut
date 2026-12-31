@@ -10,12 +10,12 @@ import std.testing
 
 @test
 fn test_layers_ftdd_nan_inf_abs_ln_exp_regressions() {
-    let nan32 Float32 = 0.0f32 / 0.0f32
-    let pos_inf32 Float32 = 1.0f32 / 0.0f32
-    let neg_inf32 Float32 = -1.0f32 / 0.0f32
-    let nan64 Float = 0.0 / 0.0
-    let pos_inf64 Float = 1.0 / 0.0
-    let neg_inf64 Float = -1.0 / 0.0
+    let nan32 f32 = 0.0f32 / 0.0f32
+    let pos_inf32 f32 = 1.0f32 / 0.0f32
+    let neg_inf32 f32 = -1.0f32 / 0.0f32
+    let nan64 float = 0.0 / 0.0
+    let pos_inf64 float = 1.0 / 0.0
+    let neg_inf64 float = -1.0 / 0.0
 
     // 1. Regression: `abs_f32(NaN)` previously returned NaN; now returns 0.0f32 >= 0.0f32.
     let a_nan = abs_f32(nan32)
@@ -74,7 +74,7 @@ fn test_layers_ftdd_nan_inf_abs_ln_exp_regressions() {
 
 @test
 fn test_layers_ftdd_softcap_relu_rope_qknorm_contracts() {
-    let nan32 Float32 = 0.0f32 / 0.0f32
+    let nan32 f32 = 0.0f32 / 0.0f32
 
     // Softcap bounds & gradient contraction |softcap_grad(x, cap, dy)| <= |dy|
     let sc_nan = softcap(nan32, 30.0f32)
@@ -98,7 +98,7 @@ fn test_layers_ftdd_softcap_relu_rope_qknorm_contracts() {
     testing.assert_true(RotaryEmbedding.new(16, 258).is_err(), "RoPE rejects head_dim > 256")
     match RotaryEmbedding.new(16, 8) {
         Ok(rope) => {
-            let x List[Float32] = [
+            let x List[f32] = [
                 1.0f32, -0.5f32, 0.25f32, 2.0f32, -1.5f32, 0.75f32, 0.5f32, -0.25f32,
                 -0.8f32, 1.2f32, -0.4f32, 0.6f32, 1.1f32, -0.9f32, 0.3f32, -1.4f32,
             ]
@@ -125,8 +125,8 @@ fn test_layers_ftdd_softcap_relu_rope_qknorm_contracts() {
     testing.assert_true(QkNorm.new(8, -1.0f32).is_err(), "QkNorm rejects negative eps")
     match QkNorm.new(4) {
         Ok(qn) => {
-            let q List[Float32] = [3.0f32, -4.0f32, 1.0f32, 2.0f32, -2.0f32, 5.0f32, -1.0f32, 0.5f32]
-            let k List[Float32] = [-1.0f32, 2.0f32, -3.0f32, 4.0f32, 0.25f32, -0.5f32, 1.5f32, -2.5f32]
+            let q List[f32] = [3.0f32, -4.0f32, 1.0f32, 2.0f32, -2.0f32, 5.0f32, -1.0f32, 0.5f32]
+            let k List[f32] = [-1.0f32, 2.0f32, -3.0f32, 4.0f32, 0.25f32, -0.5f32, 1.5f32, -2.5f32]
             var q_out = zeros_f32(8)
             var k_out = zeros_f32(8)
             var scales = zeros_f32(2)

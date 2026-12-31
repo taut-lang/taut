@@ -6,11 +6,11 @@ import std.ffi
 import std.text
 import taut_compiler.syntax
 
-pub const MAX_MC_INT Int = 9223372036854775807
-pub const DEFAULT_MAX_STATES Int = 10000
+pub const MAX_MC_INT int = 9223372036854775807
+pub const DEFAULT_MAX_STATES int = 10000
 
 /// Checked saturating non-negative increment for bounded loop counters.
-pub pure fn mc_step_inc(i Int) Int
+pub pure fn mc_step_inc(i int) int
     ensures result >= 0
 {
     if i < 0 {
@@ -23,7 +23,7 @@ pub pure fn mc_step_inc(i Int) Int
 }
 
 /// Checked non-negative decrement bounded below by 0.
-pub pure fn mc_step_dec(i Int) Int
+pub pure fn mc_step_dec(i int) int
     ensures result >= 0
 {
     if i <= 0 { 0 } else { i - 1 }
@@ -34,20 +34,20 @@ pub pure fn mc_step_dec(i Int) Int
 // ============================================================================
 
 @derive(Eq, Ord, Hash, Display)
-pub type StateId = Int where self >= 0
+pub type StateId = int where self >= 0
 
 @derive(Eq, Ord, Hash, Display)
-pub type EdgeId = Int where self >= 0
+pub type EdgeId = int where self >= 0
 
 @derive(Eq, Ord, Hash, Display)
-pub type McValId = Int where self >= 0
+pub type McValId = int where self >= 0
 
 impl StateId {
     pub pure fn init() StateId {
         StateId.from(0)
     }
 
-    pub pure fn at(idx Int) StateId
+    pub pure fn at(idx int) StateId
         requires idx >= 0
         ensures result.raw() == idx
     {
@@ -56,7 +56,7 @@ impl StateId {
 }
 
 impl EdgeId {
-    pub pure fn at(idx Int) EdgeId
+    pub pure fn at(idx int) EdgeId
         requires idx >= 0
         ensures result.raw() == idx
     {
@@ -69,7 +69,7 @@ impl McValId {
         McValId.from(0)
     }
 
-    pub pure fn is_some(self) Bool {
+    pub pure fn is_some(self) bool {
         self.raw() >= 1
     }
 }
@@ -78,7 +78,7 @@ impl McValId {
 // Closed `@ffi.repr(UInt8)` Model-Checker Enums (0 `_ =>` wildcards)
 // ============================================================================
 
-@ffi.repr(UInt8)
+@ffi.repr(u8)
 @derive(EnumName)
 pub enum McVerdict {
     ExhaustiveInModel = 0
@@ -89,7 +89,7 @@ pub enum McVerdict {
 
 impl McVerdict {
     @deny(wildcard_match)
-    pub pure fn is_exhaustive(self) Bool {
+    pub pure fn is_exhaustive(self) bool {
         match self {
             ExhaustiveInModel => true
             CounterexampleFound | Unknown | SpecError => false
@@ -97,7 +97,7 @@ impl McVerdict {
     }
 
     @deny(wildcard_match)
-    pub pure fn is_counterexample(self) Bool {
+    pub pure fn is_counterexample(self) bool {
         match self {
             CounterexampleFound => true
             ExhaustiveInModel | Unknown | SpecError => false
@@ -105,7 +105,7 @@ impl McVerdict {
     }
 
     @deny(wildcard_match)
-    pub pure fn is_unknown(self) Bool {
+    pub pure fn is_unknown(self) bool {
         match self {
             Unknown => true
             ExhaustiveInModel | CounterexampleFound | SpecError => false
@@ -123,7 +123,7 @@ impl McVerdict {
     }
 }
 
-@ffi.repr(UInt8)
+@ffi.repr(u8)
 @derive(EnumName)
 pub enum McViolationKind {
     SafetyInvariant = 0
@@ -139,7 +139,7 @@ pub enum McViolationKind {
 
 impl McViolationKind {
     @deny(wildcard_match)
-    pub pure fn is_liveness(self) Bool {
+    pub pure fn is_liveness(self) bool {
         match self {
             EventuallyLiveness | LeadsToLiveness => true
             SafetyInvariant | TransitionInvariant | Deadlock | WitnessUnreachable | BoundExceeded | EvalFailure
@@ -163,7 +163,7 @@ impl McViolationKind {
     }
 }
 
-@ffi.repr(UInt8)
+@ffi.repr(u8)
 @derive(EnumName)
 pub enum McFairnessKind {
     WeakFair = 0
@@ -172,7 +172,7 @@ pub enum McFairnessKind {
 
 impl McFairnessKind {
     @deny(wildcard_match)
-    pub pure fn is_strong(self) Bool {
+    pub pure fn is_strong(self) bool {
         match self {
             StrongFair => true
             WeakFair => false
@@ -188,7 +188,7 @@ impl McFairnessKind {
     }
 }
 
-@ffi.repr(UInt8)
+@ffi.repr(u8)
 @derive(EnumName)
 pub enum McValKind {
     MvUnit = 0
@@ -210,11 +210,11 @@ pub enum McValKind {
 pub record McFairAction {
     pub kind        McFairnessKind
     pub action_name Text
-    pub per_event   Bool
+    pub per_event   bool
 }
 
 impl McFairAction {
-    pub pure fn new(kind McFairnessKind, action_name Text, per_event Bool) McFairAction {
+    pub pure fn new(kind McFairnessKind, action_name Text, per_event bool) McFairAction {
         McFairAction {
             kind = kind
             action_name = action_name
@@ -247,15 +247,15 @@ pub record McSpec {
     pub init_fn          Text
     pub events_fn        Text
     pub step_fn          Text
-    pub is_fault_step    Bool
+    pub is_fault_step    bool
     pub invariants       List[Text]
     pub witnesses        List[Text]
     pub eventually       List[Text]
     pub leads_to         List[McLeadsTo]
     pub fairness         List[McFairAction]
-    pub max_states       Int
-    pub max_depth        Option[Int]
-    pub deadlock_free    Bool
+    pub max_states       int
+    pub max_depth        Option[int]
+    pub deadlock_free    bool
     pub expect_violation Option[Text]
     pub baseline         Option[Text]
     pub fault_action     Option[Text]
@@ -263,11 +263,11 @@ pub record McSpec {
 }
 
 impl McSpec {
-    pub pure fn has_liveness(self) Bool {
+    pub pure fn has_liveness(self) bool {
         len(self.eventually) > 0 || len(self.leads_to) > 0
     }
 
-    pub pure fn expects_failure(self) Bool {
+    pub pure fn expects_failure(self) bool {
         self.expect_violation.is_some()
     }
 }
@@ -285,7 +285,7 @@ impl McSpecExtractor {
         McSpecExtractor { arena = arena }
     }
 
-    pub pure fn is_valid_mc_key(k Text) Bool {
+    pub pure fn is_valid_mc_key(k Text) bool {
         k.match(
             "machine" | "name" | "case" | "init" | "events" | "step" | "fault_step" | "invariants" | "witnesses"
             | "eventually" | "leads_to" | "weak_fair" | "wf" | "strong_fair" | "sf" | "max_states" | "max_depth"
@@ -293,7 +293,7 @@ impl McSpecExtractor {
         )
     }
 
-    pure fn is_model_check_attr(path Text) Bool {
+    pure fn is_model_check_attr(path Text) bool {
         path.match("verify.model_check" | "std.verify.model_check" | "model_check")
             || path.ends_with(".model_check")
     }
@@ -349,7 +349,7 @@ impl McSpecExtractor {
         }
     }
 
-    pure fn expr_path_text_depth(self, eid syntax.ExprId, depth Int) Text {
+    pure fn expr_path_text_depth(self, eid syntax.ExprId, depth int) Text {
         if depth > 64 {
             return ""
         }
@@ -379,7 +379,7 @@ impl McSpecExtractor {
         self.expr_path_text_depth(eid, 0)
     }
 
-    pure fn parse_pos_int_expr(self, eid syntax.ExprId, key Text) Result[Int, Text] {
+    pure fn parse_pos_int_expr(self, eid syntax.ExprId, key Text) Result[int, Text] {
         let e = match self.get_expr(eid) {
             Some(x) => x
             None => { return Err("E0951: `" ++ key ++ "` in `@verify.model_check` must be a positive integer (>= 1)") }
@@ -552,7 +552,7 @@ impl McSpecExtractor {
         a syntax.AttrNode,
         default_machine Text,
         default_case Text,
-        allow_defaults Bool
+        allow_defaults bool
     ) Result[McSpec, Text] {
         var machine = default_machine
         var case_name = ""
@@ -566,7 +566,7 @@ impl McSpecExtractor {
         var leads_to List[McLeadsTo] = []
         var fairness List[McFairAction] = []
         var max_states = DEFAULT_MAX_STATES
-        var max_depth Option[Int] = None
+        var max_depth Option[int] = None
         var deadlock_free = false
         var expect_violation Option[Text] = None
         var baseline Option[Text] = None

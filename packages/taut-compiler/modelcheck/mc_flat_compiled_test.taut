@@ -25,7 +25,7 @@ import std.text
 import std.time
 import taut_compiler.syntax
 
-fn assert_diff_equiv(src Text, case_idx Int, expect_flat Bool) McDiffEquivReport {
+fn assert_diff_equiv(src Text, case_idx int, expect_flat bool) McDiffEquivReport {
     let rep = match McDiffEquivOracle.verify_source_case(src, case_idx) {
         Ok(r) => r
         Err(e) => {
@@ -79,33 +79,33 @@ fn test_flat_row_pack_unpack_bijection_and_fail_closed_eligibility() {
 
     pub enum PayEnum {
         Empty
-        WithNum(Int)
+        WithNum(int)
     }
 
     pub record GoodState {
-        count  Int
-        ready  Bool
+        count  int
+        ready  bool
         phase  Phase
     }
 
     pub record DynListState {
-        xs List[Int]
-        n  Int
+        xs List[int]
+        n  int
     }
 
     pub record DynOptState {
-        maybe_x Option[Int]
-        n       Int
+        maybe_x Option[int]
+        n       int
     }
 
     pub record DynTextState {
         tag Text
-        n   Int
+        n   int
     }
 
     pub record PayloadEnumState {
         pe PayEnum
-        n  Int
+        n  int
     }
 
     pub pure fn mk_good() GoodState { GoodState { count = -42, ready = true, phase = Active } }
@@ -238,9 +238,9 @@ fn test_flat_state_table_open_addressing_rehash_and_stem() {
     while i < 220
         invariant 0 <= i && i <= 220
     {
-        let w0 = i.wrapping_as(UInt64)
-        let w1 = (i * 7 - 50).wrapping_as(UInt64)
-        let w2 = (i % 5).wrapping_as(UInt64)
+        let w0 = i.wrapping_as(u64)
+        let w1 = (i * 7 - 50).wrapping_as(u64)
+        let w2 = (i % 5).wrapping_as(u64)
         let parent = if i <= 0 { None } else { Some(FlatRowId.at(i - 1)) }
         let ev = if i == 0 { None } else { Some(i % 4) }
         let (sid, is_new) = tbl.insert_or_get_row([w0, w1, w2], 0, i, parent, ev)
@@ -255,7 +255,7 @@ fn test_flat_state_table_open_addressing_rehash_and_stem() {
     // Re-verify EVERY row survives all rehashes & triggers exact dedup hits
     var j = 0
     while j < 220 {
-        let row = [j.wrapping_as(UInt64), (j * 7 - 50).wrapping_as(UInt64), (j % 5).wrapping_as(UInt64)]
+        let row = [j.wrapping_as(u64), (j * 7 - 50).wrapping_as(u64), (j % 5).wrapping_as(u64)]
         let found = tbl.lookup_row(row, 0)
         testing.assert_true(found.is_some(), "stored row must remain findable after rehashes")
         let (dup_id, is_new) = tbl.insert_or_get_row(row, 0, j, None, None)
@@ -266,7 +266,7 @@ fn test_flat_state_table_open_addressing_rehash_and_stem() {
     testing.assert_eq_int(tbl.dedup_hits, 220, "exact 220 dedup hits")
 
     // Unseen single-bit-flipped row must return None (0 false positives!)
-    let unseen = [10u64, (10 * 7 - 50).wrapping_as(UInt64), 99u64]
+    let unseen = [10u64, (10 * 7 - 50).wrapping_as(u64), 99u64]
     testing.assert_true(tbl.lookup_row(unseen, 0).is_none(), "unseen row must return None")
 
     // Shortest parent stem reconstruction to row 5
@@ -311,14 +311,14 @@ fn test_rattle_http1_dropped_error_response_protocol_bug() {
 
     pub record Http1Conn {
         phase             ConnPhase
-        body_rem          Int
-        pipelined_waiting Bool
-        error_pending     Bool
-        resp_sent         Int
-        errors_raised     Int
-        errors_flushed    Int
-        dropped_error     Bool
-        allow_reset_bug   Bool
+        body_rem          int
+        pipelined_waiting bool
+        error_pending     bool
+        resp_sent         int
+        errors_raised     int
+        errors_flushed    int
+        dropped_error     bool
+        allow_reset_bug   bool
     }
 
     pub pure fn init_http1_safe() Http1Conn {
@@ -363,11 +363,11 @@ fn test_rattle_http1_dropped_error_response_protocol_bug() {
         ]
     }
 
-    pub pure fn inv_no_dropped_error_response(s Http1Conn) Bool {
+    pub pure fn inv_no_dropped_error_response(s Http1Conn) bool {
         !s.dropped_error && s.errors_flushed <= s.errors_raised
     }
 
-    pub pure fn inv_closed_never_leaves_unflushed_error(s Http1Conn) Bool {
+    pub pure fn inv_closed_never_leaves_unflushed_error(s Http1Conn) bool {
         if s.phase == Idle && s.errors_raised > 0 {
             s.errors_flushed == s.errors_raised
         } else {
@@ -521,8 +521,8 @@ fn test_rattle_http1_dropped_error_response_protocol_bug() {
 @test
 fn test_diff_oracle_adversarial_bounds_deadlock_witness_trap_and_fallback() {
     let adv_src = """
-    pub enum AdvEv { Step(Int), Overflow }
-    pub record BoxedN { n Int }
+    pub enum AdvEv { Step(int), Overflow }
+    pub record BoxedN { n int }
 
     pub pure fn init_n() BoxedN { BoxedN { n = 0 } }
     pub pure fn init_hi() BoxedN { BoxedN { n = 9223372036854775807 } }
@@ -536,10 +536,10 @@ fn test_diff_oracle_adversarial_bounds_deadlock_witness_trap_and_fallback() {
         }
     }
 
-    pub pure fn inv_le6(s BoxedN) Bool { s.n <= 6 }
-    pub pure fn inv_nonneg(s BoxedN) Bool { s.n >= 0 }
-    pub pure fn inv_step_one(p BoxedN, _e AdvEv, nxt BoxedN) Bool { nxt.n - p.n <= 1 }
-    pub pure fn wit_impossible(s BoxedN) Bool { s.n == 99 }
+    pub pure fn inv_le6(s BoxedN) bool { s.n <= 6 }
+    pub pure fn inv_nonneg(s BoxedN) bool { s.n >= 0 }
+    pub pure fn inv_step_one(p BoxedN, _e AdvEv, nxt BoxedN) bool { nxt.n - p.n <= 1 }
+    pub pure fn wit_impossible(s BoxedN) bool { s.n == 99 }
 
     @verify.model_check(name = "adv_trans_inv_fail", init = init_n, events = evs_step, step = step_n, invariants = [inv_step_one], max_states = 32)
     @verify.model_check(name = "adv_deadlock_fail", init = init_n, events = evs_step, step = step_n, invariants = [inv_le6], deadlock_free = true, max_states = 32)
@@ -547,7 +547,7 @@ fn test_diff_oracle_adversarial_bounds_deadlock_witness_trap_and_fallback() {
     @verify.model_check(name = "adv_max_states_unknown", init = init_n, events = evs_step, step = step_n, invariants = [inv_le6], max_states = 3)
     @verify.model_check(name = "adv_max_depth_unknown", init = init_n, events = evs_step, step = step_n, invariants = [inv_le6], max_states = 32, max_depth = 2)
     @verify.model_check(name = "adv_overflow_trap_spec_error", init = init_hi, events = evs_ovf, step = step_n, invariants = [inv_nonneg], max_states = 8)
-    pub pure fn adv_marker() Bool { true }
+    pub pure fn adv_marker() bool { true }
     """
     let r0 = assert_diff_equiv(adv_src, 0, true)
     testing.assert_true(r0.verdict.is_counterexample(), "3-arg trans inv caught")
@@ -561,15 +561,15 @@ fn test_diff_oracle_adversarial_bounds_deadlock_witness_trap_and_fallback() {
     testing.assert_true(r4.verdict.is_unknown(), "max_depth fails closed as Unknown")
     let r5 = assert_diff_equiv(adv_src, 5, true)
     testing.assert_eq_int(
-        r5.verdict.tag().as(Int),
-        McVerdict.SpecError.tag().as(Int),
+        r5.verdict.tag().as(int),
+        McVerdict.SpecError.tag().as(int),
         "checked overflow trap yields SpecError parity"
     )
 
     // Dynamic List[Int] state MUST fail closed in flat planner and cleanly fall back to interpreter!
     let dyn_src = """
     pub enum PushEv { PushOne }
-    pub record LogState { items List[Int] }
+    pub record LogState { items List[int] }
 
     pub pure fn init_log() LogState { LogState { items = [] } }
     pub pure fn log_evs() List[PushEv] { [PushOne] }
@@ -584,10 +584,10 @@ fn test_diff_oracle_adversarial_bounds_deadlock_witness_trap_and_fallback() {
             }
         }
     }
-    pub pure fn inv_len(s LogState) Bool { len(s.items) <= 3 }
+    pub pure fn inv_len(s LogState) bool { len(s.items) <= 3 }
 
     @verify.model_check(name = "dyn_list_fallback", init = init_log, events = log_evs, step = log_step, invariants = [inv_len], max_states = 16)
-    pub pure fn dyn_marker() Bool { true }
+    pub pure fn dyn_marker() bool { true }
     """
     let r_dyn = assert_diff_equiv(dyn_src, 0, false)
     testing.assert_true(r_dyn.verdict.is_exhaustive() && r_dyn.states_explored == 4, "dynamic fallback exact 4 states")
@@ -601,7 +601,7 @@ fn test_diff_oracle_adversarial_bounds_deadlock_witness_trap_and_fallback() {
 fn test_kova_specialized_taut_emitter_parses_cleanly() {
     let src = """
     pub enum CounterEv { Inc, Dec }
-    pub record Ctr { x Int, y Int, flag Bool }
+    pub record Ctr { x int, y int, flag bool }
     pub pure fn init_ctr() Ctr { Ctr { x = 0, y = 0, flag = false } }
     pub pure fn ctr_evs() List[CounterEv] { [Inc, Dec] }
     pub pure fn ctr_step(s Ctr, ev CounterEv) Result[Ctr, Text] {
@@ -610,11 +610,11 @@ fn test_kova_specialized_taut_emitter_parses_cleanly() {
             Dec => if s.x > 0 { Ok(Ctr { ..s, x = s.x - 1, flag = false }) } else { Err("min") }
         }
     }
-    pub pure fn inv_ctr(s Ctr) Bool { s.x >= 0 && s.x <= 4 }
-    pub pure fn inv_tr(p Ctr, _e CounterEv, n Ctr) Bool { n.x - p.x >= -1 && n.x - p.x <= 1 }
+    pub pure fn inv_ctr(s Ctr) bool { s.x >= 0 && s.x <= 4 }
+    pub pure fn inv_tr(p Ctr, _e CounterEv, n Ctr) bool { n.x - p.x >= -1 && n.x - p.x <= 1 }
 
     @verify.model_check(name = "ctr_kova_emit", init = init_ctr, events = ctr_evs, step = ctr_step, invariants = [inv_ctr, inv_tr], max_states = 32)
-    pub pure fn ctr_marker() Bool { true }
+    pub pure fn ctr_marker() bool { true }
     """
     let parsed = match syntax.Parser.parse_source(src) {
         Ok(p) => p
@@ -725,7 +725,7 @@ fn test_real_workspace_protocols_diff_equiv_oracle() {
 //    (Exact Flat-Compiled vs Reference Interpreter Speedup & Alloc Reduction!)
 // ============================================================================
 
-fn run_bench_pair(label Text, src Text, case_idx Int) {
+fn run_bench_pair(label Text, src Text, case_idx int) {
     let parsed = match syntax.Parser.parse_source(src) {
         Ok(p) => p
         Err(e) => {
@@ -818,12 +818,12 @@ fn test_benchmarks_2pc_lock_protocol_and_bounded_counter_speedup_and_alloc() {
     pub enum RmState { Working, Prepared, Committed, Aborted }
     pub enum TmState { TmInit, TmCommitted, TmAborted }
     pub enum TwoPcEv {
-        RmPrepare(Int)
-        RmSelfAbort(Int)
+        RmPrepare(int)
+        RmSelfAbort(int)
         TmCommit
         TmAbort
-        RmRecvCommit(Int)
-        RmRecvAbort(Int)
+        RmRecvCommit(int)
+        RmRecvAbort(int)
         BugPrematureCommit
     }
 
@@ -832,10 +832,10 @@ fn test_benchmarks_2pc_lock_protocol_and_bounded_counter_speedup_and_alloc() {
         rm1      RmState
         rm2      RmState
         rm3      RmState
-        prep1    Bool
-        prep2    Bool
-        prep3    Bool
-        bug_mode Bool
+        prep1    bool
+        prep2    bool
+        prep3    bool
+        bug_mode bool
     }
 
     pub pure fn init_2pc_safe() TwoPc {
@@ -863,7 +863,7 @@ fn test_benchmarks_2pc_lock_protocol_and_bounded_counter_speedup_and_alloc() {
         ]
     }
 
-    pub pure fn inv_2pc_consistent(s TwoPc) Bool {
+    pub pure fn inv_2pc_consistent(s TwoPc) bool {
         let any_commit = s.rm1 == Committed || s.rm2 == Committed || s.rm3 == Committed
         let any_abort = s.rm1 == Aborted || s.rm2 == Aborted || s.rm3 == Aborted
         !(any_commit && any_abort)
@@ -928,19 +928,19 @@ fn test_benchmarks_2pc_lock_protocol_and_bounded_counter_speedup_and_alloc() {
     let lock_src = """
     pub enum LockMode { Unlocked, Shared, Exclusive }
     pub enum LockEv {
-        AcqRead(Int)
-        RelRead(Int)
-        AcqWrite(Int)
-        RelWrite(Int)
+        AcqRead(int)
+        RelRead(int)
+        AcqWrite(int)
+        RelWrite(int)
     }
 
     pub record RwLockProto {
         c1    LockMode
         c2    LockMode
         c3    LockMode
-        rcnt  Int
-        wcnt  Int
-        epoch Int
+        rcnt  int
+        wcnt  int
+        epoch int
     }
 
     pub pure fn init_rw() RwLockProto {
@@ -956,7 +956,7 @@ fn test_benchmarks_2pc_lock_protocol_and_bounded_counter_speedup_and_alloc() {
         ]
     }
 
-    pub pure fn inv_rw_exclusion(s RwLockProto) Bool {
+    pub pure fn inv_rw_exclusion(s RwLockProto) bool {
         s.wcnt >= 0 && s.wcnt <= 1 && s.rcnt >= 0 && s.rcnt <= 3 && !(s.wcnt > 0 && s.rcnt > 0)
     }
 
@@ -1002,11 +1002,11 @@ fn test_benchmarks_2pc_lock_protocol_and_bounded_counter_speedup_and_alloc() {
     // Benchmark 3: Bounded 3D Counter Grid (`8 x 8 x 6 = 384 states`, `1,984 transitions`)
     let counter_src = """
     pub enum Grid3Ev { IncA, DecA, IncB, DecB, IncC, DecC }
-    pub record Grid3 { a Int, b Int, c Int }
+    pub record Grid3 { a int, b int, c int }
 
     pub pure fn init_g3() Grid3 { Grid3 { a = 0, b = 0, c = 0 } }
     pub pure fn evs_g3() List[Grid3Ev] { [IncA, DecA, IncB, DecB, IncC, DecC] }
-    pub pure fn inv_g3(s Grid3) Bool { s.a >= 0 && s.a <= 7 && s.b >= 0 && s.b <= 7 && s.c >= 0 && s.c <= 5 }
+    pub pure fn inv_g3(s Grid3) bool { s.a >= 0 && s.a <= 7 && s.b >= 0 && s.b <= 7 && s.c >= 0 && s.c <= 5 }
 
     @verify.model_check(name = "bounded_counter_3d", init = init_g3, events = evs_g3, invariants = [inv_g3], deadlock_free = true, max_states = 1024)
     impl StateMachine for Grid3 {

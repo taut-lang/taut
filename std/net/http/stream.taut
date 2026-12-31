@@ -8,7 +8,7 @@ import std.text
 
 /// Opaque host HTTP stream handle, nominally distinct from bare `Int` and file descriptors.
 @derive(Eq, Ord, Hash, Display)
-pub type HttpHandle = Int
+pub type HttpHandle = int
 
 pub record HttpStream {
     handle     HttpHandle
@@ -36,11 +36,11 @@ impl HttpStream {
         self.handle
     }
 
-    pub pure fn is_valid(self) Bool {
+    pub pure fn is_valid(self) bool {
         self.handle.raw() != 0
     }
 
-    pub fn is_open(self) Bool
+    pub fn is_open(self) bool
         ensures !result || self.handle.raw() != 0
     {
         if self.handle.raw() == 0 {
@@ -68,7 +68,7 @@ impl HttpStream {
         Some(line)
     }
 
-    pub fn close(self) Result[Int, Text]
+    pub fn close(self) Result[int, Text]
         ensures match result { Ok(rc) => rc == 0, Err(_) => true }
     {
         if self.handle.raw() == 0 || atomic_swap(self.open_state, 0, 3) == 0 {

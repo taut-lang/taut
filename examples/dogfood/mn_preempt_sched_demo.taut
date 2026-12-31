@@ -11,23 +11,23 @@ import std.time
 
 @ffi.c_src("../../benchmarks/c/bench_ffi_helper.c")
 extern "C" {
-    fn tn_bench_c_hash(x Int) Int
+    fn tn_bench_c_hash(x int) int
 }
 
 record Vec3 {
-    x Int
-    y Int
-    z Int
+    x int
+    y int
+    z int
 }
 
 // Escaping heap-allocated record (holds dynamic `List[Int]` payload -> guaranteed heap Perceus RC!)
 record HeapPacket {
-    id      Int
-    payload List[Int]
+    id      int
+    payload List[int]
 }
 
-fn make_heap_packet(seed Int) HeapPacket {
-    var xs List[Int] = List.filled(4, seed)
+fn make_heap_packet(seed int) HeapPacket {
+    var xs List[int] = List.filled(4, seed)
     xs[1] = seed * 3 + 1
     xs[2] = seed ^ 17
     xs[3] = seed + 9
@@ -35,7 +35,7 @@ fn make_heap_packet(seed Int) HeapPacket {
 }
 
 @sync.preemptible
-fn cpu_hog_work(iters Int) Int {
+fn cpu_hog_work(iters int) int {
     var acc = 7
     var i = 0
     while i < iters {
@@ -45,7 +45,7 @@ fn cpu_hog_work(iters Int) Int {
     acc & 255
 }
 
-fn bench_unboxed_mut_record(iters Int) Int {
+fn bench_unboxed_mut_record(iters int) int {
     var p = Vec3 { x = 1, y = 2, z = 3 }
     var i = 0
     while i < iters {
@@ -64,7 +64,7 @@ fn main() {
     // 1. 10,000 M:N Work-Stealing Tasks (ownership-moved closures -> ZERO atomic rc_inc/dec!)
     let n_tasks = 10000
     let t0 = time.monotonic_ns()
-    var handles List[Int] = List.filled(n_tasks, 0)
+    var handles List[int] = List.filled(n_tasks, 0)
     var i = 0
     while i < n_tasks {
         let id = i
@@ -86,7 +86,7 @@ fn main() {
         j += 1
     }
     let dt_tasks_ns = time.monotonic_ns() - t0
-    let dt_tasks_ms = (dt_tasks_ns.as(Float)) / 1000000.0
+    let dt_tasks_ms = (dt_tasks_ns.as(float)) / 1000000.0
     io.println("TAUT_TASKS_10K ms=" ++ Text.from_float(dt_tasks_ms)
         ++ " steals=" ++ text.from_int(sched.steals())
         ++ " completed=" ++ text.from_int(sched.tasks_completed())
@@ -116,8 +116,8 @@ fn main() {
     })
     let ffi_sum = sched.join(ffi_h)
     let dt_ffi_ns = time.monotonic_ns() - t1
-    let dt_ffi_ms = (dt_ffi_ns.as(Float)) / 1000000.0
-    let ns_per_call = (dt_ffi_ns.as(Float)) / (n_ffi.as(Float))
+    let dt_ffi_ms = (dt_ffi_ns.as(float)) / 1000000.0
+    let ns_per_call = (dt_ffi_ns.as(float)) / (n_ffi.as(float))
     io.println("TAUT_FFI_1M ms=" ++ Text.from_float(dt_ffi_ms)
         ++ " ns_per_call=" ++ Text.from_float(ns_per_call)
         ++ " checksum=" ++ text.from_int(ffi_sum))
@@ -127,15 +127,15 @@ fn main() {
     let t2 = time.monotonic_ns()
     let mut_sum = bench_unboxed_mut_record(n_mut)
     let dt_mut_ns = time.monotonic_ns() - t2
-    let dt_mut_ms = (dt_mut_ns.as(Float)) / 1000000.0
-    let ns_per_iter = (dt_mut_ns.as(Float)) / (n_mut.as(Float))
+    let dt_mut_ms = (dt_mut_ns.as(float)) / 1000000.0
+    let ns_per_iter = (dt_mut_ns.as(float)) / (n_mut.as(float))
     io.println("TAUT_MUT_STRUCT_50M ms=" ++ Text.from_float(dt_mut_ms)
         ++ " ns_per_iter=" ++ Text.from_float(ns_per_iter)
         ++ " checksum=" ++ text.from_int(mut_sum))
 
     // 5. 1,600,000 Multi-Threaded Perceus Heap Allocations (16 tasks x 50k packets x 2 heap objs each, live=0!)
     let t3 = time.monotonic_ns()
-    var h_tasks List[Int] = List.filled(16, 0)
+    var h_tasks List[int] = List.filled(16, 0)
     var g = 0
     while g < 16 {
         let base = g * 100000
@@ -158,6 +158,6 @@ fn main() {
         g2 += 1
     }
     let dt_heap_ns = time.monotonic_ns() - t3
-    let dt_heap_ms = (dt_heap_ns.as(Float)) / 1000000.0
+    let dt_heap_ms = (dt_heap_ns.as(float)) / 1000000.0
     io.println("TAUT_MT_HEAP_1.6M ms=" ++ Text.from_float(dt_heap_ms) ++ " checksum=" ++ text.from_int(heap_sum))
 }

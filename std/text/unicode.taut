@@ -8,13 +8,13 @@ import std.core as ops
 import std.mem
 
 @inline
-pure fn is_utf8_cont(b Int) Bool {
+pure fn is_utf8_cont(b int) bool {
     (b & 192) == 128
 }
 
 /// Decodes one UTF-8 scalar value starting at `byte_idx`.
 /// Returns `Some((codepoint, next_byte_idx))` if valid, or `None` on EOF / invalid UTF-8.
-pub pure fn utf8_next_char(s Text, byte_idx Int) Option[(Int, Int)]
+pub pure fn utf8_next_char(s Text, byte_idx int) Option[(int, int)]
     ensures match result {
     Some(_) => byte_idx >= 0 && byte_idx < s.len()
     None => true
@@ -91,7 +91,7 @@ pub pure fn utf8_next_char(s Text, byte_idx Int) Option[(Int, Int)]
 }
 
 /// Validates that `s` is strictly valid RFC 3629 UTF-8.
-pub pure fn is_valid_utf8(s Text) Bool
+pub pure fn is_valid_utf8(s Text) bool
     ensures len(s) != 0 || result
 {
     let n = len(s)
@@ -114,7 +114,7 @@ pub pure fn is_valid_utf8(s Text) Bool
 }
 
 /// Validates raw `Bytes` as RFC 3629 UTF-8.
-pub pure fn is_valid_utf8_bytes(data Bytes) Bool
+pub pure fn is_valid_utf8_bytes(data Bytes) bool
     ensures len(data) != 0 || result
 {
     if len(data) == 0 {
@@ -124,7 +124,7 @@ pub pure fn is_valid_utf8_bytes(data Bytes) Bool
 }
 
 /// Returns `true` iff `idx` lies on a valid UTF-8 codepoint boundary (including `0` and `len(s)`).
-pub pure fn utf8_is_char_boundary(s Text, idx Int) Bool
+pub pure fn utf8_is_char_boundary(s Text, idx int) bool
     ensures !result || (idx >= 0 && idx <= len(s))
     ensures idx != 0 || result
     ensures idx != len(s) || result
@@ -143,7 +143,7 @@ pub pure fn utf8_is_char_boundary(s Text, idx Int) Bool
 }
 
 /// Counts Unicode scalar values in `s`, returning `None` if `s` contains invalid UTF-8.
-pub pure fn utf8_char_count(s Text) Option[types.NonNegative[Int]]
+pub pure fn utf8_char_count(s Text) Option[types.NonNegative[int]]
     ensures match result {
     Some(c) => c >= 0 && c <= len(s)
     None => len(s) > 0
@@ -177,14 +177,14 @@ pub pure fn utf8_char_count(s Text) Option[types.NonNegative[Int]]
 }
 
 /// Decodes `s` into all Unicode scalar values (`Int` codepoints), or returns `Err` on invalid UTF-8.
-pub pure fn utf8_chars(s Text) Result[List[Int], Text]
+pub pure fn utf8_chars(s Text) Result[List[int], Text]
     ensures match result {
     Ok(_) => true
     Err(_) => len(s) > 0
 }
 {
     let n = len(s)
-    var out List[Int] = []
+    var out List[int] = []
     var i = 0
     while i < n
         invariant i >= 0
@@ -205,7 +205,7 @@ pub pure fn utf8_chars(s Text) Result[List[Int], Text]
 }
 
 /// Encodes a single Unicode scalar value (`0..=0x10FFFF`, excluding surrogates) into UTF-8 `Text`.
-pub pure fn utf8_encode_char(cp Int) Result[Text, Text]
+pub pure fn utf8_encode_char(cp int) Result[Text, Text]
     ensures match result {
     Ok(_) => cp >= 0 && cp <= 1114111 && (cp < 55296 || cp > 57343)
     Err(_) => cp < 0 || cp > 1114111 || (cp >= 55296 && cp <= 57343)
@@ -234,7 +234,7 @@ pub pure fn utf8_encode_char(cp Int) Result[Text, Text]
 }
 
 /// Encodes a `List[Int]` of Unicode scalar values into a UTF-8 `Text`.
-pub pure fn utf8_from_chars(cps List[Int]) Result[Text, Text]
+pub pure fn utf8_from_chars(cps List[int]) Result[Text, Text]
     ensures match result {
     Ok(_) => true
     Err(_) => len(cps) > 0
@@ -272,7 +272,7 @@ pub pure fn utf8_from_chars(cps List[Int]) Result[Text, Text]
 }
 
 /// Slices `s` by Unicode codepoint indices `[start_cp, end_cp)`, never splitting a multi-byte character.
-pub pure fn utf8_slice_chars(s Text, start_cp types.NonNegative[Int], end_cp types.NonNegative[Int]) Text
+pub pure fn utf8_slice_chars(s Text, start_cp types.NonNegative[int], end_cp types.NonNegative[int]) Text
     ensures s.len() != 0 || result.len() == 0
 {
     if s.len() == 0 {
@@ -322,7 +322,7 @@ pub pure fn utf8_slice_chars(s Text, start_cp types.NonNegative[Int], end_cp typ
 // Unicode Full Case Folding (SpecialCasing) & Uppercase Mapping
 // =========================================================================
 
-pure fn buf_push_utf8_cp(b Int, cp Int) {
+pure fn buf_push_utf8_cp(b int, cp int) {
     if cp <= 127 {
         buf_push_byte(b, cp)
     } else if cp <= 2047 {
@@ -341,7 +341,7 @@ pure fn buf_push_utf8_cp(b Int, cp Int) {
 }
 
 /// Maps a Unicode scalar value to its full CaseFolding sequence (Unicode SpecialCasing + C/F rules).
-pub pure fn unicode_case_fold_char(cp Int) List[Int]
+pub pure fn unicode_case_fold_char(cp int) List[int]
     ensures len(result) >= 1 && len(result) <= 3
 {
     // ASCII A..Z -> a..z
@@ -470,7 +470,7 @@ pub pure fn utf8_case_fold(s Text) Result[Text, Text]
 }
 
 /// Unicode case-insensitive equality using full case folding (`"Straße"` == `"STRASSE"`, `"ΌΣΟΣ"` == `"όσος"`).
-pub pure fn utf8_eq_ignore_case(a Text, b Text) Bool
+pub pure fn utf8_eq_ignore_case(a Text, b Text) bool
     ensures !(len(a) == 0 && len(b) == 0) || result
 {
     if len(a) == 0 && len(b) == 0 {
@@ -550,7 +550,7 @@ pub pure fn utf8_to_upper(s Text) Result[Text, Text]
 // 0=Other, 1=CR, 2=LF, 3=Control, 4=Extend, 5=ZWJ, 6=Regional_Indicator,
 // 7=Prepend, 8=SpacingMark, 9=L, 10=V, 11=T, 12=LV, 13=LVT, 14=ExtPict
 @mem.no_heap
-pure fn uax29_class(cp Int) Int {
+pure fn uax29_class(cp int) int {
     if cp == 13 { return 1 }   // CR
     if cp == 10 { return 2 }   // LF
     if cp == 8205 { return 5 } // U+200D ZWJ
@@ -607,7 +607,7 @@ pure fn uax29_class(cp Int) Int {
 
 /// Decodes the next UAX #29 extended grapheme cluster starting at `byte_idx`.
 /// Returns `Some((cluster_text, next_byte_idx))`, or `None` at EOF / invalid UTF-8.
-pub pure fn utf8_next_grapheme(s Text, byte_idx Int) Option[(Text, Int)]
+pub pure fn utf8_next_grapheme(s Text, byte_idx int) Option[(Text, int)]
     ensures match result {
     Some(_) => byte_idx >= 0 && byte_idx < s.len()
     None => true
@@ -732,7 +732,7 @@ pub pure fn utf8_graphemes(s Text) Result[List[Text], Text]
 }
 
 /// Counts UAX #29 extended grapheme clusters in `s`, returning `None` on invalid UTF-8.
-pub pure fn utf8_grapheme_count(s Text) Option[types.NonNegative[Int]]
+pub pure fn utf8_grapheme_count(s Text) Option[types.NonNegative[int]]
     ensures match result {
     Some(c) => c >= 0 && c <= len(s)
     None => len(s) > 0

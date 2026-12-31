@@ -79,11 +79,11 @@ fn test_gpu_verify_engine_live_metal_parity_and_adversarial_tail_witnesses() {
 
     // 5. Parallel Metal GPU frontier pair hashing == 100% bit-exact CPU hash for all 4,096 pairs!
     let npairs = 4096
-    var pairs List[Int32] = []
+    var pairs List[i32] = []
     var pi = 0
     while pi < npairs {
-        pairs.push((pi * 13 + 7).wrapping_as(Int32))
-        pairs.push((pi * 29 + 101).wrapping_as(Int32))
+        pairs.push((pi * 13 + 7).wrapping_as(i32))
+        pairs.push((pi * 29 + 101).wrapping_as(i32))
         pi = pi + 1
     }
     let (h_gpu, used_g) = eng.hash_frontier_pairs(pairs)
@@ -95,7 +95,7 @@ fn test_gpu_verify_engine_live_metal_parity_and_adversarial_tail_witnesses() {
     }
     var hi = 0
     while hi < npairs {
-        testing.assert_eq_int(h_gpu[hi].as(Int), h_cpu[hi].as(Int), "GPU hash == CPU hash bit-exact")
+        testing.assert_eq_int(h_gpu[hi].as(int), h_cpu[hi].as(int), "GPU hash == CPU hash bit-exact")
         hi = hi + 1
     }
 }

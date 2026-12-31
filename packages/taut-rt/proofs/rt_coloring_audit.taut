@@ -27,19 +27,19 @@ pub pure fn audit_universal_lock_held_nonreentrancy(kir_text Text) Result[LockAu
     var b_param List[Text] = []
     var b_mu_arg List[Text] = []
     var b_cas_zero_dst List[Text] = []
-    var zero_vars = collections.Map[Text, Bool].new()
-    var const_i64 = collections.Map[Text, Int].new()
+    var zero_vars = collections.Map[Text, bool].new()
+    var const_i64 = collections.Map[Text, int].new()
     var raw_icmp_eq List[(Text, Text, Text)] = []
     var raw_bitcasts List[(Text, Text)] = []
     var edge_args = collections.Map[Text, Text].new()
-    var edge_multi = collections.Map[Text, Bool].new()
+    var edge_multi = collections.Map[Text, bool].new()
     var cur_blk = -1
 
     for _, raw_ln in kir_text.split("\n") {
         if raw_ln.starts_with("fn @") {
             var e = 4
             let n = raw_ln.len()
-            while e < n && is_kir_ident_byte(raw_ln.byte_at(e).as(Int))
+            while e < n && is_kir_ident_byte(raw_ln.byte_at(e).as(int))
                 invariant e >= 4
             { e += 1 }
             cur_fn = if e > 4 { raw_ln[4..e] } else { "" }
@@ -54,12 +54,12 @@ pub pure fn audit_universal_lock_held_nonreentrancy(kir_text Text) Result[LockAu
             b_param = []
             b_mu_arg = []
             b_cas_zero_dst = []
-            zero_vars = collections.Map[Text, Bool].new()
-            const_i64 = collections.Map[Text, Int].new()
+            zero_vars = collections.Map[Text, bool].new()
+            const_i64 = collections.Map[Text, int].new()
             raw_icmp_eq = []
             raw_bitcasts = []
             edge_args = collections.Map[Text, Text].new()
-            edge_multi = collections.Map[Text, Bool].new()
+            edge_multi = collections.Map[Text, bool].new()
             cur_blk = -1
             continue
         }
@@ -122,7 +122,7 @@ pub pure fn audit_universal_lock_held_nonreentrancy(kir_text Text) Result[LockAu
         if ln.is_empty() || ln.starts_with(";") { continue }
         if ln.ends_with(":") && !ln.contains("=") {
             var le = 0
-            while le < ln.len() && ln.byte_at(le).as(Int) != 40 && ln.byte_at(le).as(Int) != 58
+            while le < ln.len() && ln.byte_at(le).as(int) != 40 && ln.byte_at(le).as(int) != 58
                 invariant le >= 0
             {
                 le += 1

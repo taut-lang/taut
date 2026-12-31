@@ -23,8 +23,8 @@ pub trait Display {
 /// Partial value equality trait (powering `==`, `!=`, and `@derive(PartialEq)`).
 /// Reflexivity (`x == x`) is NOT required (e.g. IEEE-754 `NaN != NaN`).
 pub trait PartialEq {
-    pure fn eq(self, other Self) Bool
-    pure fn ne(self, other Self) Bool {
+    pure fn eq(self, other Self) bool
+    pure fn ne(self, other Self) bool {
         !self.eq(other)
     }
 }
@@ -33,21 +33,21 @@ pub trait PartialEq {
 /// MUST NOT be implemented for IEEE-754 floating-point types (`Float`, `Float32`, `Float64`).
 pub trait Eq: PartialEq {
     @verify.law
-    pure fn law_refl(x Self) Bool
+    pure fn law_refl(x Self) bool
         ensures result == true
     {
         x.eq(x)
     }
 
     @verify.law
-    pure fn law_sym(x Self, y Self) Bool
+    pure fn law_sym(x Self, y Self) bool
         ensures result == true
     {
         x.eq(y) == y.eq(x)
     }
 
     @verify.law
-    pure fn law_trans(x Self, y Self, z Self) Bool
+    pure fn law_trans(x Self, y Self, z Self) bool
         ensures result == true
     {
         !(x.eq(y) && y.eq(z)) || x.eq(z)
@@ -56,24 +56,24 @@ pub trait Eq: PartialEq {
 
 /// Partial ordering trait: returns `Some(-1 / 0 / 1)` when comparable, `None` for NaN/incomparable values.
 pub trait PartialOrd: PartialEq {
-    pure fn partial_cmp(self, other Self) Option[Int]
+    pure fn partial_cmp(self, other Self) Option[int]
 }
 
 /// Total ordering trait: returns `< 0` if `self < other`, `0` if equal, `> 0` if `self > other`
 /// (powering `.cmp(...)`, `<`/`<=`/`>`/`>=`, and `@derive(Ord)`).
 /// MUST NOT be implemented for IEEE-754 floating-point types; use `Floating.total_cmp`.
 pub trait Ord: Eq + PartialOrd {
-    pure fn cmp(self, other Self) Int
+    pure fn cmp(self, other Self) int
 
     @verify.law
-    pure fn law_cmp_eq(x Self, y Self) Bool
+    pure fn law_cmp_eq(x Self, y Self) bool
         ensures result == true
     {
         (x.cmp(y) == 0) == x.eq(y)
     }
 
     @verify.law
-    pure fn law_trans(x Self, y Self, z Self) Bool
+    pure fn law_trans(x Self, y Self, z Self) bool
         ensures result == true
     {
         !(x.cmp(y) <= 0 && y.cmp(z) <= 0) || x.cmp(z) <= 0
@@ -96,7 +96,7 @@ pub trait Bounded: PartialOrd {
     pure fn max_value() Self
 
     @verify.law
-    pure fn law_bounds(x Self) Bool
+    pure fn law_bounds(x Self) bool
         ensures result == true
     {
         x >= Self.min_value() && x <= Self.max_value()
@@ -143,14 +143,14 @@ pub trait Numeric: PartialEq + PartialOrd + Zero + One + Add + Sub + Mul + Div {
 /// Signed numeric types supporting negation, absolute value, and sign inspection.
 pub trait Signed: Numeric + Neg {
     pure fn abs(self) Self
-    pure fn is_negative(self) Bool
+    pure fn is_negative(self) bool
     pure fn signum(self) Self
 }
 
 /// Bounded exact integer types carrying total equality, total ordering, and remainder.
 pub trait Integer: Numeric + Eq + Ord + Rem + Bounded {
-    pure fn is_even(self) Bool
-    pure fn is_odd(self) Bool
+    pure fn is_even(self) bool
+    pure fn is_odd(self) bool
 }
 
 /// Signed bounded integer types (`Int`, `Int8`, `Int16`, `Int32`, `Int64`, `ISize`).
@@ -160,7 +160,7 @@ pub trait SignedInt: Integer + Signed {}
 /// Formal axiom: every value of a type `T: UnsignedInt` satisfies `x >= Self.zero()`.
 pub trait UnsignedInt: Integer {
     @verify.law
-    pure fn law_nonneg(x Self) Bool
+    pure fn law_nonneg(x Self) bool
         ensures result == true
     {
         x >= Self.zero()
@@ -170,21 +170,21 @@ pub trait UnsignedInt: Integer {
 /// IEEE-754 floating-point types (`Float`, `Float32`, `Float64`) with explicit `NaN`/`Inf` queries
 /// and IEEE-754 totalOrder comparison (`total_cmp`).
 pub trait Floating: Signed + PartialOrd {
-    pure fn is_nan(self) Bool
-    pure fn is_infinite(self) Bool
-    pure fn is_finite(self) Bool
-    pure fn total_cmp(self, other Self) Int
+    pure fn is_nan(self) bool
+    pure fn is_infinite(self) bool
+    pure fn is_finite(self) bool
+    pure fn total_cmp(self, other Self) int
 }
 
 /// Bitwise logical and masked-shift operations over integer types.
 pub trait Bitwise {
-    pure fn shift_mask() Int
+    pure fn shift_mask() int
     pure fn bit_and(self, other Self) Self
     pure fn bit_or(self, other Self) Self
     pure fn bit_xor(self, other Self) Self
     pure fn bit_not(self) Self
-    pure fn shl(self, shift Int) Self
-    pure fn shr(self, shift Int) Self
+    pure fn shl(self, shift int) Self
+    pure fn shr(self, shift int) Self
 }
 
 /// Plain-old-data marker trait: zero-RC, no-`Drop`, fixed-layout value type.
@@ -216,10 +216,10 @@ pub alias UnitInterval[T Floating] = T where is_finite(self) && self >= 0.0 && s
 
 /// Deterministic non-negative hash trait (powering `@derive(Hash)` and hash collections).
 pub trait Hash {
-    pure fn hash(self) NonNegative[Int]
+    pure fn hash(self) NonNegative[int]
 
     @verify.law
-    pure fn law_hash_eq(x Self, y Self) Bool
+    pure fn law_hash_eq(x Self, y Self) bool
         ensures result == true
     {
         !(x == y) || x.hash() == y.hash()
@@ -227,7 +227,7 @@ pub trait Hash {
 }
 
 /// Deterministic 63-bit non-negative FNV-1a hash step (used by `@derive(Hash)`).
-pub pure fn hash_combine(h Int, v Int) NonNegative[Int]
+pub pure fn hash_combine(h int, v int) NonNegative[int]
     ensures result >= 0 && result <= 9223372036854775807
 {
     wrapping_mul(h ^ v, 16777619) & 9223372036854775807
@@ -272,7 +272,7 @@ pub trait StateMachine {
 /// are provided by `std.mem`.
 pub record Span[T] {
     ptr Ptr[T]
-    len Int
+    len int
     where len >= 0
 }
 
@@ -280,11 +280,11 @@ pub record Span[T] {
 /// Types implementing `FromIntLit` accept compile-time-range-checked untyped integer
 /// literals in typed algebraic positions without silent truncation or modular reduction.
 pub trait FromIntLit {
-    pure fn from_int_lit(v Int) Self
+    pure fn from_int_lit(v int) Self
 }
 
 /// Deterministic `comptime`-evaluable primality predicate (`D-86`).
-pub pure fn is_prime(n Int) Bool
+pub pure fn is_prime(n int) bool
     ensures n >= 2 || !result
     ensures (n != 2 && n != 3) || result
 {
@@ -318,8 +318,8 @@ pub record Saturating[T Integer] {
 /// Zero-cost modular arithmetic ring Z/P Z for compile-time constant `P >= 2` (`D-86`).
 /// Erased in MIR/KBC to unboxed `Int` maintaining invariant `0 <= self.raw() && self.raw() < P`.
 /// Prime-field F_p division `/` and `.inv()` are enabled strictly when `comptime is_prime(P)`.
-pub record ModInt[const P Int] {
-    val Int
+pub record ModInt[const P int] {
+    val int
     where val >= 0
 }
 
@@ -329,22 +329,22 @@ pub record ModInt[const P Int] {
 // `Display`, `Default`, `FromRepr`, `Name`, and `EnumName` derivation.
 // =========================================================================
 
-comptime fn _is_float_prim_ty(bt Text) Bool {
-    bt == "Float" || bt == "Float32" || bt == "Float64" || bt == "Float16" || bt == "BFloat16"
+comptime fn _is_float_prim_ty(bt Text) bool {
+    bt == "float" || bt == "f32" || bt == "f64" || bt == "f16" || bt == "bf16"
 }
 
-comptime fn _is_prim_eq_ty(bt Text) Bool {
-    bt == "Int" || bt == "Int8" || bt == "Int16" || bt == "Int32" || bt == "Int64" ||
-    bt == "UInt8" || bt == "UInt16" || bt == "UInt32" || bt == "UInt64" ||
-    bt == "ISize" || bt == "USize" || bt == "Byte" ||
-    bt == "Float" || bt == "Float32" || bt == "Float64" ||
-    bt == "Bool" || bt == "Text"
+comptime fn _is_prim_eq_ty(bt Text) bool {
+    bt == "int" || bt == "i8" || bt == "i16" || bt == "i32" || bt == "i64" ||
+    bt == "u8" || bt == "u16" || bt == "u32" || bt == "u64" ||
+    bt == "isize" || bt == "usize" || bt == "byte" ||
+    bt == "float" || bt == "f32" || bt == "f64" || bt == "f16" || bt == "bf16" ||
+    bt == "bool" || bt == "char" || bt == "Text"
 }
 
-comptime fn _is_int_ord_ty(bt Text) Bool {
-    bt == "Int" || bt == "Int8" || bt == "Int16" || bt == "Int32" || bt == "Int64" ||
-    bt == "UInt8" || bt == "UInt16" || bt == "UInt32" || bt == "UInt64" ||
-    bt == "ISize" || bt == "USize" || bt == "Byte"
+comptime fn _is_int_ord_ty(bt Text) bool {
+    bt == "int" || bt == "i8" || bt == "i16" || bt == "i32" || bt == "i64" ||
+    bt == "u8" || bt == "u16" || bt == "u32" || bt == "u64" ||
+    bt == "isize" || bt == "usize" || bt == "byte" || bt == "char"
 }
 
 comptime fn _base_ty_name(ty Text) Text {
@@ -397,7 +397,7 @@ comptime fn _ord_cmp_expr(lhs Text, rhs Text, ty Text) Text {
     if _is_int_ord_ty(bt) || bt == "Text" {
         return f"(if {lhs} < {rhs} {{ -1 }} else if {lhs} > {rhs} {{ 1 }} else {{ 0 }})"
     }
-    if bt == "Bool" {
+    if bt == "bool" {
         return f"(if !{lhs} && {rhs} {{ -1 }} else if {lhs} && !{rhs} {{ 1 }} else {{ 0 }})"
     }
     f"{lhs}.cmp({rhs})"
@@ -408,19 +408,19 @@ comptime fn _partial_ord_cmp_expr(lhs Text, rhs Text, ty Text) Text {
     if _is_int_ord_ty(bt) || bt == "Text" {
         return f"(if {lhs} < {rhs} {{ Some(-1) }} else if {lhs} > {rhs} {{ Some(1) }} else {{ Some(0) }})"
     }
-    if bt == "Bool" {
+    if bt == "bool" {
         return f"(if !{lhs} && {rhs} {{ Some(-1) }} else if {lhs} && !{rhs} {{ Some(1) }} else {{ Some(0) }})"
     }
-    if bt == "Float" || bt == "Float64" {
+    if bt == "float" || bt == "f64" {
         return f"{{ let __fa = {lhs}; let __fb = {rhs}; if float_is_nan(__fa) || float_is_nan(__fb) {{ None }} else if __fa < __fb {{ Some(-1) }} else if __fa > __fb {{ Some(1) }} else {{ Some(0) }} }}"
     }
-    if bt == "Float32" {
-        return f"{{ let __fa = ({lhs}).as(Float); let __fb = ({rhs}).as(Float); if float_is_nan(__fa) || float_is_nan(__fb) {{ None }} else if __fa < __fb {{ Some(-1) }} else if __fa > __fb {{ Some(1) }} else {{ Some(0) }} }}"
+    if bt == "f32" || bt == "f16" || bt == "bf16" {
+        return f"{{ let __fa = ({lhs}).as(float); let __fb = ({rhs}).as(float); if float_is_nan(__fa) || float_is_nan(__fb) {{ None }} else if __fa < __fb {{ Some(-1) }} else if __fa > __fb {{ Some(1) }} else {{ Some(0) }} }}"
     }
     f"{lhs}.partial_cmp({rhs})"
 }
 
-comptime fn _check_no_float_fields(info TypeInfo, trait_name Text, fallback_trait Text) Bool {
+comptime fn _check_no_float_fields(info TypeInfo, trait_name Text, fallback_trait Text) bool {
     if info.kind == "Record" {
         for i in 0..len(info.fields) {
             let f = info.fields[i]
@@ -456,18 +456,18 @@ comptime fn _check_no_float_fields(info TypeInfo, trait_name Text, fallback_trai
 
 comptime fn _display_val_expr(val_expr Text, ty Text) Text {
     let bt = _base_ty_name(ty)
-    if bt == "Int" || bt == "Int64" || bt == "ISize" {
+    if bt == "int" || bt == "i64" || bt == "isize" {
         f"Text.from_int({val_expr})"
-    } else if bt == "Int8" || bt == "Int16" || bt == "Int32" ||
-    bt == "UInt8" || bt == "UInt16" || bt == "UInt32" || bt == "Byte" {
-        f"Text.from_int(({val_expr}).as(Int))"
-    } else if bt == "UInt64" || bt == "USize" {
-        f"Text.from_int(({val_expr}).wrapping_as(Int))"
-    } else if bt == "Float" || bt == "Float64" {
+    } else if bt == "i8" || bt == "i16" || bt == "i32" ||
+    bt == "u8" || bt == "u16" || bt == "u32" || bt == "byte" || bt == "char" {
+        f"Text.from_int(({val_expr}).as(int))"
+    } else if bt == "u64" || bt == "usize" {
+        f"Text.from_int(({val_expr}).wrapping_as(int))"
+    } else if bt == "float" || bt == "f64" {
         f"Text.from_float({val_expr})"
-    } else if bt == "Float32" {
-        f"Text.from_float(({val_expr}).as(Float))"
-    } else if bt == "Bool" {
+    } else if bt == "f32" || bt == "f16" || bt == "bf16" {
+        f"Text.from_float(({val_expr}).as(float))"
+    } else if bt == "bool" {
         f"(if {val_expr} {{ \"true\" }} else {{ \"false\" }})"
     } else if bt == "Text" {
         val_expr
@@ -482,7 +482,7 @@ pub comptime fn derive_partial_eq_impl(info TypeInfo) Text {
     let sty = _derive_self_ty(info)
     if info.kind == "Record" {
         let h = buf_new()
-        discard buf_push_str(h, f"{hdr} {{\n    pub pure fn eq(self, other {sty}) Bool {{\n        ")
+        discard buf_push_str(h, f"{hdr} {{\n    pub pure fn eq(self, other {sty}) bool {{\n        ")
         if len(info.fields) == 0 {
             discard buf_push_str(h, "true")
         } else {
@@ -501,7 +501,7 @@ pub comptime fn derive_partial_eq_impl(info TypeInfo) Text {
             // DEF-112: O(N) qualified discriminant match prevents unqualified variant
             // collisions (`Ok`/`Err`/`Some`/`None`/`NotFound` on `@ffi.repr` unit enums)
             // and avoids O(N^2) nested matches.
-            discard buf_push_str(h, f"{hdr} {{\n    pub pure fn eq(self, other {sty}) Bool {{\n        let __a = match self {{\n")
+            discard buf_push_str(h, f"{hdr} {{\n    pub pure fn eq(self, other {sty}) bool {{\n        let __a = match self {{\n")
             for vi in 0..len(info.variant_infos) {
                 let v = info.variant_infos[vi]
                 discard buf_push_str(h, f"            {info.name}.{v.name} => {v.index}\n")
@@ -514,7 +514,7 @@ pub comptime fn derive_partial_eq_impl(info TypeInfo) Text {
             discard buf_push_str(h, "        }\n        __a == __b\n    }\n}\n")
             return buf_finish(h)
         }
-        discard buf_push_str(h, f"{hdr} {{\n    pub pure fn eq(self, other {sty}) Bool {{\n        match self {{\n")
+        discard buf_push_str(h, f"{hdr} {{\n    pub pure fn eq(self, other {sty}) bool {{\n        match self {{\n")
         for vi in 0..len(info.variant_infos) {
             let v = info.variant_infos[vi]
             if v.payload_count == 0 {
@@ -566,7 +566,7 @@ pub comptime fn derive_partial_ord_impl(info TypeInfo) Text {
     let sty = _derive_self_ty(info)
     if info.kind == "Record" {
         let h = buf_new()
-        discard buf_push_str(h, f"{hdr} {{\n    pub pure fn partial_cmp(self, other {sty}) Option[Int] {{\n")
+        discard buf_push_str(h, f"{hdr} {{\n    pub pure fn partial_cmp(self, other {sty}) Option[int] {{\n")
         let n = len(info.fields)
         if n == 0 {
             discard buf_push_str(h, "        Some(0)\n")
@@ -587,7 +587,7 @@ pub comptime fn derive_partial_ord_impl(info TypeInfo) Text {
     if info.kind == "Enum" {
         let h = buf_new()
         if info.is_unit_enum {
-            discard buf_push_str(h, f"{hdr} {{\n    pub pure fn partial_cmp(self, other {sty}) Option[Int] {{\n        let __a = match self {{\n")
+            discard buf_push_str(h, f"{hdr} {{\n    pub pure fn partial_cmp(self, other {sty}) Option[int] {{\n        let __a = match self {{\n")
             for vi in 0..len(info.variant_infos) {
                 let v = info.variant_infos[vi]
                 discard buf_push_str(h, f"            {info.name}.{v.name} => {v.index}\n")
@@ -600,7 +600,7 @@ pub comptime fn derive_partial_ord_impl(info TypeInfo) Text {
             discard buf_push_str(h, "        }\n        if __a < __b { Some(-1) } else if __a > __b { Some(1) } else { Some(0) }\n    }\n}\n")
             return buf_finish(h)
         }
-        discard buf_push_str(h, f"{hdr} {{\n    pub pure fn partial_cmp(self, other {sty}) Option[Int] {{\n        let __ta = match self {{\n")
+        discard buf_push_str(h, f"{hdr} {{\n    pub pure fn partial_cmp(self, other {sty}) Option[int] {{\n        let __ta = match self {{\n")
         for vi in 0..len(info.variant_infos) {
             let v = info.variant_infos[vi]
             if v.payload_count == 0 {
@@ -673,11 +673,11 @@ pub comptime fn derive_ord_impl(info TypeInfo) Text {
     let hdr = _derive_impl_header(info, "Ord")
     let pord_hdr = _derive_impl_header(info, "PartialOrd")
     let sty = _derive_self_ty(info)
-    let pord_impl = f"{pord_hdr} {{\n    pub pure fn partial_cmp(self, other {sty}) Option[Int] {{\n        Some(self.cmp(other))\n    }}\n}}\n"
+    let pord_impl = f"{pord_hdr} {{\n    pub pure fn partial_cmp(self, other {sty}) Option[int] {{\n        Some(self.cmp(other))\n    }}\n}}\n"
     if info.kind == "Record" {
         let h = buf_new()
         discard buf_push_str(h, pord_impl)
-        discard buf_push_str(h, f"{hdr} {{\n    pub pure fn cmp(self, other {sty}) Int {{\n")
+        discard buf_push_str(h, f"{hdr} {{\n    pub pure fn cmp(self, other {sty}) int {{\n")
         let n = len(info.fields)
         if n == 0 {
             discard buf_push_str(h, "        0\n")
@@ -699,7 +699,7 @@ pub comptime fn derive_ord_impl(info TypeInfo) Text {
         let h = buf_new()
         discard buf_push_str(h, pord_impl)
         if info.is_unit_enum {
-            discard buf_push_str(h, f"{hdr} {{\n    pub pure fn cmp(self, other {sty}) Int {{\n        let __a = match self {{\n")
+            discard buf_push_str(h, f"{hdr} {{\n    pub pure fn cmp(self, other {sty}) int {{\n        let __a = match self {{\n")
             for vi in 0..len(info.variant_infos) {
                 let v = info.variant_infos[vi]
                 discard buf_push_str(h, f"            {info.name}.{v.name} => {v.index}\n")
@@ -712,7 +712,7 @@ pub comptime fn derive_ord_impl(info TypeInfo) Text {
             discard buf_push_str(h, "        }\n        if __a < __b { -1 } else if __a > __b { 1 } else { 0 }\n    }\n}\n")
             return buf_finish(h)
         }
-        discard buf_push_str(h, f"{hdr} {{\n    pub pure fn cmp(self, other {sty}) Int {{\n        let __ta = match self {{\n")
+        discard buf_push_str(h, f"{hdr} {{\n    pub pure fn cmp(self, other {sty}) int {{\n        let __ta = match self {{\n")
         for vi in 0..len(info.variant_infos) {
             let v = info.variant_infos[vi]
             if v.payload_count == 0 {
@@ -782,7 +782,7 @@ pub comptime fn derive_hash_impl(info TypeInfo) Text {
     let hdr = _derive_impl_header(info, "Hash")
     if info.kind == "Record" {
         let h = buf_new()
-        discard buf_push_str(h, f"{hdr} {{\n    pub pure fn hash(self) NonNegative[Int] {{\n        let __h0 = 2166136261\n")
+        discard buf_push_str(h, f"{hdr} {{\n    pub pure fn hash(self) NonNegative[int] {{\n        let __h0 = 2166136261\n")
         for i in 0..len(info.fields) {
             let f = info.fields[i]
             let nxt = i + 1
@@ -794,7 +794,7 @@ pub comptime fn derive_hash_impl(info TypeInfo) Text {
     }
     if info.kind == "Enum" {
         let h = buf_new()
-        discard buf_push_str(h, f"{hdr} {{\n    pub pure fn hash(self) NonNegative[Int] {{\n        match self {{\n")
+        discard buf_push_str(h, f"{hdr} {{\n    pub pure fn hash(self) NonNegative[int] {{\n        match self {{\n")
         for vi in 0..len(info.variant_infos) {
             let v = info.variant_infos[vi]
             if v.payload_count == 0 {
@@ -877,22 +877,23 @@ comptime fn _default_field_expr(ty Text) Text {
     let head = parts.head
     if head == "List" { return "[]" }
     if head == "Option" { return "None" }
-    if head == "Int" || head == "Int64" { return "0" }
-    if head == "ISize" { return "0isize" }
-    if head == "Int8" { return "0i8" }
-    if head == "Int16" { return "0i16" }
-    if head == "Int32" { return "0i32" }
-    if head == "UInt8" { return "0u8" }
-    if head == "UInt16" { return "0u16" }
-    if head == "UInt32" { return "0u32" }
-    if head == "UInt64" { return "0u64" }
-    if head == "USize" { return "0usize" }
-    if head == "Byte" { return "0u8" }
-    if head == "Float" || head == "Float64" { return "0.0" }
-    if head == "Float32" { return "0.0f32" }
-    if head == "Float16" { return "0.0f16" }
-    if head == "BFloat16" { return "0.0bf16" }
-    if head == "Bool" { return "false" }
+    if head == "int" || head == "i64" { return "0" }
+    if head == "isize" { return "0isize" }
+    if head == "i8" { return "0i8" }
+    if head == "i16" { return "0i16" }
+    if head == "i32" { return "0i32" }
+    if head == "u8" { return "0u8" }
+    if head == "u16" { return "0u16" }
+    if head == "u32" { return "0u32" }
+    if head == "u64" { return "0u64" }
+    if head == "usize" { return "0usize" }
+    if head == "byte" { return "0u8" }
+    if head == "float" || head == "f64" { return "0.0" }
+    if head == "f32" { return "0.0f32" }
+    if head == "f16" { return "0.0f16" }
+    if head == "bf16" { return "0.0bf16" }
+    if head == "bool" { return "false" }
+    if head == "char" { return "'\\0'" }
     if head == "Text" { return "\"\"" }
     if head == "Bytes" { return "bytes_new(0)" }
     f"{ty}.default()"
@@ -928,7 +929,7 @@ pub comptime fn derive_from_repr_impl(info TypeInfo) Text {
         return ""
     }
     let h = buf_new()
-    discard buf_push_str(h, f"impl {info.name} {{\n    pub pure fn from_int(v Int) Option[{info.name}] {{\n        match v {{\n")
+    discard buf_push_str(h, f"impl {info.name} {{\n    pub pure fn from_int(v int) Option[{info.name}] {{\n        match v {{\n")
     for vi in 0..len(info.variant_infos) {
         let v = info.variant_infos[vi]
         discard buf_push_str(h, f"            {v.discriminant} => Some({info.name}.{v.name})\n")

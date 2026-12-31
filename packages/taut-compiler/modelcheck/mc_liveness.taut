@@ -7,7 +7,7 @@
 import std.collections
 import std.ffi
 
-@ffi.repr(UInt8)
+@ffi.repr(u8)
 @derive(EnumName)
 pub enum SccFairStatus {
     Fair = 0
@@ -17,13 +17,13 @@ pub enum SccFairStatus {
 
 pub record SccFairEval {
     pub status          SccFairStatus
-    pub prune_nodes     List[Int]
+    pub prune_nodes     List[int]
     pub req_edges       List[EdgeId]
-    pub req_states      List[Int]
+    pub req_states      List[int]
 }
 
 impl SccFairEval {
-    pub pure fn fair(req_edges List[EdgeId], req_states List[Int]) SccFairEval {
+    pub pure fn fair(req_edges List[EdgeId], req_states List[int]) SccFairEval {
         SccFairEval {
             status = SccFairStatus.Fair
             prune_nodes = []
@@ -41,7 +41,7 @@ impl SccFairEval {
         }
     }
 
-    pub pure fn prune(nodes List[Int]) SccFairEval {
+    pub pure fn prune(nodes List[int]) SccFairEval {
         SccFairEval {
             status = SccFairStatus.PruneNodes
             prune_nodes = nodes
@@ -52,20 +52,20 @@ impl SccFairEval {
 }
 
 pub record BadReachability {
-    pub nodes        List[Int]
-    pub in_bad       List[Bool]
-    pub bad_parent   List[Option[Int]]
+    pub nodes        List[int]
+    pub in_bad       List[bool]
+    pub bad_parent   List[Option[int]]
     pub bad_edge     List[Option[EdgeId]]
-    pub stem_len     List[Int]
+    pub stem_len     List[int]
 }
 
 impl BadReachability {
     pub pure fn new(
-        nodes List[Int],
-        in_bad List[Bool],
-        bad_parent List[Option[Int]],
+        nodes List[int],
+        in_bad List[bool],
+        bad_parent List[Option[int]],
         bad_edge List[Option[EdgeId]],
-        stem_len List[Int]
+        stem_len List[int]
     ) BadReachability
         ensures result.nodes.len() == nodes.len()
     {
@@ -88,8 +88,8 @@ impl McLivenessChecker {
         McLivenessChecker { graph = graph }
     }
 
-    pure fn make_bool_vec(n Int, val Bool) List[Bool] {
-        var out List[Bool] = []
+    pure fn make_bool_vec(n int, val bool) List[bool] {
+        var out List[bool] = []
         var i = 0
         while i < n {
             out.push(val)
@@ -98,8 +98,8 @@ impl McLivenessChecker {
         out
     }
 
-    pure fn make_int_vec(n Int, val Int) List[Int] {
-        var out List[Int] = []
+    pure fn make_int_vec(n int, val int) List[int] {
+        var out List[int] = []
         var i = 0
         while i < n {
             out.push(val)
@@ -108,8 +108,8 @@ impl McLivenessChecker {
         out
     }
 
-    pure fn make_opt_int_vec(n Int) List[Option[Int]] {
-        var out List[Option[Int]] = []
+    pure fn make_opt_int_vec(n int) List[Option[int]] {
+        var out List[Option[int]] = []
         var i = 0
         while i < n {
             out.push(None)
@@ -118,7 +118,7 @@ impl McLivenessChecker {
         out
     }
 
-    pure fn make_opt_edge_vec(n Int) List[Option[EdgeId]] {
+    pure fn make_opt_edge_vec(n int) List[Option[EdgeId]] {
         var out List[Option[EdgeId]] = []
         var i = 0
         while i < n {
@@ -128,48 +128,48 @@ impl McLivenessChecker {
         out
     }
 
-    pure fn out_edges_of(self, u Int) List[EdgeId] {
+    pure fn out_edges_of(self, u int) List[EdgeId] {
         if u >= 0 && u < len(self.graph.out_edges) { self.graph.out_edges[u] } else { [] }
     }
 
-    pure fn edge_dst_raw(self, eid EdgeId) Int {
+    pure fn edge_dst_raw(self, eid EdgeId) int {
         let ei = eid.raw()
         if ei >= 0 && ei < len(self.graph.edges) { self.graph.edges[ei].dst.raw() } else { -1 }
     }
 
-    pure fn state_depth_of(self, u Int) Int {
+    pure fn state_depth_of(self, u int) int {
         if u >= 0 && u < len(self.graph.state_depths) { self.graph.state_depths[u] } else { MAX_MC_INT }
     }
 
-    pure fn bool_at(xs List[Bool], idx Int) Bool {
+    pure fn bool_at(xs List[bool], idx int) bool {
         idx >= 0 && idx < len(xs) && xs[idx]
     }
 
-    pure fn int_at(xs List[Int], idx Int, fallback Int) Int {
+    pure fn int_at(xs List[int], idx int, fallback int) int {
         if idx >= 0 && idx < len(xs) { xs[idx] } else { fallback }
     }
 
-    pure fn opt_int_at(xs List[Option[Int]], idx Int) Option[Int] {
+    pure fn opt_int_at(xs List[Option[int]], idx int) Option[int] {
         if idx >= 0 && idx < len(xs) { xs[idx] } else { None }
     }
 
-    pure fn opt_edge_at(xs List[Option[EdgeId]], idx Int) Option[EdgeId] {
+    pure fn opt_edge_at(xs List[Option[EdgeId]], idx int) Option[EdgeId] {
         if idx >= 0 && idx < len(xs) { xs[idx] } else { None }
     }
 
-    pure fn set_bool(inout xs List[Bool], idx Int, val Bool) {
+    pure fn set_bool(inout xs List[bool], idx int, val bool) {
         if idx >= 0 && idx < len(xs) { xs[idx] = val }
     }
 
-    pure fn set_int(inout xs List[Int], idx Int, val Int) {
+    pure fn set_int(inout xs List[int], idx int, val int) {
         if idx >= 0 && idx < len(xs) { xs[idx] = val }
     }
 
-    pure fn set_opt_int(inout xs List[Option[Int]], idx Int, val Option[Int]) {
+    pure fn set_opt_int(inout xs List[Option[int]], idx int, val Option[int]) {
         if idx >= 0 && idx < len(xs) { xs[idx] = val }
     }
 
-    pure fn set_opt_edge(inout xs List[Option[EdgeId]], idx Int, val Option[EdgeId]) {
+    pure fn set_opt_edge(inout xs List[Option[EdgeId]], idx int, val Option[EdgeId]) {
         if idx >= 0 && idx < len(xs) { xs[idx] = val }
     }
 
@@ -177,9 +177,9 @@ impl McLivenessChecker {
     /// Uses an explicit frame stack (`dfs_nodes`, `dfs_edge_pos`) — zero recursion!
     pure fn tarjan_sccs(
         self,
-        active_nodes List[Int],
-        in_subset List[Bool]
-    ) List[List[Int]]
+        active_nodes List[int],
+        in_subset List[bool]
+    ) List[List[int]]
         ensures active_nodes.len() == 0 => result.len() == 0
     {
         if active_nodes.len() == 0 {
@@ -189,11 +189,11 @@ impl McLivenessChecker {
         var disc = McLivenessChecker.make_opt_int_vec(n)
         var low = McLivenessChecker.make_int_vec(n, 0)
         var on_stack = McLivenessChecker.make_bool_vec(n, false)
-        var tarjan_stack List[Int] = []
-        var dfs_nodes List[Int] = []
-        var dfs_edge_pos List[Int] = []
+        var tarjan_stack List[int] = []
+        var dfs_nodes List[int] = []
+        var dfs_edge_pos List[int] = []
         var timer = 0
-        var sccs List[List[Int]] = []
+        var sccs List[List[int]] = []
 
         var ai = 0
         while ai < active_nodes.len()
@@ -260,7 +260,7 @@ impl McLivenessChecker {
                     match McLivenessChecker.opt_int_at(disc, u) {
                         Some(du) => {
                             if McLivenessChecker.int_at(low, u, -1) == du {
-                                var comp List[Int] = []
+                                var comp List[int] = []
                                 while tarjan_stack.len() > 0
                                     invariant timer >= 0
                                 {
@@ -286,7 +286,7 @@ impl McLivenessChecker {
         sccs
     }
 
-    pure fn is_nontrivial_scc(self, comp List[Int]) Bool {
+    pure fn is_nontrivial_scc(self, comp List[int]) bool {
         if len(comp) > 1 {
             return true
         }
@@ -306,7 +306,7 @@ impl McLivenessChecker {
     }
 
     /// True iff action `act_name` is enabled on at least one outgoing edge of `sid` in the FULL graph.
-    pure fn state_enables_action(self, sid Int, act_name Text) Bool {
+    pure fn state_enables_action(self, sid int, act_name Text) bool {
         let outs = self.out_edges_of(sid)
         var i = 0
         while i < len(outs) {
@@ -320,7 +320,7 @@ impl McLivenessChecker {
     }
 
     /// True iff concrete event key `ekey` is enabled on at least one outgoing edge of `sid` in the FULL graph.
-    pure fn state_enables_event_key(self, sid Int, ekey Text) Bool {
+    pure fn state_enables_event_key(self, sid int, ekey Text) bool {
         let outs = self.out_edges_of(sid)
         var i = 0
         while i < len(outs) {
@@ -334,8 +334,8 @@ impl McLivenessChecker {
     }
 
     /// Returns distinct concrete `event_key`s with variant `act_name` enabled at `sid` in the FULL graph.
-    pure fn state_enabled_action_keys(self, sid Int, act_name Text) List[Text] {
-        var seen collections.Map[Text, Bool] = collections.Map.new()
+    pure fn state_enabled_action_keys(self, sid int, act_name Text) List[Text] {
+        var seen collections.Map[Text, bool] = collections.Map.new()
         var out List[Text] = []
         let outs = self.out_edges_of(sid)
         var i = 0
@@ -354,7 +354,7 @@ impl McLivenessChecker {
     }
 
     /// TLA+ stuttering at `sid` (`sid -> <STUTTER>`) is fair iff NO `WF` or `SF` action is enabled at `sid`.
-    pure fn is_stutter_fair(self, sid Int, fairness List[McFairAction]) Bool {
+    pure fn is_stutter_fair(self, sid int, fairness List[McFairAction]) bool {
         var i = 0
         while i < len(fairness) {
             if self.state_enables_action(sid, fairness[i].action_name) {
@@ -373,8 +373,8 @@ impl McLivenessChecker {
     @deny(wildcard_match)
     pure fn eval_scc_fairness(
         self,
-        comp List[Int],
-        in_scc List[Bool],
+        comp List[int],
+        in_scc List[bool],
         fairness List[McFairAction]
     ) SccFairEval {
         // Index one representative internal edge per taken action variant & per taken concrete event key
@@ -409,7 +409,7 @@ impl McLivenessChecker {
         }
 
         var req_edges List[EdgeId] = []
-        var req_states List[Int] = []
+        var req_states List[int] = []
         var fi = 0
         while fi < fairness.len()
             invariant fi >= 0
@@ -424,7 +424,7 @@ impl McLivenessChecker {
                             }
                             None => {
                                 // Check whether some state in `comp` disables `fa.action_name`
-                                var disabler Option[Int] = None
+                                var disabler Option[int] = None
                                 var k = 0
                                 while k < comp.len()
                                     invariant k >= 0
@@ -444,7 +444,7 @@ impl McLivenessChecker {
                     } else {
                         // Parameterized `WF(each(Action))`: collect every concrete key enabled anywhere in `comp`
                         // so both soundness AND synthesized fair-cycle witness completeness hold across all `each` instances.
-                        var seen_wk collections.Map[Text, Bool] = collections.Map.new()
+                        var seen_wk collections.Map[Text, bool] = collections.Map.new()
                         var cand_keys List[Text] = []
                         var ck = 0
                         while ck < comp.len()
@@ -473,7 +473,7 @@ impl McLivenessChecker {
                                     req_edges.push(eid)
                                 }
                                 None => {
-                                    var disabler Option[Int] = None
+                                    var disabler Option[int] = None
                                     var k = 0
                                     while k < comp.len()
                                         invariant k >= 0
@@ -501,7 +501,7 @@ impl McLivenessChecker {
                                 req_edges.push(eid)
                             }
                             None => {
-                                var bad_nodes List[Int] = []
+                                var bad_nodes List[int] = []
                                 var k = 0
                                 while k < comp.len()
                                     invariant k >= 0
@@ -518,7 +518,7 @@ impl McLivenessChecker {
                         }
                     } else {
                         // Parameterized `SF(each(Action))`: collect every concrete key enabled anywhere in `comp`
-                        var seen_k collections.Map[Text, Bool] = collections.Map.new()
+                        var seen_k collections.Map[Text, bool] = collections.Map.new()
                         var all_keys List[Text] = []
                         var k = 0
                         while k < comp.len()
@@ -538,7 +538,7 @@ impl McLivenessChecker {
                             k = mc_step_inc(k)
                         }
                         var bad_marked = McLivenessChecker.make_bool_vec(len(self.graph.states), false)
-                        var bad_nodes List[Int] = []
+                        var bad_nodes List[int] = []
                         var ki = 0
                         while ki < all_keys.len()
                             invariant ki >= 0
@@ -579,10 +579,10 @@ impl McLivenessChecker {
     /// Shortest path inside `in_scc` from `src` to `dst` (`require_non_empty` forces >= 1 edge when `src == dst`).
     pure fn bfs_path_in_scc(
         self,
-        src Int,
-        dst Int,
-        in_scc List[Bool],
-        require_non_empty Bool
+        src int,
+        dst int,
+        in_scc List[bool],
+        require_non_empty bool
     ) List[EdgeId]
         ensures (src == dst && !require_non_empty) => result.len() == 0
     {
@@ -593,7 +593,7 @@ impl McLivenessChecker {
         var visited = McLivenessChecker.make_bool_vec(n, false)
         var parent_s = McLivenessChecker.make_opt_int_vec(n)
         var parent_e = McLivenessChecker.make_opt_edge_vec(n)
-        var queue List[Int] = []
+        var queue List[int] = []
         var qh = 0
         var found = false
 
@@ -694,10 +694,10 @@ impl McLivenessChecker {
     /// visiting every required fairness edge (`req_edges`) and disabling state (`req_states`).
     pure fn extract_fair_cycle(
         self,
-        entry Int,
-        in_scc List[Bool],
+        entry int,
+        in_scc List[bool],
         req_edges List[EdgeId],
-        req_states List[Int]
+        req_states List[int]
     ) List[EdgeId] {
         var cycle List[EdgeId] = []
         var cur = entry
@@ -762,8 +762,8 @@ impl McLivenessChecker {
 
     pure fn build_bad_reachability(
         self,
-        seeds List[Int],
-        allowed List[Bool]
+        seeds List[int],
+        allowed List[bool]
     ) BadReachability
         ensures seeds.len() == 0 => result.nodes.len() == 0
     {
@@ -781,8 +781,8 @@ impl McLivenessChecker {
                 stem_len = stem_len
             }
         }
-        var nodes List[Int] = []
-        var queue List[Int] = []
+        var nodes List[int] = []
+        var queue List[int] = []
 
         // Sort seeds by shortest depth from `Init` so minimal stems are explored first
         var ordered_seeds = seeds
@@ -850,7 +850,7 @@ impl McLivenessChecker {
         BadReachability.new(nodes, in_bad, bad_parent, bad_edge, stem_len)
     }
 
-    pure fn reconstruct_bad_stem(self, reach BadReachability, target Int) List[EdgeId] {
+    pure fn reconstruct_bad_stem(self, reach BadReachability, target int) List[EdgeId] {
         var suffix_rev List[EdgeId] = []
         var cur = target
         var guard = 0
@@ -889,7 +889,7 @@ impl McLivenessChecker {
         reason Text,
         stem_edges List[EdgeId],
         cycle_edges List[EdgeId],
-        is_stutter Bool
+        is_stutter bool
     ) McExploreViolation {
         var trace List[Text] = ["Init"]
         var events List[Text] = []
@@ -955,7 +955,7 @@ impl McLivenessChecker {
         }
 
         // 1. Check for minimal-stem fair stuttering state (`u -> <STUTTER>`)
-        var best_stutter Option[Int] = None
+        var best_stutter Option[int] = None
         var best_stutter_len = MAX_MC_INT
         var si = 0
         while si < len(reach.nodes) {
@@ -971,11 +971,11 @@ impl McLivenessChecker {
         }
 
         // 2. Iterative Tarjan SCC + Streett SF-pruning worklist for non-trivial fair cycles
-        var best_cycle_entry Option[Int] = None
+        var best_cycle_entry Option[int] = None
         var best_cycle_len = MAX_MC_INT
         var best_cycle_edges List[EdgeId] = []
 
-        var worklist List[List[Int]] = [reach.nodes]
+        var worklist List[List[int]] = [reach.nodes]
         var work_steps = 0
         while worklist.len() > 0
             invariant work_steps >= 0
@@ -1039,7 +1039,7 @@ impl McLivenessChecker {
                             McLivenessChecker.set_bool(pruned, fev.prune_nodes[pi], true)
                             pi = mc_step_inc(pi)
                         }
-                        var rem List[Int] = []
+                        var rem List[int] = []
                         var ri = 0
                         while ri < len(comp) {
                             if !McLivenessChecker.bool_at(pruned, comp[ri]) {
@@ -1080,14 +1080,14 @@ impl McLivenessChecker {
         self,
         vals McValArena,
         pred_name Text,
-        pred_holds List[Bool],
+        pred_holds List[bool],
         fairness List[McFairAction]
     ) Option[McExploreViolation] {
         let n = len(self.graph.states)
         if n == 0 || len(pred_holds) != n || pred_holds[0] {
             return None
         }
-        var allowed List[Bool] = []
+        var allowed List[bool] = []
         var i = 0
         while i < n {
             allowed.push(!pred_holds[i])
@@ -1105,16 +1105,16 @@ impl McLivenessChecker {
         self,
         vals McValArena,
         lt McLeadsTo,
-        p_holds List[Bool],
-        q_holds List[Bool],
+        p_holds List[bool],
+        q_holds List[bool],
         fairness List[McFairAction]
     ) Option[McExploreViolation] {
         let n = len(self.graph.states)
         if n == 0 || len(p_holds) != n || len(q_holds) != n {
             return None
         }
-        var seeds List[Int] = []
-        var allowed List[Bool] = []
+        var seeds List[int] = []
+        var allowed List[bool] = []
         var i = 0
         while i < n {
             let not_q = !q_holds[i]

@@ -33,7 +33,7 @@ impl VerifyWatchdogRunner {
     }
 
     /// Counts non-ghost, non-proof, non-test function bodies in `parsed` for heartbeat progress totals.
-    pure fn count_verifiable_fns(parsed syntax.ParseOutput) Int {
+    pure fn count_verifiable_fns(parsed syntax.ParseOutput) int {
         var total = 0
         var di = 0
         while di < parsed.program.decls.len() {
@@ -97,7 +97,7 @@ impl VerifyWatchdogRunner {
     }
 
     /// Releases a previously acquired Z3 worker slot lease if active.
-    pub fn release_z3_slot(inout lease_opt Option[Z3SlotLease]) Int
+    pub fn release_z3_slot(inout lease_opt Option[Z3SlotLease]) int
         ensures result >= 0 && result <= 1
     {
         match lease_opt {
@@ -136,10 +136,10 @@ impl VerifyWatchdogRunner {
     /// Emits a flushed stderr progress heartbeat when `total_elapsed_ms >= next_heartbeat_ms`.
     pub fn emit_heartbeat_if_due(
         inout wd tv.VerifyWatchdog,
-        total_elapsed_ms Int,
+        total_elapsed_ms int,
         current_fn Text,
-        suppress_stderr Bool
-    ) Bool
+        suppress_stderr bool
+    ) bool
         ensures suppress_stderr => !result
     {
         var emitted = false
@@ -159,7 +159,7 @@ impl VerifyWatchdogRunner {
     /// Probes `z3 --version` strictly lazily (only when SMT activity occurred or `--z3-rlimit` is set).
     pub fn finalize_report(
         inout wd tv.VerifyWatchdog,
-        total_elapsed_ms Int,
+        total_elapsed_ms int,
         opts CompileOptions,
         disabled_msg Text = ""
     ) Text
@@ -183,14 +183,14 @@ pub record CachedVerifyOutcome {
     pub report       tv.VerifyReport
     pub stats        VerifyFineCacheStats
     pub profile      VerifyProfileReport
-    pub fns_verified Int
+    pub fns_verified int
 }
 
 record Tier2IncrOutcome {
     rep         tv.VerifyReport
     seeds       List[tv.CachedFnProofSeed]
     mods        List[Text]
-    cov_entries List[TautMetaCovEntry], seed_count Int
+    cov_entries List[TautMetaCovEntry], seed_count int
 }
 
 pub record PolicyFileCheckOutcome {
@@ -199,7 +199,7 @@ pub record PolicyFileCheckOutcome {
     pub warn         Text
     pub stats        VerifyFineCacheStats
     pub profile      VerifyProfileReport
-    pub fns_verified Int
+    pub fns_verified int
 }
 
 pub record PolicyWorkspaceCheckOutcome {
@@ -207,20 +207,20 @@ pub record PolicyWorkspaceCheckOutcome {
     pub warn          Text
     pub stats         VerifyFineCacheStats
     pub profile       VerifyProfileReport
-    pub files_checked Int
+    pub files_checked int
 }
 
 pub record SimplePolicyFileOutcome {
     pub summary       CheckSummary
     pub cov           Option[ProofCoverageReport]
     pub warn          Text
-    pub files_checked Int
+    pub files_checked int
 }
 
 pub record SimplePolicyWorkspaceOutcome {
     pub summary       CheckSummary
     pub warn          Text
-    pub files_checked Int
+    pub files_checked int
 }
 
 impl VerifyFineCache {
@@ -407,7 +407,7 @@ pub record CacheDoctorIssue {
     pub severity Text
     pub path     Text
     pub detail   Text
-    pub fixed    Bool
+    pub fixed    bool
 }
 
 pub record CacheDoctorReport {
@@ -415,12 +415,12 @@ pub record CacheDoctorReport {
     pub cache_root        Text
     pub store_root        Text
     pub cow_mode          CowCopyMode
-    pub checked_files     Int
-    pub corrupt_files     Int
-    pub quarantined_files Int
-    pub stale_locks_found Int
-    pub stale_locks_fixed Int
-    pub config_ok         Bool
+    pub checked_files     int
+    pub corrupt_files     int
+    pub quarantined_files int
+    pub stale_locks_found int
+    pub stale_locks_fixed int
+    pub config_ok         bool
     pub issues            List[CacheDoctorIssue]
 }
 
@@ -481,7 +481,7 @@ impl CacheDoctorReport {
 }
 
 impl CowStore {
-    fn scan_subtree_stats(dir Text, depth Int, inout cnt Int, inout bytes Int) Int
+    fn scan_subtree_stats(dir Text, depth int, inout cnt int, inout bytes int) int
         ensures result >= 0
     {
         if depth > 8 || !fs.is_dir(dir) {
@@ -575,7 +575,7 @@ impl CowStore {
         }
     }
 
-    fn verify_artifact_file(path Text) Result[Bool, Text]
+    fn verify_artifact_file(path Text) Result[bool, Text]
         ensures match result { Ok(_) => path.len() > 0, Err(_) => true }
     {
         if path.len() == 0 { return Err("empty artifact path") }
@@ -705,13 +705,13 @@ impl CowStore {
     fn doctor_scan_dir(
         self,
         dir Text,
-        depth Int,
-        fix_corrupt Bool,
-        inout checked Int,
-        inout corrupt Int,
-        inout quarantined Int,
+        depth int,
+        fix_corrupt bool,
+        inout checked int,
+        inout corrupt int,
+        inout quarantined int,
         inout issues List[CacheDoctorIssue]
-    ) Int
+    ) int
         ensures result >= 0
     {
         if depth > 8 || !fs.is_dir(dir) {
@@ -769,7 +769,7 @@ impl CowStore {
     }
 
     /// Audits configuration, CoW capability, artifact seals, and jobserver locks (`tautc cache doctor`).
-    pub fn doctor(self, cache_store CacheStore, fix_corrupt Bool) CacheDoctorReport
+    pub fn doctor(self, cache_store CacheStore, fix_corrupt bool) CacheDoctorReport
         ensures result.checked_files >= 0 && result.corrupt_files >= 0 && result.quarantined_files >= 0
     {
         var issues List[CacheDoctorIssue] = []
@@ -896,7 +896,7 @@ impl CompilerPipeline {
     /// with ZERO redundant L0/Z3 verification calls on unchanged single-package builds.
     fn compile_bundled_to_kbc_cached(
         in_path Text, mod_name Text, bp BundledPackage, target Text,
-        is_lib_mode Bool, opts CompileOptions, simd_ext Int
+        is_lib_mode bool, opts CompileOptions, simd_ext int
     ) Result[KbcCompileOutput, Text]
         ensures match result { Ok(_) => in_path.len() > 0 && mod_name.len() > 0, Err(_) => true }
     {
@@ -928,7 +928,7 @@ impl CompilerPipeline {
                 obj_key = kbc_obj_key, verify_meta_key = stage.kbc_sha, kbc_sha256 = stage.kbc_sha,
                 obj_sha256 = obj_sha, target = target, opt_level = opts.opt_level.cli_name(),
                 backend = opts.backend.label(), is_test_mode = false, fn_count = stage.fn_count,
-                rc_plans = stage.rc_plans, gate_tag = stage.gate.tag().as(Int),
+                rc_plans = stage.rc_plans, gate_tag = stage.gate.tag().as(int),
                 coverage_mode = stage.cov_mode_label, full_coverage_certified = full_cert,
                 exported_syms = stage.exported_syms
             }
@@ -950,7 +950,7 @@ impl CompilerPipeline {
         in_path Text,
         bp BundledPackage,
         target Text,
-        is_lib_mode Bool,
+        is_lib_mode bool,
         opts CompileOptions
     ) Text
         ensures in_path.len() >= 1 => result.len() >= 1
@@ -1178,7 +1178,7 @@ impl CompilerPipeline {
     }
 
     /// Independently audits a Taut JSON proof receipt with optional `--strict-coverage` enforcement.
-    pub fn verify_receipt_file_with_mode(path Text, strict_coverage Bool) Result[taut_kernel.AuditReport, Text]
+    pub fn verify_receipt_file_with_mode(path Text, strict_coverage bool) Result[taut_kernel.AuditReport, Text]
         ensures match result { Ok(_) => path.len() > 0, Err(_) => true }
     {
         if path.len() == 0 {

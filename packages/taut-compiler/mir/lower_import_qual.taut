@@ -10,7 +10,7 @@ import taut_compiler.syntax
 pub record MirImportAlias {
     pub alias    Text
     pub mod_path Text
-    pub is_std   Bool
+    pub is_std   bool
 }
 
 /// Active default generic type parameter binding (`Tensor2D[DType = Float32]`) during decl registration.
@@ -87,25 +87,29 @@ pub pure fn mir_mangle_canonical_sym(mod_path Text, sym_name Text) Text
 }
 
 /// Returns `true` for implicit built-in `std` shim qualifiers accepted in standalone MIR unit tests.
-pub pure fn mir_is_builtin_std_qual(qual Text) Bool {
+pub pure fn mir_is_builtin_std_qual(qual Text) bool {
     qual.match(
         "text" | "math" | "io" | "fs" | "env" | "process" | "vmem" | "json" | "crypto" | "os" | "testing" | "time"
         | "net" | "bytes" | "ffi" | "verify" | "simd" | "types" | "alloc" | "mem" | "sync" | "atomic"
+        | "path" | "collections"
     )
 }
 
 /// Returns `true` when `tname` is a 1-arg parameterized refinement alias (`Positive[T]`, `NonNegative[T]`, `Finite[T]`).
-pub pure fn mir_is_refinement_wrapper(tname Text) Bool {
+pub pure fn mir_is_refinement_wrapper(tname Text) bool
+    ensures tname.len() == 0 => !result
+{
+    if tname.len() == 0 { return false }
     let base = mir_import_default_alias(tname)
     base.match("Positive" | "NonNegative" | "Finite" | "NonZero" | "Bounded" | "NonEmpty")
 }
 
 /// Returns `true` when `name` is a built-in scalar/container static type name (not a module qualifier).
-pure fn mir_is_builtin_type_name(name Text) Bool {
+pure fn mir_is_builtin_type_name(name Text) bool {
     mir_canonical_prim_name(name).match(
         "Int" | "Int8" | "Int16" | "Int32" | "Int64" | "ISize" | "UInt8" | "UInt16" | "UInt32" | "UInt64"
         | "USize" | "Byte" | "Bool" | "Char" | "Float" | "Float32" | "Float64" | "Float16" | "BFloat16" | "Text"
-        | "CStr" | "Bytes" | "TextBuilder" | "List" | "Map" | "Option" | "Result" | "Instant" | "Env"
+        | "CStr" | "Bytes" | "TextBuilder" | "List" | "Map" | "Set" | "Path" | "Option" | "Result" | "Instant" | "Env"
         | "Args" | "Process" | "JsonValue" | "Crypto" | "V128" | "Float32x4" | "Float64x2" | "Int32x4"
         | "Int64x2" | "UInt8x16" | "RawPtr" | "Ptr" | "MutPtr" | "Span" | "MutSpan" | "CVoid" | "CChar" | "CInt"
     )
@@ -113,7 +117,7 @@ pure fn mir_is_builtin_type_name(name Text) Bool {
 
 impl AstLowerer {
     /// Registers a `DkImport` module alias fail-closed (idempotent on same `mod_path`, rejects collisions).
-    pub pure fn register_import_alias(inout self, d syntax.DeclNode) Result[Bool, Text]
+    pub pure fn register_import_alias(inout self, d syntax.DeclNode) Result[bool, Text]
         ensures self.import_aliases.len() >= old(self.import_aliases.len())
     {
         let al = mir_import_decl_alias(d)
@@ -141,7 +145,7 @@ impl AstLowerer {
     }
 
     /// Finds the index of `qual` in `self.import_aliases`, or `-1` if unbound.
-    pub pure fn find_import_alias(self, qual Text) Int
+    pub pure fn find_import_alias(self, qual Text) int
         ensures result >= -1 && result < self.import_aliases.len()
     {
         var i = 0
@@ -157,12 +161,12 @@ impl AstLowerer {
     }
 
     /// Returns `true` iff `qual` is a registered import alias not shadowed by a local variable.
-    pub pure fn is_import_alias(self, qual Text) Bool {
+    pub pure fn is_import_alias(self, qual Text) bool {
         self.find_local(qual) < 0 && self.find_import_alias(qual) >= 0
     }
 
     /// Returns `true` iff `qual` resolves to exact module path `target_mod`.
-    pub pure fn import_alias_is_mod(self, qual Text, target_mod Text) Bool
+    pub pure fn import_alias_is_mod(self, qual Text, target_mod Text) bool
         ensures result => self.import_aliases.len() > 0
     {
         if self.import_aliases.len() <= 0 || self.find_local(qual) >= 0 {
@@ -219,7 +223,7 @@ impl AstLowerer {
     }
 
     /// Validates an optional module qualifier on a record literal (`tensor.Tensor2D { ... }`) fail-closed.
-    pure fn validate_record_lit_qualifier(self, e syntax.ExprNode) Result[Bool, Text] {
+    pure fn validate_record_lit_qualifier(self, e syntax.ExprNode) Result[bool, Text] {
         if e.text.is_empty() || !e.lhs.is_some() {
             return Ok(true)
         }
@@ -240,7 +244,7 @@ impl AstLowerer {
     }
 
     /// Emits a zero-payload enum value for `(ei, vi)`.
-    pure fn emit_unit_enum_val(inout self, ei Int, vi Int) Result[MirValId, Text] {
+    pure fn emit_unit_enum_val(inout self, ei int, vi int) Result[MirValId, Text] {
         if ei < 0 || ei >= self.module.enums.len() {
             return Err("MIR lower fail-closed: enum index out of range")
         }
@@ -293,9 +297,7 @@ impl AstLowerer {
             if cn == "Int8" { return Some(self.emit_const_int_typed(-128, MirType.int8())) }
             if cn == "Int16" { return Some(self.emit_const_int_typed(-32768, MirType.int16())) }
             if cn == "Int32" { return Some(self.emit_const_int_typed(-2147483648, MirType.int32())) }
-            if cn.match("Int" | "Int64") {
-                return Some(self.emit_const_int_typed(-9223372036854775808, MirType.int64()))
-            }
+            if cn.match("Int" | "Int64") { return Some(self.emit_const_int_typed(-9223372036854775808, MirType.int64())) }
             if cn == "ISize" {
                 let lo = if pw == 32 { -2147483648 } else { -9223372036854775808 }
                 return Some(self.emit_const_int_typed(lo, MirType.isize_ty(pw)))
@@ -311,9 +313,7 @@ impl AstLowerer {
             if cn == "Int8" { return Some(self.emit_const_int_typed(127, MirType.int8())) }
             if cn == "Int16" { return Some(self.emit_const_int_typed(32767, MirType.int16())) }
             if cn == "Int32" { return Some(self.emit_const_int_typed(2147483647, MirType.int32())) }
-            if cn.match("Int" | "Int64") {
-                return Some(self.emit_const_int_typed(9223372036854775807, MirType.int64()))
-            }
+            if cn.match("Int" | "Int64") { return Some(self.emit_const_int_typed(9223372036854775807, MirType.int64())) }
             if cn == "ISize" {
                 let hi = if pw == 32 { 2147483647 } else { 9223372036854775807 }
                 return Some(self.emit_const_int_typed(hi, MirType.isize_ty(pw)))
@@ -334,7 +334,7 @@ impl AstLowerer {
 
     /// Lowers qualified unit enum accesses (`Enum.Variant`, `pkg.Enum.Variant`) and qualified
     /// module constants (`pkg.CONST`), failing closed on unbound qualifiers or unknown variants.
-    pure fn try_lower_qualified_field(inout self, e syntax.ExprNode, depth Int) Result[Option[MirValId], Text] {
+    pure fn try_lower_qualified_field(inout self, e syntax.ExprNode, depth int) Result[Option[MirValId], Text] {
         if !e.lhs.is_some() {
             return Ok(None)
         }
@@ -404,7 +404,7 @@ impl AstLowerer {
     }
 
     /// Returns `true` when `name` is a registered type/record/enum/distinct/bitfield or built-in type.
-    pure fn is_known_type_or_static_target(self, name Text) Bool {
+    pure fn is_known_type_or_static_target(self, name Text) bool {
         mir_is_builtin_type_name(name)
             || self.module.find_record(name) >= 0
             || self.module.find_enum(name) >= 0
@@ -417,7 +417,7 @@ impl AstLowerer {
     /// - Returns `Ok(false)` when `a` is a local/const, a known type/enum (`Enum.Variant.method(...)`), or a nested
     ///   receiver (`pkg.Enum.Variant.method(...)`), allowing normal instance-method lowering on `a.b`.
     /// - Returns `Err(...)` fail-closed when `a` is an unbound identifier used as a module qualifier.
-    pure fn validate_three_seg_call_qualifier(self, ln syntax.ExprNode, method Text) Result[Bool, Text] {
+    pure fn validate_three_seg_call_qualifier(self, ln syntax.ExprNode, method Text) Result[bool, Text] {
         if !ln.lhs.is_some() {
             return Ok(false)
         }
@@ -462,7 +462,7 @@ impl AstLowerer {
     }
 
     /// Resolves `(enum_idx, variant_idx)` from qualified `pkg.Enum.Var` / `Enum.Var` or unqualified `Var`.
-    pub pure fn find_enum_variant(self, enum_hint Text, var_name Text) (Int, Int)
+    pub pure fn find_enum_variant(self, enum_hint Text, var_name Text) (int, int)
         ensures result.0 >= -1 && result.1 >= -1
     {
         // Split `var_name` on `.` so `E.V` and `pkg.E.V` extract `(enum_part, variant_part)`
@@ -538,7 +538,7 @@ impl AstLowerer {
 //   off 32: cow_clones   (i64)
 
 /// Emits compile-time expanded `putchar` calls for a short ASCII literal string (0 extra `.rodata` blobs).
-pure fn kbc_emit_putchar_lit(inout fb KbcFnBuf, putchar_idx Int, s Text) {
+pure fn kbc_emit_putchar_lit(inout fb KbcFnBuf, putchar_idx int, s Text) {
     var i = 0
     while i < s.len()
         invariant i >= 0
@@ -550,7 +550,7 @@ pure fn kbc_emit_putchar_lit(inout fb KbcFnBuf, putchar_idx Int, s Text) {
 }
 
 /// Increments `allocs` (+16) and `live_objects` (+24) in `__mir_cli_args` on every heap RC allocation.
-pure fn build_rc_stat_alloc_helper(cli_args_blob Int, is_wasi Bool) KbcFnBuf {
+pure fn build_rc_stat_alloc_helper(cli_args_blob int, is_wasi bool) KbcFnBuf {
     var fb = KbcFnBuf.new_defined("__mir_rc_stat_alloc", [], [])
     if is_wasi || cli_args_blob < 0 {
         fb.emit_ret([])
@@ -573,7 +573,7 @@ pure fn build_rc_stat_alloc_helper(cli_args_blob Int, is_wasi Bool) KbcFnBuf {
 }
 
 /// Increments `allocs` (+16), `live_objects` (+24), and `cow_clones` (+32) on a CoW heap clone.
-pure fn build_rc_stat_cow_helper(cli_args_blob Int, is_wasi Bool) KbcFnBuf {
+pure fn build_rc_stat_cow_helper(cli_args_blob int, is_wasi bool) KbcFnBuf {
     var fb = KbcFnBuf.new_defined("__mir_rc_stat_cow", [], [])
     if is_wasi || cli_args_blob < 0 {
         fb.emit_ret([])
@@ -601,7 +601,7 @@ pure fn build_rc_stat_cow_helper(cli_args_blob Int, is_wasi Bool) KbcFnBuf {
 }
 
 /// Decrements `live_objects` (+24) in `__mir_cli_args` right before freeing a heap RC object.
-pure fn build_rc_stat_free_helper(cli_args_blob Int, is_wasi Bool) KbcFnBuf {
+pure fn build_rc_stat_free_helper(cli_args_blob int, is_wasi bool) KbcFnBuf {
     var fb = KbcFnBuf.new_defined("__mir_rc_stat_free", [], [])
     if is_wasi || cli_args_blob < 0 {
         fb.emit_ret([])
@@ -621,11 +621,11 @@ pure fn build_rc_stat_free_helper(cli_args_blob Int, is_wasi Bool) KbcFnBuf {
 /// Prints Stage-0-parity `main() => <ret>` and `Perceus/Async stats: ...` when `TAUT_PRINT_STATS`
 /// is set and non-zero (strictly zero heap allocation during stats reporting!).
 pure fn build_maybe_print_stats_helper(
-    cli_args_blob Int,
-    getenv_idx Int,
-    putchar_idx Int,
-    print_int_idx Int,
-    is_wasi Bool
+    cli_args_blob int,
+    getenv_idx int,
+    putchar_idx int,
+    print_int_idx int,
+    is_wasi bool
 ) KbcFnBuf {
     var fb = KbcFnBuf.new_defined("__mir_maybe_print_stats", [K_TY_I64], [])
     if is_wasi || cli_args_blob < 0 || getenv_idx < 0 {

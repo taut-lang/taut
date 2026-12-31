@@ -2,7 +2,7 @@
 // Provenance: Clean-room MIT Taut port of VerifyThis 2015 Challenge 1 (`is_relaxed_prefix`).
 // License: MIT
 
-pub pure fn is_relaxed_prefix(pat List[Int], a List[Int]) Bool
+pub pure fn is_relaxed_prefix(pat List[int], a List[int]) bool
     requires len(pat) <= 100000 && len(a) <= 100000
 {
     let np = len(pat)
@@ -31,7 +31,7 @@ pub pure fn is_relaxed_prefix(pat List[Int], a List[Int]) Bool
     true
 }
 
-pub fn main() Int {
+pub fn main() int {
     assert is_relaxed_prefix([1, 2, 9, 3], [1, 2, 3, 4])
     assert !is_relaxed_prefix([1, 8, 9, 3], [1, 2, 3, 4])
     0

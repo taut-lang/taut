@@ -10,12 +10,12 @@ import std.os.path
 import std.text
 
 @derive(Eq, Ord, Hash, Display)
-pub type PkgIdx = Int where self >= 0
+pub type PkgIdx = int where self >= 0
 
 @derive(Eq, Ord, Hash, Display)
-pub type DepIdx = Int where self >= 0
+pub type DepIdx = int where self >= 0
 
-@ffi.repr(UInt8)
+@ffi.repr(u8)
 pub enum DepSourceKind {
     SrcPath     = 0
     SrcGit      = 1
@@ -122,7 +122,7 @@ pub record Manifest {
     pub description       Text
     pub taut_floor        Text
     pub toolchain         Text
-    pub private_pkg       Bool
+    pub private_pkg       bool
     pub include           List[Text]
     pub dependencies      List[DepEntry]
     pub workspace_members List[Text]
@@ -170,7 +170,7 @@ pure fn toml_strip_comment(line Text) Text {
     line
 }
 
-pure fn toml_brackets_balanced(s Text) Bool {
+pure fn toml_brackets_balanced(s Text) bool {
     let n = s.len()
     var sq = 0
     var br = 0
@@ -221,7 +221,7 @@ pure fn toml_brackets_balanced(s Text) Bool {
     !in_double && !in_single && sq == 0 && br == 0
 }
 
-pure fn toml_find_char_top(s Text, target Int) Option[Int] {
+pure fn toml_find_char_top(s Text, target int) Option[int] {
     let n = s.len()
     var in_double = false
     var in_single = false
@@ -439,7 +439,7 @@ pure fn toml_apply_dep_kv(dep DepEntry, key Text, val Text) Result[DepEntry, Tex
     Ok(d)
 }
 
-pure fn toml_parse_dep_value(idx Int, dep_name Text, raw Text) Result[DepEntry, Text]
+pure fn toml_parse_dep_value(idx int, dep_name Text, raw Text) Result[DepEntry, Text]
     requires idx >= 0
 {
     let s = raw.trim()
@@ -492,7 +492,7 @@ pure fn toml_parse_dep_value(idx Int, dep_name Text, raw Text) Result[DepEntry, 
     Ok(DepEntry { ..dep, source_kind = SrcRegistry, version_req = ver_str })
 }
 
-pure fn manifest_find_dep_idx(deps List[DepEntry], name Text) Option[Int] {
+pure fn manifest_find_dep_idx(deps List[DepEntry], name Text) Option[int] {
     let n = deps.len()
     var i = 0
     while i < n {
@@ -744,7 +744,7 @@ impl Manifest {
         })
     }
 
-    pub pure fn is_workspace_only(self) Bool {
+    pub pure fn is_workspace_only(self) bool {
         self.name.is_empty() && self.workspace_members.len() > 0
     }
 

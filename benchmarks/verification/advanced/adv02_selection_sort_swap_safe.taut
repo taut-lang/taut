@@ -2,7 +2,7 @@
 // Provenance: Clean-room MIT Taut port of VerifyThis selection sort (`find_min` + swap bounds).
 // License: MIT
 
-pub pure fn find_min_index(xs List[Int], start Int) Int
+pub pure fn find_min_index(xs List[int], start int) int
     requires len(xs) >= 1 && len(xs) <= 10000
     requires 0 <= start && start < len(xs)
     ensures start <= result && result < len(xs)
@@ -25,7 +25,7 @@ pub pure fn find_min_index(xs List[Int], start Int) Int
     best
 }
 
-pub pure fn selection_sort_in_place(inout xs List[Int]) Int
+pub pure fn selection_sort_in_place(inout xs List[int]) int
     requires len(xs) <= 1000
     ensures result == len(xs)
 {
@@ -46,7 +46,7 @@ pub pure fn selection_sort_in_place(inout xs List[Int]) Int
     n
 }
 
-pub fn main() Int {
+pub fn main() int {
     var xs = [42, 7, 19, 3, 19, 1]
     assert selection_sort_in_place(xs) == 6
     assert xs[0] == 1 && xs[1] == 3 && xs[2] == 7 && xs[3] == 19 && xs[4] == 19 && xs[5] == 42

@@ -21,16 +21,16 @@ pub ghost pure fn lemma_group_inv_unique(x Int, y Int, z Int)
 
 /// Exact rational number `num / den` with compile-time invariant `den > 0`.
 pub record Rat {
-    num Int
-    den Int
+    num int
+    den int
 } where den > 0
 
 impl Rat {
-    pub pure fn new(num Int, den Int where self > 0) Rat {
+    pub pure fn new(num int, den int where self > 0) Rat {
         Rat { num, den }
     }
 
-    pub pure fn from_int(n Int) Rat
+    pub pure fn from_int(n int) Rat
         ensures result.num == n && result.den == 1
     {
         Rat { num = n, den = 1 }
@@ -63,14 +63,14 @@ impl Rat {
     }
 
     /// Exact cross-multiplication equivalence (`a/b == c/d <=> a*d == c*b`, since `b, d > 0`).
-    pub pure fn equiv(self, other Rat) Bool
+    pub pure fn equiv(self, other Rat) bool
         ensures result == (self.num * other.den == other.num * self.den)
     {
         self.num * other.den == other.num * self.den
     }
 
     /// Exact order comparison (`a/b < c/d <=> a*d < c*b`, valid strictly because `b > 0 && d > 0`).
-    pub pure fn lt(self, other Rat) Bool
+    pub pure fn lt(self, other Rat) bool
         ensures result == (self.num * other.den < other.num * self.den)
     {
         self.num * other.den < other.num * self.den
@@ -79,7 +79,7 @@ impl Rat {
 
 /// Proves rational addition is equivalent-commutative (`(a + b) ~ (b + a)`).
 @verify.lean("proofs/lean4/P0CutoverD85StrictSoundness.lean#thm_lemma_rat_add_comm")
-pub ghost pure fn lemma_rat_add_comm(a Rat, b Rat) Bool
+pub ghost pure fn lemma_rat_add_comm(a Rat, b Rat) bool
     ensures result
 {
     let lhs = a.add(b)
@@ -89,7 +89,7 @@ pub ghost pure fn lemma_rat_add_comm(a Rat, b Rat) Bool
 
 /// Proves rational multiplication is equivalent-commutative (`(a * b) ~ (b * a)`).
 @verify.lean("proofs/lean4/P0CutoverD85StrictSoundness.lean#thm_lemma_rat_mul_comm")
-pub ghost pure fn lemma_rat_mul_comm(a Rat, b Rat) Bool
+pub ghost pure fn lemma_rat_mul_comm(a Rat, b Rat) bool
     ensures result
 {
     let lhs = a.mul(b)
@@ -99,7 +99,7 @@ pub ghost pure fn lemma_rat_mul_comm(a Rat, b Rat) Bool
 
 /// Proves rational additive inverse yields zero (`(a + (-a)) ~ 0`).
 @verify.lean("proofs/lean4/P0CutoverD85StrictSoundness.lean#thm_lemma_rat_add_neg_zero")
-pub ghost pure fn lemma_rat_add_neg_zero(a Rat) Bool
+pub ghost pure fn lemma_rat_add_neg_zero(a Rat) bool
     ensures result
 {
     let sum = a.add(a.neg())

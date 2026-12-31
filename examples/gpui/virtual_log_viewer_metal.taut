@@ -25,19 +25,19 @@ import taut_ui.gpui_app.{HitTarget}
 import taut_gpu.window as win
 
 pub record LogViewport {
-    total_lines  Int
-    scroll_top   Int
-    visible_rows Int
-    errors_only  Bool
+    total_lines  int
+    scroll_top   int
+    visible_rows int
+    errors_only  bool
 } where total_lines > 0 && visible_rows > 0 && visible_rows <= 64 &&
     scroll_top >= 0 && scroll_top < total_lines
 
 impl LogViewport {
-    pub pure fn new(total Int where self > 0, rows Int where 1 <= self && self <= 64) LogViewport {
+    pub pure fn new(total int where self > 0, rows int where 1 <= self && self <= 64) LogViewport {
         LogViewport { total_lines = total, scroll_top = 0, visible_rows = rows, errors_only = false }
     }
 
-    pub fn scroll_by(inout self, delta Int) {
+    pub fn scroll_by(inout self, delta int) {
         let max_top = self.total_lines - 1
         let raw = self.scroll_top + delta
         if raw < 0 {
@@ -54,7 +54,7 @@ impl LogViewport {
     }
 }
 
-pure fn push_quad_f32(inout buf List[Float32], q SceneQuad) {
+pure fn push_quad_f32(inout buf List[f32], q SceneQuad) {
     buf = push(buf, q.x)
     buf = push(buf, q.y)
     buf = push(buf, q.w)
@@ -69,7 +69,7 @@ pure fn push_quad_f32(inout buf List[Float32], q SceneQuad) {
     buf = push(buf, q.bg)
 }
 
-pure fn synthetic_log_line(idx Int, errors_only Bool) Text {
+pure fn synthetic_log_line(idx int, errors_only bool) Text {
     let line_id = if errors_only { idx * 7 + 3 } else { idx }
     let rem = line_id % 7
     if rem == 3 {
@@ -81,7 +81,7 @@ pure fn synthetic_log_line(idx Int, errors_only Bool) Text {
     }
 }
 
-pub alias WinDim = Int where 320 <= self && self <= 4096
+pub alias WinDim = int where 320 <= self && self <= 4096
 
 fn render_frame(
     vp LogViewport,
@@ -106,23 +106,23 @@ fn render_frame(
 
     let doc = oui.openui_parse_stream(src, true)
     let vdom = oui.openui_to_vdom(doc, vd.ui_store_new())
-    let boxes = layout.layout_vdom(vdom, win_w.as(Float), 240.0)
+    let boxes = layout.layout_vdom(vdom, win_w.as(float), 240.0)
     let scene = scn.layout_to_scene(boxes, win_w, 240)
     let targets = gpui_app.gpui_extract_targets(boxes)
 
-    var qf List[Float32] = []
+    var qf List[f32] = []
     var i = 0
     while i < len(scene.quads) {
         push_quad_f32(qf, scene.quads[i])
         i += 1
     }
     // Log pane background panel
-    let log_y Float32 = 252.0
-    let log_h = ((win_h - 268).as(Float32))
+    let log_y f32 = 252.0
+    let log_h = ((win_h - 268).as(f32))
     let pane_q = SceneQuad {
         x = 16.0,
         y = log_y,
-        w = ((win_w - 32).as(Float32)),
+        w = ((win_w - 32).as(f32)),
         h = log_h,
         r = 0.06,
         g = 0.09,
@@ -180,7 +180,7 @@ fn render_frame(
     targets
 }
 
-pub fn main() Int {
+pub fn main() int {
     let smoke = match Env.get("TAUT_LOGVIEW_SMOKE") {
         Some(v) => v == "1"
         None => false

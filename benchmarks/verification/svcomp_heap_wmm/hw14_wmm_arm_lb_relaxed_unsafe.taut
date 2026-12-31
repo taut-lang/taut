@@ -16,14 +16,14 @@ pub enum LbBadRej {
 }
 
 pub record LbBadState {
-    x Int
-    y Int
-    done_l0 Bool
-    done_s0 Bool
-    done_l1 Bool
-    done_s1 Bool
-    r0 Int
-    r1 Int
+    x int
+    y int
+    done_l0 bool
+    done_s0 bool
+    done_l1 bool
+    done_s1 bool
+    r0 int
+    r1 int
     where 0 <= x && x <= 1 && 0 <= y && y <= 1 && -1 <= r0 && r0 <= 1 && -1 <= r1 && r1 <= 1
 }
 
@@ -35,7 +35,7 @@ pub pure fn lb_bad_evs(_s LbBadState) List[LbBadEv] {
     [T0LoadX, T0SpecStoreY, T1LoadY, T1SpecStoreX]
 }
 
-pub pure fn inv_lb_bad(s LbBadState) Bool {
+pub pure fn inv_lb_bad(s LbBadState) bool {
     !(s.r0 == 1 && s.r1 == 1)
 }
 

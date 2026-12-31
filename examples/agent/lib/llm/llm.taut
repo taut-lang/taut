@@ -17,9 +17,9 @@ pub record ToolCall {
 }
 
 pub record TokenUsage {
-    pub input_tokens  types.NonNegative[Int]
-    pub cached_tokens types.NonNegative[Int]
-    pub output_tokens types.NonNegative[Int]
+    pub input_tokens  types.NonNegative[int]
+    pub cached_tokens types.NonNegative[int]
+    pub output_tokens types.NonNegative[int]
 }
 
 pub record LlmTurn {
@@ -33,7 +33,7 @@ pub record LlmRequest {
     pub instructions Text
     pub input_items  List[json.JsonValue]
     pub tools        json.JsonValue
-    pub stream       Bool
+    pub stream       bool
 }
 
 impl LlmRequest {

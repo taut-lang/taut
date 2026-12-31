@@ -21,7 +21,7 @@ pub record RepoWalker {
     pub raw_cache        collections.Map[Text, Text]
     pub no_comment_cache collections.Map[Text, Text]
     pub no_str_cache     collections.Map[Text, Text]
-    pub all_files_ready  Bool
+    pub all_files_ready  bool
     pub all_files_cache  List[RepoFile]
 }
 
@@ -46,7 +46,7 @@ impl RepoWalker {
         }
     }
 
-    pub pure fn has_any_prefix(rel Text, prefixes List[Text]) Bool {
+    pub pure fn has_any_prefix(rel Text, prefixes List[Text]) bool {
         let n = prefixes.len()
         var i = 0
         while i < n
@@ -264,31 +264,31 @@ impl RepoWalker {
 }
 
 pub record SourceScanner {
-    pub unit Int
+    pub unit int
 }
 
 impl SourceScanner {
-    pub pure fn is_alpha_byte(b Int) Bool {
+    pub pure fn is_alpha_byte(b int) bool {
         (b >= b'a' && b <= b'z') || (b >= b'A' && b <= b'Z')
     }
 
-    pub pure fn is_digit_byte(b Int) Bool {
+    pub pure fn is_digit_byte(b int) bool {
         b >= b'0' && b <= b'9'
     }
 
-    pub pure fn is_hex_byte(b Int) Bool {
+    pub pure fn is_hex_byte(b int) bool {
         SourceScanner.is_digit_byte(b) || (b >= b'a' && b <= b'f') || (b >= b'A' && b <= b'F')
     }
 
-    pub pure fn is_ident_start(b Int) Bool {
+    pub pure fn is_ident_start(b int) bool {
         SourceScanner.is_alpha_byte(b) || b == b'_'
     }
 
-    pub pure fn is_word_byte(b Int) Bool {
+    pub pure fn is_word_byte(b int) bool {
         SourceScanner.is_alpha_byte(b) || SourceScanner.is_digit_byte(b) || b == b'_'
     }
 
-    pub pure fn is_space_byte(b Int) Bool {
+    pub pure fn is_space_byte(b int) bool {
         b.match(32 | 9 | 10 | 13 | 11 | 12)
     }
 
@@ -367,7 +367,7 @@ impl SourceScanner {
     }
 
     /// Counts 1-based line number at byte `offset` in `src`.
-    pub pure fn line_number_at(src Text, offset Int) Int {
+    pub pure fn line_number_at(src Text, offset int) int {
         let n = src.len()
         let lim = if offset < 0 { 0 } else if offset > n { n } else { offset }
         var ln = 1
@@ -386,7 +386,7 @@ impl SourceScanner {
     }
 
     /// Returns `true` if `word` occurs bounded by non-word characters (`\bword\b`).
-    pub pure fn contains_word(src Text, word Text) Bool {
+    pub pure fn contains_word(src Text, word Text) bool {
         let n = src.len()
         let wlen = word.len()
         if wlen == 0 || wlen > n {
@@ -417,7 +417,7 @@ impl SourceScanner {
     }
 
     /// Finds first occurrence of `\b<name>\s*\(` in `src`.
-    pub pure fn find_word_call(src Text, name Text) Option[Int] {
+    pub pure fn find_word_call(src Text, name Text) Option[int] {
         let n = src.len()
         let wlen = name.len()
         if wlen == 0 || wlen > n {
@@ -474,7 +474,7 @@ impl SourceScanner {
     }
 
     /// Extracts balanced `{ ... }` slice starting at `brace_start`.
-    pub pure fn extract_brace_body(src Text, brace_start Int) Option[Text] {
+    pub pure fn extract_brace_body(src Text, brace_start int) Option[Text] {
         let n = src.len()
         if brace_start < 0 || brace_start >= n || src.byte_at(brace_start) != b'{' {
             return None

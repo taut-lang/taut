@@ -5,14 +5,14 @@ import std.text
 import std.verify
 
 /// Bounds-clamped safe slice (`0 <= start <= end <= len(s)`), eliminating slice preconditions.
-pure fn api_slice(s Text, start Int, end Int) Text {
+pure fn api_slice(s Text, start int, end int) Text {
     let n = s.len()
     let a = if start < 0 { 0 } else if start > n { n } else { start }
     let b = if end < a { a } else if end > n { n } else { end }
     s.slice(a, b)
 }
 
-pub pure fn api_add_clamp(a Int, b Int, lim Int) Int
+pub pure fn api_add_clamp(a int, b int, lim int) int
     requires a >= 0 && b >= 0 && lim >= 0
     ensures result >= 0 && result <= lim
 {

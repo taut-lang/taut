@@ -77,10 +77,10 @@ fn test_sort_and_ordered_set_and_ws_contracts() {
     assert ys.len() == 8
     assert ys[0] == 1 && ys[7] == 9
 
-    let empty_list List[Int] = []
-    let s0 = collections.OrderedSet[Int].from_list(empty_list)
+    let empty_list List[int] = []
+    let s0 = collections.OrderedSet[int].from_list(empty_list)
     assert s0.len() == 0
-    let s1 = collections.OrderedSet[Int].from_list([1, 2, 3])
+    let s1 = collections.OrderedSet[int].from_list([1, 2, 3])
     assert s0.intersection(s1).len() == 0
     assert s0.difference(s1).len() == 0
 
@@ -256,7 +256,7 @@ fn test_wave2_float_div_iter_and_io_bounded_contracts() {
     assert (core.iter_nth(it6, 2) ?? -1) == 6
 
     // 3. Set.for_each bounded traversal
-    var s = collections.Set[Int].new()
+    var s = collections.Set[int].new()
     s.insert(10)
     s.insert(20)
     s.for_each(|v| { assert v == 10 || v == 20 })
@@ -310,7 +310,7 @@ fn test_wave3_reactor_httpconn_async_and_testing_contracts() {
     // 3. Higher-order traversal contracts: List.each & Map.for_each.
     let xs = [1, 2, 3]
     xs.each(|v| { assert v >= 1 && v <= 3 })
-    var mp = collections.Map[Text, Int].new()
+    var mp = collections.Map[Text, int].new()
     mp.set("a", 10)
     mp.set("b", 20)
     mp.for_each(|k, v| { assert (k == "a" && v == 10) || (k == "b" && v == 20) })
@@ -320,12 +320,12 @@ fn test_wave3_reactor_httpconn_async_and_testing_contracts() {
     assert_ne(42, 43, "ne-int")
     assert_some(Some(7), "some")
     assert_some_eq(Some(7), 7, "some-eq")
-    let none_i Option[Int] = None
+    let none_i Option[int] = None
     assert_none(none_i, "none")
-    let ok_v Result[Int, Text] = Ok(9)
+    let ok_v Result[int, Text] = Ok(9)
     assert_ok(ok_v, "ok")
     assert_ok_eq(ok_v, 9, "ok-eq")
-    let err_v Result[Int, Text] = Err("boom")
+    let err_v Result[int, Text] = Err("boom")
     assert_err(err_v, "err")
 
     // 5. FutexStatus.from_code exact bijection contract.

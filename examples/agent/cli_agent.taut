@@ -23,17 +23,17 @@ import std.verify
 // 1. Formally Verified Agent Lease, Lock Lattice & Protocol State Machine
 // =========================================================================
 
-pub alias BranchId = Int where self >= 1
-pub alias Epoch    = Int where self >= 0
+pub alias BranchId = int where self >= 1
+pub alias Epoch    = int where self >= 0
 
 pub record AgentLease {
     branch_id  BranchId
     epoch      Epoch
-    turns_done types.NonNegative[Int]
+    turns_done types.NonNegative[int]
 }
 
 @mem.no_heap
-pub pure fn is_epoch_valid(active Epoch, candidate Epoch) Bool {
+pub pure fn is_epoch_valid(active Epoch, candidate Epoch) bool {
     candidate == active
 }
 
@@ -72,10 +72,10 @@ pub enum AgentFenceReject {
 }
 
 pub record TautCliAgentFence {
-    branch_id    Int
-    exec_epoch   Int
-    turns_done   Int
-    stale_writes Int
+    branch_id    int
+    exec_epoch   int
+    turns_done   int
+    stale_writes int
 }
 
 pub pure fn init_agent_fence() TautCliAgentFence {
@@ -90,9 +90,9 @@ pub pure fn agent_fault_events(s TautCliAgentFence) List[AgentFenceEvent] {
     [StartTurn, ForkBranch, StaleWorkerCommit]
 }
 
-pub pure fn single_executor_fence(s TautCliAgentFence) Bool { s.stale_writes == 0 }
-pub pure fn monotonic_branch(s TautCliAgentFence) Bool { s.branch_id >= 1 && s.exec_epoch >= 0 }
-pub pure fn turn_count_non_negative(s TautCliAgentFence) Bool { s.turns_done >= 0 }
+pub pure fn single_executor_fence(s TautCliAgentFence) bool { s.stale_writes == 0 }
+pub pure fn monotonic_branch(s TautCliAgentFence) bool { s.branch_id >= 1 && s.exec_epoch >= 0 }
+pub pure fn turn_count_non_negative(s TautCliAgentFence) bool { s.turns_done >= 0 }
 
 @verify.model_check(
     name = "safe_agent_fence",
@@ -243,7 +243,7 @@ pub fn print_help() {
     io.println("  /exit                               Exit Taut CLI Agent")
 }
 
-pub fn main() Int {
+pub fn main() int {
     let api_key = match env.Env.get_or_dotenv("OPENAI_API_KEY") {
         Some(k) => k
         None => {

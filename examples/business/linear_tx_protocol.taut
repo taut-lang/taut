@@ -11,21 +11,21 @@
 
 pub enum DbErr {
     ConnectFailed
-    SqlError(Int)
+    SqlError(int)
 }
 
 pub record Db {
-    id        Int
-    committed Int
-    rolled    Int
+    id        int
+    committed int
+    rolled    int
 }
 
 @linear pub record Tx {
-    conn_id Int
+    conn_id int
 }
 
 @linear pub record FailedTx {
-    conn_id Int
+    conn_id int
 }
 
 pub enum TxStep {
@@ -44,7 +44,7 @@ impl Db {
 }
 
 impl Tx {
-    pub fn exec(self, sql_code Int) TxStep {
+    pub fn exec(self, sql_code int) TxStep {
         if sql_code < 0 {
             TxStep.Failed(FailedTx { conn_id = self.conn_id }, DbErr.SqlError(sql_code))
         } else {
@@ -52,7 +52,7 @@ impl Tx {
         }
     }
 
-    pub fn commit(self, inout db Db) Result[Int, DbErr] {
+    pub fn commit(self, inout db Db) Result[int, DbErr] {
         db.committed += 1
         Ok(self.conn_id)
     }
@@ -68,7 +68,7 @@ impl FailedTx {
     }
 }
 
-pub fn run_settlement(inout db Db, debit_sql Int, credit_sql Int) Result[Int, DbErr] {
+pub fn run_settlement(inout db Db, debit_sql int, credit_sql int) Result[int, DbErr] {
     let tx = db.begin()?
 
     let tx = match tx.exec(debit_sql) {

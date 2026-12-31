@@ -17,22 +17,22 @@ import std.verify
 attr lean_model(pin Text)
 
 pub record PgFrame {
-    pub tag      Int
-    pub length   Int
+    pub tag      int
+    pub length   int
     pub payload  Bytes
-    pub consumed Int
+    pub consumed int
 }
 
 pub record PgClient {
-    fd               Int
+    fd               int
     rxbuf            Bytes
     open_state       AtomicInt
     next_tx_gen      AtomicInt
     active_tx_gen    AtomicInt
     tx_status        PgTxStatus = PgTxStatus.Idle
-    poisoned         Bool = false
-    read_timeout_ms  Int = 0
-    write_timeout_ms Int = 0
+    poisoned         bool = false
+    read_timeout_ms  int = 0
+    write_timeout_ms int = 0
 }
 
 /// Result of computing a SCRAM-SHA-256 `client-final-message`, pairing the wire message
@@ -49,8 +49,8 @@ pub record ScramClientFinal {
 /// `PgTx` can never commit, rollback, or query inside a subsequent transaction on the same socket.
 @linear
 pub record PgTx {
-    conn_fd Int
-    tx_gen  Int
+    conn_fd int
+    tx_gen  int
 }
 
 // =========================================================================
@@ -79,7 +79,7 @@ pub pure fn hmac_sha256(key Bytes, msg Bytes) Bytes {
 
 /// PBKDF2-HMAC-SHA-256 (32-byte derived key, RFC 2898) used by SCRAM-SHA-256.
 @verify.lean("proofs/lean4/Tier2PackagesSoundness.lean#thm_pg_crypto_digest_contract")
-pub pure fn pbkdf2_hmac_sha256(password Text, salt Bytes, iterations Int) Bytes {
+pub pure fn pbkdf2_hmac_sha256(password Text, salt Bytes, iterations int) Bytes {
     let it = if iterations < 1 { 1 } else { iterations }
     crypto.crypto_pbkdf2_hmac_sha256(password, salt, it)
 }
@@ -102,7 +102,7 @@ pub pure fn pg_scram_client_first(user Text, client_nonce Text) Text {
     "n,,n=" ++ user ++ ",r=" ++ client_nonce
 }
 
-pure fn scram_find_attr(msg Text, key_byte Int) Text {
+pure fn scram_find_attr(msg Text, key_byte int) Text {
     let n = msg.len()
     var i = 0
     while i + 1 < n {
@@ -119,7 +119,7 @@ pure fn scram_find_attr(msg Text, key_byte Int) Text {
     ""
 }
 
-pure fn parse_pos_int(s Text) Int
+pure fn parse_pos_int(s Text) int
     ensures result >= 0 && result <= 10000000
 {
     var acc = 0
@@ -166,7 +166,7 @@ pub fn pg_scram_generate_nonce() Result[Text, PgError] {
 pub pure fn pg_scram_compute_server_sig(
     password Text,
     salt Bytes,
-    iterations Int,
+    iterations int,
     auth_msg Text
 ) Bytes {
     let salted = pbkdf2_hmac_sha256(password, salt, iterations)
@@ -206,8 +206,8 @@ pub pure fn pg_scram_client_final_checked(
     var proof = bytes_new(32)
     var k = 0
     while k < 32 {
-        let a = bytes_get(client_key, k).as(Int)
-        let b = bytes_get(client_sig, k).as(Int)
+        let a = bytes_get(client_key, k).as(int)
+        let b = bytes_get(client_sig, k).as(int)
         proof = bytes_push(proof, a ^ b)
         k += 1
     }
@@ -220,7 +220,7 @@ pub pure fn pg_scram_client_final_checked(
 /// Verifies RFC 5802 `AuthenticationSASLFinal` (`v=<base64(ServerSignature)>`) in constant time
 /// via `std.crypto.ct_eq_bytes`. Fails closed on missing/malformed `v=` or signature mismatch.
 @verify.lean("proofs/lean4/Tier2PackagesSoundness.lean#thm_pg_scram_contract")
-pub pure fn pg_scram_verify_server_final(server_final Text, expected_server_sig Bytes) Result[Bool, Text] {
+pub pure fn pg_scram_verify_server_final(server_final Text, expected_server_sig Bytes) Result[bool, Text] {
     if expected_server_sig.len() != 32 {
         return Err("invalid expected SCRAM server signature length")
     }
@@ -251,11 +251,11 @@ pub pure fn pg_scram_client_final(password Text, client_first_bare Text, server_
 // 3. PostgreSQL Wire Protocol v3.0 Codecs (Simple + Extended Query)
 // =========================================================================
 
-pure fn push_u16_be(buf Bytes, v Int) Bytes {
+pure fn push_u16_be(buf Bytes, v int) Bytes {
     bytes_push_u16_be(buf, v)
 }
 
-pure fn push_u32_be(buf Bytes, v Int) Bytes {
+pure fn push_u32_be(buf Bytes, v int) Bytes {
     bytes_push_u32_be(buf, v)
 }
 
@@ -267,7 +267,7 @@ pure fn push_cstr(buf Bytes, s Text) Bytes {
     bytes_push(bytes_push_text(buf, s), 0)
 }
 
-pure fn wrap_tagged_frame(tag Int, body Bytes) Bytes {
+pure fn wrap_tagged_frame(tag int, body Bytes) Bytes {
     let msg_len = body.len() + 4
     var out = bytes_new(msg_len + 1)
     out = bytes_push(out, tag)
@@ -322,7 +322,7 @@ pub pure fn pg_decode_row_desc(payload Bytes) List[Text] {
     if plen < 2 {
         return []
     }
-    let ncols = ((bytes_get(payload, 0).as(Int)) << 8) | (bytes_get(payload, 1).as(Int))
+    let ncols = ((bytes_get(payload, 0).as(int)) << 8) | (bytes_get(payload, 1).as(int))
     var cols List[Text] = []
     var pos = 2
     var c = 0
@@ -347,7 +347,7 @@ pub record PgRow {
 }
 
 impl PgRow {
-    pub pure fn col_index(self, name Text) Int
+    pub pure fn col_index(self, name Text) int
         ensures result >= -1 && result < self.columns.len()
     {
         var i = 0
@@ -377,7 +377,7 @@ impl PgRow {
         }
     }
 
-    pub pure fn get(self, idx Int) Option[Text] {
+    pub pure fn get(self, idx int) Option[Text] {
         if idx >= 0 && idx < self.values.len() {
             self.values[idx]
         } else {
@@ -418,7 +418,7 @@ pub pure fn pg_encode_parse(stmt_name Text, sql Text) Bytes {
 /// Extended Query `Parse` (`'P'` = 80) with explicit parameter catalog OIDs (`PgOid.tag()`).
 /// Required for binary-formatted parameters so PostgreSQL never misinterprets parameter wire types.
 @verify.lean("proofs/lean4/Tier2PackagesSoundness.lean#thm_pg_wire_frame_contract")
-pub pure fn pg_encode_parse_typed(stmt_name Text, sql Text, param_oids List[Int32]) Bytes {
+pub pure fn pg_encode_parse_typed(stmt_name Text, sql Text, param_oids List[i32]) Bytes {
     let n = param_oids.len()
     var body = bytes_new(stmt_name.len() + sql.len() + 8 + n * 4)
     body = push_cstr(body, stmt_name)
@@ -428,7 +428,7 @@ pub pure fn pg_encode_parse_typed(stmt_name Text, sql Text, param_oids List[Int3
     while i < n
         invariant 0 <= i && i <= n
     {
-        body = push_u32_be(body, param_oids[i].as(Int))
+        body = push_u32_be(body, param_oids[i].as(int))
         i += 1
     }
     wrap_tagged_frame(80, body)
@@ -465,7 +465,7 @@ pub pure fn pg_encode_describe_portal(portal Text) Bytes {
 }
 
 /// Extended Query `Execute` (`'E'` = 69).
-pub pure fn pg_encode_execute(portal Text, max_rows Int) Bytes {
+pub pure fn pg_encode_execute(portal Text, max_rows int) Bytes {
     var body = bytes_new(portal.len() + 8)
     body = push_cstr(body, portal)
     body = push_u32_be(body, max_rows)
@@ -481,7 +481,7 @@ pub pure fn pg_encode_terminate() Bytes {
     wrap_tagged_frame(88, bytes_new(0))
 }
 
-pub pure fn pg_encode_ready_for_query(status_byte Int) Bytes {
+pub pure fn pg_encode_ready_for_query(status_byte int) Bytes {
     var b = bytes_new(1)
     b = bytes_push(b, status_byte)
     wrap_tagged_frame(90, b)
@@ -520,7 +520,7 @@ pub pure fn pg_parse_error_fields(payload Bytes) (Text, Text) {
     while pos < n
         invariant 0 <= pos && pos <= n
     {
-        let ftype = bytes_get(payload, pos).as(Int)
+        let ftype = bytes_get(payload, pos).as(int)
         pos += 1
         if ftype == 0 {
             break
@@ -573,15 +573,15 @@ pub pure fn pg_encode_data_row(cols List[Option[Text]]) Bytes {
 }
 
 /// Decodes one PostgreSQL wire frame starting at byte offset `start`.
-pub pure fn pg_decode_frame(buf Bytes, start Int) Result[PgFrame, Text]
+pub pure fn pg_decode_frame(buf Bytes, start int) Result[PgFrame, Text]
     ensures match result { Ok(f) => f.length >= 4 && f.consumed == 1 + f.length, Err(_) => true }
 {
     let blen = buf.len()
     if start < 0 || start > blen || blen - start < 5 {
         return Err("incomplete postgres frame header")
     }
-    let tag = bytes_get(buf, start).as(Int)
-    let msg_len = bytes_read_u32_be(buf, start + 1).as(Int)
+    let tag = bytes_get(buf, start).as(int)
+    let msg_len = bytes_read_u32_be(buf, start + 1).as(int)
     if msg_len < 4 || blen - start < 1 + msg_len {
         return Err("incomplete postgres frame body")
     }
@@ -602,12 +602,12 @@ pub pure fn pg_decode_data_row(payload Bytes) List[Option[Text]] {
     if plen < 2 {
         return []
     }
-    let ncols = ((bytes_get(payload, 0).as(Int)) << 8) | (bytes_get(payload, 1).as(Int))
+    let ncols = ((bytes_get(payload, 0).as(int)) << 8) | (bytes_get(payload, 1).as(int))
     var out List[Option[Text]] = []
     var pos = 2
     var c = 0
     while c < ncols && pos + 4 <= plen {
-        let clen_u = bytes_read_u32_be(payload, pos).as(Int)
+        let clen_u = bytes_read_u32_be(payload, pos).as(int)
         pos += 4
         if clen_u == 4294967295 || clen_u < 0 {
             out.push(None)
@@ -625,7 +625,7 @@ pub pure fn pg_decode_data_row(payload Bytes) List[Option[Text]] {
 // =========================================================================
 
 @lean_model("proofs/lean4/Tier2PackagesSoundness.lean#thm_pg_client_io_contract")
-fn pg_send_bytes_deadline(fd Int, data Bytes, timeout_ms Int) Result[Int, PgError] {
+fn pg_send_bytes_deadline(fd int, data Bytes, timeout_ms int) Result[int, PgError] {
     let total = data.len()
     if total == 0 {
         return Ok(0)
@@ -677,7 +677,7 @@ fn pg_send_bytes_deadline(fd Int, data Bytes, timeout_ms Int) Result[Int, PgErro
     Ok(sent)
 }
 
-fn pg_slice_from(buf Bytes, start Int) Bytes {
+fn pg_slice_from(buf Bytes, start int) Bytes {
     buf[start..buf.len()]
 }
 
@@ -745,8 +745,8 @@ fn pg_connect_impl(
     user Text,
     password Text,
     database Text,
-    read_timeout_ms Int,
-    write_timeout_ms Int
+    read_timeout_ms int,
+    write_timeout_ms int
 ) Result[PgClient, PgError] {
     let fd = net_tcp_connect(host_port)
     if fd < 0 {
@@ -804,7 +804,7 @@ fn pg_connect_impl(
         }
         if frame.tag == 82 { // 'R' Authentication
             let auth_code = if frame.payload.len() >= 4 {
-                bytes_read_u32_be(frame.payload, 0).as(Int)
+                bytes_read_u32_be(frame.payload, 0).as(int)
             } else { -1 }
             if auth_code == 0 {
                 // AuthenticationOk: if SCRAM was negotiated, ServerSignature MUST have been verified!
@@ -967,13 +967,13 @@ impl PgClient {
 
     /// Returns `true` if this connection was poisoned by a timeout or mid-exchange transport failure.
     @lean_model("proofs/lean4/Tier2PackagesSoundness.lean#thm_pg_client_io_contract")
-    pub fn is_poisoned(self) Bool {
+    pub fn is_poisoned(self) bool {
         self.poisoned || !self.is_open()
     }
 
     /// Returns `true` iff the socket is open, unpoisoned, AND the server reported `'I'` (`Idle`).
     @lean_model("proofs/lean4/Tier2PackagesSoundness.lean#thm_pg_client_io_contract")
-    pub fn is_idle_healthy(self) Bool {
+    pub fn is_idle_healthy(self) bool {
         self.is_open() && !self.poisoned && self.tx_status == PgTxStatus.Idle && atomic_load(self.active_tx_gen, 2) == 0
     }
 
@@ -1139,18 +1139,18 @@ impl PgClient {
         inout self,
         sql Text,
         params List[PgValue],
-        binary_results Bool
+        binary_results bool
     ) Result[List[PgTypedRow], PgError] {
         if !self.is_open() || self.poisoned {
             return Err(PgError.IoClosed("postgres client is closed or poisoned"))
         }
-        var param_oids List[Int32] = []
+        var param_oids List[i32] = []
         let np = params.len()
         var pi = 0
         while pi < np
             invariant 0 <= pi && pi <= np
         {
-            let oid_tag Int32 = match params[pi] {
+            let oid_tag i32 = match params[pi] {
                 PgValue.PgNull => 0i32
                 _ => pg_value_oid(params[pi]).tag()
             }
@@ -1263,7 +1263,7 @@ impl PgClient {
     }
 
     @lean_model("proofs/lean4/Tier2PackagesSoundness.lean#thm_pg_client_io_contract")
-    pub fn is_open(self) Bool {
+    pub fn is_open(self) bool {
         self.fd >= 0 && atomic_load(self.open_state, 2) != 0
     }
 

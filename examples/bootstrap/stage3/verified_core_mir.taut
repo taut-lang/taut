@@ -15,18 +15,18 @@ import std.verify
 // An unsealed record handle mid-mutation MUST be consumed linearly (cannot be leaked,
 // duplicated, or dropped across early returns / branches without passing `seal_record`).
 @linear pub record UnsealedHandle {
-    rec_id     Int
-    a          Int
-    b          Int
-    target_sum Int
+    rec_id     int
+    a          int
+    b          int
+    target_sum int
 }
 
 // A sealed record handle statically carries its conservation invariant in its type.
 pub record SealedHandle {
-    rec_id     Int
-    a          Int
-    b          Int
-    target_sum Int
+    rec_id     int
+    a          int
+    b          int
+    target_sum int
 } where a >= 0 && b >= 0 && a + b == target_sum
 
 @verify.gate
@@ -43,7 +43,7 @@ ensures result.rec_id == s.rec_id && result.a == s.a && result.b == s.b && resul
 
 impl UnsealedHandle {
     // In-place linear mutation via `inout self` keeps `UnsealedHandle` live until `seal(self)`!
-    pub fn adjust(inout self, delta Int)
+    pub fn adjust(inout self, delta int)
     requires delta > 0 && delta <= self.a && self.b <= self.target_sum - delta
     {
         self.a = self.a - delta
@@ -68,14 +68,14 @@ impl UnsealedHandle {
 
 // Any escape sink (`emit_return`, `emit_byval_call`, `emit_channel_send`) accepts ONLY
 // `SealedHandle` — making unsealed record escape a compile-time type error!
-pub pure fn emit_verified_escape(s SealedHandle) Int
+pub pure fn emit_verified_escape(s SealedHandle) int
 ensures result == 0
 {
     s.a + s.b - s.target_sum
 }
 
 // Demonstrates linear `inout self` mutation -> linear sealing -> verified escape with zero runtime traps.
-pub fn verified_atomic_transfer(s SealedHandle, qty Int where self > 0) Int
+pub fn verified_atomic_transfer(s SealedHandle, qty int where self > 0) int
 requires qty <= s.a
 ensures result == 0
 {
@@ -94,10 +94,10 @@ ensures result == 0
 // Verifies every basic block's outgoing CFG edges (`term_t1[b]`, `term_t2[b]`; `-1` = Return)
 // target valid block indices in `0..n_blocks`.
 pub pure fn check_mir_cfg_well_formed(
-    n_blocks Int,
-    term_t1 List[Int],
-    term_t2 List[Int]
-) Bool
+    n_blocks int,
+    term_t1 List[int],
+    term_t2 List[int]
+) bool
 requires n_blocks > 0 && len(term_t1) == n_blocks && len(term_t2) == n_blocks
 {
     var b = 0
@@ -137,12 +137,12 @@ ensures !(caller_is_ghost == 0 || callee_non_total == 0)
 // via bounded fixed-point propagation over `(edge_caller[e] -> edge_callee[e])` and verifies
 // that NO ghost/proof function (`fn_is_ghost[f] == 1`) calls any `Div` function (`E0433`).
 pub pure fn check_mir_ghost_termination_gate(
-    n_fns Int,
-    fn_is_ghost List[Int],
-    fn_direct_div List[Int],
-    edge_caller List[Int],
-    edge_callee List[Int]
-) Bool
+    n_fns int,
+    fn_is_ghost List[int],
+    fn_direct_div List[int],
+    edge_caller List[int],
+    edge_callee List[int]
+) bool
 requires n_fns > 0 && len(fn_is_ghost) == n_fns && len(fn_direct_div) == n_fns
 requires len(edge_caller) == len(edge_callee)
 {
@@ -204,14 +204,14 @@ requires len(edge_caller) == len(edge_callee)
 // =========================================================================
 
 pub pure fn check_mir_store_index_refined(
-    list_len Int,
-    idx_lo Int,
-    idx_hi Int,
-    val_lo Int,
-    val_hi Int,
-    req_lo Int,
-    req_hi Int
-) Bool
+    list_len int,
+    idx_lo int,
+    idx_hi int,
+    val_lo int,
+    val_hi int,
+    req_lo int,
+    req_hi int
+) bool
 ensures result == (list_len > 0 && 0 <= idx_lo && idx_lo <= idx_hi && idx_hi < list_len && val_lo <= val_hi && req_lo <= val_lo && val_hi <= req_hi)
 {
     list_len > 0 && 0 <= idx_lo && idx_lo <= idx_hi && idx_hi < list_len && val_lo <= val_hi && req_lo <= val_lo && val_hi <= req_hi
@@ -245,9 +245,9 @@ ensures 0 <= idx && idx < list_len && req_lo <= val && val <= req_hi
 // Packs `(op: 5-bit, rd: 5-bit)` into a 10-bit MIR header with disjoint masks AND
 // bitfield pack/unpack invertibility proved statically in L0Fast.
 pub pure fn pack_mir_header(
-    op Int where self >= 0 && self < 32,
-    rd Int where self >= 0 && self < 32
-) Int
+    op int where self >= 0 && self < 32,
+    rd int where self >= 0 && self < 32
+) int
 ensures (result >> 5) == op
 ensures (result & 31) == rd
 ensures result >= 0 && result < 1024
@@ -260,20 +260,20 @@ ensures result >= 0 && result < 1024
 // Packs `(hdr: 10-bit, imm12_u: 12-bit)` into a 22-bit instruction word with disjoint masks,
 // full pack/unpack invertibility, and safe `UInt32` narrowing proved statically in L0Fast.
 pub pure fn pack_mir_inst_word(
-    hdr Int where self >= 0 && self < 1024,
-    imm12_u Int where self >= 0 && self < 4096
-) Int
+    hdr int where self >= 0 && self < 1024,
+    imm12_u int where self >= 0 && self < 4096
+) int
 ensures (result >> 12) == hdr
 ensures (result & 4095) == imm12_u
 {
     assert ((hdr << 12) & imm12_u) == 0
     let w = (hdr << 12) | imm12_u
-    let _narrowed UInt32 = w.as(UInt32)
+    let _narrowed u32 = w.as(u32)
     w
 }
 
 // Verifies two's-complement 12-bit signed immediate sign-extension roundtrip (`KernelBvOp::Sext`).
-pub pure fn sign_extend_imm12_roundtrip(imm Int where self >= -2048 && self <= 2047) Int
+pub pure fn sign_extend_imm12_roundtrip(imm int where self >= -2048 && self <= 2047) int
 ensures result == imm
 {
     (imm << 52) >> 52

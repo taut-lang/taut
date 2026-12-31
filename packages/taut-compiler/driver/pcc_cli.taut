@@ -18,21 +18,21 @@ import taut_verify_pure as tv
 // 1. Concrete Pre-RC MIR Evaluator & Source-Projected Counterexample Finder
 // ============================================================================
 
-@ffi.repr(UInt8)
+@ffi.repr(u8)
 @derive(EnumName)
 enum MirEvalStatus { EvOk = 0, EvTrapDivZero = 1, EvTrapOverflow = 2, EvTrapAssert = 3, EvUnsupported = 4 }
 
-record MirEvalOutcome { status MirEvalStatus, ret_val Int }
+record MirEvalOutcome { status MirEvalStatus, ret_val int }
 
 impl MirEvalOutcome {
-    pure fn ok(v Int) MirEvalOutcome { MirEvalOutcome { status = MirEvalStatus.EvOk, ret_val = v } }
+    pure fn ok(v int) MirEvalOutcome { MirEvalOutcome { status = MirEvalStatus.EvOk, ret_val = v } }
     pure fn trap(st MirEvalStatus) MirEvalOutcome { MirEvalOutcome { status = st, ret_val = 0 } }
 }
 
 pub record PccCexModel {
     pub fn_name             Text
     pub vc                  mir.VcOrigin
-    pub mir_bindings        List[(mir.MirValId, Int)]
+    pub mir_bindings        List[(mir.MirValId, int)]
     pub param_tys           List[mir.MirType]
     pub src_pairs           List[(Text, Text)]
     pub ensures_assert_expr Text
@@ -42,7 +42,7 @@ pub record PccCexModel {
 pub record PccCexFinder {}
 
 impl PccCexFinder {
-    pure fn lookup_val(vals List[(Text, Int)], name Text) Option[Int] {
+    pure fn lookup_val(vals List[(Text, int)], name Text) Option[int] {
         var i = vals.len()
         while i > 0 {
             let idx = d_dec(i)
@@ -53,7 +53,7 @@ impl PccCexFinder {
         None
     }
 
-    pure fn eval_contract_int(a syntax.AstArena, eid syntax.ExprId, vals List[(Text, Int)], d Int) Option[Int] {
+    pure fn eval_contract_int(a syntax.AstArena, eid syntax.ExprId, vals List[(Text, int)], d int) Option[int] {
         if d > 24 || !eid.is_some() { return None }
         let en = tv.arena_get_expr(a, eid) ?? return None
         let nd = d_inc(d)
@@ -95,7 +95,7 @@ impl PccCexFinder {
         }
     }
 
-    pure fn eval_contract_bool(a syntax.AstArena, eid syntax.ExprId, vals List[(Text, Int)], d Int) Option[Bool] {
+    pure fn eval_contract_bool(a syntax.AstArena, eid syntax.ExprId, vals List[(Text, int)], d int) Option[bool] {
         if d > 24 || !eid.is_some() { return None }
         let en = tv.arena_get_expr(a, eid) ?? return None
         let nd = d_inc(d)
@@ -142,7 +142,7 @@ impl PccCexFinder {
         }
     }
 
-    pure fn check_all_requires(a syntax.AstArena, reqs List[syntax.ExprId], vals List[(Text, Int)]) Bool {
+    pure fn check_all_requires(a syntax.AstArena, reqs List[syntax.ExprId], vals List[(Text, int)]) bool {
         var i = 0
         while i < reqs.len() {
             match PccCexFinder.eval_contract_bool(a, reqs[i], vals, 0) {
@@ -154,7 +154,7 @@ impl PccCexFinder {
         true
     }
 
-    pure fn wrap_narrow(v Int, im mir.MirIntMeta) Int {
+    pure fn wrap_narrow(v int, im mir.MirIntMeta) int {
         match im.width {
             mir.MirIntWidth.W8 => {
                 let m = ((v % 256) + 256) % 256
@@ -172,19 +172,19 @@ impl PccCexFinder {
         }
     }
 
-    pure fn set_val(inout vals List[Int], vid mir.MirValId, v Int) {
+    pure fn set_val(inout vals List[int], vid mir.MirValId, v int) {
         let idx = vid.raw()
         if idx < 0 { return }
         while vals.len() <= idx { vals.push(0) }
         if idx < vals.len() { vals[idx] = v }
     }
 
-    pure fn get_val(vals List[Int], vid mir.MirValId) Int {
+    pure fn get_val(vals List[int], vid mir.MirValId) int {
         let idx = vid.raw()
         if idx >= 0 && idx < vals.len() { vals[idx] } else { 0 }
     }
 
-    pure fn apply_narrow(v Int, im mir.MirIntMeta, is_wrap Bool) Option[Int] {
+    pure fn apply_narrow(v int, im mir.MirIntMeta, is_wrap bool) Option[int] {
         if im.is_present() && im.width.match(mir.MirIntWidth.W8 | mir.MirIntWidth.W16 | mir.MirIntWidth.W32) {
             if is_wrap { return Some(PccCexFinder.wrap_narrow(v, im)) }
             if v < im.min_i64() || v > im.max_i64() { return None }
@@ -193,11 +193,11 @@ impl PccCexFinder {
     }
 
     /// Executes a Pre-RC `MirFunc` concretely on scalar arguments with exact narrow overflow/wrapping & `tdiv`/`tmod`.
-    pure fn eval_mir_func(f mir.MirFunc, pvals List[Int]) MirEvalOutcome {
+    pure fn eval_mir_func(f mir.MirFunc, pvals List[int]) MirEvalOutcome {
         if f.blocks.len() == 0 || pvals.len() != f.params.len() {
             return MirEvalOutcome.trap(MirEvalStatus.EvUnsupported)
         }
-        var vals List[Int] = []; var locals List[Int] = []
+        var vals List[int] = []; var locals List[int] = []
         var li = 0; while li < f.locals.len() {
             locals.push(0)
             li = d_inc(li)
@@ -316,7 +316,7 @@ impl PccCexFinder {
     }
 
     /// Formats an `ensures` AST expression into an executable Taut boolean expression (`a => b` -> `(!(a) || (b))`).
-    pure fn format_assert_expr(a syntax.AstArena, eid syntax.ExprId, b text.TextBuilder, d Int) {
+    pure fn format_assert_expr(a syntax.AstArena, eid syntax.ExprId, b text.TextBuilder, d int) {
         if !eid.is_some() || d > 24 { return }
         let en = tv.arena_get_expr(a, eid) ?? return
         let nd = d_inc(d)
@@ -345,7 +345,7 @@ impl PccCexFinder {
         None
     }
 
-    pure fn push_unique(inout xs List[Int], v Int, lo Int, hi Int, cap Int) {
+    pure fn push_unique(inout xs List[int], v int, lo int, hi int, cap int) {
         if xs.len() >= cap || v < lo || v > hi { return }
         var i = 0; while i < xs.len() {
             if xs[i] == v { return }
@@ -354,7 +354,7 @@ impl PccCexFinder {
         xs.push(v)
     }
 
-    pure fn candidates_for_param(f mir.MirFunc, ty mir.MirType) List[Int] {
+    pure fn candidates_for_param(f mir.MirFunc, ty mir.MirType) List[int] {
         let narrow = ty.kind.is_narrow_int()
         let lo = if narrow { ty.kind.int_min_i64() } else { -1000000 }
         let hi = if narrow { ty.kind.int_max_i64() } else { 1000000 }
@@ -362,7 +362,7 @@ impl PccCexFinder {
         else if ty.kind.tag() == mir.MirTypeKind.MtBool.tag() { [0, 1] }
         else if narrow { [0, 1, -1, 2, 64, 127, -128, 200, 255, 32767, 65535] }
         else { [0, 1, -1, 2, -2, 5, -5, 7, -7, 10, -10, 42] }
-        var out List[Int] = []
+        var out List[int] = []
         var si = 0; while si < seeds.len() {
             PccCexFinder.push_unique(out, seeds[si], lo, hi, 14)
             si = d_inc(si)
@@ -409,10 +409,10 @@ impl PccCexFinder {
         a syntax.AstArena,
         reqs List[syntax.ExprId],
         enss List[syntax.ExprId],
-        t_idx Option[Int],
-        pvals List[Int]
+        t_idx Option[int],
+        pvals List[int]
     ) Option[Text] {
-        var bds List[(Text, Int)] = []
+        var bds List[(Text, int)] = []
         var pi = 0
         while pi < f.params.len() && pi < pvals.len() {
             bds.push((f.params[pi].name, pvals[pi]))
@@ -425,7 +425,7 @@ impl PccCexFinder {
             MirEvalStatus.EvUnsupported => None
             MirEvalStatus.EvOk => {
                 bds.push(("result", out.ret_val))
-                var order List[Int] = []
+                var order List[int] = []
                 match t_idx {
                     Some(ti) => { if ti >= 0 && ti < enss.len() { order.push(ti) } }
                     None => {}
@@ -483,7 +483,7 @@ impl PccCexFinder {
             && ptys.len() >= 2 { PccCexFinder.candidates_for_param(f, ptys[1]) } else { [0] }
         let c2 = if f.params.len() >= 3
             && ptys.len() >= 3 { PccCexFinder.candidates_for_param(f, ptys[2]) } else { [0] }
-        var found_vals List[Int] = []; var found_assert = ""; var evals = 0
+        var found_vals List[int] = []; var found_assert = ""; var evals = 0
         var i = 0
         while i < c0.len() && found_assert.is_empty() && evals < 512 {
             var j = 0
@@ -506,7 +506,7 @@ impl PccCexFinder {
             i = d_inc(i)
         }
         if found_assert.is_empty() { return None }
-        var mir_binds List[(mir.MirValId, Int)] = []
+        var mir_binds List[(mir.MirValId, int)] = []
         pi = 0; while pi < f.params.len() && pi < found_vals.len() {
             mir_binds.push((f.params[pi].val, found_vals[pi]))
             pi = d_inc(pi)
@@ -541,7 +541,7 @@ impl PccCexFinder {
 // 2. Unified PCC / Mutation / Diff-Oracle CLI Result & Runner
 // ============================================================================
 
-pub record PccCliResult { pub exit_code Int, pub ok Bool, pub stdout Text, pub stderr Text, pub json_body Text }
+pub record PccCliResult { pub exit_code int, pub ok bool, pub stdout Text, pub stderr Text, pub json_body Text }
 
 impl PccCliResult {
     pub pure fn pass(stdout Text, json_body Text) PccCliResult
@@ -565,7 +565,7 @@ impl PccCliRunner {
         .set("target", json.JStr(path)).set(key, json.JStr(msg)).stringify()
     }
 
-    pure fn first_non_vc_error(rep tv.VerifyReport, strict_ov Bool) Option[Text] {
+    pure fn first_non_vc_error(rep tv.VerifyReport, strict_ov bool) Option[Text] {
         var i = 0
         while i < rep.diagnostics.len() {
             let d = rep.diagnostics[i]
@@ -580,8 +580,8 @@ impl PccCliRunner {
     }
 
     pure fn build_verify_json(
-        path Text, solver_lbl Text, v PccVerifyVerdict, fn_count Int,
-        cex_pairs List[(Text, Text)], cex_path Text, verbose Bool
+        path Text, solver_lbl Text, v PccVerifyVerdict, fn_count int,
+        cex_pairs List[(Text, Text)], cex_path Text, verbose bool
     ) Text {
         var cex_arr List[json.JsonValue] = []
         var i = 0
@@ -602,7 +602,7 @@ impl PccCliRunner {
         obj.stringify()
     }
 
-    pure fn fail_verify(path Text, solver_lbl Text, msg Text, raw Text, verbose Bool) PccCliResult
+    pure fn fail_verify(path Text, solver_lbl Text, msg Text, raw Text, verbose bool) PccCliResult
         ensures result.exit_code == 1 && !result.ok
     {
         PccCliResult.fail(msg, PccCliRunner.build_verify_json(path, solver_lbl, PccVerifyVerdict.failed(msg, raw), 0, [], "", verbose))
@@ -830,19 +830,19 @@ impl PccCliRunner {
         a syntax.AstArena,
         reqs List[syntax.ExprId],
         ptys List[mir.MirType]
-    ) List[List[Int]] {
-        let probes List[List[Int]] = if ptys.len() == 1 {
+    ) List[List[int]] {
+        let probes List[List[int]] = if ptys.len() == 1 {
             [[-7], [-1], [0], [1], [7], [42], [128], [250]]
         } else if ptys.len() == 2 {
             [[-7, 2], [7, -2], [-7, -2], [10, 3], [250, 10], [10, 250], [0, 0], [42, 42]]
         } else if ptys.len() == 3 {
             [[-5, 0, 10], [5, 0, 10], [20, 0, 10], [0, -10, 10]]
         } else { [] }
-        var cases List[List[Int]] = []
+        var cases List[List[int]] = []
         var pi = 0
         while pi < probes.len() && cases.len() < 4 {
             let row = probes[pi]
-            var bds List[(Text, Int)] = []; var in_rng = true
+            var bds List[(Text, int)] = []; var in_rng = true
             var ai = 0
             while ai < row.len() && ai < ptys.len() && ai < f.params.len() {
                 let v = row[ai]
@@ -920,7 +920,7 @@ impl PccCliRunner {
                     lean_calls.push(if row[ai] < 0 { " (" ++ text.from_int(row[ai]) ++ ")" } else { " " ++ text.from_int(row[ai]) })
                     ai = d_inc(ai)
                 }
-                taut_calls.push(if f.ret_ty.kind.is_narrow_int() || f.ret_ty.kind.tag() == mir.MirTypeKind.MtUInt64.tag() { ").as(Int)))" } else { ")))" })
+                taut_calls.push(if f.ret_ty.kind.is_narrow_int() || f.ret_ty.kind.tag() == mir.MirTypeKind.MtUInt64.tag() { ").as(int)))" } else { ")))" })
                 taut_calls.push_line(""); lean_calls.push_line("}\"")
                 total_cases = d_inc(total_cases); ci = d_inc(ci)
             }
@@ -936,7 +936,7 @@ impl PccCliRunner {
         let hb = text.TextBuilder.new()
         if !body_src.contains("import std.os.io") { hb.push_line("import std.os.io") }
         if !body_src.contains("import std.text") { hb.push_line("import std.text") }
-        hb.push_line(body_src); hb.push_line("pub fn main() Int {"); hb.push(taut_calls.finish()); hb.push_line("    0\n}")
+        hb.push_line(body_src); hb.push_line("pub fn main() int {"); hb.push(taut_calls.finish()); hb.push_line("    0\n}")
         match PccDiffOracle.run_5way_oracle(hb.finish(), bundle.eval_lean_source ++ "\n" ++ lean_calls.finish()) {
             Err(e) => PccCliResult.fail("PCC DIFF-ORACLE FAIL: " ++ e, PccCliRunner.err_json("taut-pcc-diff-oracle-v1", path, "p0_mismatch", e))
             Ok(drep) => {
@@ -957,7 +957,7 @@ impl PccCliRunner {
         }
     }
 
-    fn print_cli_result(res PccCliResult, use_json Bool) Int
+    fn print_cli_result(res PccCliResult, use_json bool) int
         ensures result == res.exit_code
     {
         if use_json {
@@ -970,7 +970,7 @@ impl PccCliRunner {
     }
 
     /// Composes `--verify-pcc`, `--spec-mutate`, and `--diff-oracle` for `tautc check`.
-    pub fn run_check_pcc_modes(path Text, opts CompileOptions) Int
+    pub fn run_check_pcc_modes(path Text, opts CompileOptions) int
         ensures result >= 0 && result <= 1
     {
         let use_json = opts.json_output || opts.ai_json

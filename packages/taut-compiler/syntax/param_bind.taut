@@ -16,7 +16,7 @@ import std.ffi
 import std.text
 
 /// Unified formal parameter kind across function `(...)` and generic `[...]` lists.
-@ffi.repr(UInt8)
+@ffi.repr(u8)
 @derive(EnumName)
 pub enum ParamKind {
     PkValue  = 0
@@ -29,22 +29,22 @@ pub enum ParamKind {
 pub record ParamSpec {
     pub name        Text
     pub kind        ParamKind
-    pub is_variadic Bool
-    pub named_only  Bool
-    pub has_default Bool
-    pub is_inout    Bool
-    pub decl_index  Int
+    pub is_variadic bool
+    pub named_only  bool
+    pub has_default bool
+    pub is_inout    bool
+    pub decl_index  int
 }
 
 /// Canonical argument descriptor at a call site `(...)` or generic argument site `[...]`.
 pub record ArgSpec {
-    pub arg_index Int
+    pub arg_index int
     pub label     Option[Text]
-    pub is_spread Bool
+    pub is_spread bool
 }
 
 /// How a formal slot in `BindingPlan` receives its value.
-@ffi.repr(UInt8)
+@ffi.repr(u8)
 @derive(EnumName)
 pub enum SlotSourceKind {
     SrcExplicit = 0
@@ -55,15 +55,15 @@ pub enum SlotSourceKind {
 
 /// Binding entry for one formal parameter slot `0..len(params)-1`.
 pub record SlotBinding {
-    pub formal_index Int
+    pub formal_index int
     pub param_name   Text
     pub source       SlotSourceKind
-    pub arg_index    Int
-    pub pack_indices List[Int]
+    pub arg_index    int
+    pub pack_indices List[int]
 }
 
 /// Exhaustive structured error classification for parameter/argument binding.
-@ffi.repr(UInt8)
+@ffi.repr(u8)
 @derive(EnumName)
 pub enum BindErrorKind {
     BePosAfterNamed     = 0
@@ -78,7 +78,7 @@ pub enum BindErrorKind {
 pub record BindError {
     pub kind       BindErrorKind
     pub param_name Text
-    pub arg_index  Int
+    pub arg_index  int
     pub message    Text
 }
 
@@ -87,17 +87,17 @@ pub record BindError {
 ///   - `default_eval_order`: formal parameter indices of omitted defaults in strict declaration order
 ///   - `slots`: length == `len(specs)`, mapping each formal parameter slot to its argument source
 pub record BindingPlan {
-    pub eval_order         List[Int]
-    pub default_eval_order List[Int]
+    pub eval_order         List[int]
+    pub default_eval_order List[int]
     pub slots              List[SlotBinding]
 }
 
 impl BindingPlan {
     /// Returns a compact `slot_map` parallel to `slots` (`arg_index >= 0` for explicit args, `-1` otherwise).
-    pub pure fn slot_map(self) List[Int]
+    pub pure fn slot_map(self) List[int]
         ensures len(result) == len(self.slots)
     {
-        var out List[Int] = []
+        var out List[int] = []
         var i = 0
         while i < len(self.slots)
             invariant i >= 0
@@ -113,7 +113,7 @@ impl BindingPlan {
     }
 
     /// Looks up the formal slot index bound to call-site argument `arg_idx`, or `-1` if not found.
-    pub pure fn formal_slot_for_arg(self, arg_idx Int) Int
+    pub pure fn formal_slot_for_arg(self, arg_idx int) int
         ensures len(self.slots) == 0 => result == -1
     {
         if len(self.slots) == 0 {
@@ -144,7 +144,7 @@ impl BindingPlan {
     ///   - `len(slots) == len(specs)` with every explicit `arg_index` assigned to at most one slot
     ///   - `default_eval_order` strictly increasing and pointing solely to `SrcDefault` slots with `has_default`
     ///   - zero `named_only` parameters bound to a positional (`label == None`) argument.
-    pub pure fn is_well_formed(self, specs List[ParamSpec], args List[ArgSpec]) Bool
+    pub pure fn is_well_formed(self, specs List[ParamSpec], args List[ArgSpec]) bool
         ensures (len(self.eval_order) != len(args) || len(self.slots) != len(specs)) => !result
     {
         if len(self.eval_order) != len(args) || len(self.slots) != len(specs) {
@@ -237,7 +237,7 @@ pub record CallParamBinder {}
 impl CallParamBinder {
     /// Builds `List[ParamSpec]` from function `ParamNode`s starting at `param_offset`
     /// (`param_offset = 1` for instance methods skipping `self`, `0` otherwise).
-    pub pure fn from_fn_params(params List[ParamNode], param_offset Int) List[ParamSpec]
+    pub pure fn from_fn_params(params List[ParamNode], param_offset int) List[ParamSpec]
         ensures len(result) <= len(params)
     {
         let off = if param_offset < 0 { 0 } else { param_offset }
@@ -345,7 +345,7 @@ impl CallParamBinder {
     }
 
     /// Builds `List[ArgSpec]` from function call `arg_count` + `arg_names`.
-    pub pure fn args_from_call(arg_count Int, arg_names List[Text]) List[ArgSpec]
+    pub pure fn args_from_call(arg_count int, arg_names List[Text]) List[ArgSpec]
         ensures arg_count <= 0 => len(result) == 0
         ensures arg_count >= 0 => len(result) == arg_count
     {
@@ -400,7 +400,7 @@ impl CallParamBinder {
     pub pure fn bind(
         specs List[ParamSpec],
         args List[ArgSpec],
-        allow_unbound_for_inference Bool
+        allow_unbound_for_inference bool
     ) Result[BindingPlan, BindError]
         ensures match result { Ok(_) => true, Err(_) => len(specs) > 0 || len(args) > 0 }
     {
@@ -458,7 +458,7 @@ impl CallParamBinder {
             })
             si = si + 1
         }
-        var eval_order List[Int] = []
+        var eval_order List[int] = []
         var ei = 0
         while ei < n_args
             invariant ei >= 0
@@ -579,7 +579,7 @@ impl CallParamBinder {
         }
 
         // 2. Finalize omitted slots in STRICT declaration order
-        var default_eval_order List[Int] = []
+        var default_eval_order List[int] = []
         var fi = 0
         while fi < n_params && fi < len(specs) && fi < len(slots) {
             let sp = specs[fi]
@@ -618,8 +618,8 @@ impl CallParamBinder {
     /// Convenience entrypoint for function/method calls (`allow_unbound_for_inference = false`).
     pub pure fn bind_fn_call(
         params List[ParamNode],
-        param_offset Int,
-        arg_count Int,
+        param_offset int,
+        arg_count int,
         arg_names List[Text]
     ) Result[BindingPlan, BindError]
         ensures match result { Ok(_) => true, Err(_) => len(params) > 0 || arg_count > 0 }
@@ -638,7 +638,7 @@ impl CallParamBinder {
     pub pure fn bind_generic_args(
         d DeclNode,
         gargs List[GenericArgNode],
-        allow_unbound_for_inference Bool
+        allow_unbound_for_inference bool
     ) Result[BindingPlan, BindError]
         ensures match result { Ok(_) => true, Err(_) => len(d.generic_params) > 0 || len(d.type_params) > 0 || len(gargs) > 0 }
     {

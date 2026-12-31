@@ -12,8 +12,8 @@ pub record SyncConfig {
     pub out_dir   Text
     pub taut_bin  Text
     pub org       Text
-    pub publish   Bool
-    pub show_help Bool
+    pub publish   bool
+    pub show_help bool
 }
 
 impl SyncConfig {

@@ -10,7 +10,7 @@ import taut_ai.layers
 
 @test
 fn test_attention_ftdd_causal_block_config_and_stats_contracts() {
-    let nan32 Float32 = 0.0f32 / 0.0f32
+    let nan32 f32 = 0.0f32 / 0.0f32
 
     // 1. CausalBlock 3-conjunct predicate check
     let blk = CausalBlock.new(1, 2, 4, 7, 9)
@@ -82,9 +82,9 @@ fn test_attention_ftdd_exact_mode_causal_selection_and_benchmark() {
     while i < total
         invariant i >= 0 && i <= total && q.len() == total && k.len() == total && v.len() == total
     {
-        q[i] = ((i % 7) - 3).as(Float32) * 0.25f32
-        k[i] = ((i % 5) - 2).as(Float32) * 0.3f32
-        v[i] = ((i % 11) - 5).as(Float32) * 0.2f32
+        q[i] = ((i % 7) - 3).as(f32) * 0.25f32
+        k[i] = ((i % 5) - 2).as(f32) * 0.3f32
+        v[i] = ((i % 11) - 5).as(f32) * 0.2f32
         i += 1
     }
 

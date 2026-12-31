@@ -18,7 +18,7 @@ impl L0Verifier {
         eq_rhs_eid syntax.ExprId,
         inout bctx P2ByContext,
         types TypeTable
-    ) Result[Bool, Text] {
+    ) Result[bool, Text] {
         if self.eval_rec_depth >= L0_MAX_REC_DEPTH {
             return Err("proof block recursion depth limit exceeded")
         }
@@ -38,7 +38,7 @@ impl L0Verifier {
         eq_rhs_eid syntax.ExprId,
         inout bctx P2ByContext,
         types TypeTable
-    ) Result[Bool, Text] {
+    ) Result[bool, Text] {
         let is_eq_goal = eq_lhs_eid.is_some() && eq_rhs_eid.is_some()
         let orig_lhs_euf = if is_eq_goal { p2_expr_to_euf(arena, eq_lhs_eid, 0) } else { "" }
         let orig_rhs_euf = if is_eq_goal { p2_expr_to_euf(arena, eq_rhs_eid, 0) } else { "" }
@@ -315,7 +315,7 @@ impl L0Verifier {
         st syntax.StmtNode,
         inout bctx P2ByContext,
         types TypeTable
-    ) (Bool, List[CalcEdgeOutcome], Text, Text, Text, Text, Text) {
+    ) (bool, List[CalcEdgeOutcome], Text, Text, Text, Text, Text) {
         var outcomes List[CalcEdgeOutcome] = []
         let init_eid = st.expr
         let init_txt = syntax.SyntaxFmt.expr_to_text(arena, init_eid)
@@ -721,8 +721,8 @@ impl L0Verifier {
 }
 
 pub record D85AutoScopeInit {
-    pub ok          Bool
-    pub sig_pending Int
+    pub ok          bool
+    pub sig_pending int
     pub goal        D85Subgoal
     pub error_msg   Text
 }
@@ -755,16 +755,13 @@ impl D85Subgoal {
         }
         let rtxt = if d.ret_ty.is_some() { syntax.SyntaxFmt.type_to_text(arena, d.ret_ty).trim() } else { "" }
         let crtxt = canonical_prim_type_name(rtxt)
-        let has_prop_ret = d.is_proof && !rtxt.is_empty()
-            && !crtxt.match("Unit" | "()" | "Int" | "Nat" | "Bool" | "Rat" | "Real")
+        let has_prop_ret = d.is_proof && !rtxt.is_empty() && !crtxt.match("Unit" | "()" | "Int" | "Nat" | "Bool" | "Rat" | "Real")
         var pi = 0
         while pi < d.params.len() {
             let p = d.params[pi]
             let pty = if p.ty.is_some() { syntax.SyntaxFmt.type_to_text(arena, p.ty).trim() } else { "Int" }
             let cpty = canonical_prim_type_name(pty)
-            if has_prop_ret
-                && !cpty.match("Int" | "Nat" | "Bool" | "Rat" | "Real" | "Int8" | "Int16" | "Int32" | "Int64" | "ISize" |
-                "UInt8" | "Byte" | "UInt16" | "UInt32" | "UInt64" | "USize") {
+            if has_prop_ret && !cpty.match("Int" | "Nat" | "Bool" | "Rat" | "Real" | "Int8" | "Int16" | "Int32" | "Int64" | "ISize" | "UInt8" | "Byte" | "UInt16" | "UInt32" | "UInt64" | "USize") {
                 phyps.push(D85Hyp { name = p.name, prop = pty, kind = "prop" })
             } else { fvars.push(p.name) }
             pi = v_inc(pi)
@@ -787,7 +784,7 @@ impl D85Subgoal {
         D85Subgoal { hyps = [], target = if target.is_empty() { "true" } else { target }, forall_vars = fvars, pending_hyps = phyps, revealed_fns = [] }
     }
 
-    pure fn fresh_pos_req_name(hyps List[D85Hyp], idx Int) Text {
+    pure fn fresh_pos_req_name(hyps List[D85Hyp], idx int) Text {
         let base = "h" ++ text.from_int(idx)
         if d85_find_hyp(hyps, base).is_none() { return base }
         var k = idx
@@ -809,8 +806,7 @@ impl D85Subgoal {
     {
         let rtxt = if d.ret_ty.is_some() { syntax.SyntaxFmt.type_to_text(arena, d.ret_ty).trim() } else { "" }
         let crtxt = canonical_prim_type_name(rtxt)
-        let has_prop_ret = d.is_proof && !rtxt.is_empty()
-            && !crtxt.match("Unit" | "()" | "Int" | "Nat" | "Bool" | "Rat" | "Real")
+        let has_prop_ret = d.is_proof && !rtxt.is_empty() && !crtxt.match("Unit" | "()" | "Int" | "Nat" | "Bool" | "Rat" | "Real")
         D85Subgoal.from_decl_auto_scoped_impl(arena, d, rtxt, has_prop_ret)
     }
 
@@ -818,7 +814,7 @@ impl D85Subgoal {
         arena syntax.AstArena,
         d syntax.DeclNode,
         rtxt Text,
-        has_prop_ret Bool
+        has_prop_ret bool
     ) D85AutoScopeInit
         ensures result.ok => result.sig_pending == 0
     {
@@ -840,9 +836,7 @@ impl D85Subgoal {
             }
             let pty = if p.ty.is_some() { syntax.SyntaxFmt.type_to_text(arena, p.ty).trim() } else { "Int" }
             let cpty = canonical_prim_type_name(pty)
-            if has_prop_ret
-                && !cpty.match("Int" | "Nat" | "Bool" | "Rat" | "Real" | "Int8" | "Int16" | "Int32" | "Int64" | "ISize" |
-                "UInt8" | "Byte" | "UInt16" | "UInt32" | "UInt64" | "USize") {
+            if has_prop_ret && !cpty.match("Int" | "Nat" | "Bool" | "Rat" | "Real" | "Int8" | "Int16" | "Int32" | "Int64" | "ISize" | "UInt8" | "Byte" | "UInt16" | "UInt32" | "UInt64" | "USize") {
                 hyps.push(D85Hyp { name = p.name, prop = pty, kind = "prop" })
             } else {
                 hyps.push(D85Hyp { name = p.name, prop = pty, kind = "var" })
@@ -883,7 +877,7 @@ impl D85Subgoal {
         arena syntax.AstArena,
         d syntax.DeclNode,
         steps List[D85TacticStep]
-    ) Bool
+    ) bool
         ensures steps.len() == 0 => !result
     {
         if steps.len() == 0 {
@@ -897,7 +891,7 @@ impl D85Subgoal {
         arena syntax.AstArena,
         d syntax.DeclNode,
         steps List[D85TacticStep]
-    ) Bool {
+    ) bool {
         if steps.len() == 0 { return false }
         let leg = D85Subgoal.from_decl(arena, d)
         let sig_cnt = leg.forall_vars.len() + leg.pending_hyps.len()
@@ -960,7 +954,7 @@ impl D85LemmaSpec {
 }
 
 impl D85TacticStep {
-    pure fn decl_has_param(d syntax.DeclNode, name Text) Bool {
+    pure fn decl_has_param(d syntax.DeclNode, name Text) bool {
         var i = 0
         while i < d.params.len() {
             if d.params[i].name == name { return true }
@@ -1081,7 +1075,7 @@ impl D85TacticStep {
     }
 }
 
-pure fn d85_ctx_mentions_name(hyps List[D85Hyp], name Text) Bool {
+pure fn d85_ctx_mentions_name(hyps List[D85Hyp], name Text) bool {
     var i = 0
     while i < hyps.len() {
         if hyps[i].name == name || syntax.d85_contains_ident(hyps[i].prop, name) {

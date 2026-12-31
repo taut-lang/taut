@@ -5,14 +5,14 @@
 
 import taut_compiler.syntax
 
-pure fn mir_mark_val_flag(inout flags List[Bool], v MirValId) {
+pure fn mir_mark_val_flag(inout flags List[bool], v MirValId) {
     let vr = v.raw()
     if v.is_some() && vr >= 0 && vr < flags.len() {
         flags[vr] = true
     }
 }
 
-pure fn mir_mark_val_list_flags(inout flags List[Bool], vs List[MirValId]) {
+pure fn mir_mark_val_list_flags(inout flags List[bool], vs List[MirValId]) {
     var i = 0
     while i < vs.len() {
         mir_mark_val_flag(flags, vs[i])
@@ -30,13 +30,13 @@ impl MirFunc {
     /// Fails closed if any narrow `@ffi.export` parameter was mis-typed as raw `K_TY_I64`.
     pub pure fn kbc_normalize_ffi_narrow_params(
         self,
-        ptys List[Int],
-        param_off Int,
-        word_kty Int,
+        ptys List[int],
+        param_off int,
+        word_kty int,
         inout fb KbcFnBuf,
-        inout m2k List[Int],
-        inout m2k_ty List[Int]
-    ) Result[Int, Text]
+        inout m2k List[int],
+        inout m2k_ty List[int]
+    ) Result[int, Text]
         ensures match result { Ok(n) => n >= 0, Err(_) => true }
     {
         if !self.is_ffi_export {
@@ -110,7 +110,7 @@ impl MirModule {
         }
     }
 
-    pure fn new_for_target(name Text, ptr_bits Int) MirModule {
+    pure fn new_for_target(name Text, ptr_bits int) MirModule {
         MirModule {
             name = name
             ptr_bits = if ptr_bits == 32 { 32 } else { 64 }
@@ -136,20 +136,20 @@ impl MirModule {
 
     pure fn scan_hosted_stack_promo_inst(
         self,
-        bi Int,
+        bi int,
         ins MirInst,
-        cap Int,
-        nloc Int,
-        def_bb List[Int],
+        cap int,
+        nloc int,
+        def_bb List[int],
         val_tys List[MirType],
-        stored_to_local List[Bool],
-        inout promo List[Bool],
-        inout escaped List[Bool],
-        inout used_other_bb List[Bool],
-        inout clos_fn_recv List[Int],
-        inout loc_bad List[Bool],
-        inout loc_stores List[Int],
-        inout loc_store_bb List[Int]
+        stored_to_local List[bool],
+        inout promo List[bool],
+        inout escaped List[bool],
+        inout used_other_bb List[bool],
+        inout clos_fn_recv List[int],
+        inout loc_bad List[bool],
+        inout loc_stores List[int],
+        inout loc_store_bb List[int]
     ) {
         if ins.a0.is_some() && ins.a0.raw() < cap && ins.a0.raw() < def_bb.len()
             && ins.a0.raw() < used_other_bb.len() && def_bb[ins.a0.raw()] != bi {
@@ -313,13 +313,13 @@ impl MirModule {
 
     pure fn propagate_hosted_stack_escapes(
         mf MirFunc,
-        cap Int,
-        nloc Int,
-        bb0_has_pred Bool,
-        def_bb List[Int],
-        loc_used_other_bb List[Bool],
-        inout escaped List[Bool],
-        inout loc_bad List[Bool]
+        cap int,
+        nloc int,
+        bb0_has_pred bool,
+        def_bb List[int],
+        loc_used_other_bb List[bool],
+        inout escaped List[bool],
+        inout loc_bad List[bool]
     ) {
         var changed = true
         var iter = 0
@@ -392,7 +392,7 @@ impl MirModule {
     /// Marks ONLY scalar-only `OpAllocRecord`, payload `OpEnumNew`, non-escaping `OpDynPack` (when data is non-RC
     /// or not stored into a local slot), and scalar-capture Tier-1 `OpClosureNew` (`0` escapes, no mutation/CoW,
     /// no loop-carried alias) so allocating via `K_OP_STACK_SLOT` with `rc = -1` is 100% safe (`live = 0`).
-    pure fn analyze_hosted_stack_promotable_base(self, mf MirFunc) List[Bool] {
+    pure fn analyze_hosted_stack_promotable_base(self, mf MirFunc) List[bool] {
         let cap = if mf.next_val >= 0 { mir_inc(mf.next_val) } else { 1 }
         var promo = List.filled(cap, false)
         if mf.is_extern || mf.blocks.len() == 0 {
@@ -560,7 +560,7 @@ impl MirModule {
         }
     }
 
-    pure fn analyze_hosted_stack_promotable(self, mf MirFunc) List[Bool] {
+    pure fn analyze_hosted_stack_promotable(self, mf MirFunc) List[bool] {
         self.analyze_hosted_stack_promo_plan(mf).promo_val
     }
 }
@@ -650,7 +650,7 @@ impl AstLowerer {
 
 /// Zero-spill leaf fast path for `__mir_rc_dec(p)`: handles `null`, immortal `rc <= 0`, and `rc > 1` inline,
 /// tail-calling `__mir_rc_dec_cold(p)` ONLY on the rare `rc == 1` recursive drop/free path.
-pure fn kbc_build_rc_dec_fast(rc_dec_cold_idx Int) KbcFnBuf {
+pure fn kbc_build_rc_dec_fast(rc_dec_cold_idx int) KbcFnBuf {
     var fb = KbcFnBuf.new_defined("__mir_rc_dec", [K_TY_PTR], [])
     let v_p = 0
     let bb_chk = fb.alloc_bb()
@@ -691,10 +691,10 @@ pure fn kbc_build_rc_dec_fast(rc_dec_cold_idx Int) KbcFnBuf {
 /// Allocates a 40-byte RC-managed `List` pre-filled with `count` copies of `fill`
 /// (contiguous 4B slots `-50%` RAM for packed `Float32`, else 8B slots with 0-offset RC or `MtText` retain).
 pure fn build_list_filled_helper(
-    malloc_idx Int,
-    rc_inc_idx Int,
-    text_rc_inc_idx Int,
-    rc_stat_alloc_idx Int
+    malloc_idx int,
+    rc_inc_idx int,
+    text_rc_inc_idx int,
+    rc_stat_alloc_idx int
 ) KbcFnBuf {
     var fb = KbcFnBuf.new_defined("__mir_list_filled", [K_TY_I64, K_TY_I64, K_TY_I64], [K_TY_PTR])
     let v_cnt = 0
@@ -796,11 +796,11 @@ pure fn build_list_filled_helper(
 /// CoW uniqueness guard for `List[T]`: clones header & backing array when `rc != 1`, retaining
 /// 0-offset RC or `-16`-offset `MtText` elements without mutating immortal (`rc == -1`, `DEF-291`) headers.
 pure fn build_list_cow_unique_helper(
-    malloc_idx Int,
-    memcpy_idx Int,
-    rc_inc_idx Int,
-    text_rc_inc_idx Int,
-    rc_stat_cow_idx Int
+    malloc_idx int,
+    memcpy_idx int,
+    rc_inc_idx int,
+    text_rc_inc_idx int,
+    rc_stat_cow_idx int
 ) KbcFnBuf {
     var fb = KbcFnBuf.new_defined("__mir_list_cow_unique", [K_TY_PTR], [K_TY_PTR])
     let v_p = 0
@@ -914,7 +914,7 @@ pure fn build_list_cow_unique_helper(
 
 /// CoW uniqueness guard for `Bytes` (interior-mutable `TextBuilder` handles pass through without cloning;
 /// clones whenever `rc != 1` without mutating immortal `rc == -1` headers, `DEF-291`).
-pure fn build_bytes_cow_unique_helper(malloc_idx Int, memcpy_idx Int, rc_stat_cow_idx Int) KbcFnBuf {
+pure fn build_bytes_cow_unique_helper(malloc_idx int, memcpy_idx int, rc_stat_cow_idx int) KbcFnBuf {
     var fb = KbcFnBuf.new_defined("__mir_bytes_cow_unique", [K_TY_PTR], [K_TY_PTR])
     let v_p = 0
     let bb_kind = fb.alloc_bb()
@@ -940,7 +940,7 @@ pure fn build_bytes_cow_unique_helper(malloc_idx Int, memcpy_idx Int, rc_stat_co
     let meta = fb.emit(K_OP_LOAD, K_FLAG_NONE, K_TY_I64, 8, p_meta, 0, MK_A0_VID)
     let sh56 = fb.const_int(K_TY_I64, 56)
     let kind = fb.emit(K_OP_LSHR, K_FLAG_NONE, K_TY_I64, 0, meta, sh56, MK_A0_A1_VID)
-    let k_tb = fb.const_int(K_TY_I64, KbcObjKind.ObjTb.tag().as(Int))
+    let k_tb = fb.const_int(K_TY_I64, KbcObjKind.ObjTb.tag().as(int))
     let is_tb = fb.emit(K_OP_ICMP, K_FLAG_NONE, K_TY_I1, K_ICMP_EQ, kind, k_tb, MK_A0_A1_VID)
     fb.emit_br(is_tb, bb_same, [], bb_chk, [])
 
@@ -992,9 +992,9 @@ pure fn build_bytes_cow_unique_helper(malloc_idx Int, memcpy_idx Int, rc_stat_co
 
 /// Sound preloading plan for loop-invariant `List[T]` backing-buffer pointers (`hdr + 32`).
 record MirListDatPlan {
-    preload_param List[Bool]
-    param_of_val  List[Int]
-    preload_cow   List[Bool]
+    preload_param List[bool]
+    param_of_val  List[int]
+    preload_cow   List[bool]
 }
 
 /// Computes which `List[T]` params, `OpCowEnsureUnique`, and read-only hoisted `OpFieldGet` values
@@ -1016,11 +1016,11 @@ pure fn mir_build_list_dat_plan(mf MirFunc) MirListDatPlan {
     var cow_unsafe = List.filled(cap, false)
     var cow_call_arg = List.filled(cap, false)
     var val_uses_dat = List.filled(cap, false)
-    var rec_mut_base List[Int] = []
-    var rec_mut_foff List[Int] = []
-    var fget_vals List[Int] = []
-    var fget_base List[Int] = []
-    var fget_foff List[Int] = []
+    var rec_mut_base List[int] = []
+    var rec_mut_foff List[int] = []
+    var fget_vals List[int] = []
+    var fget_base List[int] = []
+    var fget_foff List[int] = []
     var has_any_push = false
 
     var bi = 0
@@ -1169,7 +1169,7 @@ pure fn mir_build_list_dat_plan(mf MirFunc) MirListDatPlan {
     MirListDatPlan { preload_param = preload_param, param_of_val = param_of_val, preload_cow = preload_cow }
 }
 
-pure fn kbc_map_dat(vmap List[Int], v Int) Int {
+pure fn kbc_map_dat(vmap List[int], v int) int {
     if v >= 0 && v < vmap.len() { vmap[v] } else { -1 }
 }
 
@@ -1180,8 +1180,8 @@ pure fn mir_find_single_blk_rc_locals(
     m MirModule,
     f MirFunc,
     def_tys List[MirType],
-    used_other_blk List[Bool]
-) (List[Int], List[MirValId]) {
+    used_other_blk List[bool]
+) (List[int], List[MirValId]) {
     let nl = f.locals.len()
     var promo_blk = List.filled(nl, -1)
     var promo_src = List.filled(nl, MirValId.none())

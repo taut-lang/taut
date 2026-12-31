@@ -19,7 +19,7 @@ import std.verify
 
 @mem.no_heap
 @verify.lean("proofs/lean4/TautRtMetatheory.lean#thm_align64_ge_and_mod")
-pub pure fn spec_align64(n Int) Int
+pub pure fn spec_align64(n int) int
     requires 0 <= n && n <= 1073741824
     ensures result >= n && result <= n + 63 && result >= 0 && result <= 1073741888 && result % 64 == 0
 {
@@ -28,7 +28,7 @@ pub pure fn spec_align64(n Int) Int
 
 @mem.no_heap
 @verify.lean("proofs/lean4/TautRtMetatheory.lean#thm_taut_obj_bytes_header")
-pub pure fn spec_taut_obj_bytes(cap_words Int) Int
+pub pure fn spec_taut_obj_bytes(cap_words int) int
     requires 0 <= cap_words && cap_words <= 134217728
     ensures result == 40 + cap_words * 8 && result >= 40 && result <= 1073741864
 {
@@ -37,7 +37,7 @@ pub pure fn spec_taut_obj_bytes(cap_words Int) Int
 
 @mem.no_heap
 @verify.lean("proofs/lean4/TautRtMetatheory.lean#thm_cstruct_aligned_words_room")
-pub pure fn spec_cstruct_aligned_words(byte_size Int, align Int) Int
+pub pure fn spec_cstruct_aligned_words(byte_size int, align int) int
     requires 0 <= byte_size && byte_size <= 1073741824
     requires align == 8 || align == 16 || align == 32 || align == 64
     ensures result >= 1 && result <= 268435456
@@ -50,7 +50,7 @@ pub pure fn spec_cstruct_aligned_words(byte_size Int, align Int) Int
 
 @mem.no_heap
 @verify.lean("proofs/lean4/TautRtMetatheory.lean#thm_rc_special_disjoint_live")
-pub pure fn spec_rc_is_special(rc Int) Bool
+pub pure fn spec_rc_is_special(rc int) bool
     ensures result == (rc < 0)
 {
     rc < 0
@@ -58,7 +58,7 @@ pub pure fn spec_rc_is_special(rc Int) Bool
 
 @mem.no_heap
 @verify.lean("proofs/lean4/TautRtMetatheory.lean#thm_rc_immortal_is_special")
-pub pure fn spec_rc_is_immortal(rc Int) Bool
+pub pure fn spec_rc_is_immortal(rc int) bool
     ensures result == (rc == -3)
 {
     rc == -3
@@ -66,7 +66,7 @@ pub pure fn spec_rc_is_immortal(rc Int) Bool
 
 @mem.no_heap
 @verify.lean("proofs/lean4/TautRtMetatheory.lean#thm_rc_unique_not_special")
-pub pure fn spec_rc_is_unique(rc Int) Bool
+pub pure fn spec_rc_is_unique(rc int) bool
     ensures result == (rc == 1)
 {
     rc == 1
@@ -74,7 +74,7 @@ pub pure fn spec_rc_is_unique(rc Int) Bool
 
 @mem.no_heap
 @verify.lean("proofs/lean4/TautRtMetatheory.lean#thm_rc_inc_preserves_immortal")
-pub pure fn spec_rc_after_inc(rc Int) Int
+pub pure fn spec_rc_after_inc(rc int) int
     requires -3 <= rc && rc <= 1073741824
     ensures result >= -3 && result <= 1073741825
     ensures (rc <= 0) => (result == rc)
@@ -85,7 +85,7 @@ pub pure fn spec_rc_after_inc(rc Int) Int
 
 @mem.no_heap
 @verify.lean("proofs/lean4/TautRtMetatheory.lean#thm_rc_dec_preserves_immortal")
-pub pure fn spec_rc_after_dec(rc Int) Int
+pub pure fn spec_rc_after_dec(rc int) int
     requires -3 <= rc && rc <= 1073741824
     ensures result >= -3 && result <= 1073741824
     ensures (rc <= 0) => (result == rc)
@@ -96,7 +96,7 @@ pub pure fn spec_rc_after_dec(rc Int) Int
 
 @mem.no_heap
 @verify.lean("proofs/lean4/TautRtMetatheory.lean#thm_rc_freeze_idempotent")
-pub pure fn spec_rc_freeze_immortal(rc Int) Int
+pub pure fn spec_rc_freeze_immortal(rc int) int
     requires -3 <= rc && rc <= 1073741824
     ensures result >= -3 && result <= 0
     ensures (rc > 0) => (result == -3)
@@ -108,11 +108,11 @@ pub pure fn spec_rc_freeze_immortal(rc Int) Int
 @mem.no_heap
 @verify.lean("proofs/lean4/TautRtMetatheory.lean#thm_freelist_asan_disabled")
 pub pure fn spec_freelist_eligible(
-    cap_words Int,
-    is_asan Int,
-    current_len Int,
-    pad_words Int
-) Int
+    cap_words int,
+    is_asan int,
+    current_len int,
+    pad_words int
+) int
     requires 0 <= cap_words && 0 <= current_len && 0 <= pad_words
     ensures result == 0 || result == 1
     ensures (is_asan != 0) => (result == 0)
@@ -136,7 +136,7 @@ pub pure fn spec_freelist_eligible(
 
 @mem.no_heap
 @verify.lean("proofs/lean4/TautRtMetatheory.lean#thm_ring_next_in_bounds")
-pub pure fn spec_ring_next(idx Int, cap Int) Int
+pub pure fn spec_ring_next(idx int, cap int) int
     requires 1 <= cap && cap <= 1073741824
     requires 0 <= idx && idx < cap
     ensures result >= 0 && result < cap && result <= 1073741824
@@ -147,7 +147,7 @@ pub pure fn spec_ring_next(idx Int, cap Int) Int
 
 @mem.no_heap
 @verify.lean("proofs/lean4/TautRtMetatheory.lean#thm_ring_advance_in_bounds")
-pub pure fn spec_ring_advance(idx Int, step Int, cap Int) Int
+pub pure fn spec_ring_advance(idx int, step int, cap int) int
     requires 1 <= cap && cap <= 1073741824
     requires 0 <= idx && idx < cap
     requires 0 <= step && step < cap
@@ -159,7 +159,7 @@ pub pure fn spec_ring_advance(idx Int, step Int, cap Int) Int
 
 @mem.no_heap
 @verify.lean("proofs/lean4/TautRtMetatheory.lean#thm_chan_free_slots_conservation")
-pub pure fn spec_chan_free_slots(cap Int, len Int) Int
+pub pure fn spec_chan_free_slots(cap int, len int) int
     requires 1 <= cap && cap <= 1073741824
     requires 0 <= len && len <= cap
     ensures result >= 0 && result <= cap && result <= 1073741824 && result + len == cap
@@ -169,7 +169,7 @@ pub pure fn spec_chan_free_slots(cap Int, len Int) Int
 
 @mem.no_heap
 @verify.lean("proofs/lean4/TautRtMetatheory.lean#thm_chan_enqueue_requires_open_and_room")
-pub pure fn spec_chan_can_enqueue(closed Int, cap Int, len Int) Int
+pub pure fn spec_chan_can_enqueue(closed int, cap int, len int) int
     requires 1 <= cap && 0 <= len && len <= cap
     ensures result == 0 || result == 1
     ensures (closed != 0) => (result == 0)
@@ -186,7 +186,7 @@ pub pure fn spec_chan_can_enqueue(closed Int, cap Int, len Int) Int
 
 @mem.no_heap
 @verify.lean("proofs/lean4/TautRtMetatheory.lean#thm_select_slot_in_bounds")
-pub pure fn spec_select_slot(start Int, offset Int, count Int) Int
+pub pure fn spec_select_slot(start int, offset int, count int) int
     requires 1 <= count && count <= 65536
     requires 0 <= start && start < count
     requires 0 <= offset && offset < count
@@ -202,7 +202,7 @@ pub pure fn spec_select_slot(start Int, offset Int, count Int) Int
 
 @mem.no_heap
 @verify.lean("proofs/lean4/TautRtMetatheory.lean#thm_align8_ge_and_mod")
-pub pure fn spec_align8(n Int) Int
+pub pure fn spec_align8(n int) int
     requires 0 <= n && n <= 1073741824
     ensures result >= n && result <= n + 7 && result >= 0 && result <= 1073741832 && result % 8 == 0
 {
@@ -211,7 +211,7 @@ pub pure fn spec_align8(n Int) Int
 
 @mem.no_heap
 @verify.lean("proofs/lean4/TautRtMetatheory.lean#thm_arena_slab_cap_bounds")
-pub pure fn spec_arena_slab_cap(req_bytes Int) Int
+pub pure fn spec_arena_slab_cap(req_bytes int) int
     requires 0 <= req_bytes && req_bytes <= 1073741824
     ensures result >= 65536 && result <= 1073741824
     ensures result >= req_bytes
@@ -221,7 +221,7 @@ pub pure fn spec_arena_slab_cap(req_bytes Int) Int
 
 @mem.no_heap
 @verify.lean("proofs/lean4/TautRtMetatheory.lean#thm_scope_alloc_cap_aligned")
-pub pure fn spec_scope_alloc_cap(req_bytes Int) Int
+pub pure fn spec_scope_alloc_cap(req_bytes int) int
     requires 0 <= req_bytes && req_bytes <= 1073741824
     ensures result >= 4096 && result <= 1073741832 && result >= req_bytes && result % 8 == 0
 {
@@ -231,7 +231,7 @@ pub pure fn spec_scope_alloc_cap(req_bytes Int) Int
 
 @mem.no_heap
 @verify.lean("proofs/lean4/TautRtMetatheory.lean#thm_arena_has_room_no_overflow")
-pub pure fn spec_arena_has_room(used Int, cap Int, req Int) Int
+pub pure fn spec_arena_has_room(used int, cap int, req int) int
     requires 0 <= used && used <= cap && cap <= 1073741824
     requires 0 <= req && req <= 1073741824
     ensures result == 0 || result == 1
@@ -243,7 +243,7 @@ pub pure fn spec_arena_has_room(used Int, cap Int, req Int) Int
 
 @mem.no_heap
 @verify.lean("proofs/lean4/TautRtMetatheory.lean#thm_arena_next_depth_bounded")
-pub pure fn spec_arena_next_depth(depth Int) Int
+pub pure fn spec_arena_next_depth(depth int) int
     requires 0 <= depth && depth < 64
     ensures result >= 1 && result <= 64 && result == depth + 1
 {
@@ -260,7 +260,7 @@ pub pure fn spec_arena_next_depth(depth Int) Int
 
 @mem.no_heap
 @verify.lean("proofs/lean4/TautRtMetatheory.lean#thm_linux_x86_64_valid_range")
-pub pure fn spec_linux_sys_x86_64(op Int) Int
+pub pure fn spec_linux_sys_x86_64(op int) int
     requires 0 <= op && op <= 12
     ensures result >= 0 && result <= 512
 {
@@ -281,7 +281,7 @@ pub pure fn spec_linux_sys_x86_64(op Int) Int
 
 @mem.no_heap
 @verify.lean("proofs/lean4/TautRtMetatheory.lean#thm_linux_aarch64_valid_range")
-pub pure fn spec_linux_sys_aarch64(op Int) Int
+pub pure fn spec_linux_sys_aarch64(op int) int
     requires 0 <= op && op <= 12
     ensures result >= 0 && result <= 512
 {
@@ -302,7 +302,7 @@ pub pure fn spec_linux_sys_aarch64(op Int) Int
 
 @mem.no_heap
 @verify.lean("proofs/lean4/TautRtMetatheory.lean#thm_linux_x86_64_bijection")
-pub pure fn spec_linux_x86_64_to_op(nr Int) Int
+pub pure fn spec_linux_x86_64_to_op(nr int) int
     ensures result >= -1 && result <= 12
 {
     if nr == 257 { 0 }
@@ -323,7 +323,7 @@ pub pure fn spec_linux_x86_64_to_op(nr Int) Int
 
 @mem.no_heap
 @verify.lean("proofs/lean4/TautRtMetatheory.lean#thm_linux_aarch64_bijection")
-pub pure fn spec_linux_aarch64_to_op(nr Int) Int
+pub pure fn spec_linux_aarch64_to_op(nr int) int
     ensures result >= -1 && result <= 12
 {
     if nr == 56 { 0 }
@@ -344,7 +344,7 @@ pub pure fn spec_linux_aarch64_to_op(nr Int) Int
 
 @mem.no_heap
 @verify.lean("proofs/lean4/TautRtMetatheory.lean#thm_linux_dispatch_valid")
-pub pure fn spec_linux_sys_dispatch(arch Int, op Int) Int
+pub pure fn spec_linux_sys_dispatch(arch int, op int) int
     requires arch == 0 || arch == 1
     requires 0 <= op && op <= 12
     ensures result >= 0 && result <= 512
@@ -364,7 +364,7 @@ pub pure fn spec_linux_sys_dispatch(arch Int, op Int) Int
 
 @mem.no_heap
 @verify.lean("proofs/lean4/TautRtMetatheory.lean#thm_def144_async_should_preempt_sound")
-pub pure fn rt_async_should_preempt_spec(has_p Bool, p_flag Int, is_main Bool) Int
+pub pure fn rt_async_should_preempt_spec(has_p bool, p_flag int, is_main bool) int
     ensures result >= 0 && result <= 1
     ensures result == 0 || result == 1
     ensures (!has_p && is_main) => result == 0
@@ -384,7 +384,7 @@ pub pure fn rt_async_should_preempt_spec(has_p Bool, p_flag Int, is_main Bool) I
 /// Live call-graph entry wiring all 26 `@verify.lean` runtime spec kernels (`E0762` clean).
 @mem.no_heap
 @ffi.export
-pub pure fn rt_specs_selftest() Int
+pub pure fn rt_specs_selftest() int
     ensures result > 0
 {
     let a = spec_align64(40)

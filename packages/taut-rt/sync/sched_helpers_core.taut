@@ -9,7 +9,7 @@ import std.mem
 
 @mem.no_heap
 @ffi.export("taut_sched_enter_blocking_ret")
-pub fn rt_sched_enter_blocking_ret() Int
+pub fn rt_sched_enter_blocking_ret() int
     ensures result == 0
 {
     rt_sched_enter_blocking()
@@ -18,7 +18,7 @@ pub fn rt_sched_enter_blocking_ret() Int
 
 @mem.no_heap
 @ffi.export("taut_sched_exit_blocking_ret")
-pub fn rt_sched_exit_blocking_ret() Int
+pub fn rt_sched_exit_blocking_ret() int
     ensures result == 0
 {
     rt_sched_exit_blocking()
@@ -26,19 +26,19 @@ pub fn rt_sched_exit_blocking_ret() Int
 }
 
 @ffi.export("taut_sched_spawn")
-pub fn rt_sched_spawn(closure_obj SyncObjPtr) Int {
+pub fn rt_sched_spawn(closure_obj SyncObjPtr) int {
     if closure_obj.is_null() { return 0 }
     rt_sched_spawn_owned(unsafe { taut_rc_inc(closure_obj) })
 }
 
 @ffi.export("taut_sched_spawn_async")
-pub fn rt_sched_spawn_async(frame_obj SyncObjPtr) Int {
+pub fn rt_sched_spawn_async(frame_obj SyncObjPtr) int {
     if frame_obj.is_null() { return 0 }
     rt_sched_spawn_async_owned(unsafe { taut_rc_inc(frame_obj) })
 }
 
 @ffi.export("taut_sched_block_on_pending_async")
-pub fn rt_sched_block_on_pending_async(frame Int) Int {
+pub fn rt_sched_block_on_pending_async(frame int) int {
     let h = rt_sched_spawn_async_owned(SyncObjPtr.from(frame))
     if h == 0 {
         unsafe { taut_rc_dec(SyncObjPtr.from(frame)) }
@@ -48,7 +48,7 @@ pub fn rt_sched_block_on_pending_async(frame Int) Int {
 }
 
 @ffi.export("taut_sched_yield")
-pub fn rt_sched_yield() Int
+pub fn rt_sched_yield() int
     ensures result == 0
 {
     rt_sched_preempt_point()
@@ -56,7 +56,7 @@ pub fn rt_sched_yield() Int
 }
 
 @ffi.export("__pure_taut_async_block_on")
-pub fn rt_async_block_on(frame Int) Int {
+pub fn rt_async_block_on(frame int) int {
     if frame == 0 { return 0 }
     let fr = SyncObjPtr.from(frame)
     // 0-suspend ultra-fast path: invoke poll_fn directly via slot 1 (eliminates wrapper round-trips).

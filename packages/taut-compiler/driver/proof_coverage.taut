@@ -13,7 +13,7 @@ import taut_compiler.syntax as sx
 import taut_kernel as tk
 import taut_verify_pure as tv
 
-@ffi.repr(UInt8)
+@ffi.repr(u8)
 @derive(Eq)
 pub enum ProofCoverageBucket { AutoProvedByKernel = 0, ExternalLeanProved = 1, NeedsProofOrSpec = 2 }
 
@@ -24,7 +24,7 @@ impl ProofCoverageBucket {
     }
 }
 
-@ffi.repr(UInt8)
+@ffi.repr(u8)
 @derive(Eq)
 pub enum CoverageGapReason {
     GapNone = 0, MissingEnsures = 1, NeedsInvariant = 2, UnprovedObligation = 3
@@ -42,7 +42,7 @@ impl CoverageGapReason {
     }
 }
 
-@ffi.repr(UInt8)
+@ffi.repr(u8)
 @derive(Eq)
 pub enum ProofStrength {
     ExactAutoContract = 0
@@ -66,17 +66,17 @@ impl ProofStrength {
 }
 
 pub record ProofCoverageEntry {
-    pub root_id Text, pub fn_name Text, pub file Text, pub line Int
-    pub bucket ProofCoverageBucket, pub is_transparent_pure Bool, pub proof_strength ProofStrength
+    pub root_id Text, pub fn_name Text, pub file Text, pub line int
+    pub bucket ProofCoverageBucket, pub is_transparent_pure bool, pub proof_strength ProofStrength
     pub endpoint Text, pub gap_reason CoverageGapReason, pub solvers Text
     pub lean_pin_file Text, pub lean_pin_thm Text, pub lean_pin_sha256 Text, pub detail Text
 }
 
 pub record ProofCoverageReport {
-    pub target Text, pub total_fns Int, pub auto_proved Int, pub exact_auto_contracts Int
-    pub transparent_pure_defs Int, pub external_lean Int, pub external_lean_exact Int
-    pub external_lean_weakened Int, pub needs_proof Int, pub entries List[ProofCoverageEntry]
-    pub full_coverage_ok Bool, pub gate_detail Text
+    pub target Text, pub total_fns int, pub auto_proved int, pub exact_auto_contracts int
+    pub transparent_pure_defs int, pub external_lean int, pub external_lean_exact int
+    pub external_lean_weakened int, pub needs_proof int, pub entries List[ProofCoverageEntry]
+    pub full_coverage_ok bool, pub gate_detail Text
 }
 
 impl ProofCoverageReport {
@@ -183,20 +183,20 @@ impl ProofCoverageReport {
 }
 
 record FnScan {
-    has_unsafe Bool, has_extern_call Bool, depth_exceeded Bool, has_loop Bool, has_unproved_loop Bool
-    unann_ln Option[Int], has_mut_io_rec Bool, has_io_or_rec Bool, has_io_call Bool, has_self_rec Bool
+    has_unsafe bool, has_extern_call bool, depth_exceeded bool, has_loop bool, has_unproved_loop bool
+    unann_ln Option[int], has_mut_io_rec bool, has_io_or_rec bool, has_io_call bool, has_self_rec bool
     local_vars List[Text]
 }
-record CovMeta { rid Text, qn Text, file Text, line Int }
+record CovMeta { rid Text, qn Text, file Text, line int }
 record CovCtx {
     target Text, src Text, arena sx.AstArena, rep tv.VerifyReport
-    eps List[tk.PropertyEndpoint], vidx CovVerifyIdx, auto_loops List[Int], auto_recs List[Text]
+    eps List[tk.PropertyEndpoint], vidx CovVerifyIdx, auto_loops List[int], auto_recs List[Text]
     proved_fns tv.StrIndex, extern_fns tv.StrIndex
-    root Text, fdir Text, off Int
+    root Text, fdir Text, off int
 }
 
 impl CovMeta {
-    pure fn auto(self, ep Text, slv Text, is_tr Bool, det Text) ProofCoverageEntry
+    pure fn auto(self, ep Text, slv Text, is_tr bool, det Text) ProofCoverageEntry
         ensures result.line >= 0
     {
         let strength = if is_tr { ProofStrength.TransparentDef } else { ProofStrength.ExactAutoContract }
@@ -224,7 +224,7 @@ pure fn cov_taint(inout s FnScan) {
     s.has_mut_io_rec = true
     s.has_io_or_rec = true
 }
-pure fn cov_has_text(xs List[Text], v Text) Bool {
+pure fn cov_has_text(xs List[Text], v Text) bool {
     var i = 0
     while i < xs.len() {
         if xs[i] == v { return true }
@@ -232,7 +232,7 @@ pure fn cov_has_text(xs List[Text], v Text) Bool {
     }
     false
 }
-pure fn cov_has_int(xs List[Int], v Int) Bool {
+pure fn cov_has_int(xs List[int], v int) bool {
     var i = 0
     while i < xs.len() {
         if xs[i] == v { return true }
@@ -240,7 +240,7 @@ pure fn cov_has_int(xs List[Int], v Int) Bool {
     }
     false
 }
-pure fn cov_ek(en sx.ExprNode, k sx.ExprKind) Bool { en.kind.tag() == k.tag() }
+pure fn cov_ek(en sx.ExprNode, k sx.ExprKind) bool { en.kind.tag() == k.tag() }
 pure fn cov_ident(a sx.AstArena, eid sx.ExprId) Text {
     match tv.arena_get_expr(a, eid) { Some(c) => if cov_ek(c, sx.ExprKind.ExIdent) { c.text } else { "" }, None => "" }
 }
@@ -257,7 +257,7 @@ pure fn cov_unw(a sx.AstArena, eid sx.ExprId) sx.ExprId {
         None => eid
     }
 }
-pure fn cov_path(a sx.AstArena, eid sx.ExprId, d Int) Bool {
+pure fn cov_path(a sx.AstArena, eid sx.ExprId, d int) bool {
     if !eid.is_some() || d > 6 { return false }
     match tv.arena_get_expr(a, eid) { Some(en) => cov_ek(en, sx.ExprKind.ExIdent) || (cov_ek(en, sx.ExprKind.ExField) && cov_path(a, en.lhs, d_inc(d))), None => false }
 }
@@ -266,9 +266,9 @@ pure fn scan_expr(
     a sx.AstArena,
     eid sx.ExprId,
     nm Text,
-    auto_loops List[Int],
+    auto_loops List[int],
     extern_fns tv.StrIndex,
-    d Int,
+    d int,
     inout s FnScan
 ) {
     if !eid.is_some() { return }
@@ -324,9 +324,9 @@ pure fn scan_stmts(
     a sx.AstArena,
     stmts List[sx.StmtId],
     nm Text,
-    auto_loops List[Int],
+    auto_loops List[int],
     extern_fns tv.StrIndex,
-    d Int,
+    d int,
     inout s FnScan
 ) {
     if stmts.len() == 0 { return }
@@ -360,7 +360,7 @@ pure fn scan_stmts(
     }
 }
 
-pure fn cov_expr_same(a sx.AstArena, e1 sx.ExprId, e2 sx.ExprId, d Int) Bool {
+pure fn cov_expr_same(a sx.AstArena, e1 sx.ExprId, e2 sx.ExprId, d int) bool {
     if d > 12 || !e1.is_some() || !e2.is_some() { return false }
     if e1.raw() == e2.raw() { return true }
     let n1 = match tv.arena_get_expr(a, e1) { Some(v) => v, None => { return false } }
@@ -382,7 +382,7 @@ pure fn cov_expr_same(a sx.AstArena, e1 sx.ExprId, e2 sx.ExprId, d Int) Bool {
     true
 }
 
-pure fn cov_expr_is_const_only(a sx.AstArena, eid sx.ExprId, d Int) Bool {
+pure fn cov_expr_is_const_only(a sx.AstArena, eid sx.ExprId, d int) bool {
     if d > 12 || !eid.is_some() { return false }
     let en = match tv.arena_get_expr(a, eid) { Some(v) => v, None => { return false } }
     if en.kind.is_pure_literal() { return true }
@@ -395,7 +395,7 @@ pure fn cov_expr_is_const_only(a sx.AstArena, eid sx.ExprId, d Int) Bool {
 
 /// Fail-closed anti-vacuity gate: rejects tautological `ensures` (`true`, `1 == 1`, `x == x`,
 /// `result == result`, `false => P`, `P => true`, `P => P`, `P || !P`, `taut && taut`, `taut || P`).
-pure fn cov_ensures_is_tautological(a sx.AstArena, eid sx.ExprId, d Int) Bool {
+pure fn cov_ensures_is_tautological(a sx.AstArena, eid sx.ExprId, d int) bool {
     if d > 12 || !eid.is_some() { return false }
     let en = match tv.arena_get_expr(a, cov_unw(a, eid)) { Some(v) => v, None => { return false } }
     if cov_ek(en, sx.ExprKind.ExBool) { return en.text == "true" }
@@ -441,7 +441,7 @@ pure fn cov_ensures_is_tautological(a sx.AstArena, eid sx.ExprId, d Int) Bool {
     false
 }
 
-pure fn cov_acc(a sx.AstArena, eid sx.ExprId, d Int) Bool {
+pure fn cov_acc(a sx.AstArena, eid sx.ExprId, d int) bool {
     if !eid.is_some() || d > 8 { return false }
     let en = match tv.arena_get_expr(a, eid) { Some(v) => v, None => { return false } }; let nd = d_inc(d)
     if en.kind.match(sx.ExprKind.ExField | sx.ExprKind.ExTupleIdx) { return cov_path(a, en.lhs, nd) }
@@ -456,7 +456,7 @@ pure fn cov_acc(a sx.AstArena, eid sx.ExprId, d Int) Bool {
         && (cov_path(a, en.lhs, nd) || cov_acc(a, en.lhs, nd))
 }
 
-pure fn cov_is_proved_call(a sx.AstArena, eid sx.ExprId, pfns tv.StrIndex, d Int) Bool {
+pure fn cov_is_proved_call(a sx.AstArena, eid sx.ExprId, pfns tv.StrIndex, d int) bool {
     if !eid.is_some() || d > 8 { return false }
     let en = match tv.arena_get_expr(a, eid) { Some(v) => v, None => { return false } }; let nd = d_inc(d)
     let fn_nm = if cov_ek(en, sx.ExprKind.ExCall) {
@@ -473,7 +473,7 @@ pure fn cov_is_proved_call(a sx.AstArena, eid sx.ExprId, pfns tv.StrIndex, d Int
     var i = 0; while i < en.args.len() { if !cov_val(a, en.args[i], pfns, nd) { return false }; i = d_inc(i) }; true
 }
 
-pure fn cov_is_bigint_const_expr(a sx.AstArena, eid sx.ExprId, d Int) Bool {
+pure fn cov_is_bigint_const_expr(a sx.AstArena, eid sx.ExprId, d int) bool {
     if !eid.is_some() || d > 8 { return false }
     let en = match tv.arena_get_expr(a, eid) { Some(v) => v, None => { return false } }; let nd = d_inc(d)
     if !cov_ek(en, sx.ExprKind.ExMethodCall) { return false }
@@ -499,7 +499,7 @@ pure fn cov_is_bigint_const_expr(a sx.AstArena, eid sx.ExprId, d Int) Bool {
     false
 }
 
-pure fn cov_val(a sx.AstArena, eid sx.ExprId, pfns tv.StrIndex, d Int) Bool {
+pure fn cov_val(a sx.AstArena, eid sx.ExprId, pfns tv.StrIndex, d int) bool {
     if !eid.is_some() || d > 8 { return false }
     let en = match tv.arena_get_expr(a, eid) { Some(v) => v, None => { return false } }; let nd = d_inc(d)
     if en.kind.is_pure_literal() || cov_ek(en, sx.ExprKind.ExIdent)
@@ -549,7 +549,7 @@ pure fn cov_val(a sx.AstArena, eid sx.ExprId, pfns tv.StrIndex, d Int) Bool {
     var i = 0; while i < en.args.len() { if !cov_val(a, en.args[i], pfns, nd) { return false }; i = d_inc(i) }; true
 }
 
-pure fn cov_pred(a sx.AstArena, eid sx.ExprId, pfns tv.StrIndex, d Int) Bool {
+pure fn cov_pred(a sx.AstArena, eid sx.ExprId, pfns tv.StrIndex, d int) bool {
     if !eid.is_some() || d > 10 { return false }
     let en = match tv.arena_get_expr(a, eid) { Some(v) => v, None => { return false } }; let nd = d_inc(d)
     if cov_ek(en, sx.ExprKind.ExBool) || cov_is_proved_call(a, eid, pfns, nd) { return true }
@@ -577,7 +577,7 @@ pure fn cov_pred(a sx.AstArena, eid sx.ExprId, pfns tv.StrIndex, d Int) Bool {
     en.bin_op.is_comparison() && cov_val(a, en.lhs, pfns, nd) && cov_val(a, en.rhs, pfns, nd)
 }
 
-pure fn cov_clamp_val(a sx.AstArena, eid sx.ExprId, pfns tv.StrIndex, d Int) Bool {
+pure fn cov_clamp_val(a sx.AstArena, eid sx.ExprId, pfns tv.StrIndex, d int) bool {
     if d > 6 || !eid.is_some() { return false }
     if cov_val(a, eid, pfns, d) { return true }
     let en = match tv.arena_get_expr(a, cov_unw(a, eid)) { Some(v) => v, None => { return false } }
@@ -588,7 +588,7 @@ pure fn cov_clamp_val(a sx.AstArena, eid sx.ExprId, pfns tv.StrIndex, d Int) Boo
     }
 }
 
-pure fn cov_elit(a sx.AstArena, raw sx.ExprId, d Int) Bool {
+pure fn cov_elit(a sx.AstArena, raw sx.ExprId, d int) bool {
     if d > 8 { return false }
     let en = match tv.arena_get_expr(a, cov_unw(a, raw)) { Some(v) => v, None => { return false } }
     en.kind.is_pure_literal() || (cov_ek(en, sx.ExprKind.ExIdent) && en.text == "None")
@@ -596,7 +596,7 @@ pure fn cov_elit(a sx.AstArena, raw sx.ExprId, d Int) Bool {
         || (cov_ek(en, sx.ExprKind.ExCall) && en.args.len() == 1 && cov_ident(a, en.lhs) == "Some" && cov_elit(a, en.args[0], d_inc(d)))
 }
 
-pure fn cov_checked_index(a sx.AstArena, raw sx.ExprId, pfns tv.StrIndex) Bool {
+pure fn cov_checked_index(a sx.AstArena, raw sx.ExprId, pfns tv.StrIndex) bool {
     let en = match tv.arena_get_expr(a, cov_unw(a, raw)) { Some(v) => v, None => { return false } }
     if cov_ek(en, sx.ExprKind.ExIndex) {
         return (cov_path(a, en.lhs, 0) || cov_acc(a, en.lhs, 0)) && cov_val(a, en.rhs, pfns, 0)
@@ -609,7 +609,7 @@ pure fn cov_checked_index(a sx.AstArena, raw sx.ExprId, pfns tv.StrIndex) Bool {
     }
 }
 
-pure fn cov_ctor(a sx.AstArena, raw sx.ExprId, pfns tv.StrIndex, d Int) Bool {
+pure fn cov_ctor(a sx.AstArena, raw sx.ExprId, pfns tv.StrIndex, d int) bool {
     if d > 8 { return false }
     let eid = cov_unw(a, raw); let en = match tv.arena_get_expr(a, eid) { Some(v) => v, None => { return false } }; let nd = d_inc(d)
     if cov_is_bigint_const_expr(a, eid, nd) || cov_is_proved_call(a, eid, pfns, nd) { return true }
@@ -627,7 +627,7 @@ pure fn cov_ctor(a sx.AstArena, raw sx.ExprId, pfns tv.StrIndex, d Int) Bool {
     }
 }
 
-pure fn cov_matcher(a sx.AstArena, raw sx.ExprId, pfns tv.StrIndex, d Int) Bool {
+pure fn cov_matcher(a sx.AstArena, raw sx.ExprId, pfns tv.StrIndex, d int) bool {
     if d > 24 { return false }
     let en = match tv.arena_get_expr(a, cov_unw(a, raw)) { Some(v) => v, None => { return false } }
     if cov_ek(en, sx.ExprKind.ExMatch) && en.arms.len() > 0 && (cov_path(a, en.lhs, 0) || cov_acc(a, en.lhs, 0)) {
@@ -638,7 +638,7 @@ pure fn cov_matcher(a sx.AstArena, raw sx.ExprId, pfns tv.StrIndex, d Int) Bool 
         && match cov_one(a, en.stmts) { Some(te) => cov_elit(a, te, 0) && (cov_elit(a, en.rhs, 0) || cov_matcher(a, en.rhs, pfns, d_inc(d))), None => false }
 }
 
-pure fn cov_fmt_expr(a sx.AstArena, eid sx.ExprId, pfns tv.StrIndex, d Int) Bool {
+pure fn cov_fmt_expr(a sx.AstArena, eid sx.ExprId, pfns tv.StrIndex, d int) bool {
     if d > 40 || !eid.is_some() { return false }
     let en = match tv.arena_get_expr(a, cov_unw(a, eid)) { Some(v) => v, None => { return false } }; let nd = d_inc(d)
     if en.kind.is_pure_literal() || cov_ek(en, sx.ExprKind.ExIdent) || cov_acc(a, eid, 0)
@@ -744,7 +744,7 @@ pure fn cov_fmt_expr(a sx.AstArena, eid sx.ExprId, pfns tv.StrIndex, d Int) Bool
     false
 }
 
-pure fn cov_fmt_stmts(a sx.AstArena, stmts List[sx.StmtId], pfns tv.StrIndex, d Int) Bool {
+pure fn cov_fmt_stmts(a sx.AstArena, stmts List[sx.StmtId], pfns tv.StrIndex, d int) bool {
     if d > 20 || stmts.len() == 0 { return false }
     let nd = d_inc(d); var i = 0
     while i < stmts.len() {
@@ -777,7 +777,7 @@ pure fn cov_fmt_stmts(a sx.AstArena, stmts List[sx.StmtId], pfns tv.StrIndex, d 
     true
 }
 
-pure fn cov_ret_is_text_or_json(a sx.AstArena, tid sx.TypeId) Bool {
+pure fn cov_ret_is_text_or_json(a sx.AstArena, tid sx.TypeId) bool {
     if !tid.is_some() { return false }
     let idx = tid.raw() - 1
     idx >= 0 && idx < a.types.len()
@@ -860,7 +860,7 @@ pure fn cov_pub_transparent(a sx.AstArena, d sx.DeclNode, pfns tv.StrIndex) Opti
     None
 }
 
-pure fn cov_decl_has_nonvac_ensures(a sx.AstArena, d sx.DeclNode) Bool {
+pure fn cov_decl_has_nonvac_ensures(a sx.AstArena, d sx.DeclNode) bool {
     var ci = 0
     while ci < d.clauses.len() && ci < d.clause_kinds.len() {
         if d.clause_kinds[ci] == "ensures" && !cov_ensures_is_tautological(a, d.clauses[ci], 0) {
@@ -871,7 +871,7 @@ pure fn cov_decl_has_nonvac_ensures(a sx.AstArena, d sx.DeclNode) Bool {
     false
 }
 
-pure fn cov_is_fn(d sx.DeclNode) Bool {
+pure fn cov_is_fn(d sx.DeclNode) bool {
     d.kind.tag() == sx.DeclKind.DkFn.tag() && !d.is_ghost && !d.is_proof && !tv.attrs_has(d.attrs, "test")
 }
 pure fn cov_parse_lean_pin_attr(
@@ -910,7 +910,7 @@ pure fn cov_any_lean_pin(a sx.AstArena, attrs List[sx.AttrNode]) Option[Result[(
     }
 }
 
-fn cov_walk_up(start Text, rel Text, max_up Int) Option[Text]
+fn cov_walk_up(start Text, rel Text, max_up int) Option[Text]
     ensures match result { Some(_) => max_up > 0, None => true }
 {
     if max_up <= 0 { return None }
@@ -995,7 +995,7 @@ impl ProofCoverageReporter {
     /// - Clean `main` (0 unsafe, 0 unproved loops, 0 diagnostics, calling verified/stdlib helpers)
     ///   returns `None` so idiomatic entry points don't need boilerplate `ensures`, while a vacuous
     ///   `pub fn main() Int { 0 }` with 0 verified functions STILL fails closed as `0/0`!
-    fn classify_main(ctx CovCtx, d sx.DeclNode, nxt Int, ridx Int) Option[ProofCoverageEntry]
+    fn classify_main(ctx CovCtx, d sx.DeclNode, nxt int, ridx int) Option[ProofCoverageEntry]
         ensures match result { Some(e) => e.line >= 0, None => true }
     {
         var ci = 0
@@ -1059,13 +1059,13 @@ impl ProofCoverageReporter {
         }
     }
 
-    fn classify(ctx CovCtx, d sx.DeclNode, qn Text, nxt Int, ridx Int) ProofCoverageEntry
+    fn classify(ctx CovCtx, d sx.DeclNode, qn Text, nxt int, ridx int) ProofCoverageEntry
         ensures result.line >= 0
     {
         ProofCoverageReporter.classify_impl_aware(ctx, d, qn, nxt, ridx, false)
     }
 
-    fn classify_impl_aware(ctx CovCtx, d sx.DeclNode, qn Text, nxt Int, ridx Int, mc_step Bool) ProofCoverageEntry
+    fn classify_impl_aware(ctx CovCtx, d sx.DeclNode, qn Text, nxt int, ridx int, mc_step bool) ProofCoverageEntry
         ensures result.line >= 0
     {
         let m = CovMeta { rid = "root_" ++ text.from_int(ridx), qn, file = ctx.target, line = d.span.line }

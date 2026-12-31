@@ -63,7 +63,7 @@ impl AstLowerer {
 
     /// Lowers `ExFStr` (`f"...{expr[:spec]}..."`) by parsing each interpolated sub-expression
     /// against a temporary `AstArena` and streaming segments into a `TextBuilder`.
-    pure fn lower_fstr_expr(inout self, raw Text, depth Int) Result[MirValId, Text] {
+    pure fn lower_fstr_expr(inout self, raw Text, depth int) Result[MirValId, Text] {
         let tb_ty = MirType { kind = MirTypeKind.MtBytes, name = "TextBuilder", word_len = 1, elem_name = "UInt8", err_name = "" }
         let tb = self.fresh_val(tb_ty)
         self.emit_inst(MirInst.make(tb, MirOpKind.OpBytesNew, tb_ty))
@@ -92,7 +92,7 @@ impl AstLowerer {
                 var br_depth = 1
                 var in_s = false
                 var j = expr_start
-                var expr_end Int = n
+                var expr_end int = n
                 while j < n && br_depth > 0 {
                     let b = raw.byte_at(j)
                     if in_s {
@@ -182,7 +182,7 @@ impl AstLowerer {
         Ok(out)
     }
 
-    pure fn parse_int_literal(raw Text) Int {
+    pure fn parse_int_literal(raw Text) int {
         match AstLowerer.parse_int_literal_bits(raw) {
             Ok(v) => v
             // @allow(silent_err_swallow: legacy best-effort literal helper; checked callers use parse_int_literal_bits)
@@ -207,7 +207,7 @@ impl AstLowerer {
         Err("undefined identifier `" ++ name ++ "` in `" ++ self.cur_fn.name ++ "`")
     }
 
-    pure fn lower_const_binding(inout self, cb ConstBinding, depth Int) Result[MirValId, Text] {
+    pure fn lower_const_binding(inout self, cb ConstBinding, depth int) Result[MirValId, Text] {
         if !cb.is_embed_blob && cb.str_val == "__mir_const_expr__" && cb.val > 0 {
             let ceid = syntax.ExprId.from(cb.val)
             let v = self.lower_expr(ceid, mir_inc(depth))?
@@ -423,46 +423,46 @@ impl AstLowerer {
 }
 
 pure fn std_shim_vmem_src() Text {
-    "pub const ERR_INVALID_ARG Int = -1\n"
-        ++ "pub const ERR_MAP_FAILED Int = -2\n"
-        ++ "pub const ERR_PROTECT Int = -3\n"
-        ++ "pub const ERR_OUT_OF_BOUNDS Int = -4\n"
-        ++ "pub const ERR_OPEN_FAILED Int = -5\n"
+    "pub const ERR_INVALID_ARG int = -1\n"
+        ++ "pub const ERR_MAP_FAILED int = -2\n"
+        ++ "pub const ERR_PROTECT int = -3\n"
+        ++ "pub const ERR_OUT_OF_BOUNDS int = -4\n"
+        ++ "pub const ERR_OPEN_FAILED int = -5\n"
         ++ "pub record VmemJitCompileOut {\n"
         ++ "    pub code Bytes\n"
         ++ "    pub meta Bytes\n"
-        ++ "    pub code_len Int\n"
+        ++ "    pub code_len int\n"
         ++ "    pub lib_path Text\n"
         ++ "}\n"
         ++ "impl vmem {\n"
         ++ "    pub pure fn host_libkova_ext() Text { \"so\" }\n"
-        ++ "    pub fn kova_jit_compile_kbc_candidates(kbc Bytes, candidates List[Text], opt_level Int) Result[VmemJitCompileOut, Int] { Err(-5) }\n"
-        ++ "    pub fn run_mc_bfs_wx(code Bytes, entry_off Int, inout data List[UInt64], inout buckets List[Int], inout depths List[Int], inout parent_s List[Int], inout parent_e List[Int], inout next_row List[UInt64], events List[Int], inout edge_buf List[Int], inout ctrl List[Int]) Result[Int, Int] { Err(-2) }\n"
+        ++ "    pub fn kova_jit_compile_kbc_candidates(kbc Bytes, candidates List[Text], opt_level int) Result[VmemJitCompileOut, int] { Err(-5) }\n"
+        ++ "    pub fn run_mc_bfs_wx(code Bytes, entry_off int, inout data List[u64], inout buckets List[int], inout depths List[int], inout parent_s List[int], inout parent_e List[int], inout next_row List[u64], events List[int], inout edge_buf List[int], inout ctrl List[int]) Result[int, int] { Err(-2) }\n"
         ++ "}\n"
 }
 
 pure fn std_shim_time_src() Text {
-    "pub record Instant { pub start_ns Int }\n"
+    "pub record Instant { pub start_ns int }\n"
         ++ "impl Instant {\n"
         ++ "    pub fn now() Instant { Instant { start_ns = __mir_os_now_ns() } }\n"
-        ++ "    pub fn elapsed_ns(self) Int {\n"
+        ++ "    pub fn elapsed_ns(self) int {\n"
         ++ "        let now = __mir_os_now_ns()\n"
         ++ "        if now >= self.start_ns { now - self.start_ns } else { 0 }\n"
         ++ "    }\n"
-        ++ "    pub fn elapsed_ms(self) Int {\n"
+        ++ "    pub fn elapsed_ms(self) int {\n"
         ++ "        self.elapsed_ns() / 1000000\n"
         ++ "    }\n"
         ++ "}\n"
         ++ "impl time {\n"
-        ++ "    pub fn monotonic_ns() Int { __mir_os_now_ns() }\n"
-        ++ "    pub fn now_unix_secs() Int { __mir_os_now_ns() / 1000000000 }\n"
+        ++ "    pub fn monotonic_ns() int { __mir_os_now_ns() }\n"
+        ++ "    pub fn now_unix_secs() int { __mir_os_now_ns() / 1000000000 }\n"
         ++ "}\n"
 }
 
 pure fn std_shim_sync_src() Text {
     "impl sync {\n"
-        ++ "    pub fn hw_concurrency() Int { 4 }\n"
-        ++ "    pub fn sleep_ms(ms Int) {\n"
+        ++ "    pub fn hw_concurrency() int { 4 }\n"
+        ++ "    pub fn sleep_ms(ms int) {\n"
         ++ "        if ms <= 0 { return }\n"
         ++ "        let end_ns = __mir_os_now_ns() + ms * 1000000\n"
         ++ "        var guard = 0\n"
@@ -472,10 +472,10 @@ pure fn std_shim_sync_src() Text {
 }
 
 pure fn std_shim_fs_posix_types_src() Text {
-    "pub const O_WRONLY Int = 1\npub const O_CREAT Int = 4\npub const O_EXCL Int = 32\npub const UTIME_NOW Int = -2\npub const ERR_EEXIST Int = 3\n"
-        ++ "pub record FileMeta {\n    pub exists Bool\n    pub is_dir Bool\n    pub is_file Bool\n    pub size Int\n    pub mtime_ms Int\n}\n"
-        ++ "pub record PosixError {\n    pub errno Int\n    pub kind Int\n}\n"
-        ++ "pub record PosixStat {\n    pub dev Int\n    pub ino Int\n    pub nlink Int\n    pub mode Int\n    pub size Int\n    pub atime_ns Int\n    pub mtime_ns Int\n    pub ctime_ns Int\n    pub is_file Bool\n    pub is_dir Bool\n    pub is_symlink Bool\n}\n"
+    "pub const O_WRONLY int = 1\npub const O_CREAT int = 4\npub const O_EXCL int = 32\npub const UTIME_NOW int = -2\npub const ERR_EEXIST int = 3\n"
+        ++ "pub record FileMeta {\n    pub exists bool\n    pub is_dir bool\n    pub is_file bool\n    pub size int\n    pub mtime_ms int\n}\n"
+        ++ "pub record PosixError {\n    pub errno int\n    pub kind int\n}\n"
+        ++ "pub record PosixStat {\n    pub dev int\n    pub ino int\n    pub nlink int\n    pub mode int\n    pub size int\n    pub atime_ns int\n    pub mtime_ns int\n    pub ctime_ns int\n    pub is_file bool\n    pub is_dir bool\n    pub is_symlink bool\n}\n"
 }
 
 pure fn std_shim_fs_posix_methods_src() Text {
@@ -484,33 +484,33 @@ pure fn std_shim_fs_posix_methods_src() Text {
         ++ "        var sz = 0\n        if is_f { var ok = false; let bs = __mir_os_read_file_bytes(path, ok); if ok { sz = bs.len() } }\n"
         ++ "        FileMeta { exists = is_d || is_f, is_dir = is_d, is_file = is_f, size = sz, mtime_ms = 0 }\n    }\n"
         ++ "    pub fn stat_posix(path Text) Result[PosixStat, PosixError] { Err(PosixError { errno = 2, kind = 1 }) }\n"
-        ++ "    pub fn rename(src Text, dst Text) Bool { __mir_os_rename(src, dst) }\n"
-        ++ "    pub fn openat(dir_fd Int, path Text, flags Int, mode Int) Result[Int, PosixError] {\n"
+        ++ "    pub fn rename(src Text, dst Text) bool { __mir_os_rename(src, dst) }\n"
+        ++ "    pub fn openat(dir_fd int, path Text, flags int, mode int) Result[int, PosixError] {\n"
         ++ "        if (flags & 36) == 36 && __mir_os_is_file(path) { return Err(PosixError { errno = 17, kind = 3 }) }\n"
         ++ "        if __mir_os_write_file_text(path, \"\") { Ok(3) } else { Err(PosixError { errno = 5, kind = 1 }) }\n    }\n"
-        ++ "    pub fn close_fd(fd Int) Result[Int, PosixError] { Ok(0) }\n"
-        ++ "    pub fn utimensat(dir_fd Int, path Text, atime_ns Int, mtime_ns Int, flags Int) Result[Int, PosixError] { Ok(0) }\n"
+        ++ "    pub fn close_fd(fd int) Result[int, PosixError] { Ok(0) }\n"
+        ++ "    pub fn utimensat(dir_fd int, path Text, atime_ns int, mtime_ns int, flags int) Result[int, PosixError] { Ok(0) }\n"
 }
 
-pure fn std_shim_math_src(need_math Bool, need_fft Bool) Text {
+pure fn std_shim_math_src(need_math bool, need_fft bool) Text {
     let b = text.TextBuilder.new()
     if need_math {
         b.push(
-            "pub const PI Float = 3.141592653589793\n"
-            ++ "pub const TAU Float = 6.283185307179586\n"
-            ++ "pub const E Float = 2.718281828459045\n"
-            ++ "pub const SQRT2 Float = 1.4142135623730951\n"
-            ++ "pub const LN2 Float = 0.6931471805599453\n"
+            "pub const PI float = 3.141592653589793\n"
+            ++ "pub const TAU float = 6.283185307179586\n"
+            ++ "pub const E float = 2.718281828459045\n"
+            ++ "pub const SQRT2 float = 1.4142135623730951\n"
+            ++ "pub const LN2 float = 0.6931471805599453\n"
         )
     }
     if need_fft {
         b.push(
-            "pub pure fn sin_f64(x Float) Float {\n"
+            "pub pure fn sin_f64(x float) float {\n"
             ++ "    if !x.is_finite() || x == 0.0 { return 0.0 }\n"
             ++ "    let pi = 3.141592653589793\n"
             ++ "    let tau = 6.283185307179586\n"
-            ++ "    let k = (x / tau).as!(Int)\n"
-            ++ "    var r = x - (k.as(Float)) * tau\n"
+            ++ "    let k = (x / tau).as!(int)\n"
+            ++ "    var r = x - (k.as(float)) * tau\n"
             ++ "    while r > pi { r = r - tau }\n"
             ++ "    while r < (0.0 - pi) { r = r + tau }\n"
             ++ "    let hp = 1.5707963267948966\n"
@@ -527,7 +527,7 @@ pure fn std_shim_math_src(need_math Bool, need_fft Bool) Text {
             ++ "    term = (0.0 - term) * r2 / 210.0; sum = sum + term\n"
             ++ "    if sum.is_finite() && sum >= -2.0 && sum <= 2.0 { sum } else { 0.0 }\n"
             ++ "}\n"
-            ++ "pub pure fn cos_f64(x Float) Float {\n"
+            ++ "pub pure fn cos_f64(x float) float {\n"
             ++ "    if x == 0.0 { return 1.0 }\n"
             ++ "    let s = sin_f64(x + 1.5707963267948966)\n"
             ++ "    if s.is_finite() && s >= -2.0 && s <= 2.0 { s } else { 0.0 }\n"

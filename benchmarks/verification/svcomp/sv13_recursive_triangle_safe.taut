@@ -2,7 +2,7 @@
 // Provenance: Clean-room Taut port inspired by Apache-2.0 sosy-lab/sv-benchmarks recursive/McCarthy91.
 // License: MIT
 
-pub pure fn triangle_rec(n Int) Int
+pub pure fn triangle_rec(n int) int
     requires 0 <= n && n <= 1000
     ensures result >= 0 && result <= 500500
     ensures result == n * (n + 1) / 2
@@ -16,7 +16,7 @@ pub pure fn triangle_rec(n Int) Int
     }
 }
 
-pub fn main() Int {
+pub fn main() int {
     assert triangle_rec(0) == 0
     assert triangle_rec(10) == 55
     0

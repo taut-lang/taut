@@ -9,7 +9,7 @@ pub enum AluOp {
     Div
 }
 
-const ALU_CYCLES List[(Text, Int)] = [
+const ALU_CYCLES List[(Text, int)] = [
     ("Add", 1),
     ("Sub", 1),
     ("Mul", 3),
@@ -17,7 +17,7 @@ const ALU_CYCLES List[(Text, Int)] = [
 ]
 
 @deny(wildcard_match)
-pub pure fn alu_latency(op AluOp) Int
+pub pure fn alu_latency(op AluOp) int
     ensures result >= 1 && result <= 8
 {
     match op {
@@ -27,7 +27,7 @@ pub pure fn alu_latency(op AluOp) Int
     }
 }
 
-pub fn main() Int {
+pub fn main() int {
     assert alu_latency(AluOp.Add) == 1
     assert alu_latency(AluOp.Mul) == 3
     assert alu_latency(AluOp.Div) == 8

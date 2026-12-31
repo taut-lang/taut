@@ -199,7 +199,7 @@ pure fn collect_lean_fn_param_tys(arena syntax.AstArena, prog syntax.ProgramNode
     out
 }
 
-pure fn lookup_lean_param_ty(tbl List[LeanFnParamTys], fn_name Text, pidx Int) Text {
+pure fn lookup_lean_param_ty(tbl List[LeanFnParamTys], fn_name Text, pidx int) Text {
     var i = 0
     while i < tbl.len() {
         if tbl[i].fn_name == fn_name {
@@ -593,8 +593,8 @@ pub record LeanExportObligation {
 pub record LeanExportBundle {
     pub spec_lean              Text
     pub obligations            List[LeanExportObligation]
-    pub frame_theorem_count    Int
-    pub contract_theorem_count Int
+    pub frame_theorem_count    int
+    pub contract_theorem_count int
 }
 
 /// Checks if a Taut AST type is a scalar `Int` or `Bool` supported in direct Lean 4 contract export.
@@ -624,8 +624,8 @@ pure fn lean_scalar_type_opt(arena syntax.AstArena, tid syntax.TypeId) Option[Te
 pure fn emit_lean_expr(
     arena syntax.AstArena,
     eid syntax.ExprId,
-    as_prop Bool,
-    depth Int
+    as_prop bool,
+    depth int
 ) Option[Text] {
     emit_lean_expr_with_containers(arena, eid, as_prop, [], depth)
 }
@@ -633,9 +633,9 @@ pure fn emit_lean_expr(
 pure fn emit_lean_expr_with_containers(
     arena syntax.AstArena,
     eid syntax.ExprId,
-    as_prop Bool,
+    as_prop bool,
     container_params List[Text],
-    depth Int
+    depth int
 ) Option[Text] {
     emit_lean_expr_full(arena, eid, as_prop, container_params, [], depth)
 }
@@ -643,10 +643,10 @@ pure fn emit_lean_expr_with_containers(
 pure fn emit_lean_expr_full(
     arena syntax.AstArena,
     eid syntax.ExprId,
-    as_prop Bool,
+    as_prop bool,
     container_params List[Text],
     enums List[LeanEnumDef],
-    depth Int
+    depth int
 ) Option[Text] {
     if depth > 24 || !eid.is_some() {
         return None
@@ -980,7 +980,7 @@ pure fn extract_lean_theorem_prop_from_block(blk Text, thm_name Text) Text {
 }
 
 /// Counts top-level nested `ExImplies` (`=>`) nodes on an ensures AST expression.
-pure fn count_leading_implies(arena syntax.AstArena, eid syntax.ExprId, depth Int) Int {
+pure fn count_leading_implies(arena syntax.AstArena, eid syntax.ExprId, depth int) int {
     if depth > 16 || !eid.is_some() {
         return 0
     }
@@ -996,7 +996,7 @@ pure fn count_leading_implies(arena syntax.AstArena, eid syntax.ExprId, depth In
 }
 
 /// Returns `true` iff an exported scalar expression AST contains an `if` branch (`ExIf`).
-pure fn lean_ast_contains_if(arena syntax.AstArena, eid syntax.ExprId, depth Int) Bool {
+pure fn lean_ast_contains_if(arena syntax.AstArena, eid syntax.ExprId, depth int) bool {
     if depth > 24 || !eid.is_some() {
         return false
     }
@@ -1030,7 +1030,7 @@ pure fn export_single_pure_fn_obligations(
     inout full_b text.TextBuilder,
     inout def_acc Text,
     inout obls List[LeanExportObligation]
-) Result[Int, Text] {
+) Result[int, Text] {
     if d.kind.tag() != syntax.DeclKind.DkFn.tag() || d.is_ghost || d.is_proof {
         return Ok(0)
     }
@@ -1104,7 +1104,7 @@ pure fn export_single_pure_fn_obligations(
     var req_cids List[syntax.ExprId] = []
     var ens_props List[Text] = []
     var ens_cids List[syntax.ExprId] = []
-    var ens_is_eq_body List[Bool] = []
+    var ens_is_eq_body List[bool] = []
     var ci = 0
     while ci < d.clauses.len() {
         let cid = d.clauses[ci]

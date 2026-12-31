@@ -10,13 +10,13 @@ import std.verify
 import taut_gpu.tensor as gtensor
 
 /// Exact IEEE-754 maximum finite magnitudes per target floating-point format.
-pub const F64_MAX_FINITE Float = 1.7976931348623157e308
-pub const F32_MAX_FINITE Float = 3.4028234663852886e38
-pub const F16_MAX_FINITE Float = 65504.0
-pub const F16_MAX_FINITE_F32 Float32 = 65504.0f32
+pub const F64_MAX_FINITE float = 1.7976931348623157e308
+pub const F32_MAX_FINITE float = 3.4028234663852886e38
+pub const F16_MAX_FINITE float = 65504.0
+pub const F16_MAX_FINITE_F32 f32 = 65504.0f32
 
 /// IEEE-754 non-finite classification (`0` closed-enum `_ =>` wildcards).
-@ffi.repr(UInt8)
+@ffi.repr(u8)
 @derive(Eq)
 pub enum NonFiniteKind {
     NaN = 0
@@ -35,7 +35,7 @@ impl NonFiniteKind {
 }
 
 /// Target floating-point writeback format (`0` closed-enum `_ =>` wildcards).
-@ffi.repr(UInt8)
+@ffi.repr(u8)
 @derive(Eq)
 pub enum FiniteTargetFmt {
     F64 = 0
@@ -44,7 +44,7 @@ pub enum FiniteTargetFmt {
 }
 
 impl FiniteTargetFmt {
-    pub pure fn max_finite(self) Float {
+    pub pure fn max_finite(self) float {
         match self {
             F64 => F64_MAX_FINITE
             F32 => F32_MAX_FINITE
@@ -63,18 +63,18 @@ impl FiniteTargetFmt {
 
 /// Exact diagnostic report returned on the FIRST non-finite or target-format overflow element.
 pub record NonFiniteReport {
-    pub flat_index types.NonNegative[Int]
+    pub flat_index types.NonNegative[int]
     pub kind       NonFiniteKind
-    pub value      Float
+    pub value      float
     pub target_fmt FiniteTargetFmt
     pub reason     Text
 }
 
 impl NonFiniteReport {
     pub pure fn new(
-        flat_index types.NonNegative[Int],
+        flat_index types.NonNegative[int],
         kind NonFiniteKind,
-        value Float,
+        value float,
         target_fmt FiniteTargetFmt,
         reason Text
     ) NonFiniteReport {
@@ -93,21 +93,21 @@ impl NonFiniteReport {
     }
 }
 
-pure fn clamp_non_neg_idx(i Int) types.NonNegative[Int] {
+pure fn clamp_non_neg_idx(i int) types.NonNegative[int] {
     if i >= 0 { i } else { 0 }
 }
 
-pure fn abs_f64(x Float) Float {
+pure fn abs_f64(x float) float {
     if x < 0.0 { 0.0 - x } else { x }
 }
 
-pure fn abs_f32(x Float32) Float32 {
+pure fn abs_f32(x f32) f32 {
     if x < 0.0f32 { 0.0f32 - x } else { x }
 }
 
 /// Classifies a `Float` (`Float64`) value: `None` iff IEEE-754 finite.
 @verify.lean("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_nn_debug_mode_contract")
-pub pure fn classify_non_finite_f64(v Float) Option[NonFiniteKind] {
+pub pure fn classify_non_finite_f64(v float) Option[NonFiniteKind] {
     if v.is_finite() {
         return None
     }
@@ -123,7 +123,7 @@ pub pure fn classify_non_finite_f64(v Float) Option[NonFiniteKind] {
 /// Classifies a `Float` value for writeback into `target_fmt` (`F64`, `F32`, or `F16`).
 /// Strictly catches finite values that overflow `target_fmt` to `+/-Inf` (e.g. `70000.0f32 -> FP16 +Inf`).
 @verify.lean("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_nn_debug_mode_contract")
-pub pure fn classify_for_target_fmt(v Float, target_fmt FiniteTargetFmt) Option[NonFiniteKind] {
+pub pure fn classify_for_target_fmt(v float, target_fmt FiniteTargetFmt) Option[NonFiniteKind] {
     match classify_non_finite_f64(v) {
         Some(k) => { return Some(k) }
         None => {}
@@ -141,7 +141,7 @@ pub pure fn classify_for_target_fmt(v Float, target_fmt FiniteTargetFmt) Option[
 /// Pure IEEE-754 `exp(x)` with exact `-Inf` / `< -745.0` underflow to `0.0`, exact `exp(0.0) == 1.0`,
 /// and honest `NaN` / `+Inf` propagation (never hides `NaN` or fakes `-Inf` clamping!).
 @verify.lean("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_nn_exact_exp_f64_contract")
-pub pure fn exact_exp_f64(x Float) Float {
+pub pure fn exact_exp_f64(x float) float {
     if x.is_nan() {
         return x
     }
@@ -157,8 +157,8 @@ pub pure fn exact_exp_f64(x Float) Float {
     let ln2 = 0.6931471805599453
     let inv_ln2 = 1.4426950408889634
     let kf = x * inv_ln2
-    let k = if kf >= 0.0 { (kf + 0.5).as!(Int) } else { (kf - 0.5).as!(Int) }
-    let r = x - (k.as(Float)) * ln2
+    let k = if kf >= 0.0 { (kf + 0.5).as!(int) } else { (kf - 0.5).as!(int) }
+    let r = x - (k.as(float)) * ln2
     // Degree-11 Horner Taylor series on |r| <= 0.347 (error < 1e-15)
     var p = 1.0 + r / 11.0
     p = 1.0 + r * p / 10.0
@@ -216,18 +216,18 @@ pub pure fn exact_exp_f64(x Float) Float {
 /// Rejects negative, NaN, or infinite bounds fail-closed.
 @verify.lean("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_nn_matmul_bound_fits_target_contract")
 pub pure fn matmul_bound_fits_target(
-    k types.Positive[Int],
-    b_a Float,
-    b_b Float,
+    k types.Positive[int],
+    b_a float,
+    b_b float,
     target FiniteTargetFmt
-) Bool {
+) bool {
     if !b_a.is_finite() || !b_b.is_finite() || b_a < 0.0 || b_b < 0.0 {
         return false
     }
     if b_a == 0.0 || b_b == 0.0 {
         return true
     }
-    let kf = k.as(Float)
+    let kf = k.as(float)
     let t_max = target.max_finite()
     // Safe per-term cap in FP64: `t_max / kf` can never overflow since `kf >= 1.0`.
     let per_term_lim = (t_max / kf) * (1.0 - 1.0e-12)
@@ -248,16 +248,16 @@ pub pure fn matmul_bound_fits_target(
 // ============================================================================
 
 pub record Tensor {
-    pub rows types.Positive[Int]
-    pub cols types.Positive[Int]
-    pub data List[Float]
+    pub rows types.Positive[int]
+    pub cols types.Positive[int]
+    pub data List[float]
 }
 
 impl Tensor {
     pub pure fn new(
-        rows types.Positive[Int],
-        cols types.Positive[Int],
-        data List[Float]
+        rows types.Positive[int],
+        cols types.Positive[int],
+        data List[float]
     ) Result[Tensor, Text]
         ensures match result { Ok(t) => t.rows == rows && t.cols == cols, Err(_) => true }
     {
@@ -270,7 +270,7 @@ impl Tensor {
         Ok(Tensor { rows, cols, data })
     }
 
-    pub pure fn from_row(data List[Float]) Result[Tensor, Text] {
+    pub pure fn from_row(data List[float]) Result[Tensor, Text] {
         let n = data.len()
         if n < 1 || n > 65536 {
             return Err("Tensor.from_row requires 1..=65536 elements")
@@ -278,14 +278,14 @@ impl Tensor {
         Ok(Tensor { rows = 1, cols = n, data })
     }
 
-    pub pure fn zeros(rows types.Positive[Int], cols types.Positive[Int]) Tensor
+    pub pure fn zeros(rows types.Positive[int], cols types.Positive[int]) Tensor
         requires rows <= 4096 && cols <= 4096
         ensures result.rows == rows && result.cols == cols
     {
         Tensor { rows, cols, data = List.filled(rows * cols, 0.0) }
     }
 
-    pub pure fn numel(self) types.NonNegative[Int] {
+    pub pure fn numel(self) types.NonNegative[int] {
         self.data.len()
     }
 
@@ -359,7 +359,7 @@ impl Tensor {
     }
 
     /// Mode 1 ordinary scalar multiplication.
-    pub pure fn scale(self, factor Float) Tensor
+    pub pure fn scale(self, factor float) Tensor
         ensures result.rows == self.rows && result.cols == self.cols && result.data.len() == self.data.len()
     {
         let n = self.data.len()
@@ -505,7 +505,7 @@ impl Tensor {
                     return Err(NonFiniteReport.new(clamp_non_neg_idx(i), k, v, FiniteTargetFmt.F32, msg))
                 }
                 None => {
-                    out[i] = v.as!(Float32)
+                    out[i] = v.as!(f32)
                 }
             }
             i += 1
@@ -524,7 +524,7 @@ impl Tensor {
         ensures match result { Ok(t) => t.rows == self.rows && t.cols == self.cols, Err(_) => true }
     {
         let n = self.data.len()
-        var out = List.filled(n, 0.0f32.as!(Float16))
+        var out = List.filled(n, 0.0f32.as!(f16))
         var i = 0
         while i < n
             invariant 0 <= i && i <= n && out.len() == n
@@ -540,7 +540,7 @@ impl Tensor {
                     return Err(NonFiniteReport.new(clamp_non_neg_idx(i), k, v, FiniteTargetFmt.F16, msg))
                 }
                 None => {
-                    out[i] = v.as!(Float32).as!(Float16)
+                    out[i] = v.as!(f32).as!(f16)
                 }
             }
             i += 1
@@ -554,7 +554,7 @@ impl Tensor {
     }
 
     /// Certifies all elements finite AND `|v| <= bound` in one pass for bounded-input matmul fast paths.
-    pub pure fn try_into_bounded(self, bound Float) Result[BoundedTensor, NonFiniteReport]
+    pub pure fn try_into_bounded(self, bound float) Result[BoundedTensor, NonFiniteReport]
         ensures match result { Ok(t) => t.rows == self.rows && t.cols == self.cols, Err(_) => true }
     {
         if !bound.is_finite() || bound < 0.0 {
@@ -603,16 +603,16 @@ impl Tensor {
 
 /// Mode 1 ordinary 2D `Float32` dense tensor (bridges directly with `taut_gpu.tensor.Tensor2D` / `Matrix[R, C]`).
 pub record TensorF32 {
-    pub rows types.Positive[Int]
-    pub cols types.Positive[Int]
-    pub data List[Float32]
+    pub rows types.Positive[int]
+    pub cols types.Positive[int]
+    pub data List[f32]
 }
 
 impl TensorF32 {
     pub pure fn new(
-        rows types.Positive[Int],
-        cols types.Positive[Int],
-        data List[Float32]
+        rows types.Positive[int],
+        cols types.Positive[int],
+        data List[f32]
     ) Result[TensorF32, Text]
         ensures match result { Ok(t) => t.rows == rows && t.cols == cols, Err(_) => true }
     {
@@ -641,7 +641,7 @@ impl TensorF32 {
         while i < n
             invariant 0 <= i && i <= n
         {
-            let v = self.data[i].as(Float)
+            let v = self.data[i].as(float)
             match classify_non_finite_f64(v) {
                 Some(k) => {
                     return Err(NonFiniteReport.new(
@@ -670,13 +670,13 @@ impl TensorF32 {
         ensures match result { Ok(t) => t.rows == self.rows && t.cols == self.cols, Err(_) => true }
     {
         let n = self.data.len()
-        var out = List.filled(n, 0.0f32.as!(Float16))
+        var out = List.filled(n, 0.0f32.as!(f16))
         var i = 0
         while i < n
             invariant 0 <= i && i <= n && out.len() == n
         {
             let v32 = self.data[i]
-            let v64 = v32.as(Float)
+            let v64 = v32.as(float)
             match classify_for_target_fmt(v64, FiniteTargetFmt.F16) {
                 Some(k) => {
                     let msg = if v32.is_finite() {
@@ -687,7 +687,7 @@ impl TensorF32 {
                     return Err(NonFiniteReport.new(clamp_non_neg_idx(i), k, v64, FiniteTargetFmt.F16, msg))
                 }
                 None => {
-                    out[i] = v32.as!(Float16)
+                    out[i] = v32.as!(f16)
                 }
             }
             i += 1
@@ -709,20 +709,20 @@ impl TensorF32 {
 
 /// Encapsulated certified finite `Float64` tensor (all fields package-private per `D-63`).
 pub record FiniteTensor {
-    rows             types.Positive[Int]
-    cols             types.Positive[Int]
-    data             List[Float]
-    rescan_performed Bool
+    rows             types.Positive[int]
+    cols             types.Positive[int]
+    data             List[float]
+    rescan_performed bool
 }
 
 impl FiniteTensor {
-    pub pure fn rows(self) types.Positive[Int] { self.rows }
-    pub pure fn cols(self) types.Positive[Int] { self.cols }
-    pub pure fn numel(self) types.NonNegative[Int] { self.data.len() }
-    pub pure fn was_rescanned(self) Bool { self.rescan_performed }
+    pub pure fn rows(self) types.Positive[int] { self.rows }
+    pub pure fn cols(self) types.Positive[int] { self.cols }
+    pub pure fn numel(self) types.NonNegative[int] { self.data.len() }
+    pub pure fn was_rescanned(self) bool { self.rescan_performed }
 
     /// Certified finite element read returning `Option[Finite[Float64]]`.
-    pub pure fn get_finite(self, idx types.NonNegative[Int]) Option[types.Finite[Float64]]
+    pub pure fn get_finite(self, idx types.NonNegative[int]) Option[types.Finite[f64]]
         ensures match result { Some(_) => idx < self.data.len(), None => true }
     {
         if idx >= self.data.len() {
@@ -744,7 +744,7 @@ impl FiniteTensor {
 
     /// Read-only certified consumer: computes exact `max_i |x_i|` with zero finiteness rescanning.
     @verify.lean("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_nn_abs_contract")
-    pub pure fn max_abs(self) Float {
+    pub pure fn max_abs(self) float {
         var mx = 0.0
         var i = 0
         let n = self.data.len()
@@ -762,7 +762,7 @@ impl FiniteTensor {
 
     /// Read-only certified consumer: sums elements reusing the `FiniteTensor` invariant (zero rescan).
     @verify.lean("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_nn_debug_mode_contract")
-    pub pure fn sum(self) Float {
+    pub pure fn sum(self) float {
         var acc = 0.0
         var i = 0
         let n = self.data.len()
@@ -777,7 +777,7 @@ impl FiniteTensor {
 
     /// Read-only certified consumer: computes L2 norm squared `sum(x_i^2)` reusing the finite invariant.
     @verify.lean("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_nn_debug_mode_contract")
-    pub pure fn l2_norm_sq(self) Float {
+    pub pure fn l2_norm_sq(self) float {
         var acc = 0.0
         var i = 0
         let n = self.data.len()
@@ -792,7 +792,7 @@ impl FiniteTensor {
     }
 
     /// Read-only certified consumer: inner product of two certified `FiniteTensor`s (zero input rescan).
-    pub pure fn dot_with(self, other FiniteTensor) Result[Float, Text]
+    pub pure fn dot_with(self, other FiniteTensor) Result[float, Text]
         ensures match result { Ok(_) => self.data.len() == other.data.len(), Err(_) => true }
     {
         if self.data.len() != other.data.len() {
@@ -828,20 +828,20 @@ impl FiniteTensor {
 
 /// Encapsulated certified finite `Float32` tensor (all fields package-private per `D-63`).
 pub record FiniteF32Tensor {
-    rows             types.Positive[Int]
-    cols             types.Positive[Int]
-    data             List[Float32]
-    rescan_performed Bool
+    rows             types.Positive[int]
+    cols             types.Positive[int]
+    data             List[f32]
+    rescan_performed bool
 }
 
 impl FiniteF32Tensor {
-    pub pure fn rows(self) types.Positive[Int] { self.rows }
-    pub pure fn cols(self) types.Positive[Int] { self.cols }
-    pub pure fn numel(self) types.NonNegative[Int] { self.data.len() }
-    pub pure fn was_rescanned(self) Bool { self.rescan_performed }
+    pub pure fn rows(self) types.Positive[int] { self.rows }
+    pub pure fn cols(self) types.Positive[int] { self.cols }
+    pub pure fn numel(self) types.NonNegative[int] { self.data.len() }
+    pub pure fn was_rescanned(self) bool { self.rescan_performed }
 
     /// Certified finite element read returning `Option[Finite[Float32]]`.
-    pub pure fn get_finite(self, idx types.NonNegative[Int]) Option[types.Finite[Float32]]
+    pub pure fn get_finite(self, idx types.NonNegative[int]) Option[types.Finite[f32]]
         ensures match result { Some(_) => idx < self.data.len(), None => true }
     {
         if idx >= self.data.len() {
@@ -861,7 +861,7 @@ impl FiniteF32Tensor {
     }
 
     @verify.lean("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_nn_abs_contract")
-    pub pure fn max_abs(self) Float32 {
+    pub pure fn max_abs(self) f32 {
         var mx = 0.0f32
         var i = 0
         let n = self.data.len()
@@ -887,25 +887,25 @@ impl FiniteF32Tensor {
 
 /// Encapsulated certified finite `Float16` tensor (all fields package-private per `D-63`).
 pub record FiniteF16Tensor {
-    rows             types.Positive[Int]
-    cols             types.Positive[Int]
-    data             List[Float16]
-    rescan_performed Bool
+    rows             types.Positive[int]
+    cols             types.Positive[int]
+    data             List[f16]
+    rescan_performed bool
 }
 
 impl FiniteF16Tensor {
-    pub pure fn rows(self) types.Positive[Int] { self.rows }
-    pub pure fn cols(self) types.Positive[Int] { self.cols }
-    pub pure fn numel(self) types.NonNegative[Int] { self.data.len() }
-    pub pure fn was_rescanned(self) Bool { self.rescan_performed }
+    pub pure fn rows(self) types.Positive[int] { self.rows }
+    pub pure fn cols(self) types.Positive[int] { self.cols }
+    pub pure fn numel(self) types.NonNegative[int] { self.data.len() }
+    pub pure fn was_rescanned(self) bool { self.rescan_performed }
 
-    pub pure fn get_as_finite_f32(self, idx types.NonNegative[Int]) Option[types.Finite[Float32]]
+    pub pure fn get_as_finite_f32(self, idx types.NonNegative[int]) Option[types.Finite[f32]]
         ensures match result { Some(_) => idx < self.data.len(), None => true }
     {
         if idx >= self.data.len() {
             return None
         }
-        let v = self.data[idx].as(Float32)
+        let v = self.data[idx].as(f32)
         if v.is_finite() {
             return Some(v)
         }
@@ -921,7 +921,7 @@ impl FiniteF16Tensor {
         while i < n
             invariant 0 <= i && i <= n && out.len() == n
         {
-            out[i] = self.data[i].as(Float32)
+            out[i] = self.data[i].as(f32)
             i += 1
         }
         TensorF32 { rows = self.rows, cols = self.cols, data = out }
@@ -936,10 +936,10 @@ impl FiniteF16Tensor {
 
 /// Encapsulated finite tensor with certified uniform magnitude bound `|x_i| <= bound`.
 pub record BoundedTensor {
-    rows  types.Positive[Int]
-    cols  types.Positive[Int]
-    data  List[Float]
-    bound Float
+    rows  types.Positive[int]
+    cols  types.Positive[int]
+    data  List[float]
+    bound float
 }
 
 impl BoundedTensor {
@@ -956,9 +956,9 @@ impl BoundedTensor {
         }
     }
 
-    pub pure fn rows(self) types.Positive[Int] { self.rows }
-    pub pure fn cols(self) types.Positive[Int] { self.cols }
-    pub pure fn bound(self) Float { self.bound }
+    pub pure fn rows(self) types.Positive[int] { self.rows }
+    pub pure fn cols(self) types.Positive[int] { self.cols }
+    pub pure fn bound(self) float { self.bound }
 
     pub pure fn as_finite(self) FiniteTensor {
         FiniteTensor {
@@ -1071,7 +1071,7 @@ impl BoundedTensor {
                 }
                 let io = r * n + c
                 if io < out.len() {
-                    out[io] = acc.as!(Float32)
+                    out[io] = acc.as!(f32)
                 }
                 c += 1
             }
@@ -1105,7 +1105,7 @@ impl BoundedTensor {
             return Err(NonFiniteReport.new(0, NonFiniteKind.NaN, 0.0, FiniteTargetFmt.F16, "matmul shape/buffer invariant violation"))
         }
         let out_len = m * n
-        var out = List.filled(out_len, 0.0f32.as!(Float16))
+        var out = List.filled(out_len, 0.0f32.as!(f16))
         var r = 0
         while r < m
             invariant 0 <= r && r <= m && out.len() == out_len
@@ -1128,7 +1128,7 @@ impl BoundedTensor {
                 }
                 let io = r * n + c
                 if io < out.len() {
-                    out[io] = acc.as!(Float32).as!(Float16)
+                    out[io] = acc.as!(f32).as!(f16)
                 }
                 c += 1
             }

@@ -11,9 +11,9 @@ import std.verify
 @mem.no_heap
 @verify.lean("proofs/lean4/Tier2PackagesSoundness.lean#thm_sphere_sphere_overlaps_contract")
 pub pure fn sphere_sphere_overlaps(
-    ax Float, ay Float, az Float, ra Float,
-    bx Float, by Float, bz Float, rb Float,
-) Bool
+    ax float, ay float, az float, ra float,
+    bx float, by float, bz float, rb float,
+) bool
     requires ra >= 0.0 && rb >= 0.0
 {
     let dx = bx - ax
@@ -27,9 +27,9 @@ pub pure fn sphere_sphere_overlaps(
 @mem.no_heap
 @verify.lean("proofs/lean4/Tier2PackagesSoundness.lean#thm_sphere_sphere_penetration_contract")
 pub pure fn sphere_sphere_penetration(
-    ax Float, ay Float, az Float, ra Float,
-    bx Float, by Float, bz Float, rb Float,
-) Float
+    ax float, ay float, az float, ra float,
+    bx float, by float, bz float, rb float,
+) float
     requires ra >= 0.0 && rb >= 0.0
 {
     let dx = bx - ax
@@ -49,10 +49,10 @@ pub pure fn sphere_sphere_penetration(
 @mem.no_heap
 @verify.lean("proofs/lean4/Tier2PackagesSoundness.lean#thm_sphere_aabb3_overlaps_contract")
 pub pure fn sphere_aabb3_overlaps(
-    cx Float, cy Float, cz Float, r Float,
-    min_x Float, min_y Float, min_z Float,
-    max_x Float, max_y Float, max_z Float,
-) Bool
+    cx float, cy float, cz float, r float,
+    min_x float, min_y float, min_z float,
+    max_x float, max_y float, max_z float,
+) bool
     requires r >= 0.0 && min_x <= max_x && min_y <= max_y && min_z <= max_z
 {
     let qx = if cx < min_x { min_x } else if cx > max_x { max_x } else { cx }
@@ -68,12 +68,12 @@ pub pure fn sphere_aabb3_overlaps(
 @mem.no_heap
 @verify.lean("proofs/lean4/Tier2PackagesSoundness.lean#thm_capsule_sphere_overlaps_contract")
 pub pure fn capsule_sphere_overlaps(
-    ax Float, ay Float, az Float,
-    bx Float, by Float, bz Float,
-    rc Float,
-    px Float, py Float, pz Float,
-    rs Float,
-) Bool
+    ax float, ay float, az float,
+    bx float, by float, bz float,
+    rc float,
+    px float, py float, pz float,
+    rs float,
+) bool
     requires rc >= 0.0 && rs >= 0.0
 {
     let abx = bx - ax
@@ -101,11 +101,11 @@ pub pure fn capsule_sphere_overlaps(
 @mem.no_heap
 @verify.lean("proofs/lean4/Tier2PackagesSoundness.lean#thm_compute_contact_impulse_contract")
 pub pure fn compute_contact_impulse(
-    rel_vn Float,
-    restitution Float,
-    inv_mass_a Float,
-    inv_mass_b Float,
-) Float
+    rel_vn float,
+    restitution float,
+    inv_mass_a float,
+    inv_mass_b float,
+) float
     requires restitution >= 0.0 && restitution <= 1.0
     requires inv_mass_a >= 0.0 && inv_mass_b >= 0.0
 {

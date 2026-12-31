@@ -16,9 +16,9 @@
 
 import std.core as ops
 
-const DIR_ROOT_MAX_READ_BYTES Int = 67108864
+const DIR_ROOT_MAX_READ_BYTES int = 67108864
 
-pure fn dir_root_hex_val(c Int) Int
+pure fn dir_root_hex_val(c int) int
     ensures result >= -1 && result <= 15
 {
     if c >= b'0' && c <= b'9' {
@@ -190,7 +190,7 @@ impl DirRoot {
         self.root_path
     }
 
-    pub fn is_open(self) Bool
+    pub fn is_open(self) bool
         ensures !result || self.root_path.len() > 0
     {
         if self.root_path.len() == 0 {
@@ -199,7 +199,7 @@ impl DirRoot {
         atomic_load(self.open_state, 2) != 0
     }
 
-    pub fn close(self) Bool
+    pub fn close(self) bool
         ensures !result || self.root_path.len() > 0
     {
         if self.root_path.len() == 0 {

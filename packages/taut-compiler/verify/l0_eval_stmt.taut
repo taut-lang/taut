@@ -12,7 +12,7 @@ impl L0Verifier {
         stmts List[syntax.StmtId],
         inout env L0Env,
         types TypeTable,
-        depth Int
+        depth int
     ) Interval {
         if depth > VERIFY_MAX_DEPTH {
             return Interval.top()
@@ -972,7 +972,7 @@ impl L0Verifier {
         places List[Text],
         callee Text,
         sp syntax.Span
-    ) Bool {
+    ) bool {
         var i = 0
         while i < places.len() {
             var j = v_inc(i)
@@ -999,11 +999,11 @@ impl L0Verifier {
         args List[syntax.ExprId],
         arg_names List[Text],
         param_names List[Text],
-        param_inout List[Bool],
+        param_inout List[bool],
         callee Text,
         sp syntax.Span,
         env L0Env
-    ) Bool {
+    ) bool {
         var inout_count = 0
         var ci = 0
         while ci < param_inout.len() {
@@ -1048,14 +1048,14 @@ impl L0Verifier {
         arena syntax.AstArena,
         args List[syntax.ExprId],
         arg_names List[Text],
-        arg_offset Int,
+        arg_offset int,
         fsum FnFrameSummary,
         recv_eid syntax.ExprId,
-        recv_is_inout Bool,
+        recv_is_inout bool,
         callee Text,
         sp syntax.Span,
         env L0Env
-    ) Bool {
+    ) bool {
         var places List[Text] = []
         if recv_is_inout && recv_eid.is_some() {
             let rpl = expr_arr_key_in_env(arena, recv_eid, env) ?? scope_expr_root_ident(arena, recv_eid, 0)
@@ -1094,7 +1094,7 @@ impl L0Verifier {
         arena syntax.AstArena,
         eid syntax.ExprId,
         types TypeTable,
-        depth Int
+        depth int
     ) Text {
         if depth > 12 || !eid.is_some() {
             return ""
@@ -1250,7 +1250,7 @@ impl L0Verifier {
         arena syntax.AstArena,
         ret_eid syntax.ExprId,
         defers List[DeferEntry]
-    ) Bool {
+    ) bool {
         if defers.len() == 0 || !ret_eid.is_some() {
             return false
         }

@@ -11,7 +11,7 @@ import std.ffi
 import std.mem
 
 @mem.no_heap
-extern "C" fn calloc(nmemb USize, size USize) MutPtr[CVoid]
+extern "C" fn calloc(nmemb usize, size usize) MutPtr[CVoid]
 @mem.no_heap
 extern "C" fn taut_weak_lock_abi()
 @mem.no_heap
@@ -22,44 +22,44 @@ extern "C" fn taut_weak_unlock_abi()
 //   +8:  alive      (Int, 0 or 1)
 //   +16: weak_count (Int)
 //   +24: next       (WeakCbPtr)
-const WCB_OFF_TARGET Int = 0
-const WCB_OFF_ALIVE Int = 8
-const WCB_OFF_COUNT Int = 16
-const WCB_OFF_NEXT Int = 24
-const WCB_SIZE Int = 32
-const WEAK_BUCKETS Int = 1024
+const WCB_OFF_TARGET int = 0
+const WCB_OFF_ALIVE int = 8
+const WCB_OFF_COUNT int = 16
+const WCB_OFF_NEXT int = 24
+const WCB_SIZE int = 32
+const WEAK_BUCKETS int = 1024
 
-const TAG_NONE Int = 2
-const TAG_SOME Int = 3
-const TAG_WEAK Int = 25
+const TAG_NONE int = 2
+const TAG_SOME int = 3
+const TAG_WEAK int = 25
 
-@static_global var g_weak_table_ptr USize = 0usize
-@static_global var g_weak_active Int = 0
+@static_global var g_weak_table_ptr usize = 0usize
+@static_global var g_weak_active int = 0
 
 @inline
 @mem.no_heap
-fn rt_weak_bucket(target ObjPtr) Int {
-    let h = ((target.raw().wrapping_as(UInt64)).wrapping_mul(11400714819323198485u64) >> 54).as!(Int)
+fn rt_weak_bucket(target ObjPtr) int {
+    let h = ((target.raw().wrapping_as(u64)).wrapping_mul(11400714819323198485u64) >> 54).as!(int)
     rt_weak_bucket_index(h)
 }
 
 @mem.no_heap
 fn rt_weak_ensure_table() RawAddr {
-    let cur = RawAddr.from(unsafe { atomic_load_raw(static_addr(g_weak_table_ptr).as(MutPtr[Int]), 1) })
+    let cur = RawAddr.from(unsafe { atomic_load_raw(static_addr(g_weak_table_ptr).as(MutPtr[int]), 1) })
     if !cur.is_null() {
         return cur
     }
     // Pre-allocate weak bucket table outside `g_weak_mu` (A-08 zero heap alloc under lock).
-    let fresh = RawAddr.from(unsafe { calloc(1024usize, 8usize).as(Int) })
+    let fresh = RawAddr.from(unsafe { calloc(1024usize, 8usize).as(int) })
     if fresh.is_null() {
         return NULL_ADDR
     }
     var unused = NULL_ADDR
     unsafe { taut_weak_lock_abi() }
-    var tbl = RawAddr.from(unsafe { g_weak_table_ptr }.wrapping_as(Int))
+    var tbl = RawAddr.from(unsafe { g_weak_table_ptr }.wrapping_as(int))
     if tbl.is_null() {
         tbl = fresh
-        unsafe { atomic_store_raw(static_addr(g_weak_table_ptr).as(MutPtr[Int]), tbl.raw(), 2) }
+        unsafe { atomic_store_raw(static_addr(g_weak_table_ptr).as(MutPtr[int]), tbl.raw(), 2) }
     } else {
         unused = fresh
     }
@@ -72,7 +72,7 @@ fn rt_weak_ensure_table() RawAddr {
 
 @mem.no_heap
 @ffi.export("taut_weak_invalidate_target")
-pub fn rt_weak_invalidate_target(target_raw Int) {
+pub fn rt_weak_invalidate_target(target_raw int) {
     let target = ObjPtr.from(target_raw)
     let active = unsafe { atomic_load_raw(static_addr(g_weak_active), 1) }
     if active <= 0 || target.is_null() {
@@ -80,7 +80,7 @@ pub fn rt_weak_invalidate_target(target_raw Int) {
     }
     var to_free = NULL_WEAK_CB
     unsafe { taut_weak_lock_abi() }
-    let tbl = RawAddr.from(unsafe { g_weak_table_ptr }.wrapping_as(Int))
+    let tbl = RawAddr.from(unsafe { g_weak_table_ptr }.wrapping_as(int))
     if !tbl.is_null() {
         let b = rt_weak_bucket(target)
         var prev_slot = tbl.offset(b * 8)
@@ -110,7 +110,7 @@ pub fn rt_weak_invalidate_target(target_raw Int) {
 
 @mem.no_heap
 @ffi.export("taut_weak_release_cb")
-pub fn rt_weak_release_cb(cb_raw Int) {
+pub fn rt_weak_release_cb(cb_raw int) {
     let cb = WeakCbPtr.from(cb_raw)
     if cb.is_null() { return }
     var should_free = false
@@ -123,7 +123,7 @@ pub fn rt_weak_release_cb(cb_raw Int) {
     if wc <= 0 {
         let alive = cb.alive()
         let tgt = cb.target()
-        let tbl = RawAddr.from(unsafe { g_weak_table_ptr }.wrapping_as(Int))
+        let tbl = RawAddr.from(unsafe { g_weak_table_ptr }.wrapping_as(int))
         if alive != 0 && !tgt.is_null() && !tbl.is_null() {
             let b = rt_weak_bucket(tgt)
             var prev_slot = tbl.offset(b * 8)
@@ -149,7 +149,7 @@ pub fn rt_weak_release_cb(cb_raw Int) {
 
 @mem.no_heap
 @ffi.export("taut_weak_retain_cb")
-pub fn rt_weak_retain_cb(cb_raw Int) {
+pub fn rt_weak_retain_cb(cb_raw int) {
     let cb = WeakCbPtr.from(cb_raw)
     if cb.is_null() { return }
     unsafe { taut_weak_lock_abi() }
@@ -160,7 +160,7 @@ pub fn rt_weak_retain_cb(cb_raw Int) {
 
 @mem.no_heap
 @ffi.export("taut_weak_new")
-pub fn rt_weak_new(target_raw Int) Int {
+pub fn rt_weak_new(target_raw int) int {
     let target = ObjPtr.from(target_raw)
     let w = ObjPtr.from(rt_rc_alloc(TAG_WEAK, 1))
     if target.is_null() || w.is_null() { return w.raw() }
@@ -183,7 +183,7 @@ pub fn rt_weak_new(target_raw Int) Int {
         unsafe { taut_weak_unlock_abi() }
         if found.is_null() {
             // Allocate WeakCB strictly outside `g_weak_mu` (A-08 zero heap alloc under lock).
-            let fresh = WeakCbPtr.from(unsafe { malloc(32usize).as(Int) })
+            let fresh = WeakCbPtr.from(unsafe { malloc(32usize).as(int) })
             if !fresh.is_null() {
                 fresh.set_target(target)
                 fresh.set_alive(1)
@@ -220,7 +220,7 @@ pub fn rt_weak_new(target_raw Int) Int {
 
 @mem.no_heap
 @ffi.export("taut_weak_upgrade")
-pub fn rt_weak_upgrade(weak_raw Int) Int {
+pub fn rt_weak_upgrade(weak_raw int) int {
     let weak_obj = ObjPtr.from(weak_raw)
     if weak_obj.is_null() { return rt_rc_alloc(TAG_NONE, 0) }
     let cb = WeakCbPtr.from(weak_obj.slot_addr(0).rd_i64())
@@ -246,7 +246,7 @@ pub fn rt_weak_upgrade(weak_raw Int) Int {
 
 @mem.no_heap
 @ffi.export("taut_weak_is_alive")
-pub fn rt_weak_is_alive(weak_raw Int) Int {
+pub fn rt_weak_is_alive(weak_raw int) int {
     let weak_obj = ObjPtr.from(weak_raw)
     if weak_obj.is_null() { return 0 }
     let cb = WeakCbPtr.from(weak_obj.slot_addr(0).rd_i64())

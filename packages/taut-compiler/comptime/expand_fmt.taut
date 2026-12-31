@@ -10,10 +10,10 @@ import std.text
 import taut_compiler.syntax
 
 pub record ExpandFormatOptions {
-    pub include_origin_comments Bool
-    pub show_erased_comptime    Bool
-    pub show_spans              Bool
-    pub indent_width            Int
+    pub include_origin_comments bool
+    pub show_erased_comptime    bool
+    pub show_spans              bool
+    pub indent_width            int
 }
 
 impl ExpandFormatOptions {
@@ -46,7 +46,7 @@ impl ExpandFmt {
         type_args List[syntax.TypeId],
         raw_body Text,
         b text.TextBuilder,
-        depth Int
+        depth int
     ) {
         if gargs.len() > 0 || type_args.len() > 0 {
             ExpandFmt.fmt_generic_arg_list(arena, gargs, type_args, b, depth)
@@ -61,9 +61,9 @@ impl ExpandFmt {
         arena syntax.AstArena,
         eid syntax.ExprId,
         b text.TextBuilder,
-        indent Int,
-        depth Int,
-        postfix Bool
+        indent int,
+        depth int,
+        postfix bool
     ) {
         if !eid.is_some() || depth > MAX_AST_DEPTH {
             return
@@ -89,7 +89,7 @@ impl ExpandFmt {
         }
     }
 
-    pure fn fmt_expr(arena syntax.AstArena, eid syntax.ExprId, b text.TextBuilder, indent Int, depth Int) {
+    pure fn fmt_expr(arena syntax.AstArena, eid syntax.ExprId, b text.TextBuilder, indent int, depth int) {
         if !eid.is_some() || depth > MAX_AST_DEPTH {
             return
         }
@@ -541,8 +541,8 @@ impl ExpandFmt {
         bs syntax.StmtNode,
         prefix Text,
         b text.TextBuilder,
-        indent Int,
-        depth Int
+        indent int,
+        depth int
     ) {
         if bs.body.len() > 0 {
             b.push(prefix)
@@ -565,8 +565,8 @@ impl ExpandFmt {
         arena syntax.AstArena,
         body List[syntax.StmtId],
         b text.TextBuilder,
-        indent Int,
-        depth Int
+        indent int,
+        depth int
     ) {
         b.push("ghost {\n")
         let n = body.len()
@@ -593,8 +593,8 @@ impl ExpandFmt {
         arena syntax.AstArena,
         stmts List[syntax.StmtId],
         b text.TextBuilder,
-        indent Int,
-        depth Int
+        indent int,
+        depth int
     ) {
         var i = 0
         while i < stmts.len() {
@@ -603,7 +603,7 @@ impl ExpandFmt {
         }
     }
 
-    pure fn fmt_stmt(arena syntax.AstArena, sid syntax.StmtId, b text.TextBuilder, indent Int, depth Int) {
+    pure fn fmt_stmt(arena syntax.AstArena, sid syntax.StmtId, b text.TextBuilder, indent int, depth int) {
         if !sid.is_some() || depth > MAX_AST_DEPTH {
             return
         }
@@ -840,7 +840,7 @@ impl ExpandFmt {
         arena syntax.AstArena,
         d syntax.DeclNode,
         b text.TextBuilder,
-        depth Int
+        depth int
     ) {
         if depth > MAX_AST_DEPTH {
             return
@@ -899,8 +899,8 @@ impl ExpandFmt {
         origins List[ExpansionOrigin],
         opts ExpandFormatOptions,
         b text.TextBuilder,
-        indent Int,
-        depth Int
+        indent int,
+        depth int
     ) {
         if !did.is_some() || depth > 24 {
             return
@@ -1350,7 +1350,7 @@ impl ExpandFmt {
         b.finish()
     }
 
-    pure fn fmt_module(res ExpansionResult, mod_idx Int, opts ExpandFormatOptions, b text.TextBuilder) {
+    pure fn fmt_module(res ExpansionResult, mod_idx int, opts ExpandFormatOptions, b text.TextBuilder) {
         if mod_idx < 0 || mod_idx >= res.modules.len() {
             return
         }
@@ -1382,7 +1382,7 @@ impl ExpandFmt {
         }
     }
 
-    pub pure fn format_module(res ExpansionResult, mod_idx Int, opts ExpandFormatOptions) Text {
+    pub pure fn format_module(res ExpansionResult, mod_idx int, opts ExpandFormatOptions) Text {
         let b = text.TextBuilder.new()
         ExpandFmt.fmt_module(res, mod_idx, opts, b)
         b.finish()

@@ -12,7 +12,7 @@ import taut_compiler.syntax
 // 1. Structural Field Analysis Helpers (0 `_ =>` wildcards)
 // ============================================================================
 
-pure fn law_expr_is_bool_shape(arena syntax.AstArena, eid syntax.ExprId) Bool {
+pure fn law_expr_is_bool_shape(arena syntax.AstArena, eid syntax.ExprId) bool {
     match arena_get_expr(arena, eid) {
         Some(en) => {
             if en.kind.tag() == syntax.ExprKind.ExBool.tag()
@@ -43,7 +43,7 @@ pure fn collect_eq_guaranteed_fields_expr(
     p0 Text,
     p1 Text,
     inout fields List[Text],
-    depth Int
+    depth int
 ) {
     if depth > 12 || !eid.is_some() { return }
     let en = match arena_get_expr(arena, eid) { Some(n) => n, None => { return } }
@@ -100,7 +100,7 @@ pure fn collect_eq_guaranteed_fields_expr(
 }
 
 /// Checks if `eid` is purely a conjunction of transitive field equalities `self.f == other.f` (or `true`).
-pure fn expr_is_conj_of_field_eqs(arena syntax.AstArena, eid syntax.ExprId, p0 Text, p1 Text, depth Int) Bool {
+pure fn expr_is_conj_of_field_eqs(arena syntax.AstArena, eid syntax.ExprId, p0 Text, p1 Text, depth int) bool {
     if depth > 12 || !eid.is_some() { return false }
     let en = match arena_get_expr(arena, eid) { Some(n) => n, None => { return false } }
     if en.kind.tag() == syntax.ExprKind.ExBool.tag() && en.text == "true" { return true }
@@ -147,7 +147,7 @@ pure fn expr_is_conj_of_field_eqs(arena syntax.AstArena, eid syntax.ExprId, p0 T
 }
 
 /// Checks if `md` is a structural enum variant equality `match self { V(a) => match other { V(b) => a == b, _ => false } }`.
-pure fn eq_body_is_structural_enum_match(arena syntax.AstArena, md syntax.DeclNode) Bool {
+pure fn eq_body_is_structural_enum_match(arena syntax.AstArena, md syntax.DeclNode) bool {
     if len(md.params) != 2 { return false }
     let be = trait_law_body_expr(arena, md.body)
     let en = match arena_get_expr(arena, be) { Some(n) => n, None => { return false } }
@@ -184,8 +184,8 @@ pure fn collect_self_field_reads_expr(
     eid syntax.ExprId,
     self_nm Text,
     inout read_fields List[Text],
-    inout saw_opaque_self Bool,
-    depth Int
+    inout saw_opaque_self bool,
+    depth int
 ) {
     if depth > 20 || !eid.is_some() { return }
     let en = match arena_get_expr(arena, eid) { Some(n) => n, None => { return } }
@@ -265,8 +265,8 @@ pure fn collect_self_field_reads_stmts(
     stmts List[syntax.StmtId],
     self_nm Text,
     inout read_fields List[Text],
-    inout saw_opaque_self Bool,
-    depth Int
+    inout saw_opaque_self bool,
+    depth int
 ) {
     if depth > 20 { return }
     let d1 = v_inc(depth)
@@ -353,7 +353,7 @@ impl L0Verifier {
         env L0Env,
         pnames List[Text],
         types TypeTable,
-        splits Int
+        splits int
     ) AtomicCheckRes {
         if splits >= 8 {
             return AtomicCheckRes.unsupported("inlined law exceeded path-split depth limit (fail-closed)")
@@ -519,7 +519,7 @@ impl L0Verifier {
         target_ty Text,
         types TypeTable,
         impl_sp syntax.Span
-    ) Bool {
+    ) bool {
         if target_type_is_reflexive_builtin(target_ty, types)
             || record_has_derived_reflexive_eq(arena, target_ty, types) {
             self.add_proof(
@@ -628,7 +628,7 @@ impl L0Verifier {
         target_ty Text,
         types TypeTable,
         impl_sp syntax.Span
-    ) Bool {
+    ) bool {
         if target_type_is_reflexive_builtin(target_ty, types) {
             return true
         }
@@ -709,7 +709,7 @@ impl L0Verifier {
         target_ty Text,
         types TypeTable,
         impl_sp syntax.Span
-    ) Bool {
+    ) bool {
         if target_type_is_reflexive_builtin(target_ty, types) {
             return true
         }
@@ -796,7 +796,7 @@ impl L0Verifier {
         target_ty Text,
         types TypeTable,
         impl_sp syntax.Span
-    ) Bool {
+    ) bool {
         if target_type_is_reflexive_builtin(target_ty, types)
             || canonical_prim_type_name(target_ty).match("Float" | "Float32" | "Float64") {
             self.add_proof(
@@ -940,7 +940,7 @@ impl L0Verifier {
         target_ty Text,
         types TypeTable,
         impl_sp syntax.Span
-    ) Bool {
+    ) bool {
         if law.kind.tag() == TraitLawKind.TlBounds.tag() {
             if target_type_is_reflexive_builtin(target_ty, types) {
                 return true

@@ -20,17 +20,17 @@ pub const TRUST_REPORT_FORMAT Text = "taut-trust-report-v1"
 
 /// Non-negative lines-of-code count (`>= 0`).
 @derive(Eq, Ord, Hash, Display)
-pub type LocCount = Int where self >= 0
+pub type LocCount = int where self >= 0
 
 /// Non-negative trap / function / obligation count (`>= 0`).
 @derive(Eq, Ord, Hash, Display)
-pub type MetricCount = Int where self >= 0
+pub type MetricCount = int where self >= 0
 
 /// Percentage in tenths of a percent (`0..=1000` => `0.0%..=100.0%`).
 @derive(Eq, Ord, Display)
-pub type PctTenths = Int where self >= 0 && self <= 1000
+pub type PctTenths = int where self >= 0 && self <= 1000
 
-@ffi.repr(UInt8)
+@ffi.repr(u8)
 @derive(Eq)
 pub enum TrustHealthGrade {
     Gold    = 0
@@ -63,13 +63,13 @@ impl TrustHealthGrade {
 // 2. Checked Pure Arithmetic Helpers (0 Overflow Traps)
 // =========================================================================
 
-pure fn clamp_nonneg(v Int) Int
+pure fn clamp_nonneg(v int) int
     ensures result >= 0
 {
     if v < 0 { 0 } else { v }
 }
 
-pure fn safe_pct_tenths(num Int, den Int, empty_default Int) PctTenths
+pure fn safe_pct_tenths(num int, den int, empty_default int) PctTenths
     requires num >= 0 && den >= 0 && empty_default >= 0 && empty_default <= 1000
     ensures result.raw() >= 0 && result.raw() <= 1000
 {
@@ -85,7 +85,7 @@ pure fn safe_pct_tenths(num Int, den Int, empty_default Int) PctTenths
     PctTenths.from(clamped)
 }
 
-pure fn safe_per_kloc_tenths(residual Int, loc Int) Int
+pure fn safe_per_kloc_tenths(residual int, loc int) int
     requires residual >= 0 && loc >= 0
     ensures result >= 0
 {
@@ -96,7 +96,7 @@ pure fn safe_per_kloc_tenths(residual Int, loc Int) Int
     (capped_res * 10000) / loc
 }
 
-pure fn format_tenths(t Int) Text
+pure fn format_tenths(t int) Text
     requires t >= 0
 {
     let whole = t / 10
@@ -108,7 +108,7 @@ pure fn format_pct(p PctTenths) Text {
     format_tenths(p.raw()) ++ "%"
 }
 
-pure fn json_nonneg_int(obj json.JsonValue, key Text) Int
+pure fn json_nonneg_int(obj json.JsonValue, key Text) int
     ensures result >= 0
 {
     match obj.get_int(key) {
@@ -124,7 +124,7 @@ pure fn json_str_or(obj json.JsonValue, key Text, fallback Text) Text {
     }
 }
 
-pure fn json_bool_or(obj json.JsonValue, key Text, fallback Bool) Bool {
+pure fn json_bool_or(obj json.JsonValue, key Text, fallback bool) bool {
     match obj.get(key) {
         Some(v) => {
             match v {
@@ -136,7 +136,7 @@ pure fn json_bool_or(obj json.JsonValue, key Text, fallback Bool) Bool {
     }
 }
 
-pure fn sum2_capped(a Int, b Int) Int
+pure fn sum2_capped(a int, b int) int
     ensures result >= 0
 {
     let cap = 1000000000000
@@ -151,7 +151,7 @@ pure fn sum2_capped(a Int, b Int) Int
 
 pub record TrustConeInput {
     pub target                     Text
-    pub verified_ok                Bool
+    pub verified_ok                bool
     pub loc                        LocCount
     pub bounds_eliminated          MetricCount
     pub bounds_residual            MetricCount
@@ -270,7 +270,7 @@ pub record TrustConeReceipt {
     pub total_residual           MetricCount
     pub total_traps              MetricCount
     pub elimination_pct          PctTenths
-    pub residual_per_kloc_tenths Int
+    pub residual_per_kloc_tenths int
     pub proved_fn_pct            PctTenths
     pub trust_surface_sites      MetricCount
     pub trust_surface_pct        PctTenths
@@ -283,7 +283,7 @@ pub record TrustConeReceipt {
 }
 
 pub record TrustReportAggregator {
-    pub schema_version Int
+    pub schema_version int
     where schema_version >= 1
 }
 

@@ -2,7 +2,7 @@
 // Provenance: Clean-room Taut port inspired by Apache-2.0 sosy-lab/sv-benchmarks array-examples.
 // License: MIT
 
-pub pure fn reverse_in_place(inout xs List[Int]) Int
+pub pure fn reverse_in_place(inout xs List[int]) int
     requires len(xs) <= 100000
     ensures result == len(xs)
 {
@@ -21,7 +21,7 @@ pub pure fn reverse_in_place(inout xs List[Int]) Int
     len(xs)
 }
 
-pub fn main() Int {
+pub fn main() int {
     var xs = [1, 2, 3, 4, 5]
     assert reverse_in_place(xs) == 5
     assert xs[0] == 5 && xs[4] == 1

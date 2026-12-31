@@ -202,7 +202,7 @@ impl L0Verifier {
         rhs_iv Interval,
         inout env L0Env,
         types TypeTable
-    ) Bool {
+    ) bool {
         if st.assign_op.tag() == syntax.AssignOpKind.AssignEq.tag() {
             return false
         }
@@ -236,7 +236,7 @@ impl L0Verifier {
 }
 
 /// Checks if a declaration carries `@allow(legacy_wrapping_block)` or `@allow(W0460)`.
-pure fn decl_allows_legacy_wrapping(arena syntax.AstArena, attrs List[syntax.AttrNode]) Bool {
+pure fn decl_allows_legacy_wrapping(arena syntax.AstArena, attrs List[syntax.AttrNode]) bool {
     attr_has_arg_ident(arena, attrs, "allow", "legacy_wrapping_block")
         || attr_has_arg_ident(arena, attrs, "allow", "W0460")
 }
@@ -268,7 +268,7 @@ pure fn collect_wrapping_in_decl(
     arena syntax.AstArena,
     d syntax.DeclNode,
     inout out List[Text],
-    depth Int
+    depth int
 ) {
     if depth > 64 {
         return
@@ -313,7 +313,7 @@ pure fn collect_wrapping_in_stmts(
     arena syntax.AstArena,
     stmts List[syntax.StmtId],
     inout out List[Text],
-    depth Int
+    depth int
 ) {
     if depth > 64 {
         return
@@ -354,7 +354,7 @@ pure fn collect_wrapping_in_expr(
     arena syntax.AstArena,
     eid syntax.ExprId,
     inout out List[Text],
-    depth Int
+    depth int
 ) {
     if !eid.is_some() || depth > 64 {
         return

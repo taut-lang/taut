@@ -3,7 +3,7 @@
 // License: MIT
 
 // BUG: upper bound is `200.0`, not `150.0`!
-pub pure fn float_sum_wrong_upper_bound(a Float64, b Float64) Float64
+pub pure fn float_sum_wrong_upper_bound(a f64, b f64) f64
     requires a >= 0.0 && a <= 100.0
     requires b >= 0.0 && b <= 100.0
     ensures result <= 150.0

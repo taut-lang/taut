@@ -8,13 +8,13 @@ import std.text as builder
 
 /// Single ordered SQLite schema migration step.
 pub record MigrationStep {
-    pub version types.Positive[Int]
+    pub version types.Positive[int]
     pub name    Text
     pub up_sql  Text
 }
 
 impl MigrationStep {
-    pub pure fn new(version types.Positive[Int], name Text, up_sql Text) MigrationStep {
+    pub pure fn new(version types.Positive[int], name Text, up_sql Text) MigrationStep {
         MigrationStep { version, name, up_sql }
     }
 }
@@ -28,26 +28,26 @@ impl MigrationStep {
 /// and runtime pointer identity provides defense-in-depth without owning a `Drop` copy of `SqliteDb`.
 @linear
 pub record SqliteTx {
-    pub conn_id Int
+    pub conn_id int
     conn_raw    MutPtr[CVoid]
 }
 
 impl SqliteTx {
-    fn check_conn(inout self, db SqliteDb) Result[Bool, Text]
+    fn check_conn(inout self, db SqliteDb) Result[bool, Text]
         requires self.conn_id == db.conn_id
         ensures self.conn_id == old(self.conn_id)
     {
         if !db.is_open() {
             return Err("sqlite3 database is closed")
         }
-        if self.conn_raw.is_null() || self.conn_raw.as(USize) != db.raw.as(USize) {
+        if self.conn_raw.is_null() || self.conn_raw.as(usize) != db.raw.as(usize) {
             return Err("SqliteTx does not match target SqliteDb connection")
         }
         Ok(true)
     }
 
     /// Executes a SQL statement inside this active transaction (`inout self` keeps `SqliteTx` live).
-    pub fn exec(inout self, db SqliteDb, sql Text) Result[Int, Text]
+    pub fn exec(inout self, db SqliteDb, sql Text) Result[int, Text]
         requires self.conn_id == db.conn_id
         ensures self.conn_id == old(self.conn_id)
     {
@@ -56,7 +56,7 @@ impl SqliteTx {
     }
 
     /// Executes an integer scalar query inside this active transaction.
-    pub fn query_int(inout self, db SqliteDb, sql Text) Result[Int, Text]
+    pub fn query_int(inout self, db SqliteDb, sql Text) Result[int, Text]
         requires self.conn_id == db.conn_id
         ensures self.conn_id == old(self.conn_id)
     {
@@ -77,13 +77,13 @@ impl SqliteTx {
     /// If `COMMIT` fails (e.g., deferred constraint violation or lock error), unconditionally
     /// issues `ROLLBACK` so the connection is never left stuck inside an active transaction.
     @lean_model("proofs/lean4/Tier2PackagesSoundness.lean#thm_db_sqlite_tx_commit_contract")
-    pub fn commit(self, db SqliteDb) Result[Int, Text]
+    pub fn commit(self, db SqliteDb) Result[int, Text]
         requires self.conn_id == db.conn_id
     {
         if !db.is_open() {
             return Err("sqlite3 database is closed")
         }
-        if self.conn_raw.is_null() || self.conn_raw.as(USize) != db.raw.as(USize) {
+        if self.conn_raw.is_null() || self.conn_raw.as(usize) != db.raw.as(usize) {
             return Err("SqliteTx.commit called with mismatched SqliteDb connection")
         }
         match db.exec("COMMIT") {
@@ -103,13 +103,13 @@ impl SqliteTx {
 
     /// Rolls back this transaction and consumes `self` (`@linear` E0821).
     @lean_model("proofs/lean4/Tier2PackagesSoundness.lean#thm_db_sqlite_tx_rollback_contract")
-    pub fn rollback(self, db SqliteDb) Result[Int, Text]
+    pub fn rollback(self, db SqliteDb) Result[int, Text]
         requires self.conn_id == db.conn_id
     {
         if !db.is_open() {
             return Err("sqlite3 database is closed")
         }
-        if self.conn_raw.is_null() || self.conn_raw.as(USize) != db.raw.as(USize) {
+        if self.conn_raw.is_null() || self.conn_raw.as(usize) != db.raw.as(usize) {
             return Err("SqliteTx.rollback called with mismatched SqliteDb connection")
         }
         db.exec("ROLLBACK")
@@ -144,10 +144,10 @@ impl SqliteDb {
     @lean_model("proofs/lean4/Tier2PackagesSoundness.lean#thm_db_sqlite_apply_migration_contract")
     fn apply_migration_step(
         self,
-        version types.Positive[Int],
+        version types.Positive[int],
         name Text,
         up_sql Text
-    ) Result[Bool, Text] {
+    ) Result[bool, Text] {
         let check_sql = "SELECT COUNT(*) FROM _taut_migrations WHERE version = " ++ text.from_int(version)
         let cnt = self.query_int(check_sql)?
         if cnt != 0 {
@@ -216,7 +216,7 @@ impl SqliteDb {
     /// `_taut_migrations` history `INSERT`, or `COMMIT` unconditionally rolls back the entire step
     /// and leaves the connection outside any active transaction.
     @lean_model("proofs/lean4/Tier2PackagesSoundness.lean#thm_db_sqlite_run_migrations_contract")
-    pub fn run_migrations(self, steps List[MigrationStep]) Result[Int, Text]
+    pub fn run_migrations(self, steps List[MigrationStep]) Result[int, Text]
         ensures match result { Ok(n) => n >= 0, Err(_) => true }
     {
         discard self.exec(

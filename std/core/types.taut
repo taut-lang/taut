@@ -4,57 +4,57 @@
 import std.mem
 pub import std.prelude.{NonNegative, Positive, NonZero, Finite, UnitInterval}
 
-pub alias ByteVal     = Int where 0 <= self && self <= 255
-pub alias HexNibble   = Int where 0 <= self && self <= 15
-pub alias MaxBytes    = Int where self >= 64
-pub alias FiniteFloat   = Finite[Float]
-pub alias NonNegFloat   = Float where is_finite(self) && self >= 0.0
-pub alias PositiveFloat = Float where is_finite(self) && self > 0.0
-pub alias UnitFloat     = UnitInterval[Float]
+pub alias ByteVal     = int where 0 <= self && self <= 255
+pub alias HexNibble   = int where 0 <= self && self <= 15
+pub alias MaxBytes    = int where self >= 64
+pub alias FiniteFloat   = Finite[float]
+pub alias NonNegFloat   = float where is_finite(self) && self >= 0.0
+pub alias PositiveFloat = float where is_finite(self) && self > 0.0
+pub alias UnitFloat     = UnitInterval[float]
 
 pub record SliceRange {
-    pub start NonNegative[Int]
-    pub end   NonNegative[Int]
+    pub start NonNegative[int]
+    pub end   NonNegative[int]
     where start <= end
 }
 
 @mem.no_heap
-pub pure fn is_space_byte(b Int) Bool {
+pub pure fn is_space_byte(b int) bool {
     b == 32 || b == 9 || b == 10 || b == 13
 }
 
 @mem.no_heap
-pub pure fn is_digit_byte(b Int) Bool {
+pub pure fn is_digit_byte(b int) bool {
     b >= 48 && b <= 57
 }
 
 @mem.no_heap
-pub pure fn is_upper_byte(b Int) Bool {
+pub pure fn is_upper_byte(b int) bool {
     b >= 65 && b <= 90
 }
 
 @mem.no_heap
-pub pure fn is_lower_byte(b Int) Bool {
+pub pure fn is_lower_byte(b int) bool {
     b >= 97 && b <= 122
 }
 
 @mem.no_heap
-pub pure fn is_alpha_byte(b Int) Bool {
+pub pure fn is_alpha_byte(b int) bool {
     (b >= 65 && b <= 90) || (b >= 97 && b <= 122)
 }
 
 @mem.no_heap
-pub pure fn is_alnum_byte(b Int) Bool {
+pub pure fn is_alnum_byte(b int) bool {
     (b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122)
 }
 
 @mem.no_heap
-pub pure fn is_hex_byte(b Int) Bool {
+pub pure fn is_hex_byte(b int) bool {
     (b >= 48 && b <= 57) || (b >= 65 && b <= 70) || (b >= 97 && b <= 102)
 }
 
 @mem.no_heap
-pub pure fn signum_int(n Int) Int
+pub pure fn signum_int(n int) int
     ensures -1 <= result && result <= 1
 {
     if n < 0 {
@@ -67,7 +67,7 @@ pub pure fn signum_int(n Int) Int
 }
 
 @mem.no_heap
-pub pure fn clamp_non_neg(n Int) NonNegative[Int]
+pub pure fn clamp_non_neg(n int) NonNegative[int]
     ensures result >= 0
     ensures n < 0 || result == n
     ensures n >= 0 || result == 0
@@ -79,7 +79,7 @@ pub pure fn clamp_non_neg(n Int) NonNegative[Int]
 }
 
 @mem.no_heap
-pub pure fn clamp_non_neg(x Float) NonNegFloat
+pub pure fn clamp_non_neg(x float) NonNegFloat
     ensures is_finite(result) && result >= 0.0
 {
     if is_finite(x) && x >= 0.0 {
@@ -89,7 +89,7 @@ pub pure fn clamp_non_neg(x Float) NonNegFloat
 }
 
 @mem.no_heap
-pub pure fn div_exact(a Int, b NonZero[Int]) Int
+pub pure fn div_exact(a int, b NonZero[int]) int
     ensures b != 1 || result == a
 {
     if b == 1 {
@@ -105,7 +105,7 @@ pub pure fn div_exact(a Int, b NonZero[Int]) Int
 }
 
 @mem.no_heap
-pub pure fn parse_hex_digit_raw(b Int) Int
+pub pure fn parse_hex_digit_raw(b int) int
     ensures -1 <= result && result <= 15
 {
     if b >= 48 && b <= 57 {
@@ -120,7 +120,7 @@ pub pure fn parse_hex_digit_raw(b Int) Int
     -1
 }
 
-pub pure fn parse_hex_digit(b Int) Option[HexNibble] {
+pub pure fn parse_hex_digit(b int) Option[HexNibble] {
     let v = parse_hex_digit_raw(b)
     if v < 0 {
         return None

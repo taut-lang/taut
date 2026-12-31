@@ -13,7 +13,7 @@ import std.verify
 
 @mem.no_heap
 @ffi.export("taut_drop_mutex_handle")
-pub fn rt_drop_mutex_handle(raw Int) {
+pub fn rt_drop_mutex_handle(raw int) {
     let mu = OsMutexPtr.from(raw)
     if !mu.is_null() {
         unsafe { taut_os_mu_free(mu) }
@@ -22,7 +22,7 @@ pub fn rt_drop_mutex_handle(raw Int) {
 
 @mem.no_heap
 @ffi.export("taut_mutex_new")
-pub fn rt_mutex_new(init_val Int, elem_is_rc Int) Int {
+pub fn rt_mutex_new(init_val int, elem_is_rc int) int {
     let mu = unsafe { taut_os_mu_alloc() }
     let obj = unsafe { taut_rc_alloc_raw_abi(SYNC_TAG_MUTEX, 2isize, 2) }
     if obj.is_null() {
@@ -46,7 +46,7 @@ pub fn rt_mutex_new(init_val Int, elem_is_rc Int) Int {
 
 @mem.no_heap
 @ffi.export("taut_mutex_lock")
-pub fn rt_mutex_lock(m Int) Int {
+pub fn rt_mutex_lock(m int) int {
     let obj = SyncObjPtr.from(m)
     if !obj.is_null() {
         let mu = obj.read_os_mu()
@@ -63,7 +63,7 @@ pub fn rt_mutex_lock(m Int) Int {
 
 @mem.no_heap
 @ffi.export("taut_mutex_unlock")
-pub fn rt_mutex_unlock(m Int) Int {
+pub fn rt_mutex_unlock(m int) int {
     let obj = SyncObjPtr.from(m)
     if !obj.is_null() {
         let mu = obj.read_os_mu()
@@ -74,7 +74,7 @@ pub fn rt_mutex_unlock(m Int) Int {
 
 @mem.no_heap
 @ffi.export("taut_mutex_get")
-pub fn rt_mutex_get(m Int) Int {
+pub fn rt_mutex_get(m int) int {
     let obj = SyncObjPtr.from(m)
     if obj.is_null() { return 0 }
     let v = obj.read_slot(1)
@@ -87,7 +87,7 @@ pub fn rt_mutex_get(m Int) Int {
 
 @mem.no_heap
 @ffi.export("taut_mutex_set")
-pub fn rt_mutex_set(m Int, val Int) Int {
+pub fn rt_mutex_set(m int, val int) int {
     let obj = SyncObjPtr.from(m)
     if obj.is_null() { return 0 }
     let is_rc = (obj.read_mask() & 2) != 0
@@ -123,28 +123,28 @@ pub fn rt_mutex_set(m Int, val Int) Int {
 //   +56: cap (Int, 0 = unbounded, >0 = bounded)
 //   +64: closed (Int, 0 or 1)
 
-const CN_OFF_VAL Int = 0
-const CN_OFF_NEXT Int = 8
-const CN_SIZE Int = 16
+const CN_OFF_VAL int = 0
+const CN_OFF_NEXT int = 8
+const CN_SIZE int = 16
 
-const CW_OFF_MU Int = 0
-const CW_OFF_CV Int = 8
-const CW_OFF_SIG Int = 16
-const CW_OFF_NEXT Int = 24
-const CW_SIZE Int = 32
+const CW_OFF_MU int = 0
+const CW_OFF_CV int = 8
+const CW_OFF_SIG int = 16
+const CW_OFF_NEXT int = 24
+const CW_SIZE int = 32
 
-const CH_OFF_MU Int = 0
-const CH_OFF_CV_NE Int = 8
-const CH_OFF_CV_NF Int = 16
-const CH_OFF_HEAD Int = 24
-const CH_OFF_TAIL Int = 32
-const CH_OFF_WAITERS Int = 40
-const CH_OFF_LEN Int = 48
-const CH_OFF_CAP Int = 56
-const CH_OFF_CLOSED Int = 64
-const CH_SIZE Int = 72
+const CH_OFF_MU int = 0
+const CH_OFF_CV_NE int = 8
+const CH_OFF_CV_NF int = 16
+const CH_OFF_HEAD int = 24
+const CH_OFF_TAIL int = 32
+const CH_OFF_WAITERS int = 40
+const CH_OFF_LEN int = 48
+const CH_OFF_CAP int = 56
+const CH_OFF_CLOSED int = 64
+const CH_SIZE int = 72
 
-@static_global var g_chan_select_rr Int = 0
+@static_global var g_chan_select_rr int = 0
 
 @mem.no_heap
 fn rt_chan_notify_waiters_locked(ch SyncAddr) {
@@ -192,7 +192,7 @@ fn rt_chan_remove_waiter(ch SyncAddr, w SyncAddr) {
 
 @mem.no_heap
 @ffi.export("taut_drop_channel_handle")
-pub fn rt_drop_channel_handle(raw SyncAddr, is_rc Int32) {
+pub fn rt_drop_channel_handle(raw SyncAddr, is_rc i32) {
     if raw.is_null() { return }
     var n = SyncAddr.from(raw.offset(CH_OFF_HEAD).rd())
     while !n.is_null() {
@@ -213,8 +213,8 @@ pub fn rt_drop_channel_handle(raw SyncAddr, is_rc Int32) {
 }
 
 @mem.no_heap
-fn rt_chan_alloc_inner(cap Int, elem_is_rc Int) Int {
-    let ch = SyncAddr.from(unsafe { calloc(1usize, 72usize).as(Int) })
+fn rt_chan_alloc_inner(cap int, elem_is_rc int) int {
+    let ch = SyncAddr.from(unsafe { calloc(1usize, 72usize).as(int) })
     if ch.is_null() { return 0 }
     ch.offset(CH_OFF_MU).wr(unsafe { taut_os_mu_alloc() }.raw())
     ch.offset(CH_OFF_CV_NE).wr(unsafe { taut_os_cv_alloc() }.raw())
@@ -229,19 +229,19 @@ fn rt_chan_alloc_inner(cap Int, elem_is_rc Int) Int {
 @mem.no_heap
 @ffi.export("taut_chan_new")
 @lean_model("proofs/lean4/TautRtRuntimeSoundness.lean#thm_chan_init_empty_valid_cap")
-pub fn rt_chan_new(elem_is_rc Int) Int {
+pub fn rt_chan_new(elem_is_rc int) int {
     rt_chan_alloc_inner(0, elem_is_rc)
 }
 
 @mem.no_heap
 @ffi.export("taut_chan_bounded")
 @lean_model("proofs/lean4/TautRtRuntimeSoundness.lean#thm_chan_init_empty_valid_cap")
-pub fn rt_chan_bounded(cap Int, elem_is_rc Int) Int {
+pub fn rt_chan_bounded(cap int, elem_is_rc int) int {
     rt_chan_alloc_inner(sync_bounded_cap(cap), elem_is_rc)
 }
 
 @mem.no_heap
-fn rt_chan_make_option(has_val Bool, val Int, is_rc Bool) Int {
+fn rt_chan_make_option(has_val bool, val int, is_rc bool) int {
     if has_val {
         let opt = unsafe { taut_rc_alloc_raw_abi(SYNC_TAG_SOME, 1isize, 1) }
         if is_rc { opt.write_mask(1) }
@@ -253,12 +253,12 @@ fn rt_chan_make_option(has_val Bool, val Int, is_rc Bool) Int {
 
 @mem.no_heap
 @ffi.export("taut_chan_send")
-pub fn rt_chan_send(ch_obj SyncObjPtr, val Int) Int {
+pub fn rt_chan_send(ch_obj SyncObjPtr, val int) int {
     if ch_obj.is_null() { return 0 }
     let ch = SyncAddr.from(ch_obj.read_slot(0))
     let is_rc = ch_obj.read_slot(1) != 0
     // Pre-allocate node & promote RC value strictly outside `ch->mu` (A-08 zero alloc/RC traversal under lock).
-    let node = SyncAddr.from(unsafe { malloc(16usize).as(Int) })
+    let node = SyncAddr.from(unsafe { malloc(16usize).as(int) })
     if node.is_null() { return 0 }
     node.offset(CN_OFF_VAL).wr(val)
     node.offset(CN_OFF_NEXT).wr(0)
@@ -306,12 +306,12 @@ pub fn rt_chan_send(ch_obj SyncObjPtr, val Int) Int {
 
 @mem.no_heap
 @ffi.export("taut_chan_try_send")
-pub fn rt_chan_try_send(ch_obj SyncObjPtr, val Int) Int {
+pub fn rt_chan_try_send(ch_obj SyncObjPtr, val int) int {
     if ch_obj.is_null() { return 0 }
     let ch = SyncAddr.from(ch_obj.read_slot(0))
     let is_rc = ch_obj.read_slot(1) != 0
     // Pre-allocate node & promote RC value strictly outside `ch->mu` (A-08 zero alloc/RC traversal under lock).
-    let node = SyncAddr.from(unsafe { malloc(16usize).as(Int) })
+    let node = SyncAddr.from(unsafe { malloc(16usize).as(int) })
     if node.is_null() { return 0 }
     node.offset(CN_OFF_VAL).wr(val)
     node.offset(CN_OFF_NEXT).wr(0)
@@ -351,7 +351,7 @@ pub fn rt_chan_try_send(ch_obj SyncObjPtr, val Int) Int {
 
 @mem.no_heap
 @ffi.export("taut_chan_recv")
-pub fn rt_chan_recv(ch_obj SyncObjPtr) Int {
+pub fn rt_chan_recv(ch_obj SyncObjPtr) int {
     if ch_obj.is_null() { return rt_chan_make_option(false, 0, false) }
     let ch = SyncAddr.from(ch_obj.read_slot(0))
     let is_rc = ch_obj.read_slot(1) != 0
@@ -387,7 +387,7 @@ pub fn rt_chan_recv(ch_obj SyncObjPtr) Int {
 
 @mem.no_heap
 @ffi.export("taut_chan_try_recv")
-pub fn rt_chan_try_recv(ch_obj SyncObjPtr) Int {
+pub fn rt_chan_try_recv(ch_obj SyncObjPtr) int {
     if ch_obj.is_null() { return rt_chan_make_option(false, 0, false) }
     let ch = SyncAddr.from(ch_obj.read_slot(0))
     let is_rc = ch_obj.read_slot(1) != 0
@@ -415,7 +415,7 @@ pub fn rt_chan_try_recv(ch_obj SyncObjPtr) Int {
 
 @mem.no_heap
 @ffi.export("taut_chan_close")
-pub fn rt_chan_close(ch_obj SyncObjPtr) Int {
+pub fn rt_chan_close(ch_obj SyncObjPtr) int {
     if ch_obj.is_null() { return 0 }
     let ch = SyncAddr.from(ch_obj.read_slot(0))
     let mu = OsMutexPtr.from(ch.offset(CH_OFF_MU).rd())
@@ -432,7 +432,7 @@ pub fn rt_chan_close(ch_obj SyncObjPtr) Int {
 
 // Non-blocking pop helper returning: Ready(1)=got item (*out_val), Empty(0)=empty open, Closed(-1)=closed & empty
 @mem.no_heap
-fn rt_chan_pop_status(ch SyncAddr, out_val MutPtr[Int]) SyncChanStatus {
+fn rt_chan_pop_status(ch SyncAddr, out_val MutPtr[int]) SyncChanStatus {
     let mu = OsMutexPtr.from(ch.offset(CH_OFF_MU).rd())
     unsafe { taut_os_mu_lock(mu) }
     let head = SyncAddr.from(ch.offset(CH_OFF_HEAD).rd())
@@ -459,8 +459,8 @@ fn rt_chan_pop_status(ch SyncAddr, out_val MutPtr[Int]) SyncChanStatus {
 
 @mem.no_heap
 @ffi.export("taut_chan_select2_timeout")
-pub fn rt_chan_select2_timeout(ch_a SyncObjPtr, ch_b SyncObjPtr, timeout_ms Int, out_val MutPtr[Int]) Int {
-    if (out_val.as(Int)) != 0 { unsafe { ptr_write(out_val, 0) } }
+pub fn rt_chan_select2_timeout(ch_a SyncObjPtr, ch_b SyncObjPtr, timeout_ms int, out_val MutPtr[int]) int {
+    if (out_val.as(int)) != 0 { unsafe { ptr_write(out_val, 0) } }
     if ch_a.is_null() || ch_b.is_null() { return SyncChanStatus.Closed.code() }
     let ca = SyncAddr.from(ch_a.read_slot(0))
     let cb = SyncAddr.from(ch_b.read_slot(0))
@@ -473,12 +473,12 @@ pub fn rt_chan_select2_timeout(ch_a SyncObjPtr, ch_b SyncObjPtr, timeout_ms Int,
 
     let sa = rt_chan_pop_status(c1, mut_ptr_of(v))
     if sa.code() == SyncChanStatus.Ready.code() {
-        if (out_val.as(Int)) != 0 { unsafe { ptr_write(out_val, v) } }
+        if (out_val.as(int)) != 0 { unsafe { ptr_write(out_val, v) } }
         return r1_code
     }
     let sb = rt_chan_pop_status(c2, mut_ptr_of(v))
     if sb.code() == SyncChanStatus.Ready.code() {
-        if (out_val.as(Int)) != 0 { unsafe { ptr_write(out_val, v) } }
+        if (out_val.as(int)) != 0 { unsafe { ptr_write(out_val, v) } }
         return r2_code
     }
     if sa.code() == SyncChanStatus.Closed.code() && sb.code() == SyncChanStatus.Closed.code() {
@@ -488,9 +488,9 @@ pub fn rt_chan_select2_timeout(ch_a SyncObjPtr, ch_b SyncObjPtr, timeout_ms Int,
 
     let sel_mu = unsafe { taut_os_mu_alloc() }
     let sel_cv = unsafe { taut_os_cv_alloc() }
-    let sig_box = SyncAddr.from(unsafe { calloc(1usize, 8usize).as(Int) })
-    let wa = SyncAddr.from(unsafe { calloc(1usize, 32usize).as(Int) })
-    let wb = SyncAddr.from(unsafe { calloc(1usize, 32usize).as(Int) })
+    let sig_box = SyncAddr.from(unsafe { calloc(1usize, 8usize).as(int) })
+    let wa = SyncAddr.from(unsafe { calloc(1usize, 32usize).as(int) })
+    let wb = SyncAddr.from(unsafe { calloc(1usize, 32usize).as(int) })
     wa.offset(CW_OFF_MU).wr(sel_mu.raw())
     wa.offset(CW_OFF_CV).wr(sel_cv.raw())
     wa.offset(CW_OFF_SIG).wr(sig_box.raw())
@@ -506,13 +506,13 @@ pub fn rt_chan_select2_timeout(ch_a SyncObjPtr, ch_b SyncObjPtr, timeout_ms Int,
     while true {
         let s1 = rt_chan_pop_status(c1, mut_ptr_of(v))
         if s1.code() == SyncChanStatus.Ready.code() {
-            if (out_val.as(Int)) != 0 { unsafe { ptr_write(out_val, v) } }
+            if (out_val.as(int)) != 0 { unsafe { ptr_write(out_val, v) } }
             ret = r1_code
             break
         }
         let s2 = rt_chan_pop_status(c2, mut_ptr_of(v))
         if s2.code() == SyncChanStatus.Ready.code() {
-            if (out_val.as(Int)) != 0 { unsafe { ptr_write(out_val, v) } }
+            if (out_val.as(int)) != 0 { unsafe { ptr_write(out_val, v) } }
             ret = r2_code
             break
         }
@@ -555,13 +555,13 @@ pub fn rt_chan_select2_timeout(ch_a SyncObjPtr, ch_b SyncObjPtr, timeout_ms Int,
 
 @mem.no_heap
 @ffi.export("taut_chan_select_n_timeout")
-pub fn rt_chan_select_n_timeout(chans Ptr[Int], n Int, timeout_ms Int, out_val MutPtr[Int]) Int {
-    if (out_val.as(Int)) != 0 { unsafe { ptr_write(out_val, 0) } }
-    if (chans.as(Int)) == 0 || n <= 0 || n > 65536 { return SyncChanStatus.Closed.code() }
+pub fn rt_chan_select_n_timeout(chans Ptr[int], n int, timeout_ms int, out_val MutPtr[int]) int {
+    if (out_val.as(int)) != 0 { unsafe { ptr_write(out_val, 0) } }
+    if (chans.as(int)) == 0 || n <= 0 || n > 65536 { return SyncChanStatus.Closed.code() }
     let rr = unsafe { atomic_fetch_add_raw(static_addr(g_chan_select_rr), 1, 0) }
-    let raw_start = ((rr.wrapping_as(UInt64)) % (n.as(UInt64))).as(Int)
+    let raw_start = ((rr.wrapping_as(u64)) % (n.as(u64))).as(int)
     let start = if raw_start < 0 || raw_start >= n { 0 } else { raw_start }
-    let chans_base = SyncAddr.from(chans.as(Int))
+    let chans_base = SyncAddr.from(chans.as(int))
     var v = 0
     var all_closed = true
     var k = 0
@@ -572,7 +572,7 @@ pub fn rt_chan_select_n_timeout(chans Ptr[Int], n Int, timeout_ms Int, out_val M
             let ch = SyncAddr.from(SyncObjPtr.from(cp).read_slot(0))
             let st = rt_chan_pop_status(ch, mut_ptr_of(v))
             if st.code() == SyncChanStatus.Ready.code() {
-                if (out_val.as(Int)) != 0 { unsafe { ptr_write(out_val, v) } }
+                if (out_val.as(int)) != 0 { unsafe { ptr_write(out_val, v) } }
                 return idx
             }
             if st.code() == SyncChanStatus.Empty.code() { all_closed = false }
@@ -584,9 +584,9 @@ pub fn rt_chan_select_n_timeout(chans Ptr[Int], n Int, timeout_ms Int, out_val M
 
     let sel_mu = unsafe { taut_os_mu_alloc() }
     let sel_cv = unsafe { taut_os_cv_alloc() }
-    let sig_box = SyncAddr.from(unsafe { calloc(1usize, 8usize).as(Int) })
-    let waiters = SyncAddr.from(unsafe { calloc(n.as(USize), 32usize).as(Int) })
-    let inners = SyncAddr.from(unsafe { calloc(n.as(USize), 8usize).as(Int) })
+    let sig_box = SyncAddr.from(unsafe { calloc(1usize, 8usize).as(int) })
+    let waiters = SyncAddr.from(unsafe { calloc(n.as(usize), 32usize).as(int) })
+    let inners = SyncAddr.from(unsafe { calloc(n.as(usize), 8usize).as(int) })
     var n_unique = 0
     var i = 0
     while i < n {
@@ -628,7 +628,7 @@ pub fn rt_chan_select_n_timeout(chans Ptr[Int], n Int, timeout_ms Int, out_val M
                 let ch = SyncAddr.from(cp.field_addr(SYNC_OFF_FIELDS).rd())
                 let st = rt_chan_pop_status(ch, mut_ptr_of(v))
                 if st.code() == SyncChanStatus.Ready.code() {
-                    if (out_val.as(Int)) != 0 { unsafe { ptr_write(out_val, v) } }
+                    if (out_val.as(int)) != 0 { unsafe { ptr_write(out_val, v) } }
                     ret = idx
                     found = true
                     break

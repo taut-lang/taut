@@ -9,15 +9,15 @@ import std.verify
 attr lean_model(pin Text)
 
 pub record Transform2D {
-    x Float
-    y Float
-    w Float
-    h Float
+    x float
+    y float
+    w float
+    h float
 }
 
 pub record Velocity2D {
-    vx Float
-    vy Float
+    vx float
+    vy float
 }
 
 pub record Entity2D {
@@ -31,7 +31,7 @@ pub record GameWorld {
     transforms store.Store[Transform2D]
     velocities store.Store[Velocity2D]
     entities   List[store.Handle]
-    tick       types.NonNegative[Int]
+    tick       types.NonNegative[int]
 }
 
 impl GameWorld {
@@ -44,7 +44,7 @@ impl GameWorld {
         }
     }
 
-    pub pure fn entity_count(self) types.NonNegative[Int]
+    pub pure fn entity_count(self) types.NonNegative[int]
         ensures result >= 0
     {
         self.transforms.len()
@@ -60,7 +60,7 @@ impl GameWorld {
         h
     }
 
-    pub fn despawn(inout self, h store.Handle) Bool
+    pub fn despawn(inout self, h store.Handle) bool
         ensures self.tick == old(self.tick)
     {
         var removed = false
@@ -69,7 +69,7 @@ impl GameWorld {
         removed
     }
 
-    pub pure fn is_alive(self, h store.Handle) Bool
+    pub pure fn is_alive(self, h store.Handle) bool
         ensures self.entities.len() == 0 => !result
     {
         if self.entities.len() == 0 {
@@ -91,11 +91,11 @@ impl GameWorld {
     }
 
     /// Advances all living entities by one fixed physics timestep `dt` (pure COW in-place reuse).
-    pub fn step_physics(inout self, dt Float) types.NonNegative[Int]
+    pub fn step_physics(inout self, dt float) types.NonNegative[int]
         requires dt >= 0.0
         ensures result >= 0 && self.tick >= old(self.tick)
     {
-        var updated types.NonNegative[Int] = 0
+        var updated types.NonNegative[int] = 0
         var i = 0
         let n = self.entities.len()
         while i < n
@@ -126,10 +126,10 @@ impl GameWorld {
     }
 
     /// Broad-phase pairwise AABB collision count across active entities (calls `@mem.no_heap` kernel).
-    pub pure fn count_aabb_collisions(self) types.NonNegative[Int]
+    pub pure fn count_aabb_collisions(self) types.NonNegative[int]
         ensures result >= 0
     {
-        var hits types.NonNegative[Int] = 0
+        var hits types.NonNegative[int] = 0
         let n = self.entities.len()
         var i = 0
         while i < n
@@ -167,18 +167,18 @@ impl GameWorld {
 /// Verified GPU RenderPass descriptor (prevents zero-sized viewport or invalid MSAA sample count).
 pub record RenderPassSpec {
     name     Text
-    width    types.Positive[Int]
-    height   types.Positive[Int]
-    samples  Int where self == 1 || self == 2 || self == 4 || self == 8
-    clear_r  Float
-    clear_g  Float
-    clear_b  Float
+    width    types.Positive[int]
+    height   types.Positive[int]
+    samples  int where self == 1 || self == 2 || self == 4 || self == 8
+    clear_r  float
+    clear_g  float
+    clear_b  float
 }
 
 pub attr ecs_system(stage Text)
 
 @ecs_system("fixed_update")
-pub fn sys_integrate_physics(inout w GameWorld, dt Float) types.NonNegative[Int]
+pub fn sys_integrate_physics(inout w GameWorld, dt float) types.NonNegative[int]
     requires dt >= 0.0
     ensures result >= 0
 {
@@ -187,7 +187,7 @@ pub fn sys_integrate_physics(inout w GameWorld, dt Float) types.NonNegative[Int]
 
 @ecs_system("collision")
 // @allow(procedural_api)
-pub pure fn sys_broadphase_aabb(w GameWorld) types.NonNegative[Int]
+pub pure fn sys_broadphase_aabb(w GameWorld) types.NonNegative[int]
     ensures result >= 0
 {
     w.count_aabb_collisions()

@@ -25,25 +25,25 @@ pub record PccTheoremMeta {
     pub vc           VcOrigin
     pub branch_trace List[BranchOrigin]
     pub param_names  List[Text]
-    pub is_loop_vc   Bool
+    pub is_loop_vc   bool
 }
 
 /// Summary of a single function exported into the Proof-Carrying Core Lean 4 module.
 pub record PccFnExport {
     pub fn_name      Text
     pub lean_fn_name Text
-    pub has_loop     Bool
-    pub is_inout     Bool
+    pub has_loop     bool
+    pub is_inout     bool
     pub inout_record Text
-    pub inout_idx    Int
-    pub returns_unit Bool
-    pub returns_list Bool
+    pub inout_idx    int
+    pub returns_unit bool
+    pub returns_list bool
     pub param_names  List[Text]
     pub param_tys    List[MirType]
     pub req_props    List[Text]
     pub ens_props    List[Text]
-    pub has_tdiv     Bool
-    pub has_narrow   Bool
+    pub has_tdiv     bool
+    pub has_narrow   bool
 }
 
 /// Structured fail-closed export error carrying source-level `VcOrigin` provenance.
@@ -75,8 +75,8 @@ pub record HighMirPccBundle {
     pub theorems         List[PccTheoremMeta]
     pub functions        List[PccFnExport]
     pub mir_module       MirModule
-    pub has_tdiv         Bool
-    pub has_narrow       Bool
+    pub has_tdiv         bool
+    pub has_narrow       bool
 }
 
 impl HighMirPccBundle {
@@ -131,7 +131,7 @@ record PccTdivSite {
     den_expr Text
 }
 
-@ffi.repr(UInt8)
+@ffi.repr(u8)
 enum LoopPathKind {
     LpBackEdge = 0
     LpBreak = 1
@@ -149,10 +149,10 @@ record LoopStepPath {
 record SymMirEnv {
     vals         List[Text]
     val_prop     List[Text]
-    val_has_prop List[Bool]
+    val_has_prop List[bool]
     locals       List[Text]
-    local_ptr_of List[Int]
-    cow_local_of List[Int]
+    local_ptr_of List[int]
+    cow_local_of List[int]
 }
 
 impl SymMirEnv {
@@ -169,7 +169,7 @@ impl SymMirEnv {
             vp.push(self.val_prop[i])
             i = mir_inc(i)
         }
-        var vhp List[Bool] = []
+        var vhp List[bool] = []
         i = 0
         while i < self.val_has_prop.len() {
             vhp.push(self.val_has_prop[i])
@@ -181,13 +181,13 @@ impl SymMirEnv {
             locs.push(self.locals[i])
             i = mir_inc(i)
         }
-        var lptr List[Int] = []
+        var lptr List[int] = []
         i = 0
         while i < self.local_ptr_of.len() {
             lptr.push(self.local_ptr_of[i])
             i = mir_inc(i)
         }
-        var cptr List[Int] = []
+        var cptr List[int] = []
         i = 0
         while i < self.cow_local_of.len() {
             cptr.push(self.cow_local_of[i])
@@ -203,7 +203,7 @@ impl SymMirEnv {
         }
     }
 
-    pure fn set_val(inout self, vid MirValId, expr Text, prop_expr Text, has_prop Bool) {
+    pure fn set_val(inout self, vid MirValId, expr Text, prop_expr Text, has_prop bool) {
         let idx = vid.raw()
         if idx < 0 {
             return
@@ -240,7 +240,7 @@ impl SymMirEnv {
         }
     }
 
-    pure fn set_local_ptr(inout self, vid MirValId, lid Int) {
+    pure fn set_local_ptr(inout self, vid MirValId, lid int) {
         let idx = vid.raw()
         if idx < 0 {
             return
@@ -257,7 +257,7 @@ impl SymMirEnv {
         }
     }
 
-    pure fn set_cow_local(inout self, vid MirValId, lid Int) {
+    pure fn set_cow_local(inout self, vid MirValId, lid int) {
         let idx = vid.raw()
         if idx < 0 {
             return
@@ -299,11 +299,11 @@ pure fn pcc_sanitize_ident(raw Text) Text {
     }
 }
 
-pure fn pcc_is_ascii_ident_byte(ch Int) Bool {
+pure fn pcc_is_ascii_ident_byte(ch int) bool {
     (ch >= b'a' && ch <= b'z') || (ch >= b'A' && ch <= b'Z') || (ch >= b'0' && ch <= b'9') || ch == b'_'
 }
 
-pure fn pcc_expr_leftmost_start(arena syntax.AstArena, eid syntax.ExprId, depth Int) Int {
+pure fn pcc_expr_leftmost_start(arena syntax.AstArena, eid syntax.ExprId, depth int) int {
     if depth > 24 || !eid.is_some() {
         return 0
     }
@@ -478,12 +478,12 @@ pure fn pcc_find_decl_for_mir_fn(
 pure fn pcc_emit_contract_expr(
     arena syntax.AstArena,
     eid syntax.ExprId,
-    as_prop Bool,
+    as_prop bool,
     inout_param Text,
-    in_post Bool,
-    in_old Bool,
+    in_post bool,
+    in_old bool,
     list_params List[Text],
-    depth Int
+    depth int
 ) Option[Text] {
     pcc_emit_contract_expr_ext(arena, eid, as_prop, inout_param, in_post, in_old, false, list_params, [], [], depth)
 }
@@ -556,15 +556,15 @@ pure fn pcc_find_pure_bool_helper(arena syntax.AstArena, fn_name Text) Option[sy
 pure fn pcc_emit_contract_expr_ext(
     arena syntax.AstArena,
     eid syntax.ExprId,
-    as_prop Bool,
+    as_prop bool,
     inout_param Text,
-    in_post Bool,
-    in_old Bool,
-    result_is_list Bool,
+    in_post bool,
+    in_old bool,
+    result_is_list bool,
     list_params List[Text],
     subst_names List[Text],
     subst_eids List[syntax.ExprId],
-    depth Int
+    depth int
 ) Option[Text] {
     if depth > 28 || !eid.is_some() {
         return None
@@ -885,7 +885,7 @@ pub record HighMirPccExporter {
     src          Text
     exported_fns List[PccFnExport]
     theorems     List[PccTheoremMeta]
-    has_tdiv     Bool
-    has_narrow   Bool
-    has_list_ret Bool
+    has_tdiv     bool
+    has_narrow   bool
+    has_list_ret bool
 }

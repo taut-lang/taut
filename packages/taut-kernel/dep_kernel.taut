@@ -13,7 +13,7 @@ import std.verify
 
 /// Pinned De Bruijn index shifter: indices `>= cutoff` shift by `delta`; bound indices `< cutoff` are unchanged.
 @verify.lean("proofs/lean4/TautKernelMetatheory.lean#thm_dep_shift_bvar_zero_id")
-pub pure fn dep_shift_bvar_index(idx Int, cutoff Int, delta Int) Int
+pub pure fn dep_shift_bvar_index(idx int, cutoff int, delta int) int
     requires idx >= 0 && cutoff >= 0 && delta >= 0
     requires idx <= 1000000000 && delta <= 1000000000
     ensures result >= 0
@@ -28,7 +28,7 @@ pub pure fn dep_shift_bvar_index(idx Int, cutoff Int, delta Int) Int
 
 pub record TermNode {
     pub tag    TermTag
-    pub idx    Int
+    pub idx    int
     pub level  LevelId
     pub name   Text
     pub levels List[LevelId]
@@ -103,7 +103,7 @@ impl TermArena {
         })
     }
 
-    pub pure fn mk_bvar(inout self, idx Int) TermId
+    pub pure fn mk_bvar(inout self, idx int) TermId
         requires idx >= 0
         ensures self.nodes.len() == old(self.nodes.len()) + 1
         ensures result.raw() == old(self.nodes.len())
@@ -302,7 +302,7 @@ impl TermArena {
         })
     }
 
-    pub pure fn mk_fix(inout self, name Text, rec_arg Int, ty TermId, body TermId) TermId
+    pub pure fn mk_fix(inout self, name Text, rec_arg int, ty TermId, body TermId) TermId
         requires rec_arg >= 0
         ensures self.nodes.len() == old(self.nodes.len()) + 1
         ensures result.raw() == old(self.nodes.len())
@@ -322,7 +322,7 @@ impl TermArena {
 
     /// Capture-avoiding De Bruijn shift (`lift`): shifts free `BVar(k >= cutoff)` by `delta`.
     /// When `delta == 0`, returns `tid` identically (preserving identity `shift(0, d, t) == t`).
-    pub pure fn shift(inout self, tid TermId, cutoff Int, delta Int, depth Int) TermId
+    pub pure fn shift(inout self, tid TermId, cutoff int, delta int, depth int) TermId
         requires cutoff >= 0 && delta >= 0
         ensures (delta == 0 || depth > 256) => result.raw() == tid.raw()
     {
@@ -376,7 +376,7 @@ impl TermArena {
     }
 
     /// Capture-avoiding De Bruijn substitution (`instantiate_at`): replaces `BVar(target)` with `repl`.
-    pub pure fn subst(inout self, tid TermId, target Int, repl TermId, depth Int) TermId
+    pub pure fn subst(inout self, tid TermId, target int, repl TermId, depth int) TermId
         requires target >= 0
         ensures depth > 256 => result.raw() == tid.raw()
     {
@@ -431,7 +431,7 @@ impl TermArena {
     }
 
     /// Abstracts `FVar(fv)` back into `BVar(target)`.
-    pub pure fn abstract_fvar(inout self, tid TermId, fv FVarId, target Int, depth Int) TermId
+    pub pure fn abstract_fvar(inout self, tid TermId, fv FVarId, target int, depth int) TermId
         requires target >= 0
         ensures depth > 256 => result.raw() == tid.raw()
     {
@@ -496,7 +496,7 @@ impl TermArena {
         tid TermId,
         params List[Text],
         args List[LevelId],
-        depth Int
+        depth int
     ) TermId
         ensures (depth > 256 || params.len() == 0) => result.raw() == tid.raw()
     {
@@ -593,7 +593,7 @@ impl TermArena {
         }
     }
 
-    pub pure fn contains_const(self, tid TermId, target Text, depth Int) Bool
+    pub pure fn contains_const(self, tid TermId, target Text, depth int) bool
         ensures depth > 256 => !result
     {
         if depth > 256 {
@@ -622,7 +622,7 @@ impl TermArena {
         }
     }
 
-    pub pure fn contains_fvar(self, tid TermId, fv FVarId, depth Int) Bool
+    pub pure fn contains_fvar(self, tid TermId, fv FVarId, depth int) bool
         ensures depth > 256 => !result
     {
         if depth > 256 {
@@ -652,8 +652,8 @@ impl TermArena {
         levels LevelArena,
         tid TermId,
         lps List[Text],
-        depth Int
-    ) Bool
+        depth int
+    ) bool
         ensures depth > 256 => !result
     {
         if depth > 256 {
@@ -689,7 +689,7 @@ impl TermArena {
         }
     }
 
-    pub pure fn struct_eq(self, inout levels LevelArena, a TermId, b TermId, depth Int) Bool
+    pub pure fn struct_eq(self, inout levels LevelArena, a TermId, b TermId, depth int) bool
         ensures depth > 128 => !result
     {
         if depth > 128 {

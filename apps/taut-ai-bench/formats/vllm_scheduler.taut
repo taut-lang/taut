@@ -12,17 +12,17 @@
 import std.core as types
 import std.mem
 
-pub const KV_BLOCK_SIZE Int = 16
+pub const KV_BLOCK_SIZE int = 16
 
 pub record PagedBlockPool {
-    pub num_blocks          Int
-    pub ref_cnt             List[Int]
-    pub block_hash          List[Int]
-    pub lru_tick            List[Int]
-    pub clock               Int
-    pub cache_hits          Int
-    pub cache_misses        Int
-    pub cached_tokens_saved Int
+    pub num_blocks          int
+    pub ref_cnt             List[int]
+    pub block_hash          List[int]
+    pub lru_tick            List[int]
+    pub clock               int
+    pub cache_hits          int
+    pub cache_misses        int
+    pub cached_tokens_saved int
     where num_blocks >= 1
         && clock >= 1
         && cache_hits >= 0
@@ -32,20 +32,20 @@ pub record PagedBlockPool {
 
 /// Linear typestate lease guaranteeing every acquired KV block index is explicitly released or sealed (`E0821`).
 @linear pub record KvBlockLease {
-    block_id Int
+    block_id int
     where block_id >= 0
 }
 
 impl KvBlockLease {
     /// Consumes the linear lease and yields the owned physical block index.
-    pub pure fn release_id(self) Int
+    pub pure fn release_id(self) int
         ensures result >= 0 && result == self.block_id
     {
         self.block_id
     }
 }
 
-pub pure fn kv_pool_new(num_blocks Int) PagedBlockPool
+pub pure fn kv_pool_new(num_blocks int) PagedBlockPool
     ensures result.num_blocks >= 1
     ensures result.clock == 1 && result.cache_hits == 0 && result.cache_misses == 0
 {
@@ -64,7 +64,7 @@ pub pure fn kv_pool_new(num_blocks Int) PagedBlockPool
 
 /// Deterministic 64-bit chain hash for a full 16-token KV block (`parent_hash` chains previous prefix blocks).
 /// Guaranteed non-zero so `0` cleanly represents an unsealed / unhashed block.
-pub pure fn kv_hash_block(parent_hash Int, tokens List[Int], start Int) Int
+pub pure fn kv_hash_block(parent_hash int, tokens List[int], start int) int
     requires start >= 0
     ensures result != 0
 {
@@ -82,7 +82,7 @@ pub pure fn kv_hash_block(parent_hash Int, tokens List[Int], start Int) Int
 }
 
 /// Count currently pinned (`ref_cnt > 0`) physical blocks.
-pub pure fn kv_pool_used_blocks(pool PagedBlockPool) Int
+pub pure fn kv_pool_used_blocks(pool PagedBlockPool) int
     ensures 0 <= result && result <= pool.num_blocks
 {
     var used = 0
@@ -101,14 +101,14 @@ pub pure fn kv_pool_used_blocks(pool PagedBlockPool) Int
 }
 
 /// Count currently free/evictable (`ref_cnt == 0`) physical blocks.
-pub pure fn kv_pool_free_blocks(pool PagedBlockPool) Int
+pub pure fn kv_pool_free_blocks(pool PagedBlockPool) int
     ensures 0 <= result && result <= pool.num_blocks
 {
     pool.num_blocks - kv_pool_used_blocks(pool)
 }
 
 /// Proves physical KV block conservation: `used + free == num_blocks`.
-pub ghost pure fn lemma_kv_pool_block_conservation(pool PagedBlockPool) Bool
+pub ghost pure fn lemma_kv_pool_block_conservation(pool PagedBlockPool) bool
 ensures result
 {
     let u = kv_pool_used_blocks(pool)
@@ -117,7 +117,7 @@ ensures result
 }
 
 /// Count warm cached prefix blocks (`block_hash != 0`).
-pub pure fn kv_pool_cached_blocks(pool PagedBlockPool) Int
+pub pure fn kv_pool_cached_blocks(pool PagedBlockPool) int
     ensures 0 <= result && result <= pool.num_blocks
 {
     var cnt = 0
@@ -138,7 +138,7 @@ pub pure fn kv_pool_cached_blocks(pool PagedBlockPool) Int
 /// Prefers completely empty unhashed blocks first, then evicts the least-recently-used unpinned cached block.
 /// Returns `-1` when all physical blocks are pinned (backpressure).
 @mem.no_cow
-pub pure fn kv_pool_alloc_block(inout pool PagedBlockPool) Int
+pub pure fn kv_pool_alloc_block(inout pool PagedBlockPool) int
     ensures -1 <= result && result < pool.num_blocks
 {
     pool.clock += 1
@@ -200,7 +200,7 @@ pub pure fn kv_pool_release_lease(inout pool PagedBlockPool, lease KvBlockLease)
 }
 
 /// Find an existing physical block matching chain hash `h`, or `-1` on miss.
-pure fn kv_pool_find_hash(pool PagedBlockPool, h Int) Int
+pure fn kv_pool_find_hash(pool PagedBlockPool, h int) int
     ensures -1 <= result && result < pool.num_blocks
 {
     if h == 0 { return -1 }
@@ -219,10 +219,10 @@ pure fn kv_pool_find_hash(pool PagedBlockPool, h Int) Int
 /// Match longest cached prefix of full 16-token blocks in `prompt`.
 /// Always leaves at least 1 uncached token at the end so prefill produces the first output logit.
 /// Returns `(matched_physical_blocks, cached_token_count, last_matched_hash)`.
-pub pure fn kv_pool_match_prefix(inout pool PagedBlockPool, prompt List[Int]) (List[Int], Int, Int) {
+pub pure fn kv_pool_match_prefix(inout pool PagedBlockPool, prompt List[int]) (List[int], int, int) {
     let n = len(prompt)
     let max_prefix_blks = if n > 1 { (n - 1) / KV_BLOCK_SIZE } else { 0 }
-    var matched List[Int] = []
+    var matched List[int] = []
     var parent_h = 0
     var bi = 0
     while bi < max_prefix_blks
@@ -251,7 +251,7 @@ pub pure fn kv_pool_match_prefix(inout pool PagedBlockPool, prompt List[Int]) (L
 /// Seal a newly populated full 16-token block into the Radix Prefix Cache strictly in place (`@mem.no_cow`).
 /// If another block already holds the identical chain hash, keep the existing block sealed to avoid duplicate keys.
 @mem.no_cow
-pub pure fn kv_pool_seal_block(inout pool PagedBlockPool, blk Int, h Int) {
+pub pure fn kv_pool_seal_block(inout pool PagedBlockPool, blk int, h int) {
     if blk < 0 || blk >= pool.num_blocks || h == 0 { return }
     var i = 0
     while i < pool.num_blocks
@@ -270,7 +270,7 @@ pub pure fn kv_pool_seal_block(inout pool PagedBlockPool, blk Int, h Int) {
 /// Release all physical blocks owned by a finished sequence strictly in place (`@mem.no_cow`).
 /// Sealed blocks remain warm in the Radix Prefix Cache (`ref_cnt == 0, block_hash != 0`) until LRU eviction!
 @mem.no_cow
-pub pure fn kv_pool_release_blocks(inout pool PagedBlockPool, blks List[Int]) {
+pub pure fn kv_pool_release_blocks(inout pool PagedBlockPool, blks List[int]) {
     pool.clock += 1
     var i = 0
     while i < len(blks)
@@ -289,7 +289,7 @@ pub pure fn kv_pool_release_blocks(inout pool PagedBlockPool, blks List[Int]) {
 
 /// Check if enough free/evictable blocks exist to admit a prompt of `n_prompt` tokens (worst-case excluding prefix hit).
 /// Overflow-free across the entire signed 64-bit integer range (divides before rounding up).
-pub pure fn kv_blocks_needed(total_tokens Int) Int
+pub pure fn kv_blocks_needed(total_tokens int) int
     ensures result >= 0
     ensures total_tokens <= 0 => result == 0
     ensures (total_tokens > 0 && total_tokens <= 9223372036854775792) => (result * KV_BLOCK_SIZE >= total_tokens && (result - 1) * KV_BLOCK_SIZE < total_tokens)
@@ -304,7 +304,7 @@ pub pure fn kv_blocks_needed(total_tokens Int) Int
 }
 
 /// Compute prefix cache hit rate as integer percentage (0..100).
-pub pure fn kv_pool_hit_rate_pct(pool PagedBlockPool) Int
+pub pure fn kv_pool_hit_rate_pct(pool PagedBlockPool) int
     ensures 0 <= result && result <= 100
 {
     let total = pool.cache_hits + pool.cache_misses

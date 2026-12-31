@@ -14,30 +14,30 @@ import std.ffi
 import std.text
 import taut_compiler.syntax
 
-pub const GID_DOM_MOD Int = 5871781006564002453
-pub const GID_DOM_SYM Int = -7723592293110705685
-pub const GID_DOM_ARG Int = 2685821657736338717
-pub const GID_SLOW_BIT Int = -9223372036854775808
-pub const GID_LOW63_MASK Int = 9223372036854775807
-pub const GID_MASK16 Int = 65535
-pub const GID_MASK15 Int = 32767
-pub const GID_FAST_MAX_ARGS Int = 4
-pub const GID_FREEZE_RULE_COUNT Int = 8
+pub const GID_DOM_MOD int = 5871781006564002453
+pub const GID_DOM_SYM int = -7723592293110705685
+pub const GID_DOM_ARG int = 2685821657736338717
+pub const GID_SLOW_BIT int = -9223372036854775808
+pub const GID_LOW63_MASK int = 9223372036854775807
+pub const GID_MASK16 int = 65535
+pub const GID_MASK15 int = 32767
+pub const GID_FAST_MAX_ARGS int = 4
+pub const GID_FREEZE_RULE_COUNT int = 8
 
 // ============================================================================
 // 1. Nominal IDs & `@ffi.repr(UInt8)` Tags (`D-54`, `D-60`)
 // ============================================================================
 
 @derive(Eq, Ord, Hash, Display)
-pub type GidArenaIdx = Int where self >= 0
+pub type GidArenaIdx = int where self >= 0
 
 @derive(Eq, Ord, Hash, Display)
-pub type GidFlagBits = Int where self >= 0
+pub type GidFlagBits = int where self >= 0
 
 @derive(Eq, Ord, Hash, Display)
-pub type ParallelFreezeRuleId = Int where self >= 1 && self <= 8
+pub type ParallelFreezeRuleId = int where self >= 1 && self <= 8
 
-@ffi.repr(UInt8)
+@ffi.repr(u8)
 @derive(Eq, EnumName)
 pub enum GidDeclTag {
     GidFn        = 0
@@ -67,7 +67,7 @@ impl GidDeclTag {
 }
 
 /// Closed 8-Rule Frozen Parallel-Frontend Classification (inspired by Vx parallel compiler rules).
-@ffi.repr(UInt8)
+@ffi.repr(u8)
 @derive(Eq, EnumName)
 pub enum FreezeRuleKind {
     Rule1ExplicitParamRetTypes = 1
@@ -95,7 +95,7 @@ impl FreezeRuleKind {
         }
     }
 
-    pub pure fn from_rule_id(id Int) Option[FreezeRuleKind]
+    pub pure fn from_rule_id(id int) Option[FreezeRuleKind]
         ensures match result {
         Some(_) => id >= 1 && id <= 8
         None => true
@@ -151,7 +151,7 @@ impl FreezeRuleKind {
     }
 }
 
-@ffi.repr(UInt8)
+@ffi.repr(u8)
 @derive(Eq, EnumName)
 pub enum FreezeSeverity {
     SeverityAdvisory = 0
@@ -180,10 +180,10 @@ impl FreezeSeverity {
 ///       * bit 63 = 1 (`w2 < 0`):  slow-path 63-bit `GidArenaIdx` for `> 4` type args
 ///   - `w3`: 64-bit visibility / declaration kind / policy / ABI flag bitfield
 pub record SymbolGid {
-    pub w0 Int
-    pub w1 Int
-    pub w2 Int
-    pub w3 Int
+    pub w0 int
+    pub w1 int
+    pub w2 int
+    pub w3 int
 }
 
 impl SymbolGid {
@@ -194,7 +194,7 @@ impl SymbolGid {
     }
 
     /// Packs `<= 4` generic type-argument hashes into the bit-63-clear fast-path word (`16+16+16+15` bits).
-    pub pure fn pack_fast_w2(h0 Int, h1 Int, h2 Int, h3 Int) Int
+    pub pure fn pack_fast_w2(h0 int, h1 int, h2 int, h3 int) int
         ensures result >= 0
     {
         let a0 = h0 & GID_MASK16
@@ -207,7 +207,7 @@ impl SymbolGid {
     }
 
     /// Packs a 63-bit slow-path generic-argument arena index with bit 63 set (`w2 < 0`).
-    pub pure fn pack_slow_w2(arena_idx GidArenaIdx) Int
+    pub pure fn pack_slow_w2(arena_idx GidArenaIdx) int
         ensures result < 0
     {
         let masked = arena_idx.raw() & GID_LOW63_MASK
@@ -216,7 +216,7 @@ impl SymbolGid {
     }
 
     /// Returns `true` iff bit 63 of `w2` is set (`> 4` type args stored in `SymbolGidArena`).
-    pub pure fn is_slow_generic(self) Bool
+    pub pure fn is_slow_generic(self) bool
         ensures result == (self.w2 < 0)
     {
         self.w2 < 0
@@ -239,7 +239,7 @@ impl SymbolGid {
     }
 
     /// Decodes fast-path slot 0 (bits 0..15, 16 bits).
-    pub pure fn fast_arg0(self) Int
+    pub pure fn fast_arg0(self) int
         ensures result >= 0 && result <= GID_MASK16
     {
         let v = self.w2 & GID_MASK16
@@ -247,7 +247,7 @@ impl SymbolGid {
     }
 
     /// Decodes fast-path slot 1 (bits 16..31, 16 bits).
-    pub pure fn fast_arg1(self) Int
+    pub pure fn fast_arg1(self) int
         ensures result >= 0 && result <= GID_MASK16
     {
         let v = syntax.FastHash64.lshr64(self.w2, 16) & GID_MASK16
@@ -255,7 +255,7 @@ impl SymbolGid {
     }
 
     /// Decodes fast-path slot 2 (bits 32..47, 16 bits).
-    pub pure fn fast_arg2(self) Int
+    pub pure fn fast_arg2(self) int
         ensures result >= 0 && result <= GID_MASK16
     {
         let v = syntax.FastHash64.lshr64(self.w2, 32) & GID_MASK16
@@ -263,7 +263,7 @@ impl SymbolGid {
     }
 
     /// Decodes fast-path slot 3 (bits 48..62, 15 bits).
-    pub pure fn fast_arg3(self) Int
+    pub pure fn fast_arg3(self) int
         ensures result >= 0 && result <= GID_MASK15
     {
         let v = syntax.FastHash64.lshr64(self.w2, 48) & GID_MASK15
@@ -274,15 +274,15 @@ impl SymbolGid {
     pub pure fn pack_flags_w3(
         vis syntax.VisKind,
         dtag GidDeclTag,
-        is_pure Bool,
-        is_async Bool,
-        is_unsafe Bool,
-        is_ghost Bool,
-        is_proof Bool,
-        has_ensures Bool,
-        is_extern_abi Bool,
-        type_arg_count Int
-    ) Int
+        is_pure bool,
+        is_async bool,
+        is_unsafe bool,
+        is_ghost bool,
+        is_proof bool,
+        has_ensures bool,
+        is_extern_abi bool,
+        type_arg_count int
+    ) int
         ensures result >= 0
     {
         let vis_b = match vis {
@@ -313,14 +313,14 @@ impl SymbolGid {
         if bits >= 0 { bits } else { 0 }
     }
 
-    pub pure fn eq(self, other SymbolGid) Bool
+    pub pure fn eq(self, other SymbolGid) bool
         ensures result == (self.w0 == other.w0 && self.w1 == other.w1 && self.w2 == other.w2 && self.w3 == other.w3)
     {
         self.w0 == other.w0 && self.w1 == other.w1 && self.w2 == other.w2 && self.w3 == other.w3
     }
 
     /// Strict total lexicographic comparator (`-1` if `<`, `0` if `==`, `1` if `>`).
-    pub pure fn cmp(self, other SymbolGid) Int
+    pub pure fn cmp(self, other SymbolGid) int
         ensures result >= -1 && result <= 1
     {
         if self.w0 < other.w0 { return -1 }
@@ -335,7 +335,7 @@ impl SymbolGid {
     }
 
     /// Fast 63-bit non-negative hash mix directly over the four 64-bit words (zero string hashing!).
-    pub pure fn hash64(self) Int
+    pub pure fn hash64(self) int
         ensures result >= 0
     {
         let m0 = syntax.FastHash64.fmix64(self.w0 ^ GID_DOM_MOD)
@@ -358,14 +358,14 @@ impl SymbolGid {
     }
 }
 
-pure fn gid_nibble_byte(v Int) Int
+pure fn gid_nibble_byte(v int) int
     ensures result >= 48 && result <= 102
 {
     let n = v & 15
     if n < 10 { 48 + n } else { 87 + n }
 }
 
-pure fn gid_push_hex16(tb text.TextBuilder, x Int) {
+pure fn gid_push_hex16(tb text.TextBuilder, x int) {
     var shift = 60
     while shift >= 0
         invariant shift <= 60
@@ -442,18 +442,18 @@ impl SymbolGidArena {
 
 /// Open-addressed hash index keyed directly by 256-bit `SymbolGid` (zero string hashing on lookup).
 pub record SymbolGidIndex {
-    pub cap    Int
-    pub count  Int
-    slot_used  List[Bool]
-    slot_w0    List[Int]
-    slot_w1    List[Int]
-    slot_w2    List[Int]
-    slot_w3    List[Int]
-    slot_vals  List[Int]
+    pub cap    int
+    pub count  int
+    slot_used  List[bool]
+    slot_w0    List[int]
+    slot_w1    List[int]
+    slot_w2    List[int]
+    slot_w3    List[int]
+    slot_vals  List[int]
 }
 
 impl SymbolGidIndex {
-    pub pure fn with_capacity(expected Int) SymbolGidIndex
+    pub pure fn with_capacity(expected int) SymbolGidIndex
         ensures result.cap >= 16 && result.count == 0
     {
         var cap = 16
@@ -475,7 +475,7 @@ impl SymbolGidIndex {
         }
     }
 
-    pure fn probe_start(cap Int, gid SymbolGid) Int
+    pure fn probe_start(cap int, gid SymbolGid) int
         requires cap >= 1
         ensures result >= 0 && result < cap
     {
@@ -538,7 +538,7 @@ impl SymbolGidIndex {
         self.slot_vals = nv
     }
 
-    pub pure fn insert_if_absent(inout self, gid SymbolGid, val Int) Bool
+    pub pure fn insert_if_absent(inout self, gid SymbolGid, val int) bool
         ensures self.count >= old(self.count)
     {
         let orig_count = self.count
@@ -585,7 +585,7 @@ impl SymbolGidIndex {
         inserted
     }
 
-    pub pure fn get(self, gid SymbolGid) Int
+    pub pure fn get(self, gid SymbolGid) int
         ensures self.count == 0 => result == -1
     {
         if self.count == 0 || self.cap <= 0 {
@@ -622,23 +622,23 @@ pub record SymbolGidEntry {
     pub decl_tag       GidDeclTag
     pub qual_name      Text
     pub module_path    Text
-    pub decl_idx       Int
-    pub method_idx     Int
-    pub is_method      Bool
-    pub type_arg_count Int
+    pub decl_idx       int
+    pub method_idx     int
+    pub is_method      bool
+    pub type_arg_count int
 }
 
 pub record SymbolGidTable {
     pub module_path  Text
     pub entries      List[SymbolGidEntry]
-    pub sorted_order List[Int]
+    pub sorted_order List[int]
     pub gid_index    SymbolGidIndex
     pub name_index   StrIndex
     pub arena        SymbolGidArena
     pub digest_hex   Text
 }
 
-pure fn gid_type_signature_text(arena syntax.AstArena, tid syntax.TypeId, depth Int) Text {
+pure fn gid_type_signature_text(arena syntax.AstArena, tid syntax.TypeId, depth int) Text {
     if !tid.is_some() || depth > 8 {
         return "_"
     }
@@ -721,7 +721,7 @@ pure fn gid_decl_sig_text(arena syntax.AstArena, owner Text, d syntax.DeclNode, 
     b.finish()
 }
 
-pure fn gid_entry_less(entries List[SymbolGidEntry], ia Int, ib Int) Bool {
+pure fn gid_entry_less(entries List[SymbolGidEntry], ia int, ib int) bool {
     if ia < 0 || ia >= entries.len() || ib < 0 || ib >= entries.len() {
         return ia < ib
     }
@@ -737,11 +737,11 @@ pure fn gid_entry_less(entries List[SymbolGidEntry], ia Int, ib Int) Bool {
 }
 
 /// Deterministic O(N log N) bottom-up merge sort producing canonical `SymbolGid`-sorted indices.
-pure fn sort_gid_entry_indices(entries List[SymbolGidEntry]) List[Int]
+pure fn sort_gid_entry_indices(entries List[SymbolGidEntry]) List[int]
     ensures result.len() == entries.len()
 {
     let n = entries.len()
-    var arr List[Int] = []
+    var arr List[int] = []
     var i = 0
     while i < n
         invariant i >= 0 && i <= n && arr.len() == i
@@ -808,7 +808,7 @@ impl SymbolGidTable {
         dtag GidDeclTag,
         sig_text Text,
         type_args List[Text],
-        flags_w3 Int,
+        flags_w3 int,
         inout arena SymbolGidArena
     ) SymbolGid
         ensures result.w3 == flags_w3

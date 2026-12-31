@@ -7,9 +7,9 @@ import std.ffi
 import std.text
 import std.verify
 
-pub const MAX_API_INT Int = 9223372036854775807
+pub const MAX_API_INT int = 9223372036854775807
 
-pub pure fn api_step_inc(i Int) Int
+pub pure fn api_step_inc(i int) int
     ensures result >= 0
 {
     if i < 0 {
@@ -21,7 +21,7 @@ pub pure fn api_step_inc(i Int) Int
     }
 }
 
-pub pure fn api_step_dec(i Int) Int
+pub pure fn api_step_dec(i int) int
     ensures result >= 0
 {
     if i <= 0 { 0 } else { i - 1 }
@@ -32,25 +32,25 @@ pub pure fn api_step_dec(i Int) Int
 // ============================================================================
 
 @derive(Eq, Ord, Hash, Display)
-pub type ApiEntryId = Int where self >= 0
+pub type ApiEntryId = int where self >= 0
 
 @derive(Eq, Ord, Hash, Display)
-pub type ApiParamId = Int where self >= 0
+pub type ApiParamId = int where self >= 0
 
 @derive(Eq, Ord, Hash, Display)
-pub type ApiFieldId = Int where self >= 0
+pub type ApiFieldId = int where self >= 0
 
 @derive(Eq, Ord, Hash, Display)
-pub type ApiVariantId = Int where self >= 0
+pub type ApiVariantId = int where self >= 0
 
 @derive(Eq, Ord, Hash, Display)
-pub type ApiMethodId = Int where self >= 0
+pub type ApiMethodId = int where self >= 0
 
 // ============================================================================
 // @ffi.repr(UInt8) Tag Enums
 // ============================================================================
 
-@ffi.repr(UInt8)
+@ffi.repr(u8)
 @derive(EnumName)
 pub enum ApiItemKind {
     AkRecord       = 0
@@ -88,7 +88,7 @@ impl ApiItemKind {
     }
 }
 
-@ffi.repr(UInt8)
+@ffi.repr(u8)
 @derive(EnumName)
 pub enum ApiDiffKind {
     DkCompatible                = 0
@@ -135,13 +135,13 @@ impl ApiDiffKind {
 // ============================================================================
 
 pub record ApiVersion {
-    pub major     Int
-    pub minor     Int
-    pub patch     Int
-    pub has_patch Bool
+    pub major     int
+    pub minor     int
+    pub patch     int
+    pub has_patch bool
 }
 
-pure fn api_parse_nonneg_int(raw Text) Option[Int] {
+pure fn api_parse_nonneg_int(raw Text) Option[int] {
     let s = raw.trim()
     let n = s.len()
     if n == 0 || n > 12 {
@@ -167,7 +167,7 @@ pure fn api_parse_nonneg_int(raw Text) Option[Int] {
 }
 
 impl ApiVersion {
-    pub pure fn new(major Int, minor Int, patch Int, has_patch Bool) ApiVersion {
+    pub pure fn new(major int, minor int, patch int, has_patch bool) ApiVersion {
         let mj = if major < 0 { 0 } else { major }
         let mn = if minor < 0 { 0 } else { minor }
         let pt = if patch < 0 { 0 } else { patch }
@@ -245,7 +245,7 @@ impl ApiVersion {
         }
     }
 
-    pub pure fn compare(self, other ApiVersion) Int
+    pub pure fn compare(self, other ApiVersion) int
         ensures result == -1 || result == 0 || result == 1
     {
         if self.major != other.major {
@@ -260,11 +260,11 @@ impl ApiVersion {
         0
     }
 
-    pub pure fn satisfies_floor(self, floor ApiVersion) Bool {
+    pub pure fn satisfies_floor(self, floor ApiVersion) bool {
         api_version_ge(self.major, self.minor, self.patch, floor.major, floor.minor, floor.patch)
     }
 
-    pub pure fn allows_api_introduced_in(self, intro ApiVersion) Bool
+    pub pure fn allows_api_introduced_in(self, intro ApiVersion) bool
         ensures self.major == intro.major && self.minor == intro.minor => result
     {
         if self.major != intro.major {
@@ -288,11 +288,11 @@ impl ApiVersion {
 // ============================================================================
 
 pub record ApiGuarantees {
-    pub is_pure   Bool
-    pub is_async  Bool
-    pub is_unsafe Bool
-    pub no_heap   Bool
-    pub no_cow    Bool
+    pub is_pure   bool
+    pub is_async  bool
+    pub is_unsafe bool
+    pub no_heap   bool
+    pub no_cow    bool
 }
 
 impl ApiGuarantees {
@@ -306,7 +306,7 @@ impl ApiGuarantees {
         }
     }
 
-    pure fn to_mask(self) Int {
+    pure fn to_mask(self) int {
         var m = 0
         if self.is_pure { m = m + 1 }
         if self.no_heap { m = m + 2 }
@@ -331,20 +331,20 @@ pub record ApiParam {
     pub id          ApiParamId
     pub name        Text
     pub ty          Text
-    pub is_inout    Bool
-    pub is_variadic Bool
-    pub has_where   Bool
+    pub is_inout    bool
+    pub is_variadic bool
+    pub has_where   bool
     pub where_pred  Text
 }
 
 impl ApiParam {
     pub pure fn new(
-        id Int,
+        id int,
         name Text,
         ty Text,
-        is_inout Bool,
-        is_variadic Bool,
-        has_where Bool,
+        is_inout bool,
+        is_variadic bool,
+        has_where bool,
         where_pred Text
     ) ApiParam {
         let pid = if id < 0 { 0 } else { id }
@@ -380,13 +380,13 @@ pub record ApiRecordField {
     pub id        ApiFieldId
     pub name      Text
     pub ty        Text
-    pub has_pred  Bool
+    pub has_pred  bool
     pub predicate Text
-    pub bit_width Int
+    pub bit_width int
 }
 
 impl ApiRecordField {
-    pub pure fn new(id Int, name Text, ty Text, has_pred Bool, predicate Text, bit_width Int) ApiRecordField {
+    pub pure fn new(id int, name Text, ty Text, has_pred bool, predicate Text, bit_width int) ApiRecordField {
         let fid = if id < 0 { 0 } else { id }
         ApiRecordField {
             id = ApiFieldId.from(fid)
@@ -406,7 +406,7 @@ pub record ApiEnumVariant {
 }
 
 impl ApiEnumVariant {
-    pub pure fn new(id Int, name Text, payload_tys List[Text]) ApiEnumVariant {
+    pub pure fn new(id int, name Text, payload_tys List[Text]) ApiEnumVariant {
         let vid = if id < 0 { 0 } else { id }
         ApiEnumVariant {
             id = ApiVariantId.from(vid)
@@ -425,7 +425,7 @@ pub record ApiTraitMethod {
     pub guarantees  ApiGuarantees
     pub requires    List[Text]
     pub ensures     List[Text]
-    pub has_default Bool
+    pub has_default bool
 }
 
 pub record ApiEntry {
@@ -435,7 +435,7 @@ pub record ApiEntry {
     pub name            Text
     pub key_str         Text
     pub recv_base       Text
-    pub has_recv        Bool
+    pub has_recv        bool
     pub receiver        Text
     pub type_params     List[Text]
     pub params          List[ApiParam]
@@ -443,29 +443,29 @@ pub record ApiEntry {
     pub guarantees      ApiGuarantees
     pub requires        List[Text]
     pub ensures         List[Text]
-    pub is_linear       Bool
-    pub is_ghost        Bool
-    pub is_packed       Bool
-    pub is_thread_local Bool
-    pub has_repr        Bool
+    pub is_linear       bool
+    pub is_ghost        bool
+    pub is_packed       bool
+    pub is_thread_local bool
+    pub has_repr        bool
     pub repr            Text
-    pub has_niche       Bool
+    pub has_niche       bool
     pub niche           Text
-    pub is_opaque       Bool
+    pub is_opaque       bool
     pub fields          List[ApiRecordField]
     pub where_clauses   List[Text]
     pub variants        List[ApiEnumVariant]
     pub supertraits     List[Text]
     pub assoc_types     List[Text]
     pub trait_methods   List[ApiTraitMethod]
-    pub is_distinct     Bool
+    pub is_distinct     bool
     pub derives         List[Text]
     pub base_ty         Text
     pub trait_name      Text
     pub target_ty       Text
     pub macro_params    List[Text]
     pub canonical_line  Text
-    pub has_tag         Bool
+    pub has_tag         bool
     pub tag             Text
 }
 
@@ -530,7 +530,7 @@ pure fn api_format_params(params List[ApiParam]) Text {
 }
 
 impl ApiEntry {
-    pub pure fn empty(id Int, pkg Text, kind ApiItemKind, name Text) ApiEntry {
+    pub pure fn empty(id int, pkg Text, kind ApiItemKind, name Text) ApiEntry {
         let eid = if id < 0 { 0 } else { id }
         ApiEntry {
             id = ApiEntryId.from(eid)
@@ -596,11 +596,11 @@ pub record ApiNextFile {
 
 pub record ApiBaseline {
     pub effective          List[ApiEntry]
-    pub effective_idx      collections.Map[Text, Int]
+    pub effective_idx      collections.Map[Text, int]
     pub next_files         List[ApiNextFile]
-    pub exception_lines    collections.Map[Text, Bool]
-    pub exception_keys     collections.Map[Text, Bool]
-    pub exceptions_count   Int
+    pub exception_lines    collections.Map[Text, bool]
+    pub exception_keys     collections.Map[Text, bool]
+    pub exceptions_count   int
     pub version_index      collections.Map[Text, ApiVersion]
 }
 
@@ -620,7 +620,7 @@ impl ApiBaseline {
     pub pure fn insert_effective(inout self, entry ApiEntry) {
         match self.effective_idx.get(entry.key_str) {
             Some(idx_v) => {
-                let idx Int = idx_v
+                let idx int = idx_v
                 if idx >= 0 && idx < self.effective.len() {
                     self.effective[idx] = entry
                 }

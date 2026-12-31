@@ -22,22 +22,22 @@ fn test_wave_l1a_cross_module_sig_trait_laws_and_negative_controls() {
 pub trait Key: Eq {}
 
 pub trait BoundedSource {
-    fn next_chunk(self, max_len Int) Int
+    fn next_chunk(self, max_len int) int
         requires max_len >= 0
         ensures result >= 0 && result <= max_len
 }
 
 pub trait BoundedReader {
-    fn read(inout self, cap Int) Int
+    fn read(inout self, cap int) int
         requires cap >= 0
         ensures result >= 0 && result <= cap
 }
 
 pub trait CustomTotalEq {
-    pure fn eq(self, other Self) Bool
+    pure fn eq(self, other Self) bool
 
     @verify.law
-    pure fn custom_refl(x Self) Bool
+    pure fn custom_refl(x Self) bool
         ensures result == true
     {
         x.eq(x)
@@ -47,11 +47,11 @@ pub trait CustomTotalEq {
 pub trait CustomKey: CustomTotalEq {}
 
 pub record ModAKey {
-    pub id Int
+    pub id int
 }
 
 impl Eq for ModAKey {
-    pub pure fn eq(self, other ModAKey) Bool {
+    pub pure fn eq(self, other ModAKey) bool {
         let secret_body_tag = 777
         discard secret_body_tag
         self.id == other.id
@@ -61,11 +61,11 @@ impl Eq for ModAKey {
 impl Key for ModAKey {}
 
 pub record ModASource {
-    pub cap Int
+    pub cap int
 }
 
 impl BoundedSource for ModASource {
-    fn next_chunk(self, max_len Int) Int {
+    fn next_chunk(self, max_len int) int {
         let secret_source_impl = 999
         discard secret_source_impl
         if max_len > 32 { 32 } else { max_len }
@@ -104,20 +104,20 @@ impl BoundedSource for ModASource {
 
     // 2. Independently compiled Module B imports ONLY `mod_a.taut.sig` (zero access to Module A bodies!)
     let mod_b_ok = """
-pub fn key_refl[K Key](k K) Bool
+pub fn key_refl[K Key](k K) bool
     ensures result == true
 {
     k == k
 }
 
-pub fn use_source[S BoundedSource](s S, n Int) Int
+pub fn use_source[S BoundedSource](s S, n int) int
     requires n >= 0
     ensures result >= 0 && result <= n
 {
     s.next_chunk(n)
 }
 
-pub fn read_all[R BoundedReader](inout r R, cap Int) Int
+pub fn read_all[R BoundedReader](inout r R, cap int) int
     requires cap >= 0
     ensures result >= 0 && result <= cap
 {
@@ -125,7 +125,7 @@ pub fn read_all[R BoundedReader](inout r R, cap Int) Int
     n
 }
 
-pub fn custom_key_refl[K CustomKey](k K) Bool
+pub fn custom_key_refl[K CustomKey](k K) bool
     ensures result == true
 {
     k == k
@@ -140,7 +140,7 @@ pub fn custom_key_refl[K CustomKey](k K) Bool
 
     // 3. Mandatory Negative Control 1: `[T PartialEq]` (no `law_refl`) -> REJECTED!
     let mod_b_bad_peq = """
-pub fn bad_refl[T PartialEq](x T) Bool
+pub fn bad_refl[T PartialEq](x T) bool
     ensures result == true
 {
     x == x
@@ -151,9 +151,9 @@ pub fn bad_refl[T PartialEq](x T) Bool
 
     // 4. Mandatory Negative Control 2: `impl Eq for BrokenEq` returning `false` -> REJECTED!
     let mod_b_broken_eq = """
-pub record BrokenEq { pub v Int }
+pub record BrokenEq { pub v int }
 impl Eq for BrokenEq {
-    fn eq(self, other BrokenEq) Bool {
+    fn eq(self, other BrokenEq) bool {
         false
     }
 }
@@ -167,7 +167,7 @@ impl Eq for BrokenEq {
     let mod_b_broken_src = """
 pub record BrokenSource {}
 impl BoundedSource for BrokenSource {
-    fn next_chunk(self, max_len Int) Int {
+    fn next_chunk(self, max_len int) int {
         max_len + 1
     }
 }
@@ -179,11 +179,11 @@ impl BoundedSource for BrokenSource {
     let forged_sig_no_law = """
 // taut.sig: forged.taut
 pub trait ForgedKey {
-    pure fn eq(self, other Self) Bool
+    pure fn eq(self, other Self) bool
 }
 """
     let caller_forged = """
-pub fn try_forged[K ForgedKey](k K) Bool
+pub fn try_forged[K ForgedKey](k K) bool
     ensures result == true
 {
     k == k
@@ -196,12 +196,12 @@ pub fn try_forged[K ForgedKey](k K) Bool
     let forged_sig_stripped_eq = """
 // taut.sig: forged_eq.taut
 pub trait Eq {
-    pure fn eq(self, other Self) Bool
+    pure fn eq(self, other Self) bool
 }
 pub trait StrippedKey: Eq {}
 """
     let caller_stripped = """
-pub fn try_stripped[K StrippedKey](k K) Bool
+pub fn try_stripped[K StrippedKey](k K) bool
     ensures result == true
 {
     k == k
@@ -213,9 +213,9 @@ pub fn try_stripped[K StrippedKey](k K) Bool
     // 8. Mandatory Negative Control 4c: Tampered SHA-256 witness forging `impl Eq for FakeKey {}` -> REJECTED!
     let tampered_sig = sig_a.replace_all(
         "// taut.sig.witness.impls: ",
-        "pub record FakeKey { pub x Int }\nimpl Eq for FakeKey {}\n// taut.sig.witness.impls: Eq:FakeKey,"
+        "pub record FakeKey { pub x int }\nimpl Eq for FakeKey {}\n// taut.sig.witness.impls: Eq:FakeKey,"
     )
-    let r_n4c = SigEmitter.check_caller_against_sig(tampered_sig, "pub fn ok_caller() Int { 0 }\n")
+    let r_n4c = SigEmitter.check_caller_against_sig(tampered_sig, "pub fn ok_caller() int { 0 }\n")
     testing.assert_true(!r_n4c.ok && r_n4c.has_code(tv.DiagCode.E0411), "NC4c: tampered .taut.sig forging impl Eq witness MUST fail closed")
 }
 
@@ -223,43 +223,43 @@ pub fn try_stripped[K StrippedKey](k K) Bool
 fn test_f1_cross_module_emit_sig_finite_and_unit_interval_soundness() {
     let float_lib_src = """
 pub record FloatMetric {
-    pub weight UnitInterval[Float32]
-    pub score Finite[Float64]
+    pub weight UnitInterval[f32]
+    pub score Finite[f64]
 }
 
-pub pure fn make_fin64(x Float64) Finite[Float64] {
+pub pure fn make_fin64(x f64) Finite[f64] {
     let secret_body_f64 = 123.5
     discard secret_body_f64
     if is_finite(x) { x } else { 0.0 }
 }
 
-pub pure fn make_unit32(x Float32) UnitInterval[Float32] {
+pub pure fn make_unit32(x f32) UnitInterval[f32] {
     if is_finite(x) && x >= 0.0f32 && x <= 1.0f32 { x } else { 0.0f32 }
 }
 
-pub pure fn take_fin64(v Finite[Float64]) Float64 {
+pub pure fn take_fin64(v Finite[f64]) f64 {
     -v
 }
 
-pub pure fn take_fin32(v Finite[Float32]) Float32 {
+pub pure fn take_fin32(v Finite[f32]) f32 {
     -v
 }
 
-pub pure fn take_unit64(u UnitInterval[Float64]) Float64 {
+pub pure fn take_unit64(u UnitInterval[f64]) f64 {
     u
 }
 
-pub pure fn take_fin_pair(a Finite[Float64], b Float64) Float64 {
+pub pure fn take_fin_pair(a Finite[f64], b f64) f64 {
     a + b
 }
 
-pub pure fn req_fin64(x Float64) Float64
+pub pure fn req_fin64(x f64) f64
     requires is_finite(x)
 {
     x
 }
 
-pub pure fn ens_fin64(x Float64) Float64
+pub pure fn ens_fin64(x f64) f64
     ensures is_finite(result)
 {
     if is_finite(x) { x } else { 0.0 }
@@ -283,7 +283,7 @@ pub pure fn ens_fin64(x Float64) Float64
     testing.assert_true(sig.contains("ensures is_finite(result)"), ".taut.sig MUST preserve ensures is_finite(result)")
 
     // 2. Broken library (`!x.is_nan()` -> `Finite[Float64]`) MUST be refused by `emit_verified_source`!
-    let bad_lib_src = "pub pure fn broken_fin(x Float64) Finite[Float64] requires !x.is_nan() { x }\n"
+    let bad_lib_src = "pub pure fn broken_fin(x f64) Finite[f64] requires !x.is_nan() { x }\n"
     testing.assert_true(
         SigEmitter.emit_verified_source("bad_float_lib.taut", bad_lib_src).is_err(),
         "emit_verified_source MUST reject broken !is_nan -> Finite library"
@@ -291,11 +291,11 @@ pub pure fn ens_fin64(x Float64) Float64
 
     // 3. Valid separately-compiled caller verified strictly against ONLY `float_lib.taut.sig`
     let caller_ok = """
-pub pure fn client_ok(x Float64, y Float32, u UnitInterval[Float64]) Finite[Float64] {
+pub pure fn client_ok(x f64, y f32, u UnitInterval[f64]) Finite[f64] {
     let f = make_fin64(x)
     let w = make_unit32(y)
     let m = FloatMetric { weight = w, score = f }
-    let e Finite[Float64] = ens_fin64(x)
+    let e Finite[f64] = ens_fin64(x)
     let _1 = take_fin64(m.score)
     let _2 = take_fin32(w)
     let _3 = take_unit64(u * u)
@@ -310,13 +310,13 @@ pub pure fn client_ok(x Float64, y Float32, u UnitInterval[Float64]) Finite[Floa
 
     // 4. Adversarial separately-compiled callers against ONLY `float_lib.taut.sig` MUST fail closed!
     let bad_callers = [
-        ("nonnan_to_take_fin64", "pub pure fn c(x Float64) Float64 requires !x.is_nan() { take_fin64(x) }\n"),
-        ("f32_lit_ovf_to_take_fin32", "pub pure fn c() Float32 { take_fin32(1e40) }\n"),
-        ("out_of_range_to_take_unit64", "pub pure fn c() Float64 { take_unit64(1.5) }\n"),
-        ("div_to_req_fin64", "pub pure fn c(a Finite[Float64], b Finite[Float64]) Float64 { req_fin64(a / b) }\n"),
-        ("bad_record_metric_unit32", "pub pure fn c() Float32 { let m = FloatMetric { weight = 1.5f32, score = 0.0 }; m.weight }\n"),
-        ("unbounded_add_return_fin", "pub pure fn c(x Float64) Finite[Float64] { let a = make_fin64(x); a + a }\n"),
-        ("named_arg_smuggle_pair", "pub pure fn c(x Float64) Float64 { take_fin_pair(b = 0.0, a = x) }\n"),
+        ("nonnan_to_take_fin64", "pub pure fn c(x f64) f64 requires !x.is_nan() { take_fin64(x) }\n"),
+        ("f32_lit_ovf_to_take_fin32", "pub pure fn c() f32 { take_fin32(1e40) }\n"),
+        ("out_of_range_to_take_unit64", "pub pure fn c() f64 { take_unit64(1.5) }\n"),
+        ("div_to_req_fin64", "pub pure fn c(a Finite[f64], b Finite[f64]) f64 { req_fin64(a / b) }\n"),
+        ("bad_record_metric_unit32", "pub pure fn c() f32 { let m = FloatMetric { weight = 1.5f32, score = 0.0 }; m.weight }\n"),
+        ("unbounded_add_return_fin", "pub pure fn c(x f64) Finite[f64] { let a = make_fin64(x); a + a }\n"),
+        ("named_arg_smuggle_pair", "pub pure fn c(x f64) f64 { take_fin_pair(b = 0.0, a = x) }\n"),
     ]
     var i = 0
     while i < len(bad_callers) {
@@ -346,14 +346,14 @@ pub trait Idem {
     pure fn op(self) Self
 
     @verify.law
-    pure fn law_idem(x Self) Bool {
+    pure fn law_idem(x Self) bool {
         x.op().op() == x.op()
     }
 }
 
 pub trait SubIdem: Idem {}
 
-pub record ClampBit { pub v Int }
+pub record ClampBit { pub v int }
 
 impl Idem for ClampBit {
     pub pure fn op(self) ClampBit {
@@ -366,18 +366,18 @@ impl Idem for ClampBit {
 impl SubIdem for ClampBit {}
 
 pub trait BoundedRead {
-    fn read_some(self, max Int) Int
+    fn read_some(self, max int) int
         requires max >= 0
         ensures result >= 0 && result <= max
 }
 
 pub trait SubRead: BoundedRead {}
 
-pub record IoErr { pub code Int }
-pub record MutSpan[T] { pub len NonNegative[Int] }
+pub record IoErr { pub code int }
+pub record MutSpan[T] { pub len NonNegative[int] }
 
 pub trait MyReader {
-    fn read(inout self, inout dst MutSpan[UInt8]) Result[Int, IoErr]
+    fn read(inout self, inout dst MutSpan[u8]) Result[int, IoErr]
         ensures match result {
             Ok(n) => n >= 0 && n <= dst.len
             Err(_) => true
@@ -410,26 +410,26 @@ pub trait SubReader: MyReader {}
 
     // Independently compiled Library B sees ONLY `lib_a.taut.sig`!
     let lib_b_ok = """
-pub fn check_key[T Key](x T) Bool
+pub fn check_key[T Key](x T) bool
     ensures result == true
 {
     x == x
 }
 
-pub fn check_key_trans[T Key](a T, b T, c T) Bool
+pub fn check_key_trans[T Key](a T, b T, c T) bool
     requires a == b && b == c
     ensures result == true
 {
     a == c
 }
 
-pub fn apply_twice[T SubIdem](x T) Bool
+pub fn apply_twice[T SubIdem](x T) bool
     ensures result == true
 {
     x.op().op() == x.op()
 }
 
-pub fn use_subread[R SubRead](r R, max Int) Int
+pub fn use_subread[R SubRead](r R, max int) int
     requires max >= 0
     ensures result >= 0 && result <= max
 {
@@ -438,7 +438,7 @@ pub fn use_subread[R SubRead](r R, max Int) Int
     n
 }
 
-pub fn read_step[R SubReader](inout r R, inout buf MutSpan[UInt8]) Result[Int, IoErr] {
+pub fn read_step[R SubReader](inout r R, inout buf MutSpan[u8]) Result[int, IoErr] {
     let n = r.read(buf)?
     assert n >= 0 && n <= buf.len
     Ok(n)
@@ -450,7 +450,7 @@ pub fn read_step[R SubReader](inout r R, inout buf MutSpan[UInt8]) Result[Int, I
 
     // Cross-module negative controls against `lib_a.taut.sig`
     let bad_idem_b = """
-pub record BadIdemB { pub v Int }
+pub record BadIdemB { pub v int }
 impl Idem for BadIdemB {
     pub pure fn op(self) BadIdemB {
         BadIdemB { v = self.v + 1 }
@@ -464,7 +464,7 @@ impl Idem for BadIdemB {
     let bad_rd_b = """
 pub record BadReaderB {}
 impl BoundedRead for BadReaderB {
-    fn read_some(self, max Int) Int { max + 1 }
+    fn read_some(self, max int) int { max + 1 }
 }
 """
     let rb2 = SigEmitter.check_caller_against_sig(sig_a, bad_rd_b)

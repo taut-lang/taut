@@ -20,22 +20,22 @@ import formats as pure_gguf
 // =========================================================================
 
 pub record MoeLruCache {
-    n_slots        Int
-    slot_bytes     Int
-    bufs           List[Int]
-    slot_expert    List[Int]
-    slot_lru       List[Int]
-    clock          Int
-    hits           Int
-    misses         Int
-    evictions      Int
-    ssd_bytes_read Int
+    n_slots        int
+    slot_bytes     int
+    bufs           List[int]
+    slot_expert    List[int]
+    slot_lru       List[int]
+    clock          int
+    hits           int
+    misses         int
+    evictions      int
+    ssd_bytes_read int
 }
 
-pub fn moe_lru_new(n_slots Int, slot_bytes Int) MoeLruCache {
-    var bufs List[Int] = []
-    var s_exp List[Int] = []
-    var s_lru List[Int] = []
+pub fn moe_lru_new(n_slots int, slot_bytes int) MoeLruCache {
+    var bufs List[int] = []
+    var s_exp List[int] = []
+    var s_lru List[int] = []
     var i = 0
     while i < n_slots {
         bufs = push(bufs, gpu_buf_alloc(slot_bytes))
@@ -69,11 +69,11 @@ pub fn moe_lru_free(c MoeLruCache) {
 /// streams expert weights directly from uncached NVMe SSD (`F_NOCACHE` `pread`) into GPU RAM!
 pub fn moe_lru_acquire(
     inout c MoeLruCache,
-    fd Int,
-    expert_id Int,
-    file_off Int,
-    byte_len Int,
-) (Int, Bool) {
+    fd int,
+    expert_id int,
+    file_off int,
+    byte_len int,
+) (int, bool) {
     c.clock += 1
     // 1. Fast cache hit lookup
     var i = 0
@@ -119,25 +119,25 @@ pub fn moe_lru_acquire(
 // =========================================================================
 
 pub record MoeLayerDesc {
-    n_experts      Int
-    top_k          Int
-    d_model        Int
-    d_ff_exp       Int
-    router_mode    Int   // 0 = Softmax, 1 = Sigmoid + Bias
-    renorm         Int   // 1 = renormalize top-k weights
-    has_bias       Int
-    routed_scale   Float
-    weight_ty      Int   // 2=Q4_0, 3=Q4_1, 8=Q8_0, 14=Q6_K
+    n_experts      int
+    top_k          int
+    d_model        int
+    d_ff_exp       int
+    router_mode    int   // 0 = Softmax, 1 = Sigmoid + Bias
+    renorm         int   // 1 = renormalize top-k weights
+    has_bias       int
+    routed_scale   float
+    weight_ty      int   // 2=Q4_0, 3=Q4_1, 8=Q8_0, 14=Q6_K
     // Packed expert slab offsets in `fd`: each expert = [gate_bytes | up_bytes | down_bytes]
-    expert_base    Int
-    gate_bytes     Int
-    up_bytes       Int
-    down_bytes     Int
-    expert_stride  Int
+    expert_base    int
+    gate_bytes     int
+    up_bytes       int
+    down_bytes     int
+    expert_stride  int
     // GPU buffer handles
-    b_router_w     Int
-    router_w_ty    Int
-    b_router_bias  Int
+    b_router_w     int
+    router_w_ty    int
+    b_router_bias  int
 }
 
 /// Runs ONE complete Sparse MoE layer in Pure Taut:
@@ -150,17 +150,17 @@ pub fn run_pure_moe_layer(
     p AiPipelines,
     desc MoeLayerDesc,
     inout cache MoeLruCache,
-    fd Int,
-    b_x Int,
-    b_logits Int,
-    b_top_ids Int,
-    b_top_wts Int,
-    b_gate Int,
-    b_up Int,
-    b_swi Int,
-    b_exp_out Int,
-    b_y Int,
-) (List[Int32], List[Float32]) {
+    fd int,
+    b_x int,
+    b_logits int,
+    b_top_ids int,
+    b_top_wts int,
+    b_gate int,
+    b_up int,
+    b_swi int,
+    b_exp_out int,
+    b_y int,
+) (List[i32], List[f32]) {
     // Stage 1: Router projection + Top-K selection in ONE CommandBuffer
     gpu_cmd_begin()
     if desc.router_w_ty == 0 {
@@ -183,10 +183,10 @@ pub fn run_pure_moe_layer(
     let wts = gpu_buf_read_f32(b_top_wts, 0, desc.top_k)
 
     // Stage 2: Acquire Top-K experts through Pure-Taut LRU Cache (NVMe SSD `pread` on miss!)
-    var exp_bufs List[Int] = []
+    var exp_bufs List[int] = []
     var k = 0
     while k < desc.top_k {
-        let eid = ids[k].as(Int)
+        let eid = ids[k].as(int)
         let foff = desc.expert_base + eid * desc.expert_stride
         let (ebuf, _) = moe_lru_acquire(cache, fd, eid, foff, desc.expert_stride)
         exp_bufs = push(exp_bufs, ebuf)
@@ -224,13 +224,13 @@ pub fn run_pure_moe_layer(
 // 3. End-to-End Hardware Verification Self-Test (8-Expert Top-2 Q4_0 MoE)
 // =========================================================================
 
-pure fn moe_abs(x Float) Float {
+pure fn moe_abs(x float) float {
     if x < 0.0 { 0.0 - x } else { x }
 }
 
 /// Builds a deterministic Q4_0 matrix `[rows, cols]` where every element equals `val`
 /// (represented exactly as scale = `val` in IEEE-754 f16, nibble = `9` => `(9 - 8) * scale = val`).
-pure fn make_uniform_q4_0_bytes(rows Int, cols Int, f16_lo Int, f16_hi Int) Bytes {
+pure fn make_uniform_q4_0_bytes(rows int, cols int, f16_lo int, f16_hi int) Bytes {
     let nb = cols / 32
     let total = rows * nb * 18
     var out = Bytes.filled(total, 0)
@@ -254,7 +254,7 @@ pure fn make_uniform_q4_0_bytes(rows Int, cols Int, f16_lo Int, f16_hi Int) Byte
     out
 }
 
-pub fn run_pure_moe_bench() Int {
+pub fn run_pure_moe_bench() int {
     let pipes = match ai_compile_pipelines() {
         Ok(p) => p
         Err(e) => {
@@ -275,8 +275,8 @@ pub fn run_pure_moe_bench() Int {
     // Expert e has scale = 0.0625 * (e + 1) -> f16 exact powers/halves:
     // f16(0.0625)=0x2C00, f16(0.125)=0x3000, f16(0.1875)=0x3200, f16(0.25)=0x3400,
     // f16(0.3125)=0x3500, f16(0.375)=0x3600, f16(0.4375)=0x3700, f16(0.5)=0x3800
-    let f16_his List[Int] = [44, 48, 50, 52, 53, 54, 55, 56]
-    let f16_vals List[Float] = [0.0625, 0.125, 0.1875, 0.25, 0.3125, 0.375, 0.4375, 0.5]
+    let f16_his List[int] = [44, 48, 50, 52, 53, 54, 55, 56]
+    let f16_vals List[float] = [0.0625, 0.125, 0.1875, 0.25, 0.3125, 0.375, 0.4375, 0.5]
     let slab_path = "/tmp/taut_pure_moe_experts.bin"
     var slab = Bytes.filled(n_exp * exp_stride, 0)
     var e = 0
@@ -288,7 +288,7 @@ pub fn run_pure_moe_bench() Int {
             let dst_off = e * exp_stride + part * mat_bytes
             var bi = 0
             while bi < mlen {
-                slab[dst_off + bi] = mbytes[bi].as(Int)
+                slab[dst_off + bi] = mbytes[bi].as(int)
                 bi += 1
             }
             part += 1
@@ -320,9 +320,9 @@ pub fn run_pure_moe_bench() Int {
     let b_y = gpu_buf_alloc(d * 4)
 
     // Input x = all 1.0 (length 64)
-    let x_vec List[Float32] = List.filled(d, 1.0)
+    let x_vec List[f32] = List.filled(d, 1.0)
     gpu_buf_write_f32(b_x, 0, x_vec)
-    let rb_vec List[Float32] = List.filled(n_exp, 0.0)
+    let rb_vec List[f32] = List.filled(n_exp, 0.0)
     gpu_buf_write_f32(b_rb, 0, rb_vec)
 
     var cache = moe_lru_new(4, exp_stride) // Hard cap = 4 slots < 8 experts!
@@ -347,9 +347,9 @@ pub fn run_pure_moe_bench() Int {
     }
 
     // Run 4 routing steps selecting pairs (6,7), (2,3), (0,1) [triggers LRU eviction!], then (6,7) [cache hit/miss!]
-    let targets_a List[Int] = [6, 2, 0, 2]
-    let targets_b List[Int] = [7, 3, 1, 3]
-    var rw List[Float32] = List.filled(n_exp * d, -0.0625)
+    let targets_a List[int] = [6, 2, 0, 2]
+    let targets_b List[int] = [7, 3, 1, 3]
+    var rw List[f32] = List.filled(n_exp * d, -0.0625)
     var max_err = 0.0
     var step = 0
     while step < 4 {
@@ -375,25 +375,25 @@ pub fn run_pure_moe_bench() Int {
             b_gate, b_up, b_swi, b_exp_out, b_y,
         )
         let y_gpu = gpu_buf_read_f32(b_y, 0, d)
-        if (ids[0].as(Int)) != ta || (ids[1].as(Int)) != tb {
+        if (ids[0].as(int)) != ta || (ids[1].as(int)) != tb {
             io.println("MOE ROUTER MISMATCH at step " ++ text.from_int(step) ++
-                ": got (" ++ text.from_int(ids[0].as(Int)) ++ "," ++ text.from_int(ids[1].as(Int)) ++
+                ": got (" ++ text.from_int(ids[0].as(int)) ++ "," ++ text.from_int(ids[1].as(int)) ++
                 ") expected (" ++ text.from_int(ta) ++ "," ++ text.from_int(tb) ++ ")")
             return 1
         }
         // Verify exact weight renormalization (`w0 + w1 == 1.0`) and positive uniform GPU output
-        let w0 = wts[0].as(Float)
-        let w1 = wts[1].as(Float)
+        let w0 = wts[0].as(float)
+        let w1 = wts[1].as(float)
         let wsum_err = moe_abs((w0 + w1) - 1.0)
         if wsum_err > max_err { max_err = wsum_err }
-        let y0 = y_gpu[0].as(Float)
+        let y0 = y_gpu[0].as(float)
         if y0 <= 0.0 {
             io.println("MOE OUTPUT ERROR: expected positive output, got non-positive")
             return 1
         }
         var c = 1
         while c < d {
-            let diff = moe_abs((y_gpu[c].as(Float)) - y0)
+            let diff = moe_abs((y_gpu[c].as(float)) - y0)
             if diff > max_err { max_err = diff }
             c += 1
         }

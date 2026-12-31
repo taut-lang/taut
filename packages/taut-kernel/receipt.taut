@@ -28,14 +28,14 @@ pub const VERIFICATION_RECEIPT_FORMAT  Text = "taut-receipt-v1"
 
 /// Pinned predicate validating canonical 64-character lowercase SHA-256 hex digest length.
 @verify.lean("proofs/lean4/TautKernelMetatheory.lean#thm_receipt_sha256_len")
-pub pure fn receipt_sha256_len_valid(n Int) Bool
+pub pure fn receipt_sha256_len_valid(n int) bool
     requires n >= 0
     ensures result == (n == 64)
 {
     n == 64
 }
 
-pure fn is_lower_hex_digest(s Text) Bool {
+pure fn is_lower_hex_digest(s Text) bool {
     let n = s.len()
     if !receipt_sha256_len_valid(n) {
         return false
@@ -111,7 +111,7 @@ record CanonPair {
     pub val_raw Text
 }
 
-pure fn canon_scan_string(s Text, start Int) Int
+pure fn canon_scan_string(s Text, start int) int
     ensures result >= 0
 {
     let n = s.len()
@@ -131,7 +131,7 @@ pure fn canon_scan_string(s Text, start Int) Int
     n
 }
 
-pure fn canon_skip_ws(s Text, pos Int) Int
+pure fn canon_skip_ws(s Text, pos int) int
     ensures result >= 0
 {
     let n = s.len()
@@ -151,7 +151,7 @@ pure fn canon_skip_ws(s Text, pos Int) Int
 
 /// Recursively sorts JSON object keys lexicographically on a JSON text slice so
 /// the output matches `serde_json::Value` (`BTreeMap`-backed) canonical serialization byte-for-byte.
-pure fn canonical_json_at(s Text, pos Int, depth Int) (Text, Int) {
+pure fn canonical_json_at(s Text, pos int, depth int) (Text, int) {
     let n = s.len()
     let p0 = canon_skip_ws(s, pos)
     if p0 >= n || depth < 0 || depth > 64 {
@@ -281,9 +281,9 @@ pure fn canonical_json_text(src Text) Text {
 // 2. Propositional Reverse Unit Propagation (RUP) Checker
 // =========================================================================
 
-pure fn rup_check_clause(db List[List[Int]], target List[Int]) Bool {
+pure fn rup_check_clause(db List[List[int]], target List[int]) bool {
     // Assign negation of every literal in `target`, then run unit propagation to conflict.
-    var assigned List[Int] = []
+    var assigned List[int] = []
     let tlen = target.len()
     var ti = 0
     while ti < tlen {
@@ -350,14 +350,14 @@ pure fn rup_check_clause(db List[List[Int]], target List[Int]) Bool {
 
 pub record AuditReport {
     pub format   Text
-    pub total    Int
-    pub verified Int
+    pub total    int
+    pub verified int
     pub result   CheckResult
     where total >= 0 && verified >= 0
 }
 
 impl AuditReport {
-    pub pure fn ok(format Text, total Int, verified Int) AuditReport
+    pub pure fn ok(format Text, total int, verified int) AuditReport
         requires total >= 0 && verified >= 0
         ensures result.total == total && result.verified == verified
     {
@@ -369,7 +369,7 @@ impl AuditReport {
         }
     }
 
-    pub pure fn fail(format Text, total Int, verified Int, res CheckResult) AuditReport
+    pub pure fn fail(format Text, total int, verified int, res CheckResult) AuditReport
         requires total >= 0 && verified >= 0
         ensures result.total == total && result.verified == verified
     {
@@ -458,7 +458,7 @@ impl ReceiptAuditor {
 
     /// Helper to build a canonically signed `taut-kernel-proof-cert-v1` certificate JSON object.
     pub pure fn build_signed_cert(
-        id Int,
+        id int,
         obligation Text,
         tier Text,
         steps json.JsonValue
@@ -491,7 +491,7 @@ impl ReceiptAuditor {
     pure fn audit_json_with_dep_policy(
         self,
         raw_json Text,
-        strict Bool,
+        strict bool,
         dep_policy DepAxiomPolicy
     ) AuditReport
         ensures result.total >= 0 && result.verified >= 0
@@ -564,7 +564,7 @@ impl ReceiptAuditor {
     pub pure fn audit_json_with_axioms(
         self,
         raw_json Text,
-        strict Bool,
+        strict bool,
         allow_axioms List[Text]
     ) AuditReport
         ensures result.total >= 0 && result.verified >= 0
@@ -644,7 +644,7 @@ impl ReceiptAuditor {
         AuditReport.ok(KERNEL_PROOF_FORMAT, n, v_fin)
     }
 
-    pure fn audit_single_kernel_cert(self, cert json.JsonValue, idx Int) CheckResult {
+    pure fn audit_single_kernel_cert(self, cert json.JsonValue, idx int) CheckResult {
         let obligation = match cert.get_str("obligation") {
             Some(s) => s
             None => { return CheckResult.rejected(InvalidFormat, "cert missing `obligation`") }
@@ -1053,7 +1053,7 @@ impl ReceiptAuditor {
             i = step_inc(i)
         }
 
-        var weights List[Int] = []
+        var weights List[int] = []
         var k = 0
         while k < ms.len() {
             match ms[k].as_int() {
@@ -1150,11 +1150,11 @@ impl ReceiptAuditor {
         let lemmas_val = match body.get("rup_lemmas") { Some(v) => v None => { return CheckResult.rejected(InvalidFormat, "ResolutionUnsat missing `rup_lemmas`") } }
         let c_arr = match json_as_array(clauses_val) { Some(a) => a None => { return CheckResult.rejected(InvalidFormat, "ResolutionUnsat `clauses` not array") } }
         let l_arr = match json_as_array(lemmas_val) { Some(a) => a None => { return CheckResult.rejected(InvalidFormat, "ResolutionUnsat `rup_lemmas` not array") } }
-        var db List[List[Int]] = []
+        var db List[List[int]] = []
         var i = 0
         while i < c_arr.len() {
             let row_arr = match json_as_array(c_arr[i]) { Some(a) => a None => { return CheckResult.rejected(InvalidFormat, "RUP clause not array") } }
-            var cl List[Int] = []
+            var cl List[int] = []
             var j = 0
             while j < row_arr.len() {
                 match row_arr[j].as_int() {
@@ -1173,7 +1173,7 @@ impl ReceiptAuditor {
         var li = 0
         while li < l_arr.len() {
             let lem_arr = match json_as_array(l_arr[li]) { Some(a) => a None => { return CheckResult.rejected(InvalidFormat, "RUP lemma not array") } }
-            var lem List[Int] = []
+            var lem List[int] = []
             var lj = 0
             while lj < lem_arr.len() {
                 match lem_arr[lj].as_int() {

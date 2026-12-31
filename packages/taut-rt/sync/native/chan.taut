@@ -12,9 +12,9 @@ import std.mem
 import std.verify
 
 @derive(Eq, Ord, Hash)
-pub type ChanId = Int
+pub type ChanId = int
 
-@ffi.repr(UInt8)
+@ffi.repr(u8)
 pub enum ChanSelectStatus {
     Ready = 0
     Closed = 1
@@ -23,7 +23,7 @@ pub enum ChanSelectStatus {
 }
 
 /// Zero-cost C-ABI return codes for `rt_chan_select_n` replacing raw `-1`/`-2`/`-3` sentinels (`D-60`).
-@ffi.repr(Int32)
+@ffi.repr(i32)
 pub enum NativeSelectCode {
     AllClosed = -1
     TimedOut = -2
@@ -33,7 +33,7 @@ pub enum NativeSelectCode {
 impl NativeSelectCode {
     @inline
     @mem.no_heap
-    pub pure fn code(self) Int { self.tag().as(Int) }
+    pub pure fn code(self) int { self.tag().as(int) }
 }
 
 pub const NULL_CHAN ChanId = ChanId.from(0)
@@ -41,14 +41,14 @@ pub const NULL_CHAN ChanId = ChanId.from(0)
 // Verified pure ring-buffer & fair select math (`0 E0412`, mirrored in Lean 4 metatheory).
 
 @mem.no_heap
-pub pure fn chan_norm_cap(req Int) Int
+pub pure fn chan_norm_cap(req int) int
     ensures 1 <= result && result <= 1048576
 {
     if req < 1 { 1 } else if req > 1048576 { 1048576 } else { req }
 }
 
 @mem.no_heap
-pub pure fn chan_ring_next(idx Int, cap Int) Int
+pub pure fn chan_ring_next(idx int, cap int) int
     requires 1 <= cap && cap <= 1048576
     requires 0 <= idx && idx < cap
     ensures result >= 0 && result < cap
@@ -58,7 +58,7 @@ pub pure fn chan_ring_next(idx Int, cap Int) Int
 }
 
 @mem.no_heap
-pub pure fn chan_select_slot(start Int, k Int, count Int) Int
+pub pure fn chan_select_slot(start int, k int, count int) int
     requires 1 <= count && count <= 64
     requires 0 <= start && start < count
     requires 0 <= k && k < count
@@ -79,25 +79,25 @@ pub pure fn chan_select_slot(start Int, k Int, count Int) Int
 //   +56: len (0..=cap)
 //   +64: closed (0 or 1)
 //   +72: sel_head (intrusive singly-linked list of SelectLink nodes)
-const CH_OFF_MU Int = 0
-const CH_OFF_CV_FULL Int = 8
-const CH_OFF_CV_EMPTY Int = 16
-const CH_OFF_BUF Int = 24
-const CH_OFF_CAP Int = 32
-const CH_OFF_HEAD Int = 40
-const CH_OFF_TAIL Int = 48
-const CH_OFF_LEN Int = 56
-const CH_OFF_CLOSED Int = 64
-const CH_OFF_SEL_HEAD Int = 72
+const CH_OFF_MU int = 0
+const CH_OFF_CV_FULL int = 8
+const CH_OFF_CV_EMPTY int = 16
+const CH_OFF_BUF int = 24
+const CH_OFF_CAP int = 32
+const CH_OFF_HEAD int = 40
+const CH_OFF_TAIL int = 48
+const CH_OFF_LEN int = 56
+const CH_OFF_CLOSED int = 64
+const CH_OFF_SEL_HEAD int = 72
 
 // SelectWaiter shared barrier (24 bytes): +0=os_mu, +8=os_cv, +16=signaled (0/1)
-const SW_OFF_MU Int = 0
-const SW_OFF_CV Int = 8
-const SW_OFF_SIGNALED Int = 16
+const SW_OFF_MU int = 0
+const SW_OFF_CV int = 8
+const SW_OFF_SIGNALED int = 16
 
 // SelectLink intrusive registration node (16 bytes): +0=waiter_ptr, +8=next_link
-const SL_OFF_WAITER Int = 0
-const SL_OFF_NEXT Int = 8
+const SL_OFF_WAITER int = 0
+const SL_OFF_NEXT int = 8
 
 @lean_model("proofs/lean4/TautRtRuntimeSoundness.lean#thm_chan_notify_waiters_lock_order")
 fn chan_notify_select_waiters_locked(ch_p SyncRawPtr) {
@@ -176,40 +176,40 @@ pub record RtChan {
 
 impl RtChan {
     @lean_model("proofs/lean4/TautRtRuntimeSoundness.lean#thm_chan_init_empty_valid_cap")
-    pub fn new(cap Int) RtChan {
+    pub fn new(cap int) RtChan {
         RtChan { id = rt_chan_new(cap) }
     }
 
-    pub fn is_valid(self) Bool { self.id != NULL_CHAN }
+    pub fn is_valid(self) bool { self.id != NULL_CHAN }
 
-    pub fn send(self, val Int) Bool
+    pub fn send(self, val int) bool
         ensures self.id == NULL_CHAN => !result
     {
         if self.id == NULL_CHAN { return false }
         rt_chan_send(self.id, val) == 1
     }
 
-    pub fn try_send(self, val Int) Bool
+    pub fn try_send(self, val int) bool
         ensures self.id == NULL_CHAN => !result
     {
         if self.id == NULL_CHAN { return false }
         rt_chan_try_send(self.id, val) == 1
     }
 
-    pub fn recv(self) Option[Int]
+    pub fn recv(self) Option[int]
         ensures self.id.raw() == 0 => match result { Some(_) => false, None => true }
     {
         if self.id.raw() == 0 { return None }
-        var ok Int = 0
+        var ok int = 0
         let v = rt_chan_recv(self.id, mut_ptr_of(ok))
         if ok != 0 { Some(v) } else { None }
     }
 
-    pub fn try_recv(self) Option[Int]
+    pub fn try_recv(self) Option[int]
         ensures self.id.raw() == 0 => match result { Some(_) => false, None => true }
     {
         if self.id.raw() == 0 { return None }
-        var ok Int = 0
+        var ok int = 0
         let v = rt_chan_try_recv(self.id, mut_ptr_of(ok))
         if ok != 0 { Some(v) } else { None }
     }
@@ -217,7 +217,7 @@ impl RtChan {
     @lean_model("proofs/lean4/TautRtRuntimeSoundness.lean#thm_chan_close_idempotent_wakes_all")
     pub fn close(self) { rt_chan_close(self.id) }
 
-    pub fn len(self) Int
+    pub fn len(self) int
         ensures self.id == NULL_CHAN => result == 0
     {
         if self.id == NULL_CHAN { return 0 }
@@ -230,7 +230,7 @@ impl RtChan {
         n
     }
 
-    pub fn cap(self) Int
+    pub fn cap(self) int
         ensures self.id == NULL_CHAN => result == 0
     {
         if self.id == NULL_CHAN { return 0 }
@@ -239,7 +239,7 @@ impl RtChan {
         sync_rd64(p.add(CH_OFF_CAP))
     }
 
-    pub fn is_closed(self) Bool
+    pub fn is_closed(self) bool
         ensures self.id == NULL_CHAN => result
     {
         if self.id == NULL_CHAN { return true }
@@ -251,7 +251,7 @@ impl RtChan {
 }
 
 @lean_model("proofs/lean4/TautRtRuntimeSoundness.lean#thm_chan_init_empty_valid_cap")
-pub fn rt_chan_new(req_cap Int) ChanId {
+pub fn rt_chan_new(req_cap int) ChanId {
     let cap = chan_norm_cap(req_cap)
     let p = os_alloc_zero(80)
     if p.is_null() { return NULL_CHAN }
@@ -275,7 +275,7 @@ pub fn rt_chan_new(req_cap Int) ChanId {
     ChanId.from(p.to_raw())
 }
 
-fn chan_push_locked(p SyncRawPtr, val Int) {
+fn chan_push_locked(p SyncRawPtr, val int) {
     let buf = SyncRawPtr.from_raw(sync_rd64(p.add(CH_OFF_BUF)))
     let cap = chan_norm_cap(sync_rd64(p.add(CH_OFF_CAP)))
     let raw_tail = sync_rd64(p.add(CH_OFF_TAIL))
@@ -287,7 +287,7 @@ fn chan_push_locked(p SyncRawPtr, val Int) {
     sync_wr64(p.add(CH_OFF_LEN), len + 1)
 }
 
-fn chan_pop_locked(p SyncRawPtr) Int {
+fn chan_pop_locked(p SyncRawPtr) int {
     let buf = SyncRawPtr.from_raw(sync_rd64(p.add(CH_OFF_BUF)))
     let cap = chan_norm_cap(sync_rd64(p.add(CH_OFF_CAP)))
     let raw_head = sync_rd64(p.add(CH_OFF_HEAD))
@@ -300,7 +300,7 @@ fn chan_pop_locked(p SyncRawPtr) Int {
     val
 }
 
-pub fn rt_chan_send(id ChanId, val Int) Int
+pub fn rt_chan_send(id ChanId, val int) int
     ensures result >= 0 && result <= 1
 {
     if id == NULL_CHAN {
@@ -330,7 +330,7 @@ pub fn rt_chan_send(id ChanId, val Int) Int
     }
 }
 
-pub fn rt_chan_try_send(id ChanId, val Int) Int
+pub fn rt_chan_try_send(id ChanId, val int) int
     ensures result >= 0 && result <= 1
 {
     if id == NULL_CHAN {
@@ -354,7 +354,7 @@ pub fn rt_chan_try_send(id ChanId, val Int) Int
     }
 }
 
-pub fn rt_chan_recv(id ChanId, out_ok MutPtr[Int]) Int {
+pub fn rt_chan_recv(id ChanId, out_ok MutPtr[int]) int {
     let p = SyncRawPtr.from_raw(id.raw())
     if p.is_null() {
         unsafe { ptr_write(out_ok, 0) }
@@ -379,7 +379,7 @@ pub fn rt_chan_recv(id ChanId, out_ok MutPtr[Int]) Int {
     v
 }
 
-pub fn rt_chan_try_recv(id ChanId, out_ok MutPtr[Int]) Int {
+pub fn rt_chan_try_recv(id ChanId, out_ok MutPtr[int]) int {
     let p = SyncRawPtr.from_raw(id.raw())
     if p.is_null() {
         unsafe { ptr_write(out_ok, 0) }
@@ -400,7 +400,7 @@ pub fn rt_chan_try_recv(id ChanId, out_ok MutPtr[Int]) Int {
     v
 }
 
-pub fn rt_chan_is_closed(id ChanId) Bool
+pub fn rt_chan_is_closed(id ChanId) bool
     ensures id == NULL_CHAN => result
 {
     if id == NULL_CHAN { return true }
@@ -433,15 +433,15 @@ pub fn rt_chan_close(id ChanId) {
 /// `NativeSelectCode.AllClosed` (`-1`) if ALL channels are closed and drained,
 /// or `NativeSelectCode.TimedOut` (`-2`) on timeout (`timeout_ms >= 0`).
 pub fn rt_chan_select_n(
-    chans_ptr Ptr[Int],
-    count Int,
-    start_hint Int,
-    timeout_ms Int,
-    out_val MutPtr[Int]
-) Int {
+    chans_ptr Ptr[int],
+    count int,
+    start_hint int,
+    timeout_ms int,
+    out_val MutPtr[int]
+) int {
     if count < 1 || count > 64 { return NativeSelectCode.AllClosed.code() }
     let start = if start_hint >= 0 && start_hint < count { start_hint } else { 0 }
-    let base = SyncRawPtr.from_raw(chans_ptr.as(Int))
+    let base = SyncRawPtr.from_raw(chans_ptr.as(int))
 
     // Fast non-blocking probe in fair round-robin order
     var k = 0
@@ -452,7 +452,7 @@ pub fn rt_chan_select_n(
         let idx = chan_select_slot(start, k, count)
         let ch_p = sync_rd64(base.add(idx * 8))
         if ch_p != 0 {
-            var ok Int = 0
+            var ok int = 0
             let v = rt_chan_try_recv(ChanId.from(ch_p), mut_ptr_of(ok))
             if ok != 0 {
                 unsafe { ptr_write(out_val, v) }
@@ -508,7 +508,7 @@ pub fn rt_chan_select_n(
             let idx = chan_select_slot(start, j, count)
             let ch_p = sync_rd64(base.add(idx * 8))
             if ch_p != 0 {
-                var ok Int = 0
+                var ok int = 0
                 let v = rt_chan_try_recv(ChanId.from(ch_p), mut_ptr_of(ok))
                 if ok != 0 {
                     unsafe { ptr_write(out_val, v) }

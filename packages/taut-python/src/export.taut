@@ -7,15 +7,15 @@ import std.ffi
 
 /// Zero-overhead borrowed argument tuple extractor for `METH_VARARGS` Taut-exported Python functions.
 pub record PyArgs {
-    raw_tuple Int
-    count     Int
+    raw_tuple int
+    count     int
     where count >= 0
 }
 
 impl PyArgs {
     /// Wraps the raw `PyObject* args` tuple received by a `METH_VARARGS` CPython callback.
-    pub fn from_raw(raw_args Ptr[UInt8]) PyArgs {
-        let addr = raw_args.as(Int)
+    pub fn from_raw(raw_args Ptr[u8]) PyArgs {
+        let addr = raw_args.as(int)
         if addr == 0 {
             return PyArgs { raw_tuple = 0, count = 0 }
         }
@@ -24,18 +24,18 @@ impl PyArgs {
         PyArgs { raw_tuple = addr, count = safe_n }
     }
 
-    pub pure fn len(self) Int
+    pub pure fn len(self) int
         ensures result >= 0
     {
         self.count
     }
 
     /// Returns the borrowed `PyObject*` at position `idx` (zero refcount overhead).
-    pub fn get_raw(self, idx Int) Result[Ptr[UInt8], Text] {
+    pub fn get_raw(self, idx int) Result[Ptr[u8], Text] {
         if idx < 0 || idx >= self.count {
             return Err("argument index " ++ idx.to_text() ++ " out of bounds (len=" ++ self.count.to_text() ++ ")")
         }
-        let p = unsafe { tpy_tuple_get_borrowed(self.raw_tuple.as(Ptr[UInt8]), idx) }
+        let p = unsafe { tpy_tuple_get_borrowed(self.raw_tuple.as(Ptr[u8]), idx) }
         if p.is_null() {
             return Err("null argument at index " ++ idx.to_text())
         }
@@ -43,7 +43,7 @@ impl PyArgs {
     }
 
     /// Extracts argument `idx` as a Taut `Int` (zero temporary `PyObject` allocation).
-    pub fn get_int(self, idx Int) Result[Int, Text] {
+    pub fn get_int(self, idx int) Result[int, Text] {
         let p = match self.get_raw(idx) {
             Ok(ptr) => ptr
             Err(e) => { return Err(e) }
@@ -57,7 +57,7 @@ impl PyArgs {
     }
 
     /// Extracts argument `idx` as a Taut `Float` (`Float64`).
-    pub fn get_float(self, idx Int) Result[Float, Text] {
+    pub fn get_float(self, idx int) Result[float, Text] {
         let p = match self.get_raw(idx) {
             Ok(ptr) => ptr
             Err(e) => { return Err(e) }
@@ -72,7 +72,7 @@ impl PyArgs {
 
     /// Extracts argument `idx` as a UTF-8 Taut `Text`.
     @lean_model("proofs/lean4/Tier2PackagesSoundness.lean#thm_py_ffi_result_bridge")
-    pub fn get_text(self, idx Int) Result[Text, Text] {
+    pub fn get_text(self, idx int) Result[Text, Text] {
         let p = match self.get_raw(idx) {
             Ok(ptr) => ptr
             Err(e) => { return Err(e) }
@@ -83,7 +83,7 @@ impl PyArgs {
 
     /// Acquires a zero-copy `PyBufferView` over argument `idx` (`bytes`, `bytearray`, `memoryview`, `array`, NumPy).
     @lean_model("proofs/lean4/Tier2PackagesSoundness.lean#thm_py_ffi_result_bridge")
-    pub fn get_buffer(self, idx Int, writable Bool) Result[PyBufferView, Text] {
+    pub fn get_buffer(self, idx int, writable bool) Result[PyBufferView, Text] {
         let p = match self.get_raw(idx) {
             Ok(ptr) => ptr
             Err(e) => { return Err(e) }
@@ -96,7 +96,7 @@ impl PyArgs {
 pub record PyMethodEntry {
     name   Text
     fn_ptr Ptr[CVoid]
-    flags  Int
+    flags  int
     doc    Text
     // METH_VARARGS (1) | METH_NOARGS (4) | METH_O (8)
     where flags == 1 || flags == 4 || flags == 8
@@ -124,7 +124,7 @@ impl PyModuleBuilder {
         self,
         name Text,
         fn_ptr Ptr[CVoid],
-        flags Int,
+        flags int,
         doc Text = ""
     ) PyModuleBuilder
         requires flags == METH_VARARGS || flags == METH_NOARGS || flags == METH_O
@@ -163,14 +163,14 @@ impl PyModuleBuilder {
         self.add_method(name, fn_ptr, METH_VARARGS, doc)
     }
 
-    pub pure fn method_count(self) Int
+    pub pure fn method_count(self) int
         ensures result >= 0
     {
         self.methods.len()
     }
 
     /// Materializes the CPython module object and returns its owned `PyObject*` directly for `PyInit_<modname>()`.
-    pub fn build(self) Ptr[UInt8] {
+    pub fn build(self) Ptr[u8] {
         let ready = unsafe { tpy_init(0) }
         if ready == 0 {
             return Ptr.null()
@@ -190,8 +190,8 @@ impl PyModuleBuilder {
             let mdoc = m.doc
             let fp = m.fn_ptr
             let mflags = m.flags
-            let added = ffi.with_text_cstr(mname, |np Ptr[UInt8], _n1 Int| {
-                    ffi.with_text_cstr(mdoc, |dp Ptr[UInt8], _n2 Int| {
+            let added = ffi.with_text_cstr(mname, |np Ptr[u8], _n1 int| {
+                    ffi.with_text_cstr(mdoc, |dp Ptr[u8], _n2 int| {
                             unsafe { tpy_method_table_add(tbl, np, fp, mflags, dp) }
                     })
             })
@@ -202,11 +202,11 @@ impl PyModuleBuilder {
         }
         let mod_name = self.name
         let mod_doc = self.doc
-        let mod_addr = ffi.with_text_cstr(mod_name, |np Ptr[UInt8], _n1 Int| {
-                ffi.with_text_cstr(mod_doc, |dp Ptr[UInt8], _n2 Int| {
-                        unsafe { tpy_module_create_from_table(np, dp, tbl).as(Int) }
+        let mod_addr = ffi.with_text_cstr(mod_name, |np Ptr[u8], _n1 int| {
+                ffi.with_text_cstr(mod_doc, |dp Ptr[u8], _n2 int| {
+                        unsafe { tpy_module_create_from_table(np, dp, tbl).as(int) }
                 })
         })
-        mod_addr.as(Ptr[UInt8])
+        mod_addr.as(Ptr[u8])
     }
 }

@@ -28,16 +28,16 @@ pub record DepPkgTautMeta {
     pub dep_key               Text
     pub mod_key               Text
     pub target_key            Text
-    pub is_target_dep         Bool
+    pub is_target_dep         bool
     pub src_sha256            Text
     pub upstream_seals_sha256 Text
     pub compiler_ver          Text
-    pub ok                    Bool
-    pub has_sorry             Bool
-    pub l0_proofs             Int
-    pub farkas_certified      Int
-    pub bv_certified          Int
-    pub clauses_proved        Int
+    pub ok                    bool
+    pub has_sorry             bool
+    pub l0_proofs             int
+    pub farkas_certified      int
+    pub bv_certified          int
+    pub clauses_proved        int
     pub stub_src              Text
     pub verified_ensures_fns  List[Text]
     pub proved_fns            List[Text]
@@ -48,13 +48,13 @@ pub record DepPkgTautMeta {
 }
 
 pub record DepStubExtraction {
-    pub eligible Bool
+    pub eligible bool
     pub stub_src Text
 }
 
 pub record DepSummaryBundle {
     pub comb_src             Text
-    pub dep_prefix_end_line  Int
+    pub dep_prefix_end_line  int
     pub exp_spans            List[CovFileSpan]
     pub pkg_name             Text
     pub embeds               List[mir.MirEmbedBlob]
@@ -63,17 +63,17 @@ pub record DepSummaryBundle {
     pub extern_fns           List[Text]
     pub may_trap_fns         List[Text]
     pub frame_summaries      List[tv.FnFrameSummary]
-    pub dep_hits             Int
-    pub dep_misses           Int
-    pub dep_fns_verified     Int
-    pub dep_fns_cached       Int
-    pub corrupt_rejects      Int
+    pub dep_hits             int
+    pub dep_misses           int
+    pub dep_fns_verified     int
+    pub dep_fns_cached       int
+    pub corrupt_rejects      int
     pub upstream_seals_sha   Text
 }
 
 record DepPkgUnit {
     mod_key       Text
-    is_entry      Bool
+    is_entry      bool
     dep_mod_keys  List[Text]
     hoisted_imps  List[Text]
     rewritten_src Text
@@ -92,17 +92,17 @@ impl DepTautMetaCache {
     pub pure fn compute_dag_waves(
         mod_keys List[Text],
         dep_mod_keys List[List[Text]]
-    ) List[List[Int]]
+    ) List[List[int]]
         ensures mod_keys.len() == 0 => result.len() == 0
     {
         let n = mod_keys.len()
         if n == 0 { return [] }
         var placed = List.filled(n, false)
         var placed_cnt = 0
-        var waves List[List[Int]] = []
+        var waves List[List[int]] = []
         var round = 0
         while placed_cnt < n && round < n {
-            var wave List[Int] = []
+            var wave List[int] = []
             var i = 0
             while i < n {
                 if i < placed.len() && !placed[i] {
@@ -262,8 +262,8 @@ impl DepTautMetaCache {
     pub pure fn dep_cache_key(
         mod_key Text,
         target_key Text,
-        strict_overflow Bool,
-        max_z3_per_fn Int,
+        strict_overflow bool,
+        max_z3_per_fn int,
         src_sha256 Text,
         upstream_seals_sha256 Text,
         embed_sha Text
@@ -485,7 +485,7 @@ impl DepTautMetaCache {
     /// Finds the byte offset of the function body's opening `{` by matching balanced `{ ... }`
     /// backwards from the declaration's final closing `}` (100% immune to `ensures match { ... }`,
     /// `forall ... { ... }`, and `exists ... { ... }` blocks inside contracts).
-    pure fn find_fn_body_open_brace(decl_src Text) Int {
+    pure fn find_fn_body_open_brace(decl_src Text) int {
         let toks = match syntax.Lexer.tokenize(decl_src) {
             Ok(ts) => ts
             // @allow(silent_err_swallow: fallback to verbatim decl on lex error)
@@ -511,7 +511,7 @@ impl DepTautMetaCache {
     /// Walks backward from a declaration's `span.start` byte offset over any immediately preceding
     /// `@...` attribute lines belonging to that declaration (e.g. `@ffi.repr(UInt8)`, `@verify.lean(...)`),
     /// preventing `slice_top_decl_full` from leaking a declaration's attributes into the previous item.
-    pure fn walk_back_over_attrs(src Text, pos Int) Int {
+    pure fn walk_back_over_attrs(src Text, pos int) int {
         if pos <= 0 || pos > src.len() {
             return pos
         }
@@ -554,7 +554,7 @@ impl DepTautMetaCache {
         exp_src Text,
         arena syntax.AstArena,
         decls List[syntax.DeclId],
-        di Int,
+        di int,
         d syntax.DeclNode
     ) Text {
         let raw_st = d.span.start.raw()

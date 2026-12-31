@@ -98,7 +98,7 @@ pure fn wgsl_emit_expr(
     k GpuKernel,
     prefix Text,
     eidx ExprIdx,
-    depth Int
+    depth int
 ) {
     if depth > 64 {
         b.push("0u")
@@ -217,8 +217,8 @@ pure fn wgsl_emit_stmts(
     k GpuKernel,
     prefix Text,
     sids List[StmtIdx],
-    indent Int,
-    depth Int
+    indent int,
+    depth int
 ) {
     if depth < 0 || depth > 64 || indent < 0 || indent > 64 {
         return

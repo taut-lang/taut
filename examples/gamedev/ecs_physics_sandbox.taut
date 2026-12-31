@@ -11,16 +11,16 @@
 import std.mem
 
 pub record Transform2D {
-    x  Float
-    y  Float
-    vx Float
-    vy Float
+    x  float
+    y  float
+    vx float
+    vy float
 }
 
 /// `@mem.fip` (Functional-In-Place) guarantees Perceus reuses the input `Transform2D`
 /// cell in-place when uniquely owned — 0 heap allocations per entity per 120Hz frame!
 @mem.fip
-pub pure fn integrate_body(b Transform2D, dt Float, bound Float) Transform2D {
+pub pure fn integrate_body(b Transform2D, dt float, bound float) Transform2D {
     var nx = b.x + b.vx * dt
     var ny = b.y + b.vy * dt
     var nvx = b.vx
@@ -46,22 +46,22 @@ pub pure fn integrate_body(b Transform2D, dt Float, bound Float) Transform2D {
 }
 
 pub record PhysicsWorld {
-    px List[Float]
-    py List[Float]
-    vx List[Float]
-    vy List[Float]
+    px List[float]
+    py List[float]
+    vx List[float]
+    vy List[float]
 } where len(px) == len(py) && len(px) == len(vx) && len(px) == len(vy)
 
 impl PhysicsWorld {
-    pub fn spawn_grid(n Int where 1 <= self && self <= 4096) PhysicsWorld {
-        var px List[Float] = List.filled(n, 0.0)
-        var py List[Float] = List.filled(n, 0.0)
-        var vx List[Float] = List.filled(n, 0.0)
-        var vy List[Float] = List.filled(n, 0.0)
+    pub fn spawn_grid(n int where 1 <= self && self <= 4096) PhysicsWorld {
+        var px List[float] = List.filled(n, 0.0)
+        var py List[float] = List.filled(n, 0.0)
+        var vx List[float] = List.filled(n, 0.0)
+        var vy List[float] = List.filled(n, 0.0)
         var i = 0
         while i < n {
-            let fi = (i % 64).as(Float)
-            let fj = (i / 64).as(Float)
+            let fi = (i % 64).as(float)
+            let fj = (i / 64).as(float)
             px[i] = fi * 12.0 + 4.0
             py[i] = fj * 12.0 + 4.0
             vx[i] = if (i & 1) == 0 { 120.0 } else { -90.0 }
@@ -72,7 +72,7 @@ impl PhysicsWorld {
     }
 
     /// 120Hz fixed-timestep SoA physics integration with automatic bounds elision!
-    pub fn step_frame(inout self, dt Float, bound Float) Int
+    pub fn step_frame(inout self, dt float, bound float) int
         requires bound > 1.0
     {
         let n = len(self.px)

@@ -13,12 +13,12 @@ import taut_compiler.mir
 import taut_compiler.syntax
 
 pub record PccVerifyVerdict {
-    pub ok                Bool
-    pub taut_lean_ok      Bool
-    pub official_lean_ok  Bool
-    pub axioms_clean      Bool
-    pub kernel_farkas_ok  Bool
-    pub theorems_checked  Int
+    pub ok                bool
+    pub taut_lean_ok      bool
+    pub official_lean_ok  bool
+    pub axioms_clean      bool
+    pub kernel_farkas_ok  bool
+    pub theorems_checked  int
     pub failed_theorem    Text
     pub source_diagnostic Text
     pub raw_kernel_output Text
@@ -45,7 +45,7 @@ impl PccVerifyVerdict {
 pub record PccSolverVerdict {
     pub verdict          PccVerifyVerdict
     pub solver_label     Text
-    pub theorems_checked Int
+    pub theorems_checked int
 }
 
 pub record PccKernelGate {}
@@ -69,7 +69,7 @@ impl PccKernelGate {
         bundle mir.HighMirPccBundle,
         failed_thm Text,
         model_pairs List[(Text, Text)],
-        verbose Bool,
+        verbose bool,
         raw_out Text
     ) Text {
         PccKernelGate.format_rejection_from_bundle_impl(bundle, failed_thm, model_pairs, verbose, raw_out)
@@ -79,7 +79,7 @@ impl PccKernelGate {
         bundle mir.HighMirPccBundle,
         failed_thm Text,
         model_pairs List[(Text, Text)],
-        verbose Bool,
+        verbose bool,
         raw_out Text
     ) Text {
         match bundle.find_theorem(failed_thm) {
@@ -111,7 +111,7 @@ impl PccKernelGate {
         content Text,
         bin Text,
         args List[Text]
-    ) Result[(Bool, Text, Text), Text]
+    ) Result[(bool, Text, Text), Text]
         ensures match result { Ok(_) => fname.len() > 0, Err(_) => true }
     {
         if fname.len() == 0 {
@@ -131,7 +131,7 @@ impl PccKernelGate {
     }
 
     /// Checks whether the host has an executable `taut-lean` binary at `bin`.
-    pub fn taut_lean_bin_available(bin Text) Bool
+    pub fn taut_lean_bin_available(bin Text) bool
         ensures bin.len() == 0 => !result
     {
         if bin.len() == 0 {
@@ -145,7 +145,7 @@ impl PccKernelGate {
 
     /// Runs `taut-lean verify-file --strict --json` on `bundle.lean_source` (fast independent kernel check)
     /// and validates JSON verdict, 0 open goals, strict-zero-axiom mode, clean axioms, and exact root count.
-    pub fn verify_bundle_taut_lean(bundle mir.HighMirPccBundle, verbose Bool) PccVerifyVerdict
+    pub fn verify_bundle_taut_lean(bundle mir.HighMirPccBundle, verbose bool) PccVerifyVerdict
         ensures bundle.theorems.len() == 0 => !result.ok
     {
         if bundle.theorems.len() == 0 {
@@ -192,7 +192,7 @@ impl PccKernelGate {
     }
 
     /// Runs official Lean 4 (`#print axioms`) + `LeanStaticAuditor` + `taut-kernel` Farkas on `bundle`.
-    pub fn verify_bundle_lean4(bundle mir.HighMirPccBundle, verbose Bool) PccVerifyVerdict
+    pub fn verify_bundle_lean4(bundle mir.HighMirPccBundle, verbose bool) PccVerifyVerdict
         ensures bundle.theorems.len() == 0 => !result.ok
     {
         if bundle.theorems.len() == 0 {
@@ -246,7 +246,7 @@ impl PccKernelGate {
 
     /// Runs BOTH independent kernels (`taut-lean --strict --json` AND official Lean 4.36.0 + `#print axioms`)
     /// plus `taut-kernel` Farkas check on a Pre-RC High-MIR PCC bundle!
-    pub fn verify_bundle_dual(bundle mir.HighMirPccBundle, verbose Bool) PccVerifyVerdict
+    pub fn verify_bundle_dual(bundle mir.HighMirPccBundle, verbose bool) PccVerifyVerdict
         ensures bundle.theorems.len() == 0 => !result.ok
     {
         let tl = PccKernelGate.verify_bundle_taut_lean(bundle, verbose)
@@ -263,8 +263,8 @@ impl PccKernelGate {
     pub fn verify_bundle_with_solver(
         bundle mir.HighMirPccBundle,
         solver PccSolver,
-        explicit_solver Bool,
-        verbose Bool
+        explicit_solver bool,
+        verbose bool
     ) PccSolverVerdict
         ensures result.theorems_checked >= 0
     {
@@ -284,8 +284,8 @@ impl PccKernelGate {
     pub fn verify_bundle_with_solver_verdict(
         bundle mir.HighMirPccBundle,
         solver PccSolver,
-        explicit_solver Bool,
-        verbose Bool
+        explicit_solver bool,
+        verbose bool
     ) PccVerifyVerdict
         ensures bundle.theorems.len() == 0 => !result.ok
     {
@@ -303,7 +303,7 @@ impl PccKernelGate {
         }
     }
 
-    pub fn verify_source_dual(mod_name Text, src Text, verbose Bool) PccVerifyVerdict
+    pub fn verify_source_dual(mod_name Text, src Text, verbose bool) PccVerifyVerdict
         ensures src.len() == 0 => !result.ok
     {
         if src.len() == 0 {
@@ -316,7 +316,7 @@ impl PccKernelGate {
     }
 
     /// Re-verifies a linear non-negativity witness directly in zero-dep Pure-Taut `taut_kernel`.
-    pure fn check_taut_kernel_farkas_sanity() Bool {
+    pure fn check_taut_kernel_farkas_sanity() bool {
         // Witness: x >= 0 (i.e. -x <= 0) ∧ x <= -1 (negated goal x >= 0) -> 1*(-x) + 1*(x) <= -1 < 0!
         let rows = [
             taut_kernel.FarkasRow.new([taut_kernel.FarkasTerm.named("x", -1)], 0),

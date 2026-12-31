@@ -5,46 +5,46 @@
 
 import std.text
 
-pub const KBC_OS_HELPER_COUNT Int = 25
-pub const KBC_OS_DATA_BLOB_COUNT Int = 4
+pub const KBC_OS_HELPER_COUNT int = 25
+pub const KBC_OS_DATA_BLOB_COUNT int = 4
 
 pub record KbcOsSyms {
-    pub write_idx        Int
-    pub read_idx         Int
-    pub fopen_idx        Int
-    pub fclose_idx       Int
-    pub fread_idx        Int
-    pub fwrite_idx       Int
-    pub fseek_idx        Int
-    pub ftell_idx        Int
-    pub opendir_idx      Int
-    pub readdir_idx      Int
-    pub closedir_idx     Int
-    pub mkdir_idx        Int
-    pub unlink_idx       Int
-    pub getenv_idx       Int
-    pub getcwd_idx       Int
-    pub pipe_idx         Int
-    pub fork_idx         Int
-    pub dup2_idx         Int
-    pub close_idx        Int
-    pub execvp_idx       Int
-    pub waitpid_idx      Int
-    pub uexit_idx        Int
-    pub gettimeofday_idx Int
-    pub drain_fd_idx     Int
-    pub rename_idx       Int
-    pub cli_args_blob    Int
-    pub mode_rb_blob     Int
-    pub mode_wb_blob     Int
-    pub urandom_blob     Int
-    pub empty_str_blob   Int
-    pub dirent_name_off  Int
+    pub write_idx        int
+    pub read_idx         int
+    pub fopen_idx        int
+    pub fclose_idx       int
+    pub fread_idx        int
+    pub fwrite_idx       int
+    pub fseek_idx        int
+    pub ftell_idx        int
+    pub opendir_idx      int
+    pub readdir_idx      int
+    pub closedir_idx     int
+    pub mkdir_idx        int
+    pub unlink_idx       int
+    pub getenv_idx       int
+    pub getcwd_idx       int
+    pub pipe_idx         int
+    pub fork_idx         int
+    pub dup2_idx         int
+    pub close_idx        int
+    pub execvp_idx       int
+    pub waitpid_idx      int
+    pub uexit_idx        int
+    pub gettimeofday_idx int
+    pub drain_fd_idx     int
+    pub rename_idx       int
+    pub cli_args_blob    int
+    pub mode_rb_blob     int
+    pub mode_wb_blob     int
+    pub urandom_blob     int
+    pub empty_str_blob   int
+    pub dirent_name_off  int
     pub readdir_sym      Text
 }
 
 impl MirModule {
-    pure fn uses_os_abi(self) Bool {
+    pure fn uses_os_abi(self) bool {
         var i = 0
         while i < self.funcs.len() {
             if self.funcs[i].is_extern && self.funcs[i].name.starts_with("__mir_os_") {
@@ -57,7 +57,7 @@ impl MirModule {
 }
 
 impl KbcOsSyms {
-    pure fn allocate(base_idx Int, blob_base Int, target_triple Text, cli_args_blob Int) KbcOsSyms {
+    pure fn allocate(base_idx int, blob_base int, target_triple Text, cli_args_blob int) KbcOsSyms {
         let i0 = base_idx
         let i1 = mir_inc(i0)
         let i2 = mir_inc(i1)
@@ -130,7 +130,7 @@ impl KbcOsSyms {
         self.append_helpers_for_target(rt, fbs, false)
     }
 
-    pure fn append_helpers_for_target(self, rt KbcRtSyms, inout fbs List[KbcFnBuf], is_wasi Bool) {
+    pure fn append_helpers_for_target(self, rt KbcRtSyms, inout fbs List[KbcFnBuf], is_wasi bool) {
         if is_wasi {
             // WASI Preview 1 ABI: `fd_write` (slot 0), `environ_sizes_get` (slot 1), `environ_get` (slot 2),
             // defined `getenv` (slot 13), `proc_exit` (slot 21). All unreferenced slots are pruned pre-Kova.
@@ -182,7 +182,7 @@ impl KbcOsSyms {
 }
 
 /// Appends the `.kbc` v1 `KBC_FLAG_EXT_META` trailer for `total_nf` functions and `total_blobs` data blobs.
-pure fn kbc_append_ext_meta_trailer(inout kbc Bytes, total_nf Int, total_blobs Int) Result[Bool, Text] {
+pure fn kbc_append_ext_meta_trailer(inout kbc Bytes, total_nf int, total_blobs int) Result[bool, Text] {
     discard kbc_push_u32_le_checked(kbc, 0, "ext meta hdr")?
     var fi = 0
     while fi < total_nf {
@@ -203,7 +203,7 @@ pure fn kbc_append_ext_meta_trailer(inout kbc Bytes, total_nf Int, total_blobs I
 
 /// Appends the `.rodata` immortal unit-enum singleton table (`__mir_unit_enums`, 256 * 32 = 8192 bytes).
 /// Each 32-byte entry `t` has `{ rc = -1 (immortal), meta = KBC_OBJ_META_ENUM | 0, mask_lo = 0, tag = t }`.
-pure fn kbc_append_unit_enum_blob(inout kbc Bytes) Result[Bool, Text] {
+pure fn kbc_append_unit_enum_blob(inout kbc Bytes) Result[bool, Text] {
     discard kbc_push_lp_checked(kbc, "__mir_unit_enums", "kbc unit enums sym")?
     discard kbc_push_u32_le_checked(kbc, 8, "kbc unit enums align")?
     discard kbc_push_u32_le_checked(kbc, 8192, "kbc unit enums len")?
@@ -237,7 +237,7 @@ pure fn kbc_append_unit_enum_blob(inout kbc Bytes) Result[Bool, Text] {
         kbc.push(0u8)
         kbc.push(0u8)
         // off 24..31: tag = t (0..255)
-        kbc.push(t.wrapping_as(UInt8))
+        kbc.push(t.wrapping_as(u8))
         kbc.push(0u8)
         kbc.push(0u8)
         kbc.push(0u8)
@@ -251,7 +251,7 @@ pure fn kbc_append_unit_enum_blob(inout kbc Bytes) Result[Bool, Text] {
 }
 
 /// Fast `TextBuilder.push(str)` using `strlen` + single capacity growth + `memcpy`.
-pure fn kbc_build_tb_push_str_fast(strlen_idx Int, realloc_idx Int, memcpy_idx Int) KbcFnBuf {
+pure fn kbc_build_tb_push_str_fast(strlen_idx int, realloc_idx int, memcpy_idx int) KbcFnBuf {
     var fb = KbcFnBuf.new_defined("__mir_tb_push_str", [K_TY_PTR, K_TY_PTR], [])
     let v_tb = 0
     let v_str = 1
@@ -312,7 +312,7 @@ pure fn kbc_build_tb_push_str_fast(strlen_idx Int, realloc_idx Int, memcpy_idx I
 }
 
 /// Appends mutable `.data` `@__mir_cli_args` (`{ argc, argv, allocs, live_objects, cow_clones }`, 40 bytes, align 8).
-pure fn kbc_append_cli_args_blob(inout kbc Bytes) Result[Bool, Text] {
+pure fn kbc_append_cli_args_blob(inout kbc Bytes) Result[bool, Text] {
     // Mutable `.data` (`DataKind.Data = 1`, align 8 -> `(1 << 16) | 8 = 65544`), 40 zero bytes
     discard kbc_push_lp_checked(kbc, "__mir_cli_args", "kbc os cli_args sym")?
     discard kbc_push_u32_le_checked(kbc, 65544, "kbc os cli_args kind_align")?
@@ -326,7 +326,7 @@ pure fn kbc_append_cli_args_blob(inout kbc Bytes) Result[Bool, Text] {
 }
 
 /// Appends the 4 `.rodata` OS string blobs (`rb`, `wb`, `/dev/urandom`, immortal headered `""`).
-pure fn kbc_append_os_data_blobs(inout kbc Bytes) Result[Bool, Text] {
+pure fn kbc_append_os_data_blobs(inout kbc Bytes) Result[bool, Text] {
     let names = ["__mir_os_rb", "__mir_os_wb", "__mir_os_urandom"]
     let vals = ["rb", "wb", "/dev/urandom"]
     var i = 0
@@ -345,7 +345,7 @@ pure fn kbc_append_os_data_blobs(inout kbc Bytes) Result[Bool, Text] {
 
 /// Returns `true` iff `target_triple` is a hosted native OS target whose C `main` receives `(argc, argv)`
 /// (excludes Wasm32 and 32-bit bare-metal MCU targets).
-pub pure fn kbc_is_hosted_cli_target(target_triple Text) Bool
+pub pure fn kbc_is_hosted_cli_target(target_triple Text) bool
     ensures target_triple.len() == 0 => result
 {
     if target_triple.len() == 0 {
@@ -358,7 +358,7 @@ pub pure fn kbc_is_hosted_cli_target(target_triple Text) Bool
 
 /// Saves host C `main(argc: i32, argv: ptr)` into `@__mir_cli_args` when `argc > 0 && argv != null`
 /// (otherwise clears both slots to `0`, preventing null-pointer dereference or negative-count UB).
-pure fn build_rt_save_args_abi(cli_args_blob Int) KbcFnBuf {
+pure fn build_rt_save_args_abi(cli_args_blob int) KbcFnBuf {
     var fb = KbcFnBuf.new_defined("taut_rt_save_args_abi", [K_TY_I32, K_TY_PTR], [])
     let bb_save = fb.alloc_bb()
     let bb_clear = fb.alloc_bb()
@@ -390,7 +390,7 @@ pure fn build_rt_save_args_abi(cli_args_blob Int) KbcFnBuf {
 }
 
 /// Returns the saved host CLI `argc` stored by `taut_rt_save_args_abi`.
-pure fn build_rt_saved_argc_abi(cli_args_blob Int) KbcFnBuf {
+pure fn build_rt_saved_argc_abi(cli_args_blob int) KbcFnBuf {
     var fb = KbcFnBuf.new_defined("taut_rt_saved_argc_abi", [], [K_TY_I64])
     let p_cli = fb.emit(K_OP_SYM_ADDR, K_FLAG_NONE, K_TY_PTR, cli_args_blob, 0, 0, MK_RAW)
     let argc = fb.emit(K_OP_LOAD, K_FLAG_NONE, K_TY_I64, 8, p_cli, 0, MK_A0_VID)
@@ -399,7 +399,7 @@ pure fn build_rt_saved_argc_abi(cli_args_blob Int) KbcFnBuf {
 }
 
 /// Returns the saved host CLI `argv` pointer stored by `taut_rt_save_args_abi`.
-pure fn build_rt_saved_argv_abi(cli_args_blob Int) KbcFnBuf {
+pure fn build_rt_saved_argv_abi(cli_args_blob int) KbcFnBuf {
     var fb = KbcFnBuf.new_defined("taut_rt_saved_argv_abi", [], [K_TY_PTR])
     let p_cli = fb.emit(K_OP_SYM_ADDR, K_FLAG_NONE, K_TY_PTR, cli_args_blob, 0, 0, MK_RAW)
     let off8 = fb.const_int(K_TY_I64, 8)
@@ -411,7 +411,7 @@ pure fn build_rt_saved_argv_abi(cli_args_blob Int) KbcFnBuf {
 
 /// Initializes an immortal (`rc = -1`, `DEF-291`-safe) 40-byte stack-promoted `List[Float32]` or
 /// `List[Float]` header inside `slot` with 16-byte-aligned inline data at `slot + 48`, returning `data_ptr`.
-pure fn kbc_emit_stack_list_hdr(inout fb KbcFnBuf, slot Int, is_f32 Bool, k Int) Int {
+pure fn kbc_emit_stack_list_hdr(inout fb KbcFnBuf, slot int, is_f32 bool, k int) int {
     let imm_rc = fb.const_int(K_TY_I64, -1)
     let meta_v = fb.const_int(
         K_TY_I64,
@@ -436,7 +436,7 @@ pure fn kbc_emit_stack_list_hdr(inout fb KbcFnBuf, slot Int, is_f32 Bool, k Int)
     dat
 }
 
-pure fn kbc_emit_stack_list_fill(inout fb KbcFnBuf, dat Int, is_f32 Bool, k Int, val_k Int) {
+pure fn kbc_emit_stack_list_fill(inout fb KbcFnBuf, dat int, is_f32 bool, k int, val_k int) {
     let stride = if is_f32 { 4 } else { 8 }
     if k <= 16 {
         var ei = 0
@@ -477,15 +477,15 @@ impl KbcEmitter {
         inout fb KbcFnBuf,
         m MirModule,
         ins MirInst,
-        m2k List[Int],
-        m2k_ty List[Int],
+        m2k List[int],
+        m2k_ty List[int],
         m2k_mty List[MirType],
-        list_dat_v List[Int],
+        list_dat_v List[int],
         addr_hints KbcListAddrHints,
-        promo_slot Int,
-        promo_len Int,
+        promo_slot int,
+        promo_len int,
         rt KbcRtSyms
-    ) Result[Int, Text] {
+    ) Result[int, Text] {
         let kty = kbc_type_of_mir(ins.ty)
         let a0 = kbc_map_v(m2k, ins.a0.raw())
         let a0_ty = kbc_map_v(m2k_ty, ins.a0.raw())
@@ -667,7 +667,7 @@ pure fn kbc_emit_os_helper_for_target(
     name Text,
     rt KbcRtSyms,
     os_rt KbcOsSyms,
-    is_wasi Bool
+    is_wasi bool
 ) Result[KbcFnBuf, Text] {
     if name == "__mir_os_write_fd" {
         return Ok(if is_wasi {
@@ -701,11 +701,11 @@ pure fn kbc_emit_os_helper_for_target(
 
 /// Drains a POSIX file descriptor into a freshly allocated negative-offset RC-managed `Text` and closes `fd`.
 pure fn build_os_drain_fd_helper(
-    malloc_idx Int,
-    realloc_idx Int,
-    read_idx Int,
-    close_idx Int,
-    rc_stat_alloc_idx Int
+    malloc_idx int,
+    realloc_idx int,
+    read_idx int,
+    close_idx int,
+    rc_stat_alloc_idx int
 ) KbcFnBuf {
     var fb = KbcFnBuf.new_defined("__mir_os_drain_fd", [K_TY_I32], [K_TY_PTR])
     let v_fd = 0
@@ -766,7 +766,7 @@ pure fn build_os_drain_fd_helper(
     fb
 }
 
-pure fn build_os_write_fd(strlen_idx Int, write_idx Int) KbcFnBuf {
+pure fn build_os_write_fd(strlen_idx int, write_idx int) KbcFnBuf {
     var fb = KbcFnBuf.new_defined("__mir_os_write_fd", [K_TY_I64, K_TY_PTR], [K_TY_I64])
     let fd32 = fb.emit(K_OP_TRUNC, K_FLAG_NONE, K_TY_I32, 0, 0, 0, MK_A0_VID)
     let slen = fb.emit_call(strlen_idx, K_TY_I64, [1])
@@ -775,7 +775,7 @@ pure fn build_os_write_fd(strlen_idx Int, write_idx Int) KbcFnBuf {
     fb
 }
 
-pure fn build_os_read_fd(malloc_idx Int, read_idx Int, rc_stat_alloc_idx Int) KbcFnBuf {
+pure fn build_os_read_fd(malloc_idx int, read_idx int, rc_stat_alloc_idx int) KbcFnBuf {
     var fb = KbcFnBuf.new_defined("__mir_os_read_fd", [K_TY_I64, K_TY_I64], [K_TY_PTR])
     let bb_rd = fb.alloc_bb()
     let bb_fin = fb.alloc_bb()
@@ -803,7 +803,7 @@ pure fn build_os_read_fd(malloc_idx Int, read_idx Int, rc_stat_alloc_idx Int) Kb
     fb
 }
 
-pure fn build_os_argc(cli_args_blob Int) KbcFnBuf {
+pure fn build_os_argc(cli_args_blob int) KbcFnBuf {
     var fb = KbcFnBuf.new_defined("__mir_os_argc", [], [K_TY_I64])
     let p_cli = fb.emit(K_OP_SYM_ADDR, K_FLAG_NONE, K_TY_PTR, cli_args_blob, 0, 0, MK_RAW)
     let argc = fb.emit(K_OP_LOAD, K_FLAG_NONE, K_TY_I64, 8, p_cli, 0, MK_A0_VID)
@@ -811,7 +811,7 @@ pure fn build_os_argc(cli_args_blob Int) KbcFnBuf {
     fb
 }
 
-pure fn build_os_getenv_has(getenv_idx Int) KbcFnBuf {
+pure fn build_os_getenv_has(getenv_idx int) KbcFnBuf {
     var fb = KbcFnBuf.new_defined("__mir_os_getenv_has", [K_TY_PTR], [K_TY_I1])
     let p = fb.emit_call(getenv_idx, K_TY_PTR, [0])
     let p64 = fb.emit(K_OP_BITCAST, K_FLAG_NONE, K_TY_I64, 0, p, 0, MK_A0_VID)
@@ -821,7 +821,7 @@ pure fn build_os_getenv_has(getenv_idx Int) KbcFnBuf {
     fb
 }
 
-pure fn build_os_is_dir(opendir_idx Int, closedir_idx Int) KbcFnBuf {
+pure fn build_os_is_dir(opendir_idx int, closedir_idx int) KbcFnBuf {
     var fb = KbcFnBuf.new_defined("__mir_os_is_dir", [K_TY_PTR], [K_TY_I1])
     let bb_yes = fb.alloc_bb()
     let bb_no = fb.alloc_bb()
@@ -877,7 +877,7 @@ pure fn build_os_is_file(os_rt KbcOsSyms) KbcFnBuf {
     fb
 }
 
-pure fn build_os_mkdir(mkdir_idx Int) KbcFnBuf {
+pure fn build_os_mkdir(mkdir_idx int) KbcFnBuf {
     var fb = KbcFnBuf.new_defined("__mir_os_mkdir", [K_TY_PTR], [K_TY_I1])
     let mode = fb.const_int(K_TY_I32, 493)
     let rc = fb.emit_call(mkdir_idx, K_TY_I32, [0, mode])
@@ -887,7 +887,7 @@ pure fn build_os_mkdir(mkdir_idx Int) KbcFnBuf {
     fb
 }
 
-pure fn build_os_unlink(unlink_idx Int) KbcFnBuf {
+pure fn build_os_unlink(unlink_idx int) KbcFnBuf {
     var fb = KbcFnBuf.new_defined("__mir_os_unlink", [K_TY_PTR], [K_TY_I1])
     let rc = fb.emit_call(unlink_idx, K_TY_I32, [0])
     let z32 = fb.const_int(K_TY_I32, 0)
@@ -896,7 +896,7 @@ pure fn build_os_unlink(unlink_idx Int) KbcFnBuf {
     fb
 }
 
-pure fn build_os_rename(rename_idx Int) KbcFnBuf {
+pure fn build_os_rename(rename_idx int) KbcFnBuf {
     var fb = KbcFnBuf.new_defined("__mir_os_rename", [K_TY_PTR, K_TY_PTR], [K_TY_I1])
     let rc = fb.emit_call(rename_idx, K_TY_I32, [0, 1])
     let z32 = fb.const_int(K_TY_I32, 0)
@@ -977,7 +977,7 @@ pure fn build_os_read_file_bytes(rt KbcRtSyms, os_rt KbcOsSyms) KbcFnBuf {
     fb
 }
 
-pure fn build_os_write_file_text(strlen_idx Int, os_rt KbcOsSyms) KbcFnBuf {
+pure fn build_os_write_file_text(strlen_idx int, os_rt KbcOsSyms) KbcFnBuf {
     var fb = KbcFnBuf.new_defined("__mir_os_write_file_text", [K_TY_PTR, K_TY_PTR], [K_TY_I1])
     let bb_open = fb.alloc_bb()
     let bb_wr = fb.alloc_bb()

@@ -28,56 +28,56 @@ import formats as vllm_scheduler
 import std.os.env
 import std.os.net
 
-pub const VLLM_MAX_BATCH Int = 32
-pub const VLLM_MAX_PREFILL Int = 512
-pub const VLLM_MAX_BLKS_PER_SEQ Int = 64
+pub const VLLM_MAX_BATCH int = 32
+pub const VLLM_MAX_PREFILL int = 512
+pub const VLLM_MAX_BLKS_PER_SEQ int = 64
 
 pub record VllmReq {
-    req_id        Int
-    client_fd     Int
-    stream        Bool
-    is_comp       Bool
-    prompt_tokens List[Int]
-    gen_tokens    List[Int]
-    max_tokens    Int
-    block_table   List[Int]
-    seq_len       Int
-    cached_len    Int
-    last_tok      Int
-    t_arrive_ms   Float
-    t_first_ms    Float
+    req_id        int
+    client_fd     int
+    stream        bool
+    is_comp       bool
+    prompt_tokens List[int]
+    gen_tokens    List[int]
+    max_tokens    int
+    block_table   List[int]
+    seq_len       int
+    cached_len    int
+    last_tok      int
+    t_arrive_ms   float
+    t_first_ms    float
 }
 
 pub record PendingHttpConn {
-    fd  Int
+    fd  int
     buf Bytes
 }
 
 pub record PureVllmEngine {
-    mmap_buf   Int
+    mmap_buf   int
     meta       pure_gguf.GgufModelMeta
     model      LlamaModel
     ctx        GpuContext
     pool       vllm_scheduler.PagedBlockPool
-    num_blocks Int
+    num_blocks int
     // Persistent I/O & PagedAttention metadata buffers
-    b_x        Int
-    b_logits   Int
-    b_kpool    Int
-    b_vpool    Int
-    b_pids     Int
-    b_pos      Int
-    b_slots    Int
-    b_bt       Int
-    b_slens    Int
+    b_x        int
+    b_logits   int
+    b_kpool    int
+    b_vpool    int
+    b_pids     int
+    b_pos      int
+    b_slots    int
+    b_bt       int
+    b_slens    int
     // Telemetry
-    total_reqs     Int
-    total_gen_toks Int
-    total_pref_ms  Float
-    total_dec_ms   Float
+    total_reqs     int
+    total_gen_toks int
+    total_pref_ms  float
+    total_dec_ms   float
 }
 
-pub fn pure_vllm_load(model_path Text, num_blocks Int) Result[PureVllmEngine, Text] {
+pub fn pure_vllm_load(model_path Text, num_blocks int) Result[PureVllmEngine, Text] {
     let pipes = ai_compile_pipelines()?
     let mmap_buf = gpu_mmap_file(model_path)
     if mmap_buf == 0 {
@@ -177,7 +177,7 @@ pub fn pure_vllm_free(e PureVllmEngine) {
 }
 
 /// Prefix-Cached PagedAttention Prompt Prefill via composed `LlamaModel` (`Sequential` of 16 `LlamaBlock`s)!
-pub fn vllm_prefill_seq(inout eng PureVllmEngine, inout req VllmReq) Bool {
+pub fn vllm_prefill_seq(inout eng PureVllmEngine, inout req VllmReq) bool {
     let n_prompt = len(req.prompt_tokens)
     if n_prompt <= 0 || n_prompt > VLLM_MAX_PREFILL { return false }
 
@@ -204,23 +204,23 @@ pub fn vllm_prefill_seq(inout eng PureVllmEngine, inout req VllmReq) Bool {
     }
 
     // 2. Upload uncached token IDs, positions, paged slot map, and block table
-    var tok_i32 List[Int32] = List.filled(n_new, 0.as!(Int32))
-    var pos_i32 List[Int32] = List.filled(n_new, 0.as(Int32))
-    var slot_i32 List[Int32] = List.filled(n_new, 0.as(Int32))
+    var tok_i32 List[i32] = List.filled(n_new, 0.as!(i32))
+    var pos_i32 List[i32] = List.filled(n_new, 0.as(i32))
+    var slot_i32 List[i32] = List.filled(n_new, 0.as(i32))
     var i = 0
     while i < n_new {
         let pos = cached_len + i
         let bi = pos / vllm_scheduler.KV_BLOCK_SIZE
         let off = pos - bi * vllm_scheduler.KV_BLOCK_SIZE
-        tok_i32[i] = req.prompt_tokens[pos].as!(Int32)
-        pos_i32[i] = pos.as!(Int32)
-        slot_i32[i] = (bt[bi] * vllm_scheduler.KV_BLOCK_SIZE + off).as!(Int32)
+        tok_i32[i] = req.prompt_tokens[pos].as!(i32)
+        pos_i32[i] = pos.as!(i32)
+        slot_i32[i] = (bt[bi] * vllm_scheduler.KV_BLOCK_SIZE + off).as!(i32)
         i += 1
     }
-    var bt_i32 List[Int32] = List.filled(len(bt), 0.as(Int32))
+    var bt_i32 List[i32] = List.filled(len(bt), 0.as(i32))
     var bi = 0
     while bi < len(bt) {
-        bt_i32[bi] = bt[bi].as!(Int32)
+        bt_i32[bi] = bt[bi].as!(i32)
         bi += 1
     }
 
@@ -244,7 +244,7 @@ pub fn vllm_prefill_seq(inout eng PureVllmEngine, inout req VllmReq) Bool {
     gpu_cmd_commit_wait()
 
     let tok_out = gpu_buf_read_i32(eng.ctx.b_tok, 0, 1)
-    let first_tok = tok_out[0].as(Int)
+    let first_tok = tok_out[0].as(int)
     let t1 = gpu_now_ms()
 
     // 4. Seal every newly populated full 16-token prompt block into the Radix Prefix Cache!
@@ -271,15 +271,15 @@ pub fn vllm_prefill_seq(inout eng PureVllmEngine, inout req VllmReq) Bool {
 
 /// Executes ONE Continuous-Batching Decode Iteration across ALL `B = len(active)` sequences simultaneously
 /// via the exact same composed `LlamaModel` (`Sequential` of 16 `LlamaBlock`s)!
-pub fn vllm_decode_batch(inout eng PureVllmEngine, inout active List[VllmReq]) List[Int] {
+pub fn vllm_decode_batch(inout eng PureVllmEngine, inout active List[VllmReq]) List[int] {
     let b = len(active)
     if b <= 0 { return [] }
 
-    var tok_i32 List[Int32] = List.filled(b, 0.as(Int32))
-    var pos_i32 List[Int32] = List.filled(b, 0.as(Int32))
-    var slot_i32 List[Int32] = List.filled(b, 0.as(Int32))
-    var slen_i32 List[Int32] = List.filled(b, 0.as(Int32))
-    var bt_i32 List[Int32] = List.filled(b * VLLM_MAX_BLKS_PER_SEQ, 0.as(Int32))
+    var tok_i32 List[i32] = List.filled(b, 0.as(i32))
+    var pos_i32 List[i32] = List.filled(b, 0.as(i32))
+    var slot_i32 List[i32] = List.filled(b, 0.as(i32))
+    var slen_i32 List[i32] = List.filled(b, 0.as(i32))
+    var bt_i32 List[i32] = List.filled(b * VLLM_MAX_BLKS_PER_SEQ, 0.as(i32))
 
     var si = 0
     while si < b {
@@ -296,14 +296,14 @@ pub fn vllm_decode_batch(inout eng PureVllmEngine, inout active List[VllmReq]) L
             }
         }
         let phys_blk = if bi < len(bt) { bt[bi] } else { bt[len(bt) - 1] }
-        tok_i32[si] = r.last_tok.as!(Int32)
-        pos_i32[si] = pos.as!(Int32)
-        slot_i32[si] = (phys_blk * vllm_scheduler.KV_BLOCK_SIZE + off).as!(Int32)
+        tok_i32[si] = r.last_tok.as!(i32)
+        pos_i32[si] = pos.as!(i32)
+        slot_i32[si] = (phys_blk * vllm_scheduler.KV_BLOCK_SIZE + off).as!(i32)
         r.seq_len = pos + 1
-        slen_i32[si] = r.seq_len.as!(Int32)
+        slen_i32[si] = r.seq_len.as!(i32)
         var j = 0
         while j < len(bt) && j < VLLM_MAX_BLKS_PER_SEQ {
-            bt_i32[si * VLLM_MAX_BLKS_PER_SEQ + j] = bt[j].as!(Int32)
+            bt_i32[si * VLLM_MAX_BLKS_PER_SEQ + j] = bt[j].as!(i32)
             j += 1
         }
         active[si] = r
@@ -325,7 +325,7 @@ pub fn vllm_decode_batch(inout eng PureVllmEngine, inout active List[VllmReq]) L
 
     gpu_cmd_begin()
     let x = if b == 1 {
-        eng.model.embed.forward_single(eng.ctx, tok_i32[0].as(Int), x_dst)
+        eng.model.embed.forward_single(eng.ctx, tok_i32[0].as(int), x_dst)
     } else {
         eng.model.embed.forward_batch(eng.ctx, eng.b_pids, b, x_dst)
     }
@@ -336,22 +336,22 @@ pub fn vllm_decode_batch(inout eng PureVllmEngine, inout active List[VllmReq]) L
     let t1 = gpu_now_ms()
     eng.total_dec_ms = eng.total_dec_ms + (t1 - t0)
 
-    var out List[Int] = []
+    var out List[int] = []
     var k = 0
     while k < b {
-        out = push(out, toks_i32[k].as(Int))
+        out = push(out, toks_i32[k].as(int))
         k += 1
     }
     out
 }
 
-pure fn vllm_is_eos(meta pure_gguf.GgufModelMeta, tok Int) Bool {
+pure fn vllm_is_eos(meta pure_gguf.GgufModelMeta, tok int) bool {
     tok == meta.eos_id || tok == 128001 || tok == 128009
 }
 
 @derive(Serialize)
 record VllmCompChoice {
-    index         Int
+    index         int
     text          Text
     finish_reason Option[Text] = None
 }
@@ -364,7 +364,7 @@ record VllmChatDelta {
 
 @derive(Serialize)
 record VllmChatChunkChoice {
-    index         Int
+    index         int
     delta         VllmChatDelta
     finish_reason Option[Text] = None
 }
@@ -377,24 +377,24 @@ record VllmChatMsg {
 
 @derive(Serialize)
 record VllmChatFinalChoice {
-    index         Int
+    index         int
     message       VllmChatMsg
     finish_reason Text
 }
 
 @derive(Serialize)
 record VllmUsage {
-    prompt_tokens     Int
-    completion_tokens Int
-    total_tokens      Int
+    prompt_tokens     int
+    completion_tokens int
+    total_tokens      int
 }
 
 @derive(Serialize)
 record VllmCachedUsage {
-    prompt_tokens     Int
-    completion_tokens Int
-    total_tokens      Int
-    cached_tokens     Int
+    prompt_tokens     int
+    completion_tokens int
+    total_tokens      int
+    cached_tokens     int
 }
 
 @derive(Serialize)
@@ -454,12 +454,12 @@ record VllmHealthResp {
     status         Text
     engine         Text
     model          Text
-    rss_mb         Int
-    active         Int
-    waiting        Int
-    blocks_used    Int
-    blocks_total   Int
-    prefix_hit_pct Int
+    rss_mb         int
+    active         int
+    waiting        int
+    blocks_used    int
+    blocks_total   int
+    prefix_hit_pct int
 }
 
 @derive(Serialize)
@@ -478,38 +478,38 @@ record VllmModelsResp {
 @derive(Serialize)
 record VllmMetricsResp {
     engine              Text
-    total_reqs          Int
-    total_gen_toks      Int
-    cache_hits          Int
-    cache_misses        Int
-    cached_tokens_saved Int
-    blocks_used         Int
-    blocks_cached       Int
-    arena_peak_kb       Int
-    rss_mb              Int
+    total_reqs          int
+    total_gen_toks      int
+    cache_hits          int
+    cache_misses        int
+    cached_tokens_saved int
+    blocks_used         int
+    blocks_cached       int
+    arena_peak_kb       int
+    rss_mb              int
 }
 
 @derive(Serialize)
 record VllmBenchMetric {
     engine           Text
-    load_ms          Float
-    b1_ttft_ms       Float
-    b1_tps           Float
-    b4_tps           Float
-    b8_tps           Float
-    b16_tps          Float
-    prefix_cold_ms   Float
-    prefix_warm_ms   Float
-    prefix_saved_tok Int
-    arena_peak_kb    Int
-    rss_mb           Int
+    load_ms          float
+    b1_ttft_ms       float
+    b1_tps           float
+    b4_tps           float
+    b8_tps           float
+    b16_tps          float
+    prefix_cold_ms   float
+    prefix_warm_ms   float
+    prefix_saved_tok int
+    arena_peak_kb    int
+    rss_mb           int
 }
 
 // =========================================================================
 // OpenAI-Compatible Non-Blocking HTTP/1.1 + SSE Continuous-Batching Server
 // =========================================================================
 
-fn vllm_write_all(fd Int, s Text) Bool {
+fn vllm_write_all(fd int, s Text) bool {
     let total = len(s)
     var off = 0
     var retries = 0
@@ -528,7 +528,7 @@ fn vllm_write_all(fd Int, s Text) Bool {
     true
 }
 
-fn vllm_send_http(fd Int, status Int, reason Text, ctype Text, body Text) {
+fn vllm_send_http(fd int, status int, reason Text, ctype Text, body Text) {
     let hdr = "HTTP/1.1 " ++ txt.from_int(status) ++ " " ++ reason ++
     "\r\nContent-Type: " ++ ctype ++
     "\r\nAccess-Control-Allow-Origin: *" ++
@@ -540,12 +540,12 @@ fn vllm_send_http(fd Int, status Int, reason Text, ctype Text, body Text) {
     }
 }
 
-fn vllm_send_sse_headers(fd Int) Bool {
+fn vllm_send_sse_headers(fd int) bool {
     let hdr = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\nAccess-Control-Allow-Origin: *\r\nConnection: close\r\n\r\n"
     vllm_write_all(fd, hdr)
 }
 
-fn vllm_send_sse_chunk(fd Int, req_id Int, is_comp Bool, piece Text) Bool {
+fn vllm_send_sse_chunk(fd int, req_id int, is_comp bool, piece Text) bool {
     let body = if is_comp {
         json.to_json_string(VllmCompChunk {
                 id = f"cmpl-{req_id}",
@@ -568,7 +568,7 @@ fn vllm_send_sse_chunk(fd Int, req_id Int, is_comp Bool, piece Text) Bool {
     vllm_write_all(fd, f"data: {body}\n\n")
 }
 
-fn vllm_send_sse_done(fd Int, req_id Int, is_comp Bool, prompt_toks Int, gen_toks Int) {
+fn vllm_send_sse_done(fd int, req_id int, is_comp bool, prompt_toks int, gen_toks int) {
     let u = VllmUsage {
         prompt_tokens = prompt_toks,
         completion_tokens = gen_toks,
@@ -598,7 +598,7 @@ fn vllm_send_sse_done(fd Int, req_id Int, is_comp Bool, prompt_toks Int, gen_tok
     vllm_write_all(fd, f"data: {body}\n\ndata: [DONE]\n\n")
 }
 
-fn vllm_send_final_json(fd Int, req_id Int, is_comp Bool, text Text, prompt_toks Int, gen_toks Int, cached_toks Int) {
+fn vllm_send_final_json(fd int, req_id int, is_comp bool, text Text, prompt_toks int, gen_toks int, cached_toks int) {
     let u = VllmCachedUsage {
         prompt_tokens = prompt_toks,
         completion_tokens = gen_toks,
@@ -629,7 +629,7 @@ fn vllm_send_final_json(fd Int, req_id Int, is_comp Bool, text Text, prompt_toks
     vllm_send_http(fd, 200, "OK", "application/json", body)
 }
 
-pure fn parse_openai_req(meta pure_gguf.GgufModelMeta, body Text, is_comp Bool) (List[Int], Int, Bool) {
+pure fn parse_openai_req(meta pure_gguf.GgufModelMeta, body Text, is_comp bool) (List[int], int, bool) {
     var sys_msg = "You are a concise and accurate computer science assistant."
     var user_msg = ""
     var raw_prompt = ""
@@ -677,7 +677,7 @@ pure fn parse_openai_req(meta pure_gguf.GgufModelMeta, body Text, is_comp Bool) 
     }
 
     let toks = if is_comp {
-        var ids List[Int] = [meta.bos_id]
+        var ids List[int] = [meta.bos_id]
         let enc = pure_gguf.gguf_encode_segment(meta, raw_prompt)
         var j = 0
         while j < len(enc) {
@@ -691,7 +691,7 @@ pure fn parse_openai_req(meta pure_gguf.GgufModelMeta, body Text, is_comp Bool) 
     (toks, max_toks, stream)
 }
 
-fn decode_req_text(meta pure_gguf.GgufModelMeta, toks List[Int]) Text {
+fn decode_req_text(meta pure_gguf.GgufModelMeta, toks List[int]) Text {
     var tb = builder.TextBuilder.new()
     var i = 0
     while i < len(toks) {
@@ -701,7 +701,7 @@ fn decode_req_text(meta pure_gguf.GgufModelMeta, toks List[Int]) Text {
     tb.finish()
 }
 
-pub fn run_pure_vllm_server() Int {
+pub fn run_pure_vllm_server() int {
     let model_env = env.Env.get("PURE_LLAMA_MODEL").unwrap_or("")
     let model_path = if len(model_env) > 0 { model_env } else { "/tmp/models/v14/Llama-3.2-1B-Instruct-Q8_0.gguf" }
     let addr_env = env.Env.get("TAUT_VLLM_ADDR").unwrap_or("")
@@ -807,7 +807,7 @@ pub fn run_pure_vllm_server() Int {
                 r_guard += 1
             }
 
-            var parsed_hreq Option[(http.HttpRequest, Int)] = None
+            var parsed_hreq Option[(http.HttpRequest, int)] = None
             if http.http_message_ready(c.buf) {
                 parsed_hreq = http.parse_http_request(c.buf.to_text())
             }
@@ -1040,10 +1040,10 @@ fn run_batch_level(
     inout eng PureVllmEngine,
     sys_msg Text,
     prompts List[Text],
-    batch_size Int,
-    max_tokens Int,
-    reset_cache Bool,
-) (Float, Float, Float, Int, Int, Text) {
+    batch_size int,
+    max_tokens int,
+    reset_cache bool,
+) (float, float, float, int, int, Text) {
     if reset_cache {
         eng.pool = vllm_scheduler.kv_pool_new(eng.num_blocks)
     }
@@ -1122,19 +1122,19 @@ fn run_batch_level(
     let e2e_ms = t_end - t_start
     let dec_gen = total_gen - batch_size
     let dec_tps = if dec_ms > 0.1 && dec_gen > 0 {
-        ((dec_gen.as(Float)) * 1000.0) / dec_ms
+        ((dec_gen.as(float)) * 1000.0) / dec_ms
     } else {
         0.0
     }
     let e2e_tps = if e2e_ms > 0.1 {
-        ((total_gen.as(Float)) * 1000.0) / e2e_ms
+        ((total_gen.as(float)) * 1000.0) / e2e_ms
     } else {
         0.0
     }
-    (prefill_total_ms / (batch_size.as(Float)), dec_tps, e2e_tps, total_gen, total_cached, first_reply)
+    (prefill_total_ms / (batch_size.as(float)), dec_tps, e2e_tps, total_gen, total_cached, first_reply)
 }
 
-pub fn run_pure_vllm_bench() Int {
+pub fn run_pure_vllm_bench() int {
     let model_env = env.Env.get("PURE_LLAMA_MODEL").unwrap_or("")
     let model_path = if len(model_env) > 0 { model_env } else { "/tmp/models/v14/Llama-3.2-1B-Instruct-Q8_0.gguf" }
 

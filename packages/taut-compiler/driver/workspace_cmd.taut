@@ -14,16 +14,16 @@ import taut_verify_pure
 
 pub record CovFileSpan {
     pub path       Text
-    pub start_off  Int
-    pub line_cnt   Int
-    pub start_byte Int
-    pub end_byte   Int
+    pub start_off  int
+    pub line_cnt   int
+    pub start_byte int
+    pub end_byte   int
 }
 
 pub record BundledPackage {
     pub pkg_name        Text
-    pub files_bundled   Int
-    pub modules_loaded  Int
+    pub files_bundled   int
+    pub modules_loaded  int
     pub source          Text
     pub embeds          List[mir.MirEmbedBlob]
     pub file_spans      List[CovFileSpan]
@@ -35,7 +35,7 @@ pub record BundledPackage {
 record ModSymEntry {
     mod_key  Text
     sym_name Text
-    is_pub   Bool
+    is_pub   bool
 }
 
 record QualTarget {
@@ -44,13 +44,13 @@ record QualTarget {
 }
 
 record ByteCut {
-    start Int
-    end   Int
+    start int
+    end   int
 }
 
 record WsByteEdit {
-    start Int
-    end   Int
+    start int
+    end   int
     repl  Text
 }
 
@@ -85,7 +85,7 @@ pure fn ws_add_priv_rename(inout renames List[PrivRename], mod_key Text, sym_nam
     }
 }
 
-pure fn should_inline_std_module(mod_key Text) Bool {
+pure fn should_inline_std_module(mod_key Text) bool {
     mod_key == "std.math.bigint"
 }
 
@@ -99,7 +99,7 @@ pure fn module_key_default_alias(mod_key Text) Text {
     }
 }
 
-pure fn ws_count_newlines(s Text) Int
+pure fn ws_count_newlines(s Text) int
     ensures result >= 0
 {
     var n = 0
@@ -125,7 +125,7 @@ pure fn ws_keep_newlines(s Text) Text {
     b.finish()
 }
 
-pure fn ws_text_list_has(xs List[Text], item Text) Bool {
+pure fn ws_text_list_has(xs List[Text], item Text) bool {
     var i = 0
     while i < xs.len() {
         if xs[i] == item { return true }
@@ -134,7 +134,7 @@ pure fn ws_text_list_has(xs List[Text], item Text) Bool {
     false
 }
 
-pure fn ws_find_sym_in_mod(syms List[ModSymEntry], mod_key Text, sym_name Text) Int {
+pure fn ws_find_sym_in_mod(syms List[ModSymEntry], mod_key Text, sym_name Text) int {
     var i = 0
     while i < syms.len() {
         if syms[i].mod_key == mod_key && syms[i].sym_name == sym_name {
@@ -145,7 +145,7 @@ pure fn ws_find_sym_in_mod(syms List[ModSymEntry], mod_key Text, sym_name Text) 
     -1
 }
 
-pure fn ws_find_sym_other_mod_idx(syms List[ModSymEntry], cur_mod Text, sym_name Text) Int {
+pure fn ws_find_sym_other_mod_idx(syms List[ModSymEntry], cur_mod Text, sym_name Text) int {
     var i = 0
     while i < syms.len() {
         if syms[i].sym_name == sym_name && syms[i].mod_key != cur_mod {
@@ -173,8 +173,8 @@ pure fn ws_push_sym_checked(
     entry_mod_key Text,
     mod_key Text,
     sym_name Text,
-    is_pub Bool
-) Result[Bool, Text] {
+    is_pub bool
+) Result[bool, Text] {
     if sym_name.is_empty() || sym_name == "main" {
         return Ok(true)
     }
@@ -213,7 +213,7 @@ pure fn collect_file_top_level_syms(
     prog syntax.ProgramNode,
     inout syms List[ModSymEntry],
     inout renames List[PrivRename]
-) Result[Bool, Text] {
+) Result[bool, Text] {
     var i = 0
     while i < prog.decls.len() {
         let did = prog.decls[i].raw()
@@ -312,11 +312,11 @@ pure fn collect_file_bound_names(arena syntax.AstArena) List[Text] {
     out
 }
 
-pure fn ws_is_trivia_tok(tok syntax.Token) Bool {
+pure fn ws_is_trivia_tok(tok syntax.Token) bool {
     tok.is_kind(syntax.TokKind.Newline) || tok.is_kind(syntax.TokKind.DocComment)
 }
 
-pure fn ws_pos_in_edits(cuts List[WsByteEdit], pos Int) Bool {
+pure fn ws_pos_in_edits(cuts List[WsByteEdit], pos int) bool {
     var i = 0
     while i < cuts.len() {
         if pos >= cuts[i].start && pos < cuts[i].end {
@@ -495,8 +495,8 @@ pure fn ws_find_foreign_private_mod(syms List[ModSymEntry], cur_mod Text, sym_na
 /// declared anywhere inside a single top-level declaration's AST span `[decl_start, decl_end]`.
 pure fn collect_decl_local_bindings(
     arena syntax.AstArena,
-    decl_start Int,
-    decl_end Int
+    decl_start int,
+    decl_end int
 ) List[Text] {
     var out List[Text] = []
     var di = 0
@@ -575,7 +575,7 @@ pure fn collect_decl_local_bindings(
 }
 
 /// Finds the enclosing top-level declaration span `(start, end)` containing byte offset `pos`.
-pure fn find_enclosing_decl_span(arena syntax.AstArena, prog syntax.ProgramNode, pos Int) (Int, Int) {
+pure fn find_enclosing_decl_span(arena syntax.AstArena, prog syntax.ProgramNode, pos int) (int, int) {
     var i = 0
     while i < prog.decls.len() {
         let did = prog.decls[i].raw()
@@ -603,8 +603,8 @@ pure fn check_fstr_interp_tokens_indexed(
     inout dlocals WsDeclLocalsIndex,
     arena syntax.AstArena,
     prog syntax.ProgramNode,
-    tstart Int
-) Result[Bool, Text] {
+    tstart int
+) Result[bool, Text] {
     let itoks = match syntax.Lexer.tokenize(interp_src) {
         Ok(ts) => ts
         Err(se) => {
@@ -659,7 +659,7 @@ pure fn rewrite_inlined_file_ast_aware_indexed(
     lf loader.LoadedFile,
     qts List[QualTarget],
     sym_tbl WsSymTable,
-    strip_main Bool
+    strip_main bool
 ) Result[Text, Text] {
     // 1. Reject local/top-level shadowing of any inlined module qualifier in this file
     if qts.len() > 0 {
@@ -683,7 +683,7 @@ pure fn rewrite_inlined_file_ast_aware_indexed(
         lf.path, lf.source, lf.arena, lf.program
     )?
     var init_cuts List[WsByteEdit] = []
-    var dropped_starts List[Int] = []
+    var dropped_starts List[int] = []
     var di = 0
     while di < lf.program.decls.len() {
         let did = lf.program.decls[di].raw()
@@ -948,7 +948,7 @@ impl CompilerPipeline {
     pub fn bundle_entry_path(
         path Text,
         std_override Text,
-        include_tests Bool
+        include_tests bool
     ) Result[BundledPackage, Text]
         ensures match result { Ok(bp) => bp.files_bundled >= 1 && path.len() > 0, Err(_) => true }
     {
@@ -963,7 +963,7 @@ impl CompilerPipeline {
     pub fn bundle_entry_path_with_opts(
         path Text,
         opts CompileOptions,
-        include_tests Bool
+        include_tests bool
     ) Result[BundledPackage, Text]
         ensures match result { Ok(bp) => bp.files_bundled >= 1 && path.len() > 0, Err(_) => true }
     {
@@ -1025,7 +1025,7 @@ impl CompilerPipeline {
     pub fn bundle_package_dir(
         pkg_dir Text,
         std_override Text,
-        include_tests Bool
+        include_tests bool
     ) Result[BundledPackage, Text]
         ensures match result { Ok(bp) => bp.files_bundled >= 1, Err(_) => true }
     {
@@ -1042,7 +1042,7 @@ impl CompilerPipeline {
         pkg_dir Text,
         entry_file Text,
         std_override Text,
-        include_tests Bool
+        include_tests bool
     ) Result[BundledPackage, Text]
         ensures match result { Ok(bp) => bp.files_bundled >= 1, Err(_) => true }
     {
@@ -1057,7 +1057,7 @@ impl CompilerPipeline {
         pkg_dir Text,
         entry_file Text,
         opts CompileOptions,
-        include_tests Bool
+        include_tests bool
     ) Result[BundledPackage, Text]
         ensures match result { Ok(bp) => bp.files_bundled >= 1, Err(_) => true }
     {
@@ -1090,7 +1090,7 @@ impl CompilerPipeline {
         let entry_mod_key = proj.manifest.name.replace_all("-", "_")
         // 1. Collect modules & files to inline in topological order + build O(1) cross-package symbol table
         var inlined_mod_keys List[Text] = []
-        var ordered_file_ids List[Int] = []
+        var ordered_file_ids List[int] = []
         var ordered_file_mods List[Text] = []
         var sym_tbl = WsSymTable.new()
         var all_embeds List[mir.MirEmbedBlob] = []

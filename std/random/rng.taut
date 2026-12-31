@@ -9,11 +9,11 @@ import std.core as types
 import std.mem
 
 pub record Rng {
-    state Int
+    state int
 }
 
 @mem.no_heap
-pure fn splitmix_mix(s Int) Int {
+pure fn splitmix_mix(s int) int {
     var z = s
     z = wrapping_mul(z ^ ((z >> 30) & 17179869183), -4658895280553007687)
     z = wrapping_mul(z ^ ((z >> 27) & 137438953471), -7723592293110705685)
@@ -23,14 +23,14 @@ pure fn splitmix_mix(s Int) Int {
 impl Rng {
     /// Creates a deterministic PRNG stream initialized with `seed`.
     @inline
-    pub pure fn from_seed(seed Int) Rng {
+    pub pure fn from_seed(seed int) Rng {
         Rng { state = seed }
     }
 
     /// Advances SplitMix64 state and returns the next 64-bit pseudo-random integer.
     @inline
     @mem.no_heap
-    pub pure fn next_int(inout self) Int
+    pub pure fn next_int(inout self) int
         ensures old(self.state) < -2177342782468422677 || self.state == old(self.state) - 7046029254386353131
         ensures old(self.state) >= -2177342782468422677 || self.state >= 2177342782468422677
     {
@@ -49,7 +49,7 @@ impl Rng {
 
     /// Returns a 63-bit non-negative pseudo-random integer in `[0, i64::MAX]`.
     @mem.no_heap
-    pub pure fn next_non_neg(inout self) types.NonNegative[Int]
+    pub pure fn next_non_neg(inout self) types.NonNegative[int]
         ensures result >= 0 && result <= 9223372036854775807
     {
         let raw = self.next_int() & 9223372036854775807
@@ -58,7 +58,7 @@ impl Rng {
 
     /// Returns a uniform pseudo-random boolean.
     @mem.no_heap
-    pub pure fn next_bool(inout self) Bool
+    pub pure fn next_bool(inout self) bool
         ensures old(self.state) < -2177342782468422677 || self.state == old(self.state) - 7046029254386353131
         ensures old(self.state) >= -2177342782468422677 || self.state >= 2177342782468422677
     {
@@ -75,7 +75,7 @@ impl Rng {
 
     /// Returns a uniform integer in `[0, bound)` (rejection-sampled to eliminate modulo bias).
     @mem.no_heap
-    pub pure fn next_bounded(inout self, bound types.Positive[Int]) types.NonNegative[Int]
+    pub pure fn next_bounded(inout self, bound types.Positive[int]) types.NonNegative[int]
         ensures result >= 0 && result < bound
     {
         if bound == 1 {
@@ -83,7 +83,7 @@ impl Rng {
         }
         let max_val = 9223372036854775807
         let limit = max_val - (max_val % bound)
-        var x Int = self.next_non_neg()
+        var x int = self.next_non_neg()
         while x >= limit
             invariant x >= 0
         {
@@ -97,7 +97,7 @@ impl Rng {
     /// Uses unbiased `next_bounded` when `hi - lo <= i64::MAX`, and unbiased 64-bit
     /// rejection sampling (expected <= 2 draws) for wider intervals `hi - lo > i64::MAX`.
     @mem.no_heap
-    pub pure fn range_int(inout self, lo Int, hi Int) Int
+    pub pure fn range_int(inout self, lo int, hi int) int
         requires lo < hi
         ensures result >= lo && result < hi
     {
@@ -134,12 +134,12 @@ impl Rng {
 
     /// Returns a uniform IEEE-754 `Float` in `[0.0, 1.0)` with 53 bits of significand precision.
     @mem.no_heap
-    pub pure fn next_float01(inout self) Float
+    pub pure fn next_float01(inout self) float
         ensures is_finite(result) && result >= 0.0 && result < 1.0
     {
         // 53-bit integer in [0, 2^53) divided by 2^53 (9007199254740992.0)
         let bits = self.next_non_neg() & 9007199254740991
-        let f = (bits.as(Float)) / 9007199254740992.0
+        let f = (bits.as(float)) / 9007199254740992.0
         if is_finite(f) && f >= 0.0 && f < 1.0 { f } else { 0.0 }
     }
 

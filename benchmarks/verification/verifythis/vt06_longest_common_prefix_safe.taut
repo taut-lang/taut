@@ -2,7 +2,7 @@
 // Provenance: Clean-room Taut port of VerifyThis 2012 Longest Common Prefix (`lcp`).
 // License: MIT
 
-pub pure fn longest_common_prefix(a List[Int], x Int, y Int) Int
+pub pure fn longest_common_prefix(a List[int], x int, y int) int
     requires len(a) <= 1000000
     requires 0 <= x && x <= len(a)
     requires 0 <= y && y <= len(a)
@@ -22,7 +22,7 @@ pub pure fn longest_common_prefix(a List[Int], x Int, y Int) Int
     l
 }
 
-pub fn main() Int {
+pub fn main() int {
     let a = [1, 2, 3, 9, 1, 2, 3, 7]
     assert longest_common_prefix(a, 0, 4) == 3
     assert longest_common_prefix(a, 0, 1) == 0

@@ -10,7 +10,7 @@ import std.os.io
 import std.text
 import taut_compiler.syntax
 
-pure fn sat_add_nonneg(a Int, b Int) Int {
+pure fn sat_add_nonneg(a int, b int) int {
     if a < 0 {
         return 0
     }
@@ -37,12 +37,12 @@ pure fn join_child_path(dir Text, name Text) Text {
 }
 
 pub record CorpusStats {
-    pub files_ok   Int
-    pub files_fail Int
-    pub decls      Int
-    pub stmts      Int
-    pub exprs      Int
-    pub nodes      Int
+    pub files_ok   int
+    pub files_fail int
+    pub decls      int
+    pub stmts      int
+    pub exprs      int
+    pub nodes      int
 }
 
 impl CorpusStats {
@@ -79,7 +79,7 @@ impl CompilerCli {
     }
 
     /// Recursively collects all `.taut` files under `target` (deterministic sorted traversal).
-    pub fn collect_taut_files(target Text, inout out List[Text], depth Int) {
+    pub fn collect_taut_files(target Text, inout out List[Text], depth int) {
         if depth > 24 {
             return
         }
@@ -160,11 +160,11 @@ impl CompilerCli {
 
     pub fn parse_one_file(
         file Text,
-        emit_json Bool,
-        emit_fmt Bool,
-        check_corpus Bool,
+        emit_json bool,
+        emit_fmt bool,
+        check_corpus bool,
         inout stats CorpusStats
-    ) Bool {
+    ) bool {
         match fs.read(file) {
             Err(_) => {
                 io.eprintln("error: could not read file `" ++ file ++ "`")
@@ -215,7 +215,7 @@ impl CompilerCli {
         }
     }
 
-    pub fn run(self, argv List[Text]) Int {
+    pub fn run(self, argv List[Text]) int {
         if len(argv) <= 1 {
             io.println(CompilerCli.usage())
             return 0
@@ -315,7 +315,7 @@ impl CompilerCli {
     }
 }
 
-pub fn main() Int {
+pub fn main() int {
     let cli = CompilerCli.new()
     cli.run(args.argv())
 }

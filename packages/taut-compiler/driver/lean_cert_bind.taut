@@ -27,15 +27,15 @@ record AuditedLeanThm {
 
 record BoundLinTerm {
     pub name  Text
-    pub coeff Int
+    pub coeff int
 }
 
 record BoundLinRow {
     pub terms List[BoundLinTerm]
-    pub rhs   Int
+    pub rhs   int
 }
 
-pure fn join_lean_toks(toks List[LeanLexTok], lo Int, hi Int) Text {
+pure fn join_lean_toks(toks List[LeanLexTok], lo int, hi int) Text {
     let b = text.TextBuilder.new()
     var i = if lo < 0 { 0 } else { lo }
     while i < hi && i < toks.len() {
@@ -48,7 +48,7 @@ pure fn join_lean_toks(toks List[LeanLexTok], lo Int, hi Int) Text {
     b.finish()
 }
 
-pure fn slice_lean_toks(toks List[LeanLexTok], lo Int, hi Int) List[LeanLexTok] {
+pure fn slice_lean_toks(toks List[LeanLexTok], lo int, hi int) List[LeanLexTok] {
     var out List[LeanLexTok] = []
     var i = if lo < 0 { 0 } else { lo }
     while i < hi && i < toks.len() {
@@ -58,19 +58,19 @@ pure fn slice_lean_toks(toks List[LeanLexTok], lo Int, hi Int) List[LeanLexTok] 
     out
 }
 
-pure fn is_top_decl_kw(t LeanLexTok) Bool {
+pure fn is_top_decl_kw(t LeanLexTok) bool {
     t.is_ident && t.text.match("structure" | "def" | "theorem" | "lemma" | "inductive" | "axiom")
 }
 
-pure fn is_open_delim(t LeanLexTok) Bool {
+pure fn is_open_delim(t LeanLexTok) bool {
     !t.is_ident && t.text.match("(" | "[" | "{")
 }
 
-pure fn is_close_delim(t LeanLexTok) Bool {
+pure fn is_close_delim(t LeanLexTok) bool {
     !t.is_ident && t.text.match(")" | "]" | "}")
 }
 
-pure fn find_matching_close(toks List[LeanLexTok], open_idx Int) Option[Int] {
+pure fn find_matching_close(toks List[LeanLexTok], open_idx int) Option[int] {
     if open_idx < 0 || open_idx >= toks.len() || !is_open_delim(toks[open_idx]) {
         return None
     }
@@ -168,7 +168,7 @@ pure fn find_audited_def(defs List[AuditedLeanDef], name Text) Option[AuditedLea
     None
 }
 
-pure fn binder_ty_is_prop(ty_toks List[LeanLexTok]) Bool {
+pure fn binder_ty_is_prop(ty_toks List[LeanLexTok]) bool {
     if ty_toks.len() == 0 { return false }
     if ty_toks.len() == 1 && ty_toks[0].is_ident { return false }
     if ty_toks.len() == 2 && ty_toks[0].is_ident && ty_toks[0].text == "List" && ty_toks[1].is_ident { return false }
@@ -349,8 +349,8 @@ pure fn record_update_field_equals_rhs(
     allowed_bases List[Text],
     field_path Text,
     expected_rhs Text,
-    depth Int
-) Bool
+    depth int
+) bool
     ensures depth > 8 => !result
 {
     if depth > 8 || btoks.len() == 0 || field_path.is_empty() {
@@ -446,7 +446,7 @@ pure fn frame_equality_justified_by_defs(
     defs List[AuditedLeanDef],
     g_lhs Text,
     g_rhs Text
-) Bool {
+) bool {
     // Form 1: `(apply_or_exec_fn p0 ...).field_path = rhs`
     if g_lhs.starts_with("(") {
         match g_lhs.find(").") {
@@ -492,22 +492,22 @@ pure fn frame_equality_justified_by_defs(
 // ============================================================================
 
 record BoundLinExpr {
-    pub const_val Int
+    pub const_val int
     pub terms     List[BoundLinTerm]
 }
 
-pure fn b_checked_add(a Int, b Int) Option[Int] {
+pure fn b_checked_add(a int, b int) Option[int] {
     if b > 0 && a > 9223372036854775807 - b { return None }
     if b < 0 && a < -9223372036854775808 - b { return None }
     Some(a + b)
 }
 
-pure fn b_checked_sub(a Int, b Int) Option[Int] {
+pure fn b_checked_sub(a int, b int) Option[int] {
     if b == -9223372036854775808 { return None }
     b_checked_add(a, 0 - b)
 }
 
-pure fn b_checked_mul(a Int, b Int) Option[Int] {
+pure fn b_checked_mul(a int, b int) Option[int] {
     if a == 0 || b == 0 { return Some(0) }
     if a == -1 && b == -9223372036854775808 { return None }
     if b == -1 && a == -9223372036854775808 { return None }
@@ -516,7 +516,7 @@ pure fn b_checked_mul(a Int, b Int) Option[Int] {
     Some(prod)
 }
 
-pure fn bound_lin_add_term(inout ts List[BoundLinTerm], nm Text, c Int) Bool {
+pure fn bound_lin_add_term(inout ts List[BoundLinTerm], nm Text, c int) bool {
     if c == 0 { return true }
     var i = 0
     while i < ts.len() {
@@ -534,7 +534,7 @@ pure fn bound_lin_add_term(inout ts List[BoundLinTerm], nm Text, c Int) Bool {
     true
 }
 
-pure fn bound_lin_canonical_row(a BoundLinExpr, b BoundLinExpr, strict Bool) Option[BoundLinRow] {
+pure fn bound_lin_canonical_row(a BoundLinExpr, b BoundLinExpr, strict bool) Option[BoundLinRow] {
     var ts List[BoundLinTerm] = []
     var i = 0
     while i < a.terms.len() {
@@ -583,7 +583,7 @@ pure fn bound_lin_canonical_row(a BoundLinExpr, b BoundLinExpr, strict Bool) Opt
     Some(BoundLinRow { terms = clean, rhs = rhs })
 }
 
-pure fn bound_parse_signed_int(s Text) Option[Int] {
+pure fn bound_parse_signed_int(s Text) Option[int] {
     let t = s.trim()
     if t.is_empty() { return None }
     var neg = false
@@ -631,7 +631,7 @@ pure fn bound_strip_parens(s Text) Text {
     cur
 }
 
-pure fn bound_find_op_d0(s Text, op Text) Option[Int] {
+pure fn bound_find_op_d0(s Text, op Text) Option[int] {
     let n = s.len()
     let m = op.len()
     if m == 0 || m > n { return None }
@@ -651,7 +651,7 @@ pure fn bound_find_op_d0(s Text, op Text) Option[Int] {
     None
 }
 
-pure fn bound_parse_lin_expr(raw Text, depth Int) Option[BoundLinExpr] {
+pure fn bound_parse_lin_expr(raw Text, depth int) Option[BoundLinExpr] {
     if depth > 24 { return None }
     let s = bound_strip_parens(raw)
     if s.is_empty() { return None }
@@ -761,7 +761,7 @@ pure fn bound_parse_lin_expr(raw Text, depth Int) Option[BoundLinExpr] {
 }
 
 /// Parses a Lean 4 linear comparison/conjunction proposition string into canonical `BoundLinRow`s.
-pure fn bound_collect_lean_cmp_rows(raw Text, polarity Bool, inout out List[BoundLinRow], depth Int) Bool {
+pure fn bound_collect_lean_cmp_rows(raw Text, polarity bool, inout out List[BoundLinRow], depth int) bool {
     if depth > 16 { return false }
     let s = bound_strip_parens(raw)
     if s.is_empty() { return false }
@@ -786,7 +786,7 @@ pure fn bound_collect_lean_cmp_rows(raw Text, polarity Bool, inout out List[Boun
         }
     }
     // Identify comparison operator at depth 0
-    let ops List[(Text, Text, Int)] = [
+    let ops List[(Text, Text, int)] = [
         (" ≤ ", "le", 5),
         (" <= ", "le", 4),
         (" ≥ ", "ge", 5),
@@ -845,7 +845,7 @@ pure fn bound_collect_lean_cmp_rows(raw Text, polarity Bool, inout out List[Boun
     false
 }
 
-pure fn bound_rows_equal(a BoundLinRow, b BoundLinRow) Bool {
+pure fn bound_rows_equal(a BoundLinRow, b BoundLinRow) bool {
     if a.rhs != b.rhs || a.terms.len() != b.terms.len() {
         return false
     }
@@ -859,7 +859,7 @@ pure fn bound_rows_equal(a BoundLinRow, b BoundLinRow) Bool {
     true
 }
 
-pure fn bound_row_list_contains(rows List[BoundLinRow], target BoundLinRow) Bool {
+pure fn bound_row_list_contains(rows List[BoundLinRow], target BoundLinRow) bool {
     var i = 0
     while i < rows.len() {
         if bound_rows_equal(rows[i], target) {
@@ -933,19 +933,19 @@ pure fn parse_json_farkas_rows(step json.JsonValue) Option[List[BoundLinRow]] {
     Some(out)
 }
 
-pure fn parse_json_int_matrix(v json.JsonValue) Option[List[List[Int]]] {
+pure fn parse_json_int_matrix(v json.JsonValue) Option[List[List[int]]] {
     let rows = match v {
         json.JArr(xs) => xs
         json.JNull | json.JBool(_) | json.JInt(_) | json.JFloat(_) | json.JStr(_) | json.JObj(_) => { return None }
     }
-    var out List[List[Int]] = []
+    var out List[List[int]] = []
     var i = 0
     while i < rows.len() {
         let cl = match rows[i] {
             json.JArr(xs) => xs
             json.JNull | json.JBool(_) | json.JInt(_) | json.JFloat(_) | json.JStr(_) | json.JObj(_) => { return None }
         }
-        var r List[Int] = []
+        var r List[int] = []
         var j = 0
         while j < cl.len() {
             let n = cl[j].as_int() ?? return None
@@ -958,7 +958,7 @@ pure fn parse_json_int_matrix(v json.JsonValue) Option[List[List[Int]]] {
     Some(out)
 }
 
-pure fn int_matrices_equal(a List[List[Int]], b List[List[Int]]) Bool {
+pure fn int_matrices_equal(a List[List[int]], b List[List[int]]) bool {
     if a.len() != b.len() { return false }
     var i = 0
     while i < a.len() {
@@ -983,7 +983,7 @@ pure fn split_lean_ite_body(raw Text) Option[(Text, Text, Text)] {
     Some((s[3..tpos].trim(), s[d_add(tpos, 6)..epos].trim(), s[d_add(epos, 6)..s.len()].trim()))
 }
 
-pure fn split_goal_conjuncts_str(raw Text, inout out List[Text], depth Int) {
+pure fn split_goal_conjuncts_str(raw Text, inout out List[Text], depth int) {
     if depth > 16 { return }
     let s = bound_strip_parens(raw)
     match bound_find_op_d0(s, " ∧ ") {
@@ -1002,11 +1002,11 @@ pure fn split_goal_conjuncts_str(raw Text, inout out List[Text], depth Int) {
 /// Verifies semantic binding of a single obligation's mathematical certificate steps against
 /// its audited `.lean` token stream (rejects swapped, fabricated, or mismatched proofs!).
 pure fn verify_single_cert_semantic_steps(
-    idx Int,
+    idx int,
     thm_name Text,
     steps List[json.JsonValue],
     ftoks List[LeanLexTok]
-) Result[Bool, Text]
+) Result[bool, Text]
     ensures match result { Ok(_) => thm_name.len() > 0 && steps.len() > 0, Err(_) => true }
 {
     if thm_name.len() == 0 { return Err("cert #" ++ text.from_int(idx) ++ " empty theorem name") }

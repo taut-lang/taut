@@ -9,11 +9,11 @@ import std.text
 
 /// Options controlling `.kbc` v1 emission mode (hosted default vs. freestanding `--no-runtime`).
 pub record KbcEmitOptions {
-    pub freestanding  Bool
-    pub no_runtime    Bool
+    pub freestanding  bool
+    pub no_runtime    bool
     pub target_triple Text
-    pub target_c_main Bool
-    pub stack_promote Bool
+    pub target_c_main bool
+    pub stack_promote bool
 }
 
 impl KbcEmitOptions {
@@ -51,7 +51,7 @@ impl KbcEmitOptions {
     }
 
     /// Freestanding `--no-runtime` mode tailored to a specific `target_triple` and entry mode.
-    pub pure fn for_freestanding(target_triple Text, target_c_main Bool) KbcEmitOptions {
+    pub pure fn for_freestanding(target_triple Text, target_c_main bool) KbcEmitOptions {
         KbcEmitOptions {
             freestanding = true
             no_runtime = true
@@ -72,38 +72,38 @@ impl KbcEmitOptions {
         }
     }
 
-    pub pure fn is_freestanding(self) Bool {
+    pub pure fn is_freestanding(self) bool {
         self.freestanding || self.no_runtime
     }
 
     /// Target pointer/word width in bytes (`4` for RV32/ARM32/Thumb/Cortex-M/Xtensa/Wasm32; `8` for 64-bit).
-    pub pure fn ptr_bytes(self) Int
+    pub pure fn ptr_bytes(self) int
         ensures result == 4 || result == 8
     {
         if kbc_target_ptr_bytes(self.target_triple) == 4 { 4 } else { 8 }
     }
 
     /// Returns `true` iff this emission target is a 32-bit architecture (`ptr_bytes == 4`).
-    pub pure fn is_32bit(self) Bool {
+    pub pure fn is_32bit(self) bool {
         self.ptr_bytes() == 4
     }
 
     /// Native integer KBC wire type for machine words (`K_TY_I32` on 32-bit, `K_TY_I64` on 64-bit).
-    pub pure fn word_kty(self) Int
+    pub pure fn word_kty(self) int
         ensures result == K_TY_I32 || result == K_TY_I64
     {
         if self.is_32bit() { K_TY_I32 } else { K_TY_I64 }
     }
 
     /// Freestanding POD composite header size in bytes (`16` on 32-bit, `32` on 64-bit).
-    pub pure fn pod_header_bytes(self) Int
+    pub pure fn pod_header_bytes(self) int
         ensures result == 16 || result == 32
     {
         if self.is_32bit() { 16 } else { 32 }
     }
 
     /// Returns `true` iff the target supports IEEE-754 `f64` operations natively.
-    pub pure fn supports_f64(self) Bool
+    pub pure fn supports_f64(self) bool
         ensures self.target_triple.len() > 0 || result
     {
         if self.target_triple.len() == 0 {
@@ -113,7 +113,7 @@ impl KbcEmitOptions {
     }
 
     /// Returns `true` iff the target supports hardware `f32` operations natively.
-    pub pure fn supports_f32(self) Bool
+    pub pure fn supports_f32(self) bool
         ensures self.target_triple.len() > 0 || result
     {
         if self.target_triple.len() == 0 {
@@ -126,7 +126,7 @@ impl KbcEmitOptions {
 impl KbcRtSyms {
     /// Constructs a freestanding symbol table where all 37 hosted libc/runtime helpers are
     /// disabled (`-1`, rejected fail-closed by `KbcFnBuf.emit_call` if ever referenced).
-    pub pure fn freestanding(unit_enum_blob Int) KbcRtSyms {
+    pub pure fn freestanding(unit_enum_blob int) KbcRtSyms {
         KbcRtSyms {
             malloc_idx = -1
             realloc_idx = -1
@@ -201,7 +201,7 @@ impl KbcEmitter {
         self,
         m MirModule,
         opts KbcEmitOptions,
-        simd_ext_level Int
+        simd_ext_level int
     ) Result[Bytes, Text]
         ensures match result {
         Ok(_) => m.ptr_bits == 32 || m.ptr_bits == 64
@@ -254,7 +254,7 @@ impl KbcEmitter {
 /// Emits a zero-runtime freestanding `.kbc` v1 binary module with 0 libc/runtime helper imports,
 /// target-width (`4B` vs `8B`) pointer/POD layout, static `.rodata`/`.data`/`.bss`/custom sections,
 /// stack-allocated POD records/enums (`OP_STACK_SLOT`), and Stack-SRET POD returns.
-pure fn emit_freestanding_module_ext(m MirModule, opts KbcEmitOptions, simd_ext_level Int) Result[Bytes, Text]
+pure fn emit_freestanding_module_ext(m MirModule, opts KbcEmitOptions, simd_ext_level int) Result[Bytes, Text]
     ensures match result { Ok(_) => m.ptr_bits == 32 || m.ptr_bits == 64, Err(_) => true }
 {
     if m.ptr_bits != 32 && m.ptr_bits != 64 {
@@ -269,8 +269,8 @@ pure fn emit_freestanding_module_ext(m MirModule, opts KbcEmitOptions, simd_ext_
     let unit_blob_idx = m.strings.len() + m.data_blobs.len()
     let rt = KbcRtSyms.freestanding(if needs_unit_enums { unit_blob_idx } else { -1 })
 
-    var fn_sret_slots List[Int] = []
-    var fn_to_kbc List[Int] = []
+    var fn_sret_slots List[int] = []
+    var fn_to_kbc List[int] = []
     var emitted_fn_sections List[Text] = []
     var fi = 0
     while fi < user_nf {
@@ -360,12 +360,12 @@ pure fn emit_freestanding_module_ext(m MirModule, opts KbcEmitOptions, simd_ext_
 
 pure fn emit_freestanding_func(
     m MirModule,
-    fn_idx Int,
-    fn_sret_slots List[Int],
-    fn_to_kbc List[Int],
+    fn_idx int,
+    fn_sret_slots List[int],
+    fn_to_kbc List[int],
     rt KbcRtSyms,
     opts KbcEmitOptions,
-    simd_ext_level Int
+    simd_ext_level int
 ) Result[KbcFnBuf, Text]
     ensures match result { Ok(_) => fn_idx >= 0 && fn_idx < m.funcs.len(), Err(_) => true }
 {
@@ -383,7 +383,7 @@ pure fn emit_freestanding_func(
     let word_ty = opts.word_kty()
     let my_sret = if fn_idx >= 0 && fn_idx < fn_sret_slots.len() { fn_sret_slots[fn_idx] } else { 0 }
     let is_c_main = opts.target_c_main && mf.name == "main"
-    var ptys List[Int] = []
+    var ptys List[int] = []
     if my_sret > 0 {
         ptys.push(K_TY_PTR)
     }
@@ -393,7 +393,7 @@ pure fn emit_freestanding_func(
         pi = mir_inc(pi)
     }
     let raw_rty = kbc_type_of_mir(mf.ret_ty)
-    var rtys List[Int] = []
+    var rtys List[int] = []
     if is_c_main {
         rtys = [K_TY_I32]
     } else if my_sret > 0 {
@@ -455,9 +455,9 @@ pure fn emit_freestanding_func(
     // and static `OP_STACK_SLOT` buffers for all POD allocations & SRET call sites!
     fb.switch_to(0)
     discard mf.kbc_normalize_ffi_narrow_params(ptys, param_off, word_ty, fb, m2k, m2k_ty)?
-    var loc_slots List[Int] = []
-    var loc_pod_bufs List[Int] = []
-    var loc_pod_slots List[Int] = []
+    var loc_slots List[int] = []
+    var loc_pod_bufs List[int] = []
+    var loc_pod_slots List[int] = []
     var li = 0
     while li < mf.locals.len() {
         let lty = mf.locals[li].ty
@@ -503,8 +503,8 @@ pure fn emit_freestanding_func(
         li = mir_inc(li)
     }
 
-    var site_slots List[Int] = []
-    var site_eslots List[Int] = []
+    var site_slots List[int] = []
+    var site_eslots List[int] = []
     let pod_al = if is_32 { 4 } else { 8 }
     bi = 0
     while bi < mf.blocks.len() {
@@ -760,21 +760,21 @@ pure fn emit_freestanding_inst(
     m MirModule,
     mf MirFunc,
     ins MirInst,
-    m2k List[Int],
-    m2k_ty List[Int],
+    m2k List[int],
+    m2k_ty List[int],
     m2k_mty List[MirType],
-    loc_slots List[Int],
-    loc_pod_bufs List[Int],
-    loc_pod_slots List[Int],
-    site_slot Int,
-    site_eslots Int,
-    fn_sret_slots List[Int],
-    fn_to_kbc List[Int],
-    const_has List[Bool],
-    const_vals List[Int],
+    loc_slots List[int],
+    loc_pod_bufs List[int],
+    loc_pod_slots List[int],
+    site_slot int,
+    site_eslots int,
+    fn_sret_slots List[int],
+    fn_to_kbc List[int],
+    const_has List[bool],
+    const_vals List[int],
     rt KbcRtSyms,
-    simd_ext_level Int
-) Result[Int, Text]
+    simd_ext_level int
+) Result[int, Text]
     ensures match result { Ok(_) => !mf.is_extern, Err(_) => true }
 {
     if mf.is_extern {
@@ -917,7 +917,7 @@ pure fn emit_freestanding_inst(
                 return Err("freestanding --no-runtime fail-closed: unmapped callee `" ++ callee.name ++ "`")
             }
             let callee_sret = if cidx < fn_sret_slots.len() { fn_sret_slots[cidx] } else { 0 }
-            var cargs List[Int] = []
+            var cargs List[int] = []
             if callee_sret > 0 {
                 if site_slot < 0 {
                     return Err("freestanding --no-runtime fail-closed: missing SRET stack slot for `" ++ callee.name ++ "`")
@@ -1021,10 +1021,10 @@ pure fn mir_freestanding_op_forbidden_sym(op MirOpKind) Text {
 pure fn mir_check_freestanding_target_ty(
     ty MirType,
     target_triple Text,
-    allow_f64 Bool,
-    allow_f32 Bool,
+    allow_f64 bool,
+    allow_f32 bool,
     fn_name Text
-) Result[Bool, Text] {
+) Result[bool, Text] {
     match ty.kind {
         MirTypeKind.MtFloat => {
             if ty.name == "Float32" {
@@ -1071,7 +1071,7 @@ pub const KBC_WIRE_SCHEMA_ID Text = "kbc-v1-wire-schema-2026-04-intrin120"
 pub const KBC_WIRE_SCHEMA_SHA256 Text = "31a64dfa311098af6c04072cfa44f73ab56b1334c4fc808285fc4f1f5b18fdf4"
 
 /// Fail-closed verification of a single KBC wire tag entry against its canonical schema value.
-pub pure fn kbc_verify_wire_tag_entry(kind Text, actual Int, expected Int, name Text) Result[Int, Text]
+pub pure fn kbc_verify_wire_tag_entry(kind Text, actual int, expected int, name Text) Result[int, Text]
     ensures match result {
     Ok(n) => n == 1 && actual == expected
     Err(_) => true
@@ -1087,7 +1087,7 @@ pub pure fn kbc_verify_wire_tag_entry(kind Text, actual Int, expected Int, name 
 }
 
 /// Canonical `.kbc` v1 tag value for every `KbcFcmpPred` variant (0 `_ =>` wildcards).
-pure fn kbc_canonical_fcmp_tag(p KbcFcmpPred) Int {
+pure fn kbc_canonical_fcmp_tag(p KbcFcmpPred) int {
     match p {
         KbcFcmpPred.Oeq => 0
         KbcFcmpPred.One => 1
@@ -1099,7 +1099,7 @@ pure fn kbc_canonical_fcmp_tag(p KbcFcmpPred) Int {
 }
 
 /// Canonical `.kbc` v1 tag value for every `KbcSimdOp` variant (0 `_ =>` wildcards).
-pure fn kbc_canonical_simd_op_tag(op KbcSimdOp) Int {
+pure fn kbc_canonical_simd_op_tag(op KbcSimdOp) int {
     match op {
         KbcSimdOp.OpSelect => 31
         KbcSimdOp.OpV128SplatI32 => 80
@@ -1113,7 +1113,7 @@ pure fn kbc_canonical_simd_op_tag(op KbcSimdOp) Int {
 /// Fail-closed verification that EVERY `.kbc` v1 header constant, type tag, flag, predicate,
 /// opcode, and intrinsic ID emitted by `packages/taut-compiler/mir/` matches canonical
 /// `KBC_WIRE_SCHEMA_ID` (`kbc-v1-wire-schema-2026-04-intrin120`) with zero silent drift.
-pub pure fn kbc_verify_mir_wire_schema_parity(expected_schema_id Text, expected_sha256 Text) Result[Int, Text]
+pub pure fn kbc_verify_mir_wire_schema_parity(expected_schema_id Text, expected_sha256 Text) Result[int, Text]
     ensures match result {
     Ok(n) => n >= 120
     Err(_) => true
@@ -1155,22 +1155,22 @@ pub pure fn kbc_verify_mir_wire_schema_parity(expected_schema_id Text, expected_
             (K_ICMP_SLE, 3, "SLE"), (K_ICMP_SGT, 4, "SGT"), (K_ICMP_SGE, 5, "SGE"),
             (K_ICMP_ULT, 6, "ULT"), (K_ICMP_ULE, 7, "ULE"), (K_ICMP_UGT, 8, "UGT"),
             (K_ICMP_UGE, 9, "UGE"),
-            (KbcFcmpPred.Oeq.tag().as(Int), kbc_canonical_fcmp_tag(KbcFcmpPred.Oeq), "OEQ"),
-            (KbcFcmpPred.One.tag().as(Int), kbc_canonical_fcmp_tag(KbcFcmpPred.One), "ONE"),
-            (KbcFcmpPred.Olt.tag().as(Int), kbc_canonical_fcmp_tag(KbcFcmpPred.Olt), "OLT"),
-            (KbcFcmpPred.Ole.tag().as(Int), kbc_canonical_fcmp_tag(KbcFcmpPred.Ole), "OLE"),
-            (KbcFcmpPred.Ogt.tag().as(Int), kbc_canonical_fcmp_tag(KbcFcmpPred.Ogt), "OGT"),
-            (KbcFcmpPred.Oge.tag().as(Int), kbc_canonical_fcmp_tag(KbcFcmpPred.Oge), "OGE"),
+            (KbcFcmpPred.Oeq.tag().as(int), kbc_canonical_fcmp_tag(KbcFcmpPred.Oeq), "OEQ"),
+            (KbcFcmpPred.One.tag().as(int), kbc_canonical_fcmp_tag(KbcFcmpPred.One), "ONE"),
+            (KbcFcmpPred.Olt.tag().as(int), kbc_canonical_fcmp_tag(KbcFcmpPred.Olt), "OLT"),
+            (KbcFcmpPred.Ole.tag().as(int), kbc_canonical_fcmp_tag(KbcFcmpPred.Ole), "OLE"),
+            (KbcFcmpPred.Ogt.tag().as(int), kbc_canonical_fcmp_tag(KbcFcmpPred.Ogt), "OGT"),
+            (KbcFcmpPred.Oge.tag().as(int), kbc_canonical_fcmp_tag(KbcFcmpPred.Oge), "OGE"),
     ])?
     let n_op = kbc_verify_wire_table_list("opcode", [
             (K_OP_PARAM, 1, "PARAM"), (K_OP_CONST_INT, 2, "CONST_INT"),
-            (KbcFloatExtOp.ConstFloat.tag().as(Int), 3, "CONST_FLOAT"),
+            (KbcFloatExtOp.ConstFloat.tag().as(int), 3, "CONST_FLOAT"),
             (K_OP_ADD, 10, "ADD"), (K_OP_SUB, 11, "SUB"), (K_OP_MUL, 12, "MUL"),
             (K_OP_SDIV, 13, "SDIV"), (K_OP_UDIV, 14, "UDIV"), (K_OP_SREM, 15, "SREM"),
             (K_OP_UREM, 16, "UREM"), (K_OP_NEG, 17, "NEG"), (K_OP_AND, 20, "AND"),
             (K_OP_OR, 21, "OR"), (K_OP_XOR, 22, "XOR"), (K_OP_SHL, 23, "SHL"),
             (K_OP_LSHR, 24, "LSHR"), (K_OP_ASHR, 25, "ASHR"), (K_OP_ICMP, 30, "ICMP"),
-            (KbcSimdOp.OpSelect.tag().as(Int), kbc_canonical_simd_op_tag(KbcSimdOp.OpSelect), "SELECT"),
+            (KbcSimdOp.OpSelect.tag().as(int), kbc_canonical_simd_op_tag(KbcSimdOp.OpSelect), "SELECT"),
             (K_OP_ZEXT, 35, "ZEXT"), (K_OP_SEXT, 36, "SEXT"), (K_OP_TRUNC, 37, "TRUNC"),
             (K_OP_STACK_SLOT, 40, "STACK_SLOT"), (K_OP_PTR_ADD, 41, "PTR_ADD"),
             (K_OP_LOAD, 42, "LOAD"), (K_OP_STORE, 43, "STORE"), (K_OP_SYM_ADDR, 45, "SYM_ADDR"),
@@ -1178,14 +1178,14 @@ pub pure fn kbc_verify_mir_wire_schema_parity(expected_schema_id Text, expected_
             (K_OP_RET, 64, "RET"), (K_OP_TRAP, 65, "TRAP"), (K_OP_UNREACH, 66, "UNREACH"),
             (K_OP_FADD, 70, "FADD"), (K_OP_FSUB, 71, "FSUB"), (K_OP_FMUL, 72, "FMUL"),
             (K_OP_FDIV, 73, "FDIV"), (K_OP_FNEG, 74, "FNEG"),
-            (KbcFloatExtOp.Fcmp.tag().as(Int), 75, "FCMP"),
+            (KbcFloatExtOp.Fcmp.tag().as(int), 75, "FCMP"),
             (K_OP_SITOFP, 76, "SITOFP"), (K_OP_FPTOSI, 77, "FPTOSI"),
             (K_OP_FEXT, 78, "FEXT"), (K_OP_FTRUNC, 79, "FTRUNC"),
-            (KbcSimdOp.OpV128SplatI32.tag().as(Int), kbc_canonical_simd_op_tag(KbcSimdOp.OpV128SplatI32), "V128_SPLAT_I32"),
-            (KbcSimdOp.OpV128AddI32.tag().as(Int), kbc_canonical_simd_op_tag(KbcSimdOp.OpV128AddI32), "V128_ADD_I32"),
-            (KbcSimdOp.OpV128MulI32.tag().as(Int), kbc_canonical_simd_op_tag(KbcSimdOp.OpV128MulI32), "V128_MUL_I32"),
-            (KbcSimdOp.OpV128AddF32.tag().as(Int), kbc_canonical_simd_op_tag(KbcSimdOp.OpV128AddF32), "V128_ADD_F32"),
-            (KbcSimdOp.OpV128ExtractI32.tag().as(Int), kbc_canonical_simd_op_tag(KbcSimdOp.OpV128ExtractI32), "V128_EXTRACT_I32"),
+            (KbcSimdOp.OpV128SplatI32.tag().as(int), kbc_canonical_simd_op_tag(KbcSimdOp.OpV128SplatI32), "V128_SPLAT_I32"),
+            (KbcSimdOp.OpV128AddI32.tag().as(int), kbc_canonical_simd_op_tag(KbcSimdOp.OpV128AddI32), "V128_ADD_I32"),
+            (KbcSimdOp.OpV128MulI32.tag().as(int), kbc_canonical_simd_op_tag(KbcSimdOp.OpV128MulI32), "V128_MUL_I32"),
+            (KbcSimdOp.OpV128AddF32.tag().as(int), kbc_canonical_simd_op_tag(KbcSimdOp.OpV128AddF32), "V128_ADD_F32"),
+            (KbcSimdOp.OpV128ExtractI32.tag().as(int), kbc_canonical_simd_op_tag(KbcSimdOp.OpV128ExtractI32), "V128_EXTRACT_I32"),
             (K_OP_UITOFP, 85, "UITOFP"), (K_OP_FPTOUI, 86, "FPTOUI"),
             (K_OP_BITCAST, 87, "BITCAST"), (K_OP_INTRIN, 96, "INTRIN"),
     ])?
@@ -1199,7 +1199,7 @@ pub pure fn kbc_verify_mir_wire_schema_parity(expected_schema_id Text, expected_
 
 /// Builds a self-contained decimal integer printer `__taut_print_int(val: i64, nl: i64)`
 /// backed purely by non-variadic libc `putchar(i32) -> i32`.
-pure fn build_print_int_helper(putchar_idx Int, self_idx Int) KbcFnBuf {
+pure fn build_print_int_helper(putchar_idx int, self_idx int) KbcFnBuf {
     var fb = KbcFnBuf.new_defined("__taut_print_int", [K_TY_I64, K_TY_I64], [])
     let v_in = 0
     let v_nl = 1

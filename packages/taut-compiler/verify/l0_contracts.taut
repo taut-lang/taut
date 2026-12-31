@@ -12,7 +12,7 @@ import taut_compiler.syntax
 // 5. Fail-Closed Contract Clause Verification on `L0Verifier`
 // ============================================================================
 
-pure fn flip_cmp_op(op_tag UInt8) UInt8 {
+pure fn flip_cmp_op(op_tag u8) u8 {
     if op_tag == syntax.BinOpKind.BinLt.tag() { syntax.BinOpKind.BinGe.tag() }
     else if op_tag == syntax.BinOpKind.BinLe.tag() { syntax.BinOpKind.BinGt.tag() }
     else if op_tag == syntax.BinOpKind.BinGt.tag() { syntax.BinOpKind.BinLe.tag() }
@@ -24,8 +24,8 @@ pure fn flip_cmp_op(op_tag UInt8) UInt8 {
 
 pure fn check_scalar_result_bound(
     actual Interval,
-    op_tag UInt8,
-    c Int
+    op_tag u8,
+    c int
 ) AtomicCheckRes {
     if actual.empty {
         return AtomicCheckRes.proved(ProofTier.TierL0Interval, "unreachable path", false)
@@ -77,7 +77,7 @@ pure fn check_scalar_result_bound(
     )
 }
 
-pure fn eval_diff_against_zero(d_iv Interval, op_tag UInt8) AtomicCheckRes {
+pure fn eval_diff_against_zero(d_iv Interval, op_tag u8) AtomicCheckRes {
     if d_iv.empty {
         return AtomicCheckRes.proved(ProofTier.TierL0Interval, "unreachable path", false)
     }
@@ -109,7 +109,7 @@ pure fn eval_diff_against_zero(d_iv Interval, op_tag UInt8) AtomicCheckRes {
     AtomicCheckRes.unsupported("linear difference " ++ d_iv.format() ++ " does not discharge relation")
 }
 
-pure fn check_rel_diff_pair(env L0Env, dp DiffPair, op_tag UInt8) Option[AtomicCheckRes] {
+pure fn check_rel_diff_pair(env L0Env, dp DiffPair, op_tag u8) Option[AtomicCheckRes] {
     if op_tag == syntax.BinOpKind.BinLe.tag() {
         match v_checked_sub(0, dp.offset) {
             Some(req) => {
@@ -247,8 +247,8 @@ pure fn is_definitely_reflexive_param_type(
     tid syntax.TypeId,
     type_params List[Text],
     types TypeTable,
-    depth Int
-) Bool {
+    depth int
+) bool {
     if depth > 16 || !tid.is_some() {
         return false
     }
@@ -332,7 +332,7 @@ impl L0Verifier {
     }
 
     /// Strict fail-closed clause gate: returns true iff ZERO clauses were refuted or unsupported.
-    pub pure fn all_clauses_proved(self) Bool
+    pub pure fn all_clauses_proved(self) bool
         ensures (self.clauses_refuted > 0 || self.clauses_unsupported > 0) => !result
     {
         if self.clauses_refuted > 0 || self.clauses_unsupported > 0 {
@@ -351,7 +351,7 @@ impl L0Verifier {
         }
     }
 
-    pure fn is_active_param(self, name Text) Bool {
+    pure fn is_active_param(self, name Text) bool {
         list_has_text(self.active_all_params, name)
     }
 
@@ -400,7 +400,7 @@ impl L0Verifier {
         iv
     }
 
-    pure fn requires_mentions_place(self, arena syntax.AstArena, place Text) Bool {
+    pure fn requires_mentions_place(self, arena syntax.AstArena, place Text) bool {
         var i = 0
         while i < self.active_requires.len() {
             if expr_mentions_place_or_root(arena, self.active_requires[i], place, 0) {
@@ -415,11 +415,11 @@ impl L0Verifier {
         inout self,
         arena syntax.AstArena,
         eid syntax.ExprId,
-        polarity Bool,
+        polarity bool,
         env L0Env,
         ret_eid syntax.ExprId,
         ret_iv Interval,
-        allow_result Bool,
+        allow_result bool,
         types TypeTable
     ) AtomicCheckRes {
         if env.is_unreachable() {
@@ -1177,13 +1177,13 @@ impl L0Verifier {
         inout self,
         arena syntax.AstArena,
         eid syntax.ExprId,
-        polarity Bool,
+        polarity bool,
         env L0Env,
         ret_eid syntax.ExprId,
         ret_iv Interval,
-        allow_result Bool,
+        allow_result bool,
         types TypeTable,
-        depth Int
+        depth int
     ) AtomicCheckRes {
         if depth > 24 {
             return AtomicCheckRes.unsupported("contract predicate exceeded verification depth limit")

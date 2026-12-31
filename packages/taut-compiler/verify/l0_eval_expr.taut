@@ -13,7 +13,7 @@ impl L0Verifier {
         eid syntax.ExprId,
         inout env L0Env,
         types TypeTable,
-        depth Int
+        depth int
     ) Interval {
         if depth > VERIFY_MAX_DEPTH {
             return Interval.top()
@@ -1012,15 +1012,9 @@ impl L0Verifier {
                                     || r_p.name.contains("[u8]") || r_p.name.contains("[byte]") {
                                     return Interval.range(0, 255)
                                 }
-                                if r_p.name.contains("[UInt16]") || r_p.name.contains("[u16]") {
-                                    return Interval.range(0, 65535)
-                                }
-                                if r_p.name.contains("[UInt32]") || r_p.name.contains("[u32]") {
-                                    return Interval.range(0, 4294967295)
-                                }
-                                if r_p.name.contains("[Int32]") || r_p.name.contains("[i32]") {
-                                    return Interval.range(-2147483648, 2147483647)
-                                }
+                                if r_p.name.contains("[UInt16]") || r_p.name.contains("[u16]") { return Interval.range(0, 65535) }
+                                if r_p.name.contains("[UInt32]") || r_p.name.contains("[u32]") { return Interval.range(0, 4294967295) }
+                                if r_p.name.contains("[Int32]") || r_p.name.contains("[i32]") { return Interval.range(-2147483648, 2147483647) }
                             }
                             match arena_get_expr(arena, pr_arg) {
                                 Some(pn) => {
@@ -1030,12 +1024,10 @@ impl L0Verifier {
                                         if raw_tn.contains("[UInt8]") || raw_tn.contains("[Byte]")
                                             || raw_tn.contains("[u8]") || raw_tn.contains("[byte]")
                                             || el_tn.match("UInt8" | "Byte") { return Interval.range(0, 255) }
-                                        if raw_tn.contains("[UInt16]") || raw_tn.contains("[u16]")
-                                            || el_tn == "UInt16" {
+                                        if raw_tn.contains("[UInt16]") || raw_tn.contains("[u16]") || el_tn == "UInt16" {
                                             return Interval.range(0, 65535)
                                         }
-                                        if raw_tn.contains("[UInt32]") || raw_tn.contains("[u32]")
-                                            || el_tn == "UInt32" {
+                                        if raw_tn.contains("[UInt32]") || raw_tn.contains("[u32]") || el_tn == "UInt32" {
                                             return Interval.range(0, 4294967295)
                                         }
                                         if raw_tn.contains("[Int32]") || raw_tn.contains("[i32]") || el_tn == "Int32" {
@@ -1261,7 +1253,7 @@ impl L0Verifier {
             TyInt32 => Interval.range(-2147483648, 2147483647)
             TyUInt8 => Interval.range(0, 255)
             TyUInt16 => Interval.range(0, 65535)
-            TyUInt32 => if t.name == "Char" { Interval.range(0, 1114111) } else { Interval.range(0, 4294967295) }
+            TyUInt32 => if canonical_prim_type_name(t.name) == "Char" { Interval.range(0, 1114111) } else { Interval.range(0, 4294967295) }
             TyUInt64 => Interval.non_neg()
             TyEnum => {
                 match types.find_enum(t.name) {

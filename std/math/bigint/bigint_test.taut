@@ -1,7 +1,7 @@
 // Unit tests for `std.math.bigint`: exact arbitrary-precision arithmetic, operator traits,
 // edge cases (`Int64::MIN`, negative div/rem), and exact `factorial(30)` & `factorial(50)` (`live=0`).
 
-pure fn bigint_factorial(n Int) BigInt
+pure fn bigint_factorial(n int) BigInt
     requires n >= 0
 {
     var acc = BigInt.one()

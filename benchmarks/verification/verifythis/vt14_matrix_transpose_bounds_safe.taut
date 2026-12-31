@@ -2,7 +2,7 @@
 // Provenance: Clean-room Taut port of VerifyThis 2016 matrix-indexing bounds proof.
 // License: MIT
 
-pub pure fn flat_index_2d(r Int, c Int, rows Int, cols Int) Int
+pub pure fn flat_index_2d(r int, c int, rows int, cols int) int
     requires 1 <= rows && rows <= 4096
     requires 1 <= cols && cols <= 4096
     requires 0 <= r && r < rows
@@ -12,7 +12,7 @@ pub pure fn flat_index_2d(r Int, c Int, rows Int, cols Int) Int
     r * cols + c
 }
 
-pub pure fn transpose_sum(mat List[Int], rows Int, cols Int) Int
+pub pure fn transpose_sum(mat List[int], rows int, cols int) int
     requires 1 <= rows && rows <= 64
     requires 1 <= cols && cols <= 64
     requires len(mat) == rows * cols
@@ -42,7 +42,7 @@ pub pure fn transpose_sum(mat List[Int], rows Int, cols Int) Int
     count
 }
 
-pub fn main() Int {
+pub fn main() int {
     let m = [1, -2, 3, 4, 0, -1]
     assert transpose_sum(m, 2, 3) == 4
     0

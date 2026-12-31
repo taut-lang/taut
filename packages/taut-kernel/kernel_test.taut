@@ -1125,9 +1125,9 @@ fn test_verification_receipt_no_obligations_and_split_endpoints() {
 pure fn mk_test_layer_rec(
     layer Text,
     endpoint ProofEndpoint,
-    expected Int,
-    generated Int,
-    verified Int,
+    expected int,
+    generated int,
+    verified int,
     unspec List[Text],
     verdict CoverageVerdict
 ) LayerCoverageRecord

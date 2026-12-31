@@ -21,7 +21,7 @@ import taut_compiler.mir
 
 pure fn build_op64_source(extra_body Text) Text {
     let tb = text.TextBuilder.new()
-    tb.push("@ffi.repr(UInt8)\n@derive(Eq, Ord, Hash, FromRepr, Name, Display)\npub enum Op64 {\n")
+    tb.push("@ffi.repr(u8)\n@derive(Eq, Ord, Hash, FromRepr, Name, Display)\npub enum Op64 {\n")
     var i = 0
     while i < 64 {
         tb.push("    Op")
@@ -39,15 +39,15 @@ pure fn build_op64_source(extra_body Text) Text {
 @test
 fn test_derive_o1_scenario1_to_5_op64_contiguous_native_exec() {
     let body = """
-pub pure fn decode_op(raw Int) Option[Op64] {
+pub pure fn decode_op(raw int) Option[Op64] {
     Op64.from_tag(raw)
 }
 
-pub pure fn decode_repr(raw Int) Option[Op64] {
+pub pure fn decode_repr(raw int) Option[Op64] {
     Op64.from_repr(raw)
 }
 
-pub fn main() Int {
+pub fn main() int {
     // 1. Roundtrip ALL 64 discriminants via from_tag & from_repr
     var i = 0
     while i < 64 {
@@ -148,7 +148,7 @@ pub fn main() Int {
 @test
 fn test_derive_o1_scenario4_negative_sparse_lut_and_bsearch_native_exec() {
     let src = """
-@ffi.repr(Int32)
+@ffi.repr(i32)
 @derive(Eq, Ord, Hash, FromRepr, Name)
 pub enum NegOp {
     N0 = -10
@@ -169,7 +169,7 @@ pub enum NegOp {
     N15 = 5
 }
 
-@ffi.repr(UInt8)
+@ffi.repr(u8)
 @derive(Eq, FromRepr, Name)
 pub enum SparseDense {
     S0 = 0
@@ -184,7 +184,7 @@ pub enum SparseDense {
     S35 = 35
 }
 
-@ffi.repr(Int32)
+@ffi.repr(i32)
 @derive(Eq, FromRepr, Name)
 pub enum VerySparse {
     V0 = 0
@@ -199,7 +199,7 @@ pub enum VerySparse {
     V9 = 9000
 }
 
-pub fn main() Int {
+pub fn main() int {
     // 1. Negative contiguous discriminants: [-10..5]
     var k = -10
     while k <= 5 {
@@ -311,70 +311,70 @@ pub enum BigPayload {
     U3
     U4
     U5
-    P6(Int)
-    P7(Int, Int)
+    P6(int)
+    P7(int, int)
     P8(Op64)
     P9(Text)
 }
 
 @derive(Eq, Ord, Hash)
 pub record Packed5 {
-    pub a Int
-    pub b Int
-    pub c Int
-    pub d Int
-    pub e Int
+    pub a int
+    pub b int
+    pub c int
+    pub d int
+    pub e int
 }
 
 @derive(Eq, Ord, Hash)
 pub record Wide20 {
     pub op Op64
-    pub f1 Int
-    pub f2 Int
-    pub f3 Int
-    pub f4 Int
-    pub f5 Int
-    pub f6 Int
-    pub f7 Int
-    pub f8 Int
-    pub f9 Int
-    pub f10 Int
-    pub f11 Int
-    pub f12 Int
-    pub f13 Int
-    pub f14 Int
-    pub f15 Int
-    pub f16 Int
-    pub f17 Int
-    pub f18 Int
-    pub f19 Int
+    pub f1 int
+    pub f2 int
+    pub f3 int
+    pub f4 int
+    pub f5 int
+    pub f6 int
+    pub f7 int
+    pub f8 int
+    pub f9 int
+    pub f10 int
+    pub f11 int
+    pub f12 int
+    pub f13 int
+    pub f14 int
+    pub f15 int
+    pub f16 int
+    pub f17 int
+    pub f18 int
+    pub f19 int
 }
 
 @derive(Eq)
 pub record HasFloat {
-    pub x Float
-    pub n Int
+    pub x float
+    pub n int
 }
 
 @derive(Eq)
 pub record HasInteriorPad {
-    pub a UInt8
-    pub b Int
+    pub a u8
+    pub b int
 }
 
 @derive(Eq)
 pub record HasTrailingPad {
-    pub a Int
-    pub b UInt8
+    pub a int
+    pub b u8
 }
 
 @derive(Eq)
 pub record HasText {
     pub s Text
-    pub n Int
+    pub n int
 }
 
-pub fn main() Int {
+pub fn main() int {
     // 1. Payload enum (`N = 10 > 8`, tag-mismatch fast guard + single-level TermSwitch)
     let a0 = BigPayload.U0
     let a1 = BigPayload.U1

@@ -10,16 +10,16 @@ import std.core as ops
 import std.mem
 
 pub record LruCache[K ops.Hash + ops.Eq, V] {
-    index     Map[K, Int]
+    index     Map[K, int]
     keys      List[K]
     vals      List[V]
-    prev      List[Int]
-    next      List[Int]
-    free_list List[Int]
-    head      Int
-    tail      Int
-    cap       types.Positive[Int]
-    count     types.NonNegative[Int]
+    prev      List[int]
+    next      List[int]
+    free_list List[int]
+    head      int
+    tail      int
+    cap       types.Positive[int]
+    count     types.NonNegative[int]
     where count <= cap
     where len(keys) == len(vals)
     where len(prev) == len(keys)
@@ -27,16 +27,16 @@ pub record LruCache[K ops.Hash + ops.Eq, V] {
 }
 
 impl[K ops.Hash + ops.Eq, V] LruCache[K, V] {
-    pub pure fn new(cap types.Positive[Int]) LruCache[K, V]
+    pub pure fn new(cap types.Positive[int]) LruCache[K, V]
         ensures result.count == 0 && result.cap == cap && result.head == -1 && result.tail == -1
     {
         let ek List[K] = []
         let ev List[V] = []
-        let ep List[Int] = []
-        let en List[Int] = []
-        let ef List[Int] = []
+        let ep List[int] = []
+        let en List[int] = []
+        let ef List[int] = []
         LruCache {
-            index = Map[K, Int].with_capacity(cap),
+            index = Map[K, int].with_capacity(cap),
             keys = ek,
             vals = ev,
             prev = ep,
@@ -50,28 +50,28 @@ impl[K ops.Hash + ops.Eq, V] LruCache[K, V] {
     }
 
     @mem.no_cow
-    pub pure fn len(self) types.NonNegative[Int]
+    pub pure fn len(self) types.NonNegative[int]
         ensures result <= self.cap
     {
         self.count
     }
 
     @mem.no_cow
-    pub pure fn capacity(self) types.Positive[Int]
+    pub pure fn capacity(self) types.Positive[int]
         ensures result >= 1
     {
         self.cap
     }
 
     @mem.no_cow
-    pub pure fn is_empty(self) Bool
+    pub pure fn is_empty(self) bool
         ensures result == (self.count == 0)
     {
         self.count == 0
     }
 
     @mem.no_cow
-    pub pure fn contains_key(self, key K) Bool
+    pub pure fn contains_key(self, key K) bool
         ensures !result || self.count > 0
     {
         if self.count == 0 {
@@ -102,7 +102,7 @@ impl[K ops.Hash + ops.Eq, V] LruCache[K, V] {
         None
     }
 
-    pure fn unlink_node(inout self, slot Int)
+    pure fn unlink_node(inout self, slot int)
         ensures self.count == old(self.count) && self.cap == old(self.cap)
         ensures self.keys.len() == old(self.keys.len()) && self.vals.len() == old(self.vals.len())
         ensures self.prev.len() == old(self.prev.len()) && self.next.len() == old(self.next.len())
@@ -126,7 +126,7 @@ impl[K ops.Hash + ops.Eq, V] LruCache[K, V] {
         self.next[slot] = -1
     }
 
-    pure fn push_front_node(inout self, slot Int)
+    pure fn push_front_node(inout self, slot int)
         ensures self.count == old(self.count) && self.cap == old(self.cap)
         ensures self.keys.len() == old(self.keys.len()) && self.vals.len() == old(self.vals.len())
         ensures self.prev.len() == old(self.prev.len()) && self.next.len() == old(self.next.len())

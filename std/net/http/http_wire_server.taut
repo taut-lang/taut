@@ -6,24 +6,24 @@ import std.sync
 import std.net.reactor
 
 fn http_wire_worker_loop(
-    wrfd Int,
-    my_lfd Int,
+    wrfd int,
+    my_lfd int,
     stop AtomicInt,
     total_served AtomicInt,
     handler fn(HttpWireRequest, Bytes, Option[Bytes]) HttpWireAction
-) Int
+) int
     ensures result >= 0
 {
     if my_lfd >= 0 {
         reactor_add(wrfd, my_lfd, reactor.EVENT_READ, -1)
     }
-    var conn_fds List[Int] = []
+    var conn_fds List[int] = []
     var conn_bufs List[Bytes] = []
     var conn_wbufs List[Bytes] = []
-    var conn_woffs List[Int] = []
-    var conn_wclose List[Bool] = []
-    var conn_gens List[Int] = []
-    var fd_slot List[Int] = List.filled(256, -1)
+    var conn_woffs List[int] = []
+    var conn_wclose List[bool] = []
+    var conn_gens List[int] = []
+    var fd_slot List[int] = List.filled(256, -1)
     var timers = HttpTimerHeap.new()
     var next_gen = 1
     var local_served = 0
@@ -34,7 +34,7 @@ fn http_wire_worker_loop(
         let wait_ms = if timers.size() == 0 {
             15
         } else {
-            let now_wait Int = time_now_ns()
+            let now_wait int = time_now_ns()
             if now_wait >= 0 {
                 http_async_wait_timeout_ms(timers.peek_due_ns(), now_wait)
             } else {
@@ -48,13 +48,13 @@ fn http_wire_worker_loop(
             invariant 0 <= ei && ei <= nev && nev == evs.len() && local_served >= 0
         {
             let packed = evs[ei]
-            let tok Int = reactor.event_token(packed)
+            let tok int = reactor.event_token(packed)
             if tok < 0 && my_lfd >= 0 {
                 var accepting = true
                 while accepting
                     invariant local_served >= 0
                 {
-                    let cfd Int = net_tcp_accept(my_lfd)
+                    let cfd int = net_tcp_accept(my_lfd)
                     if cfd >= 0 {
                         net_set_nonblocking(cfd, true)
                         net_set_nodelay(cfd, true)
@@ -119,7 +119,7 @@ fn http_wire_worker_loop(
                             } else {
                                 bytes_append_range(bytes_new(wlen - woff), wb, woff, wlen - woff)
                             }
-                            let wn Int = net_write(tok, sl)
+                            let wn int = net_write(tok, sl)
                             if wn > 0 {
                                 if wn > wlen - woff {
                                     woff = wlen
@@ -338,7 +338,7 @@ fn http_wire_worker_loop(
                 invariant local_served >= 0
             {
                 let (tfd, tgen, twire, tclose) = timers.pop_min()
-                let tfd_i Int = tfd
+                let tfd_i int = tfd
                 var tslot = -1
                 if tfd_i >= 0 && tfd_i < fd_slot.len() {
                     tslot = fd_slot[tfd_i]
@@ -395,11 +395,11 @@ fn http_wire_worker_loop(
 /// Multi-Core Zero-Allocation Sharded Wire HTTP/1.1 Server with Per-Worker Non-Blocking Timer Wheel.
 pub fn http_serve_sharded_wire(
     addr Text,
-    workers Int,
+    workers int,
     port_out AtomicInt,
     stop AtomicInt,
     handler fn(HttpWireRequest, Bytes, Option[Bytes]) HttpWireAction
-) Int
+) int
     ensures result >= -1
 {
     let lfd = net_tcp_listen(addr)
@@ -414,7 +414,7 @@ pub fn http_serve_sharded_wire(
     if nw > 1 && net_has_reuseport_lb() {
         let host = http_addr_host_part(addr)
         let bind_addr = f"{host}:{port}"
-        var reuse_lfds List[Int] = [lfd]
+        var reuse_lfds List[int] = [lfd]
         var ok = true
         var li = 1
         while li < nw
@@ -453,7 +453,7 @@ pub fn http_serve_sharded_wire(
                 threads[ti].join()
                 ti += 1
             }
-            let raw_srv Int = total_served.load(sync.ORDER_SEQ_CST)
+            let raw_srv int = total_served.load(sync.ORDER_SEQ_CST)
             if raw_srv >= 0 {
                 return raw_srv
             }
@@ -470,7 +470,7 @@ pub fn http_serve_sharded_wire(
         }
     }
 
-    var worker_rfds List[Int] = []
+    var worker_rfds List[int] = []
     var threads List[sync.Thread] = []
     let total_served = atomic_new(0)
     var wi = 0
@@ -526,7 +526,7 @@ pub fn http_serve_sharded_wire(
     reactor_del(arfd, lfd)
     reactor_close(arfd)
     net_close(lfd)
-    let raw_srv Int = total_served.load(sync.ORDER_SEQ_CST)
+    let raw_srv int = total_served.load(sync.ORDER_SEQ_CST)
     if raw_srv >= 0 {
         return raw_srv
     }

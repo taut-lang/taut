@@ -15,9 +15,9 @@ pub enum MsRej {
 }
 
 pub record MsState {
-    head Int
-    tail Int
-    real_tail Int
+    head int
+    tail int
+    real_tail int
     where 0 <= head && head <= tail && tail <= real_tail && real_tail <= 5 && real_tail - tail <= 1
 }
 
@@ -30,7 +30,7 @@ pub pure fn ms_evs(_s MsState) List[MsEv] {
 }
 
 // Michael-Scott structural invariant: head NEVER passes real_tail, and lagging tail lags by at most 1!
-pub pure fn inv_ms_queue(s MsState) Bool {
+pub pure fn inv_ms_queue(s MsState) bool {
     s.head <= s.tail && s.tail <= s.real_tail && s.real_tail - s.tail <= 1
 }
 
@@ -63,4 +63,4 @@ impl StateMachine for MsState {
     }
 }
 
-pub fn main() Int { 0 }
+pub fn main() int { 0 }

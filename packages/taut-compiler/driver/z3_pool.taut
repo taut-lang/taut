@@ -20,19 +20,19 @@ import std.text
 import std.time
 import taut_compiler.loader
 
-pub const DEFAULT_Z3_STALE_TTL_MS Int = 300000
-pub const DEFAULT_Z3_ACQUIRE_TIMEOUT_MS Int = 120000
-pub const DEFAULT_JOBSERVER_STALE_TTL_MS Int = 300000
-pub const DEFAULT_JOBSERVER_TIMEOUT_MS Int = 180000
-const CORRUPT_LOCK_GRACE_MS Int = 2000
+pub const DEFAULT_Z3_STALE_TTL_MS int = 300000
+pub const DEFAULT_Z3_ACQUIRE_TIMEOUT_MS int = 120000
+pub const DEFAULT_JOBSERVER_STALE_TTL_MS int = 300000
+pub const DEFAULT_JOBSERVER_TIMEOUT_MS int = 180000
+const CORRUPT_LOCK_GRACE_MS int = 2000
 
 /// Snapshot of cross-process Jobserver slot occupancy reported by `inspect_status()` and `cache doctor`.
 pub record JobserverStatus {
     pub pool_dir      Text
     pub max_jobs      JobLimit
-    pub active_slots  Int
-    pub stale_slots   Int
-    pub corrupt_slots Int
+    pub active_slots  int
+    pub stale_slots   int
+    pub corrupt_slots int
 }
 
 /// Active cross-process CPU Jobserver token lease.
@@ -42,13 +42,13 @@ pub record JobserverLease {
     lock_path     Text
     token         Text
     kind          JobKind
-    released_flag Int
+    released_flag int
 }
 
 record LockClass {
-    stale   Bool
-    corrupt Bool
-    state   Int
+    stale   bool
+    corrupt bool
+    state   int
 }
 
 impl JobserverLease {
@@ -64,12 +64,12 @@ impl JobserverLease {
         self.kind
     }
 
-    pub pure fn is_active(self) Bool {
+    pub pure fn is_active(self) bool {
         self.released_flag == 0
     }
 
     /// Releases this token idempotently, removing the lockfile ONLY if our token still owns it.
-    pub fn release(inout self) Bool
+    pub fn release(inout self) bool
         ensures self.released_flag == 1
     {
         var ok = true
@@ -99,13 +99,13 @@ pub record JobserverPool {
     dir       Text
     max_jobs  JobLimit
     stale_ttl StaleLockAgeMs
-    self_pid  Int
+    self_pid  int
 }
 
 impl JobserverPool {
     /// Resolves effective Jobserver cap (`--max-jobs` -> `TAUT_MAX_JOBS` -> conservative host cap).
     /// Strictly fails closed on invalid `TAUT_MAX_JOBS` values (`0`, negative, non-integer, `> 256`).
-    pub fn resolve_limit(cli_opt Option[JobLimit], default_cap Int = 8) Result[JobLimit, Text]
+    pub fn resolve_limit(cli_opt Option[JobLimit], default_cap int = 8) Result[JobLimit, Text]
         ensures match result { Ok(_) => default_cap >= 1, Err(_) => true }
     {
         if default_cap < 1 {
@@ -154,7 +154,7 @@ impl JobserverPool {
     }
 
     /// Returns true if the caller explicitly configured `TAUT_JOBSERVER_DIR`, `TAUT_MAX_JOBS`, or `--max-jobs`.
-    pub fn is_explicitly_configured(opts CompileOptions, force_configured Bool = false) Bool
+    pub fn is_explicitly_configured(opts CompileOptions, force_configured bool = false) bool
         ensures force_configured => result
     {
         var configured = false
@@ -224,7 +224,7 @@ impl JobserverPool {
         loader.PathUtil.join(self.dir, "slot_" ++ text.from_int(slot.raw()) ++ ".lock")
     }
 
-    pub fn detect_current_pid() Int
+    pub fn detect_current_pid() int
         ensures result >= 0
     {
         var out = 0
@@ -281,7 +281,7 @@ impl JobserverPool {
 
     /// Checks whether a POSIX PID is still alive. Fails closed (`true`) on EPERM or
     /// non-POSIX hosts where `kill` is unavailable, deferring to mtime TTL expiration.
-    pub fn pid_is_alive(pid Int) Bool
+    pub fn pid_is_alive(pid int) bool
         ensures pid <= 0 => !result
     {
         var alive = false
@@ -297,7 +297,7 @@ impl JobserverPool {
         pid > 0 && alive
     }
 
-    pub fn current_epoch_ms() Int
+    pub fn current_epoch_ms() int
         ensures result >= 0
     {
         let secs = time.now_unix_secs()
@@ -305,7 +305,7 @@ impl JobserverPool {
         if raw >= 0 { raw } else { 0 }
     }
 
-    fn lock_age_ms(lock_path Text, now_ms Int) Int
+    fn lock_age_ms(lock_path Text, now_ms int) int
         ensures result >= 0
     {
         let st = fs.stat(lock_path)
@@ -315,7 +315,7 @@ impl JobserverPool {
     }
 
     /// Returns `LockClass { stale, corrupt, state }` for a lockfile path at `now_ms`.
-    fn classify_lock(self, lock_path Text, now_ms Int) LockClass
+    fn classify_lock(self, lock_path Text, now_ms int) LockClass
         ensures result.state >= 0 && result.state <= 2
     {
         var stale_v = false
@@ -361,7 +361,7 @@ impl JobserverPool {
         LockClass { stale = stale_v, corrupt = corrupt_v, state = safe_st }
     }
 
-    fn try_reclaim_stale_file(lock_path Text) Bool
+    fn try_reclaim_stale_file(lock_path Text) bool
         ensures lock_path.len() == 0 => !result
     {
         var ok = false
@@ -376,7 +376,7 @@ impl JobserverPool {
     }
 
     /// Scans all slots in `0..self.max_jobs` and reclaims any stale locks (dead PID, TTL expired, or corrupt).
-    pub fn reclaim_stale_slots(self) Int
+    pub fn reclaim_stale_slots(self) int
         ensures result >= 0
     {
         let now_ms = JobserverPool.current_epoch_ms()
@@ -403,7 +403,7 @@ impl JobserverPool {
     }
 
     /// Counts currently present slot lockfiles in `0..self.max_jobs`.
-    pub fn active_count(self) Int
+    pub fn active_count(self) int
         ensures result >= 0
     {
         var cnt = 0
@@ -463,7 +463,7 @@ impl JobserverPool {
         }
     }
 
-    fn try_claim_slot(self, sid JobSlotId, kind JobKind, now_ms Int) Result[Option[JobserverLease], Text]
+    fn try_claim_slot(self, sid JobSlotId, kind JobKind, now_ms int) Result[Option[JobserverLease], Text]
         ensures match result { Ok(_) => self.dir.len() > 0, Err(_) => true }
     {
         if self.dir.len() == 0 {
@@ -536,7 +536,7 @@ impl JobserverPool {
     }
 
     /// Acquires a cross-process Jobserver token with bounded backoff up to `timeout_ms`.
-    pub fn acquire(self, kind JobKind, timeout_ms Int) Result[JobserverLease, Text]
+    pub fn acquire(self, kind JobKind, timeout_ms int) Result[JobserverLease, Text]
         ensures match result { Ok(_) => self.dir.len() > 0, Err(_) => true }
     {
         if self.dir.len() == 0 {
@@ -595,7 +595,7 @@ impl JobserverPool {
         None
     }
 
-    pub fn release_opt(inout lease_opt Option[JobserverLease]) Int
+    pub fn release_opt(inout lease_opt Option[JobserverLease]) int
         ensures result >= 0 && result <= 1
     {
         match lease_opt {
@@ -618,7 +618,7 @@ impl JobserverPool {
 /// Active bounded concurrency lease for a single Z3 / verification worker slot.
 pub record Z3SlotLease {
     inner      JobserverLease
-    pub active Bool
+    pub active bool
 }
 
 impl Z3SlotLease {
@@ -631,11 +631,11 @@ impl Z3SlotLease {
         self.inner.lock_file()
     }
 
-    pub pure fn is_active(self) Bool {
+    pub pure fn is_active(self) bool {
         self.active && self.inner.is_active()
     }
 
-    pub fn release(inout self) Bool
+    pub fn release(inout self) bool
         ensures !self.active
     {
         self.active = false
@@ -647,12 +647,12 @@ impl Z3SlotLease {
 pub record Z3SlotPool {
     inner    JobserverPool
     max_jobs Z3JobLimit
-    pub pid  Int
+    pub pid  int
 }
 
 impl Z3SlotPool {
     /// Resolves effective Z3 concurrency cap (`--z3-jobs` -> `TAUT_Z3_JOBS` -> conservative host cap).
-    pub fn resolve_limit(cli_opt Option[Z3JobLimit], default_cap Int = 4) Result[Z3JobLimit, Text]
+    pub fn resolve_limit(cli_opt Option[Z3JobLimit], default_cap int = 4) Result[Z3JobLimit, Text]
         ensures match result { Ok(_) => default_cap >= 1, Err(_) => true }
     {
         if default_cap < 1 {
@@ -733,7 +733,7 @@ impl Z3SlotPool {
         self.inner.stale_ttl_ms()
     }
 
-    pub fn pid_is_alive(pid Int) Bool
+    pub fn pid_is_alive(pid int) bool
         ensures pid <= 0 => !result
     {
         if pid <= 0 {
@@ -743,14 +743,14 @@ impl Z3SlotPool {
         }
     }
 
-    pub fn reclaim_stale_slots(self) Int
+    pub fn reclaim_stale_slots(self) int
         ensures result >= 0
     {
         let n = self.inner.reclaim_stale_slots()
         if n >= 0 { n } else { 0 }
     }
 
-    pub fn active_count(self) Int
+    pub fn active_count(self) int
         ensures result >= 0
     {
         let n = self.inner.active_count()
@@ -769,7 +769,7 @@ impl Z3SlotPool {
         }
     }
 
-    pub fn acquire(self, timeout_ms Int) Result[Z3SlotLease, Text]
+    pub fn acquire(self, timeout_ms int) Result[Z3SlotLease, Text]
         ensures match result { Ok(l) => l.active, Err(_) => true }
     {
         let lim_ms = if timeout_ms <= 0 { DEFAULT_Z3_ACQUIRE_TIMEOUT_MS } else { timeout_ms }

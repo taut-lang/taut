@@ -70,7 +70,7 @@ fn load_real_production_irev_source() Text {
     "import std.proof\n\n" ++ full[start_idx..end_idx]
 }
 
-fn find_line_col_of(src Text, needle Text) (Int, Int) {
+fn find_line_col_of(src Text, needle Text) (int, int) {
     let lines = src.lines()
     var i = 0
     while i < lines.len() {
@@ -194,7 +194,7 @@ fn test_p1_deliverable1_offline_taut_kernel_replay_on_real_theorem_irev_involuti
     discard process.Process.spawn_capture("rm", ["-f", cert_tmp])
 
     // Control: ordinary non-DepKernel program MUST report `dep_kernel_certs == 0` (proving zero hardcoding!)
-    let ord_src = "pub pure fn inc_safe(x Int) Int\n    requires x >= 0 && x <= 100\n    ensures result >= 1\n{\n    x + 1\n}\n"
+    let ord_src = "pub pure fn inc_safe(x int) int\n    requires x >= 0 && x <= 100\n    ensures result >= 1\n{\n    x + 1\n}\n"
     let ord_p = match syntax.Parser.parse_source(ord_src) { Ok(p) => p, Err(_) => { assert false; return } }
     let ord_rep = tv.PureVerifier.check_parsed(ord_p, ord_src, false)
     testing.assert_true(ord_rep.ok && ord_rep.dep_kernel_certs == 0, "D1 ord control failed")
@@ -405,8 +405,8 @@ fn test_p1_deliverable2_cursor_local_proof_goals_shared_lsp_and_cli() {
     // 5. Minimum P1 acceptance: 2-branch `match` WITH `requires a > 0 && b > 0 as h` AND an unfinished `sorry()`
     //    branch (even WITHOUT `ensures`!) -> distinct branch assumptions + `h` bound + unfinished status!
     let two_br_src = "import std.proof\n"
-        ++ "pub enum Choice { Left(Int)\n Right(Int) }\n"
-        ++ "pub pure fn branch_goal_demo(c Choice, a Int, b Int) Int\n"
+        ++ "pub enum Choice { Left(int)\n Right(int) }\n"
+        ++ "pub pure fn branch_goal_demo(c Choice, a int, b int) int\n"
         ++ "    requires a > 0 && b > 0 as h\n"
         ++ "{\n"
         ++ "    match c {\n"
@@ -455,9 +455,9 @@ fn test_p1_deliverable3_transitive_sorry_taint_across_modules_cold_warm_cache_an
         "[package]\nname = \"lib_b\"\nversion = \"0.1.0\"\n\n[dependencies]\nlib_a = { path = \"../lib_a\" }\n"
     ).is_ok()
 
-    let lib_a_clean = "import std.proof\n\npub pure fn lemma_a(x Int)\n    requires x >= 1 && x <= 100\n    ensures x >= 1\n{\n    assert x >= 1\n}\n"
-    let lib_a_sorry = "import std.proof\n\npub pure fn lemma_a(x Int)\n    requires x >= 1 && x <= 100\n    ensures x >= 1\n{\n    sorry()\n}\n"
-    let lib_b_main = "import lib_a\n\npub pure fn use_a_safe_div(x Int) Int\n    requires x >= 1 && x <= 100\n    ensures result >= 1\n{\n    lib_a.lemma_a(x)\n    (100 / x) + 1\n}\n"
+    let lib_a_clean = "import std.proof\n\npub pure fn lemma_a(x int)\n    requires x >= 1 && x <= 100\n    ensures x >= 1\n{\n    assert x >= 1\n}\n"
+    let lib_a_sorry = "import std.proof\n\npub pure fn lemma_a(x int)\n    requires x >= 1 && x <= 100\n    ensures x >= 1\n{\n    sorry()\n}\n"
+    let lib_b_main = "import lib_a\n\npub pure fn use_a_safe_div(x int) int\n    requires x >= 1 && x <= 100\n    ensures result >= 1\n{\n    lib_a.lemma_a(x)\n    (100 / x) + 1\n}\n"
     assert fs.write(lib_b_dir ++ "/main.taut", lib_b_main).is_ok()
 
     var opts = CompileOptions.default()
@@ -604,7 +604,7 @@ fn test_p1_deliverable3_transitive_sorry_taint_across_modules_cold_warm_cache_an
 @test
 fn test_p1_deliverable4_requires_as_h_goals_ghost_erasure_and_ordinary_pkg_parity() {
     // 1. `requires a > 0 && b > 0 as h` verifies cleanly and surfaces `h` bound to full conjunction in BOTH CLI & LSP!
-    let src = "import std.proof\n\npub pure fn add_pos(a Int, b Int) Int\n    requires a > 0 && b > 0 as h\n    requires a <= 1000 && b <= 1000\n    ensures result >= 2\n{\n    a + b\n}\n"
+    let src = "import std.proof\n\npub pure fn add_pos(a int, b int) int\n    requires a > 0 && b > 0 as h\n    requires a <= 1000 && b <= 1000\n    ensures result >= 2\n{\n    a + b\n}\n"
     let rep = tv.PureVerifier.check_source(src, true)
     assert rep.ok
     assert rep.diagnostics.len() == 0
@@ -642,22 +642,22 @@ fn test_p1_deliverable4_requires_as_h_goals_ghost_erasure_and_ordinary_pkg_parit
     assert r_lsp[0].contains("((a > 0) && (b > 0))")
 
     // 2. Negative Control: reading proof-local `h` in runtime code MUST fail closed with `E0703`!
-    let leak_src = "import std.proof\n\npub pure fn leak_h(a Int, b Int) Bool\n    requires a > 0 && b > 0 as h\n{\n    h\n}\n"
+    let leak_src = "import std.proof\n\npub pure fn leak_h(a int, b int) bool\n    requires a > 0 && b > 0 as h\n{\n    h\n}\n"
     let leak_rep = tv.PureVerifier.check_source(leak_src, false)
     assert !leak_rep.ok && leak_rep.has_code(tv.DiagCode.E0703)
 
     // 3. Negative Controls: `requires (x as Int) > 0`, `requires x as Int`, and `requires flag as Bool` MUST fail with `E0454`!
-    let cast_src = "pub pure fn bad_cast(x Int) Int\n    requires (x as Int) > 0\n{\n    x\n}\n"
+    let cast_src = "pub pure fn bad_cast(x int) int\n    requires (x as Int) > 0\n{\n    x\n}\n"
     match syntax.Parser.parse_source(cast_src) {
         Ok(_) => { assert false }
         Err(e) => { assert e.code == "E0454" }
     }
-    let trail_int_src = "pub pure fn bad_cast2(x Int) Int\n    requires x as Int\n{\n    x\n}\n"
+    let trail_int_src = "pub pure fn bad_cast2(x int) int\n    requires x as Int\n{\n    x\n}\n"
     match syntax.Parser.parse_source(trail_int_src) {
         Ok(_) => { assert false }
         Err(e) => { assert e.code == "E0454" }
     }
-    let trail_bool_src = "pub pure fn bad_cast3(flag Bool) Int\n    requires flag as Bool\n{\n    0\n}\n"
+    let trail_bool_src = "pub pure fn bad_cast3(flag bool) int\n    requires flag as Bool\n{\n    0\n}\n"
     match syntax.Parser.parse_source(trail_bool_src) {
         Ok(_) => { assert false }
         Err(e) => { assert e.code == "E0454" }
@@ -669,7 +669,7 @@ fn test_p1_deliverable4_requires_as_h_goals_ghost_erasure_and_ordinary_pkg_parit
     assert !s_cast2.ok && s_cast2.json_body.contains("\"code\":\"E0454\"")
 
     // 4. Ordinary package WITHOUT `import std.proof`: identical parsing, diagnostics, and deterministic KBC!
-    let ord = "pub pure fn add_plain(a Int, b Int) Int\n    requires a >= 0 && a <= 100 && b >= 0 && b <= 100\n    ensures result >= 0\n{\n    a + b\n}\npub fn main() Int { add_plain(10, 32) }\n"
+    let ord = "pub pure fn add_plain(a int, b int) int\n    requires a >= 0 && a <= 100 && b >= 0 && b <= 100\n    ensures result >= 0\n{\n    a + b\n}\npub fn main() int { add_plain(10, 32) }\n"
     let k1 = match CompilerPipeline.compile_source_to_kbc("ord_pkg", ord, true, false) {
         Ok(v) => v
         Err(_) => {

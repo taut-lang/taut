@@ -11,7 +11,7 @@ import std.text
 import taut_compiler.syntax
 
 pub record ProofGoalItem {
-    pub id                 Int
+    pub id                 int
     pub kind               Text
     pub target             Text
     pub specialized_target Text
@@ -20,7 +20,7 @@ pub record ProofGoalItem {
 }
 
 pub record CursorProofGoals {
-    pub in_proof             Bool
+    pub in_proof             bool
     pub theorem              Text
     pub decl_kind            Text
     pub status               Text
@@ -31,19 +31,19 @@ pub record CursorProofGoals {
     pub hypotheses           List[syntax.CursorHyp]
     pub goals                List[ProofGoalItem]
     pub outstanding_goals    List[ProofGoalItem]
-    pub has_sorry            Bool
-    pub transitively_tainted Bool
+    pub has_sorry            bool
+    pub transitively_tainted bool
     pub taint_chain          List[Text]
-    pub dep_kernel_replayed  Bool
-    pub active_step_index    Int
+    pub dep_kernel_replayed  bool
+    pub active_step_index    int
     pub step_tactic          Text
     pub step_goal_before     Text
     pub step_goal_after      Text
     pub step_history         List[ProofGoalStepSnapshot]
     pub calc_edges           List[CalcEdgeOutcome]
     pub exposed_tactics      List[Text]
-    pub cursor_line          Int
-    pub cursor_col           Int
+    pub cursor_line          int
+    pub cursor_col           int
 }
 
 impl CursorProofGoals {
@@ -390,7 +390,7 @@ impl CursorProofGoals {
 pub record VerifierGoalEngine {}
 
 impl VerifierGoalEngine {
-    pure fn decl_clause_status(rep VerifyReport, fn_name Text) (Bool, Bool, Bool) {
+    pure fn decl_clause_status(rep VerifyReport, fn_name Text) (bool, bool, bool) {
         var any_proved = false
         var any_refuted = false
         var any_unsup = false
@@ -409,7 +409,7 @@ impl VerifierGoalEngine {
         (any_proved, any_refuted, any_unsup)
     }
 
-    pure fn find_dep_cert_ok(rep VerifyReport, fn_name Text) Bool {
+    pure fn find_dep_cert_ok(rep VerifyReport, fn_name Text) bool {
         var i = 0
         while i < rep.dep_certs.len() {
             if rep.dep_certs[i].fn_name == fn_name && rep.dep_certs[i].replayed_ok {
@@ -420,7 +420,7 @@ impl VerifierGoalEngine {
         false
     }
 
-    pure fn decl_has_verifier_diag(rep VerifyReport, fn_name Text) Bool {
+    pure fn decl_has_verifier_diag(rep VerifyReport, fn_name Text) bool {
         let marker = "`" ++ fn_name ++ "`"
         var i = 0
         while i < rep.diagnostics.len() {
@@ -432,7 +432,7 @@ impl VerifierGoalEngine {
         false
     }
 
-    pure fn find_arm_failure_reason(rep VerifyReport, fn_name Text, arm_idx Int) Text {
+    pure fn find_arm_failure_reason(rep VerifyReport, fn_name Text, arm_idx int) Text {
         var i = 0
         while i < rep.dep_arm_failures.len() {
             let f = rep.dep_arm_failures[i]
@@ -449,7 +449,7 @@ impl VerifierGoalEngine {
         parsed syntax.ParseOutput,
         src Text,
         rep VerifyReport,
-        off Int
+        off int
     ) CursorProofGoals
         ensures parsed.program.decls.len() == 0 => !result.in_proof
     {
@@ -808,8 +808,8 @@ impl VerifierGoalEngine {
         parsed syntax.ParseOutput,
         src Text,
         rep VerifyReport,
-        line_1based Int,
-        col_1based Int
+        line_1based int,
+        col_1based int
     ) CursorProofGoals
         ensures parsed.program.decls.len() == 0 => !result.in_proof
     {
@@ -935,7 +935,7 @@ impl D85ProofScriptEngine {
         cur
     }
 
-    pure fn check_refl_goal(arena syntax.AstArena, prog syntax.ProgramNode, g D85Subgoal) Bool {
+    pure fn check_refl_goal(arena syntax.AstArena, prog syntax.ProgramNode, g D85Subgoal) bool {
         match syntax.d85_split_binop(g.target, "==", false) {
             Some((l, r)) => {
                 let ul = D85ProofScriptEngine.unfold_revealed_in_term(arena, prog, l, g.revealed_fns)

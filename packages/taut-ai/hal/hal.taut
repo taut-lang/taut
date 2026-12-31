@@ -9,67 +9,67 @@ pub import taut_gpu.common as hal
 attr lean_model(pin Text)
 
 @lean_model("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_gpu_hal_handle_contract")
-pub fn ai_backend_kind() Int { hal.gpu_backend_kind() }
+pub fn ai_backend_kind() int { hal.gpu_backend_kind() }
 @lean_model("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_gpu_hal_handle_contract")
-pub fn ai_gpu_init() Bool { hal.gpu_init() }
+pub fn ai_gpu_init() bool { hal.gpu_init() }
 @lean_model("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_gpu_hal_handle_contract")
 pub fn ai_gpu_device_name() Text { hal.gpu_device_name() }
 @lean_model("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_gpu_hal_handle_contract")
-pub fn ai_gpu_vram_mb() Int { hal.gpu_vram_mb() }
+pub fn ai_gpu_vram_mb() int { hal.gpu_vram_mb() }
 @lean_model("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_gpu_hal_handle_contract")
-pub fn ai_now_ms() Float { hal.gpu_now_ms() }
+pub fn ai_now_ms() float { hal.gpu_now_ms() }
 @lean_model("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_gpu_hal_handle_contract")
-pub fn ai_rss_mb() Int { hal.gpu_rss_mb() }
+pub fn ai_rss_mb() int { hal.gpu_rss_mb() }
 @lean_model("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_gpu_hal_handle_contract")
-pub fn ai_mmap_file(path Text) Int { hal.gpu_mmap_file(path) }
+pub fn ai_mmap_file(path Text) int { hal.gpu_mmap_file(path) }
 @lean_model("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_gpu_hal_handle_contract")
-pub fn ai_mmap_size(h Int) Int { hal.gpu_mmap_size(h) }
+pub fn ai_mmap_size(h int) int { hal.gpu_mmap_size(h) }
 @lean_model("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_gpu_hal_handle_contract")
-pub fn ai_buf_alloc(byte_len Int) Int { hal.gpu_buf_alloc(byte_len) }
+pub fn ai_buf_alloc(byte_len int) int { hal.gpu_buf_alloc(byte_len) }
 @lean_model("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_gpu_hal_handle_contract")
-pub fn ai_buf_free(h Int) { hal.gpu_buf_free(h) }
+pub fn ai_buf_free(h int) { hal.gpu_buf_free(h) }
 @lean_model("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_gpu_hal_handle_contract")
-pub fn ai_cmd_begin() Bool { hal.gpu_cmd_begin() }
+pub fn ai_cmd_begin() bool { hal.gpu_cmd_begin() }
 @lean_model("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_gpu_hal_handle_contract")
-pub fn ai_cmd_commit_wait() Bool { hal.gpu_cmd_commit_wait() }
+pub fn ai_cmd_commit_wait() bool { hal.gpu_cmd_commit_wait() }
 @lean_model("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_gpu_hal_handle_contract")
-pub fn ai_fd_open(path Text, nocache Bool) Int { hal.gpu_fd_open(path, nocache) }
+pub fn ai_fd_open(path Text, nocache bool) int { hal.gpu_fd_open(path, nocache) }
 @lean_model("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_gpu_hal_handle_contract")
-pub fn ai_fd_pread_buf(fd Int, file_off Int, buf_h Int, buf_off Int, byte_len Int) Int {
+pub fn ai_fd_pread_buf(fd int, file_off int, buf_h int, buf_off int, byte_len int) int {
     hal.gpu_fd_pread_buf(fd, file_off, buf_h, buf_off, byte_len)
 }
 @lean_model("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_gpu_hal_handle_contract")
-pub fn ai_fd_close(fd Int) { hal.gpu_fd_close(fd) }
+pub fn ai_fd_close(fd int) { hal.gpu_fd_close(fd) }
 @lean_model("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_gpu_hal_handle_contract")
-pub fn ai_mmap_read_bytes(h Int, byte_off Int, byte_len Int) Bytes { hal.gpu_mmap_read_bytes(h, byte_off, byte_len) }
+pub fn ai_mmap_read_bytes(h int, byte_off int, byte_len int) Bytes { hal.gpu_mmap_read_bytes(h, byte_off, byte_len) }
 @lean_model("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_gpu_hal_handle_contract")
-pub fn ai_buf_write_f32(h Int, byte_off Int, xs List[Float32]) { hal.gpu_buf_write_f32(h, byte_off, xs) }
+pub fn ai_buf_write_f32(h int, byte_off int, xs List[f32]) { hal.gpu_buf_write_f32(h, byte_off, xs) }
 @lean_model("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_gpu_hal_handle_contract")
-pub fn ai_buf_read_f32(h Int, byte_off Int, count Int) List[Float32] { hal.gpu_buf_read_f32(h, byte_off, count) }
+pub fn ai_buf_read_f32(h int, byte_off int, count int) List[f32] { hal.gpu_buf_read_f32(h, byte_off, count) }
 @lean_model("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_gpu_hal_handle_contract")
-pub fn ai_buf_write_i32(h Int, byte_off Int, xs List[Int32]) { hal.gpu_buf_write_i32(h, byte_off, xs) }
+pub fn ai_buf_write_i32(h int, byte_off int, xs List[i32]) { hal.gpu_buf_write_i32(h, byte_off, xs) }
 @lean_model("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_gpu_hal_handle_contract")
-pub fn ai_buf_read_i32(h Int, byte_off Int, count Int) List[Int32] { hal.gpu_buf_read_i32(h, byte_off, count) }
+pub fn ai_buf_read_i32(h int, byte_off int, count int) List[i32] { hal.gpu_buf_read_i32(h, byte_off, count) }
 @lean_model("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_gpu_hal_handle_contract")
-pub fn ai_buf_write_bytes(h Int, byte_off Int, data Bytes) { hal.gpu_buf_write_bytes(h, byte_off, data) }
+pub fn ai_buf_write_bytes(h int, byte_off int, data Bytes) { hal.gpu_buf_write_bytes(h, byte_off, data) }
 @lean_model("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_gpu_hal_handle_contract")
-pub fn ai_write_file_bytes(path Text, data Bytes) Bool { hal.gpu_write_file_bytes(path, data) }
+pub fn ai_write_file_bytes(path Text, data Bytes) bool { hal.gpu_write_file_bytes(path, data) }
 @lean_model("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_gpu_hal_handle_contract")
 pub fn ai_dispatch(
-    pipe_h Int,
-    b0 Int = 0, o0 Int = 0,
-    b1 Int = 0, o1 Int = 0,
-    b2 Int = 0, o2 Int = 0,
-    b3 Int = 0, o3 Int = 0,
-    b4 Int = 0, o4 Int = 0,
-    b5 Int = 0, o5 Int = 0,
-    n_bufs Int = 0,
-    p0 Int = 0, p1 Int = 0, p2 Int = 0, p3 Int = 0,
-    p4 Int = 0, p5 Int = 0, p6 Int = 0, p7 Int = 0,
-    f0 Float = 0.0, f1 Float = 0.0, f2 Float = 0.0, f3 Float = 0.0,
-    gx Int = 1, gy Int = 1, gz Int = 1,
-    tx Int = 1, ty Int = 1, tz Int = 1,
-) Bool {
+    pipe_h int,
+    b0 int = 0, o0 int = 0,
+    b1 int = 0, o1 int = 0,
+    b2 int = 0, o2 int = 0,
+    b3 int = 0, o3 int = 0,
+    b4 int = 0, o4 int = 0,
+    b5 int = 0, o5 int = 0,
+    n_bufs int = 0,
+    p0 int = 0, p1 int = 0, p2 int = 0, p3 int = 0,
+    p4 int = 0, p5 int = 0, p6 int = 0, p7 int = 0,
+    f0 float = 0.0, f1 float = 0.0, f2 float = 0.0, f3 float = 0.0,
+    gx int = 1, gy int = 1, gz int = 1,
+    tx int = 1, ty int = 1, tz int = 1,
+) bool {
     hal.gpu_dispatch(
         pipe_h,
         b0, o0, b1, o1, b2, o2, b3, o3, b4, o4, b5, o5,
@@ -81,78 +81,78 @@ pub fn ai_dispatch(
 }
 @lean_model("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_gpu_hal_handle_contract")
 pub fn ai_dispatch_typed(
-    pipe_h Int,
+    pipe_h int,
     params Bytes,
-    b0 Int = 0, o0 Int = 0,
-    b1 Int = 0, o1 Int = 0,
-    b2 Int = 0, o2 Int = 0,
-    b3 Int = 0, o3 Int = 0,
-    b4 Int = 0, o4 Int = 0,
-    b5 Int = 0, o5 Int = 0,
-    n_bufs Int = 0,
-    gx Int = 1, gy Int = 1, gz Int = 1,
-    tx Int = 1, ty Int = 1, tz Int = 1,
-) Bool {
+    b0 int = 0, o0 int = 0,
+    b1 int = 0, o1 int = 0,
+    b2 int = 0, o2 int = 0,
+    b3 int = 0, o3 int = 0,
+    b4 int = 0, o4 int = 0,
+    b5 int = 0, o5 int = 0,
+    n_bufs int = 0,
+    gx int = 1, gy int = 1, gz int = 1,
+    tx int = 1, ty int = 1, tz int = 1,
+) bool {
     hal.gpu_dispatch_typed(
         pipe_h, params,
         b0, o0, b1, o1, b2, o2, b3, o3, b4, o4, b5, o5,
         n_bufs, gx, gy, gz, tx, ty, tz,
     )
 }
-pub pure fn ai_ceil_div(a Int, b Int) Int
+pub pure fn ai_ceil_div(a int, b int) int
     ensures result >= 1
 {
-    let r Int = hal.ceil_div(a, b)
+    let r int = hal.ceil_div(a, b)
     if r >= 1 { r } else { 1 }
 }
 
 @derive(Default)
 pub record LlmPipelines {
-    pub lib                  Int
-    pub embed_q8_0           Int
-    pub embed_q4_0           Int
-    pub embed_q6_k           Int
-    pub embed_q8_0_batch     Int
-    pub embed_q4_0_batch     Int
-    pub embed_q6_k_batch     Int
-    pub rmsnorm              Int
-    pub rmsnorm_f16          Int
-    pub q8_0_gemv            Int
-    pub q4_0_gemv            Int
-    pub q4_1_gemv            Int
-    pub q6_k_gemv            Int
-    pub q4_0_gemv_qkv        Int
-    pub q8_0_gemv_qkv        Int
-    pub q4_0_gate_up_swiglu  Int
-    pub q8_0_gate_up_swiglu  Int
-    pub gemv_f32             Int
-    pub q8_0_gemm_mma        Int
-    pub q8_0_gemm_batch_mma  Int
-    pub q4_0_gemm_batch_mma  Int
-    pub q4_1_gemm_batch_mma  Int
-    pub q4_0_gemm_small_b    Int
-    pub q4_1_gemm_small_b    Int
-    pub q8_0_gemm_small_b    Int
-    pub precompute_rope_inv  Int
-    pub rope_gqa_decode      Int
-    pub splitk_reduce        Int
-    pub rope_kv              Int
-    pub rope_kv_batch        Int
-    pub gqa_attn             Int
-    pub gqa_prefill_attn     Int
-    pub paged_kv_scatter     Int
-    pub paged_gqa_decode     Int
-    pub swiglu_mul           Int
-    pub swiglu_mul_f16       Int
-    pub add_vec              Int
-    pub argmax_s1            Int
-    pub argmax_s2            Int
-    pub moe_topk_router      Int
-    pub moe_expert_accum     Int
+    pub lib                  int
+    pub embed_q8_0           int
+    pub embed_q4_0           int
+    pub embed_q6_k           int
+    pub embed_q8_0_batch     int
+    pub embed_q4_0_batch     int
+    pub embed_q6_k_batch     int
+    pub rmsnorm              int
+    pub rmsnorm_f16          int
+    pub q8_0_gemv            int
+    pub q4_0_gemv            int
+    pub q4_1_gemv            int
+    pub q6_k_gemv            int
+    pub q4_0_gemv_qkv        int
+    pub q8_0_gemv_qkv        int
+    pub q4_0_gate_up_swiglu  int
+    pub q8_0_gate_up_swiglu  int
+    pub gemv_f32             int
+    pub q8_0_gemm_mma        int
+    pub q8_0_gemm_batch_mma  int
+    pub q4_0_gemm_batch_mma  int
+    pub q4_1_gemm_batch_mma  int
+    pub q4_0_gemm_small_b    int
+    pub q4_1_gemm_small_b    int
+    pub q8_0_gemm_small_b    int
+    pub precompute_rope_inv  int
+    pub rope_gqa_decode      int
+    pub splitk_reduce        int
+    pub rope_kv              int
+    pub rope_kv_batch        int
+    pub gqa_attn             int
+    pub gqa_prefill_attn     int
+    pub paged_kv_scatter     int
+    pub paged_gqa_decode     int
+    pub swiglu_mul           int
+    pub swiglu_mul_f16       int
+    pub add_vec              int
+    pub argmax_s1            int
+    pub argmax_s2            int
+    pub moe_topk_router      int
+    pub moe_expert_accum     int
 }
 
 @lean_model("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_gpu_hal_handle_contract")
-fn pipe_get(lib Int, name Text) Int {
+fn pipe_get(lib int, name Text) int {
     hal.gpu_pipe_get(lib, name)
 }
 

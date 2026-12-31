@@ -13,43 +13,43 @@ import std.text
 import std.time
 import taut_compiler.syntax
 
-const KJIT_MAGIC_VAL Int = 1414089291 // 0x54494A4B "KJIT" LE
-const MAX_JIT_SLAB_STATES Int = 262144
-const MAX_JIT_EDGE_CAP Int = 262144
+const KJIT_MAGIC_VAL int = 1414089291 // 0x54494A4B "KJIT" LE
+const MAX_JIT_SLAB_STATES int = 262144
+const MAX_JIT_EDGE_CAP int = 262144
 
 // ============================================================================
 // Fail-Closed `KJIT` v1 Metadata Validator (`KjitV1MetaParser`)
 // ============================================================================
 
 pub record KjitV1EntryInfo {
-    pub fn_count    Int
-    pub reloc_count Int
-    pub fn0_offset  Int
-    pub fn0_size    Int
+    pub fn_count    int
+    pub reloc_count int
+    pub fn0_offset  int
+    pub fn0_size    int
 }
 
 pub record KjitV1MetaParser {
-    pub version Int
+    pub version int
 }
 
 impl KjitV1MetaParser {
-    pure fn read_u32_le(buf Bytes, off Int) Int
+    pure fn read_u32_le(buf Bytes, off int) int
         ensures result >= 0
     {
         if off < 0 || off + 4 > buf.len() {
             return 0
         }
-        let b0 = buf[off].as(Int)
-        let b1 = buf[off + 1].as(Int)
-        let b2 = buf[off + 2].as(Int)
-        let b3 = buf[off + 3].as(Int)
+        let b0 = buf[off].as(int)
+        let b1 = buf[off + 1].as(int)
+        let b2 = buf[off + 2].as(int)
+        let b3 = buf[off + 3].as(int)
         let v = b0 | (b1 << 8) | (b2 << 16) | (b3 << 24)
         if v >= 0 { v } else { 0 }
     }
 
     /// Fail-closed validator matching Lean 4 `kjitHeaderValid` (`thm_kjit_v1_header_sound`,
     /// `thm_kjit_v1_rejects_relocs`, `thm_kjit_v1_rejects_oob_entry`).
-    pub pure fn parse_fn0(meta Bytes, code_len Int) Result[KjitV1EntryInfo, Text]
+    pub pure fn parse_fn0(meta Bytes, code_len int) Result[KjitV1EntryInfo, Text]
         ensures match result {
         Ok(info) => info.fn_count >= 1 && info.reloc_count == 0 && info.fn0_offset >= 0 && info.fn0_offset < code_len
         Err(_) => true
@@ -98,7 +98,7 @@ impl KjitV1MetaParser {
 // ============================================================================
 
 pub record McLibKovaDiscovery {
-    pub version Int
+    pub version int
 }
 
 impl McLibKovaDiscovery {
@@ -188,24 +188,24 @@ pub record McSpecJitExecOutput {
 }
 
 pub record McSlabHashCap {
-    pub cap  Int
-    pub mask Int
+    pub cap  int
+    pub mask int
 }
 
 pub record McJitRunTimes {
-    pub compile_us Int
-    pub exec_us    Int
+    pub compile_us int
+    pub exec_us    int
 }
 
 pub record McSpecJitEngine {
-    pub version Int
+    pub version int
 }
 
 impl McSpecJitEngine {
-    pure fn pack_flat_events(events List[FlatEvent]) List[Int]
+    pure fn pack_flat_events(events List[FlatEvent]) List[int]
         ensures result.len() >= events.len()
     {
-        var out List[Int] = []
+        var out List[int] = []
         var i = 0
         while i < events.len()
             invariant 0 <= i && i <= events.len() && out.len() >= i
@@ -220,7 +220,7 @@ impl McSpecJitEngine {
         out
     }
 
-    pure fn next_pow2_jit(min_cap Int) Int
+    pure fn next_pow2_jit(min_cap int) int
         ensures result >= 16
     {
         var c = 16
@@ -234,14 +234,14 @@ impl McSpecJitEngine {
     }
 
     pure fn grow_and_rehash_slabs(
-        inout data List[UInt64],
-        inout buckets List[Int],
-        inout depths List[Int],
-        inout parent_s List[Int],
-        inout parent_e List[Int],
-        state_count Int,
-        stride Int,
-        new_slab Int
+        inout data List[u64],
+        inout buckets List[int],
+        inout depths List[int],
+        inout parent_s List[int],
+        inout parent_e List[int],
+        state_count int,
+        stride int,
+        new_slab int
     ) McSlabHashCap
         requires state_count >= 0 && stride >= 1 && new_slab >= state_count
         ensures result.cap >= 16 && result.mask == result.cap - 1
@@ -275,7 +275,7 @@ impl McSpecJitEngine {
         while ri < state_count
             invariant 0 <= ri && ri <= state_count
         {
-            let h = FlatStateTable.hash_row_words(ndata, ri * stride, stride).wrapping_as(Int)
+            let h = FlatStateTable.hash_row_words(ndata, ri * stride, stride).wrapping_as(int)
             var b = h & new_mask
             var step = 0
             while step < new_cap
@@ -301,15 +301,15 @@ impl McSpecJitEngine {
     pure fn build_result_from_jit(
         prog CompiledMcProgram,
         spec McSpec,
-        data List[UInt64],
-        buckets List[Int],
-        depths List[Int],
-        parent_s List[Int],
-        parent_e List[Int],
-        next_row List[UInt64],
-        edge_buf List[Int],
-        ctrl List[Int],
-        record_edges Bool
+        data List[u64],
+        buckets List[int],
+        depths List[int],
+        parent_s List[int],
+        parent_e List[int],
+        next_row List[u64],
+        edge_buf List[int],
+        ctrl List[int],
+        record_edges bool
     ) McFlatExploreResult {
         let st = prog.layout.stride
         let outcome = if ctrl.len() > 11 { ctrl[11] } else { JIT_BFS_OUTCOME_TRAP_STEP }
@@ -330,7 +330,7 @@ impl McSpecJitEngine {
 
         // Trim slab vectors cleanly to exact `state_count` entries for `FlatStateTable` parity.
         let need_words = if sc >= 0 && sc <= 1048576 && st >= 1 && st <= 64 { sc * st } else { 0 }
-        var trim_data List[UInt64] = []
+        var trim_data List[u64] = []
         var wi = 0
         while wi < need_words && wi < data.len()
             invariant 0 <= wi && wi <= need_words
@@ -338,9 +338,9 @@ impl McSpecJitEngine {
             trim_data.push(data[wi])
             wi = wi + 1
         }
-        var trim_depths List[Int] = []
-        var trim_ps List[Int] = []
-        var trim_pe List[Int] = []
+        var trim_depths List[int] = []
+        var trim_ps List[int] = []
+        var trim_pe List[int] = []
         var si = 0
         while si < sc && si < depths.len() && si < parent_s.len() && si < parent_e.len()
             invariant 0 <= si && si <= sc
@@ -368,9 +368,9 @@ impl McSpecJitEngine {
             rehash_count = 0
         }
 
-        var edge_src List[Int] = []
-        var edge_dst List[Int] = []
-        var edge_ev_idx List[Int] = []
+        var edge_src List[int] = []
+        var edge_dst List[int] = []
+        var edge_ev_idx List[int] = []
         if record_edges {
             var ei = 0
             while ei < ec && ei * 3 + 2 < edge_buf.len()
@@ -593,20 +593,20 @@ impl McSpecJitEngine {
     /// contiguous slabs on demand up to `min(max_states, MAX_JIT_SLAB_STATES)`.
     fn publish_and_run_wx(
         code Bytes,
-        entry_off Int,
-        t0_ns Int,
-        st Int,
-        max_states Int,
-        init_slab Int,
-        inout data List[UInt64],
-        inout buckets List[Int],
-        inout depths List[Int],
-        inout parent_s List[Int],
-        inout parent_e List[Int],
-        inout next_row List[UInt64],
-        events_flat List[Int],
-        inout edge_buf List[Int],
-        inout ctrl List[Int]
+        entry_off int,
+        t0_ns int,
+        st int,
+        max_states int,
+        init_slab int,
+        inout data List[u64],
+        inout buckets List[int],
+        inout depths List[int],
+        inout parent_s List[int],
+        inout parent_e List[int],
+        inout next_row List[u64],
+        events_flat List[int],
+        inout edge_buf List[int],
+        inout ctrl List[int]
     ) Result[McJitRunTimes, (McDeoptReason, Text)]
         requires entry_off >= 0 && st > 0 && max_states > 0 && init_slab > 0 && ctrl.len() >= JIT_BFS_CTRL_LEN
         ensures match result {
@@ -711,7 +711,7 @@ impl McSpecJitEngine {
     pub fn try_execute_compiled(
         prog CompiledMcProgram,
         spec McSpec,
-        record_edges Bool,
+        record_edges bool,
         jit_opts McJitOptions
     ) Result[McSpecJitExecOutput, (McDeoptReason, Text)]
         ensures match result {
@@ -875,23 +875,23 @@ impl McSpecJitEngine {
 pub record McSpecJitParityReport {
     pub protocol             Text
     pub case_name            Text
-    pub jit_active           Bool
+    pub jit_active           bool
     pub deopt_reason         McDeoptReason
-    pub parity_jit_vs_bc     Bool
-    pub parity_jit_vs_interp Bool
+    pub parity_jit_vs_bc     bool
+    pub parity_jit_vs_interp bool
     pub mismatch_detail      Option[Text]
     pub verdict              McVerdict
-    pub states_explored      Int
-    pub transitions_explored Int
+    pub states_explored      int
+    pub transitions_explored int
     pub state_space_sha256   Text
-    pub jit_compile_us       Int
-    pub jit_exec_us          Int
-    pub bc_exec_us           Int
-    pub interp_exec_us       Int
+    pub jit_compile_us       int
+    pub jit_exec_us          int
+    pub bc_exec_us           int
+    pub interp_exec_us       int
 }
 
 pub record McSpecJitOracle {
-    pub version Int
+    pub version int
 }
 
 impl McSpecJitOracle {
@@ -899,7 +899,7 @@ impl McSpecJitOracle {
     /// (`--mc-jit=false`), and the ground-truth Reference `McVal` Interpreter!
     pub fn verify_3way_source_case(
         src Text,
-        case_idx Int,
+        case_idx int,
         jit_opts McJitOptions
     ) Result[McSpecJitParityReport, Text]
         ensures match result {

@@ -13,7 +13,7 @@ import std.verify
 // =========================================================================
 
 @deny(wildcard_match)
-pub pure fn json_is_object(v json.JsonValue) Bool {
+pub pure fn json_is_object(v json.JsonValue) bool {
     match v {
         json.JObj(_) => true
         json.JNull | json.JBool(_) | json.JInt(_) | json.JFloat(_) | json.JStr(_) | json.JArr(_) => false
@@ -28,11 +28,11 @@ pub pure fn json_as_array_strict(v json.JsonValue) Option[List[json.JsonValue]] 
     }
 }
 
-pub pure fn is_ascii_ws(b Int) Bool {
+pub pure fn is_ascii_ws(b int) bool {
     b.match(32 | 9 | 10 | 13)
 }
 
-pub pure fn is_blank_text(s Text) Bool
+pub pure fn is_blank_text(s Text) bool
     ensures s.len() == 0 => result
 {
     if s.len() == 0 {
@@ -53,7 +53,7 @@ pub pure fn is_blank_text(s Text) Bool
     blank
 }
 
-pub pure fn has_outer_whitespace(s Text) Bool
+pub pure fn has_outer_whitespace(s Text) bool
     ensures s.len() == 0 => !result
 {
     if s.len() == 0 {
@@ -114,7 +114,7 @@ pub pure fn ascii_trim_lower(s Text) Text
 // 2. Strict RFC-8259 JSON Syntax Validator (`JsonByteOff` Cursor)
 // =========================================================================
 
-pure fn strict_hex_val(b Int) Option[Int] {
+pure fn strict_hex_val(b int) Option[int] {
     if b >= 48 && b <= 57 {
         Some(b - 48)
     } else if b >= 65 && b <= 70 {
@@ -126,7 +126,7 @@ pure fn strict_hex_val(b Int) Option[Int] {
     }
 }
 
-pure fn strict_parse_hex4(s Text, pos JsonByteOff) Option[Int] {
+pure fn strict_parse_hex4(s Text, pos JsonByteOff) Option[int] {
     let n = s.len()
     let p0 = pos.raw()
     let p1 = step_inc(p0)
@@ -310,7 +310,7 @@ pure fn strict_match_lit(s Text, pos JsonByteOff, lit Text) Result[JsonByteOff, 
     Ok(JsonByteOff.from(end))
 }
 
-pure fn strict_scan_value(s Text, pos JsonByteOff, depth Int) Result[JsonByteOff, KernelErr]
+pure fn strict_scan_value(s Text, pos JsonByteOff, depth int) Result[JsonByteOff, KernelErr]
     requires depth >= 0
     ensures match result {
     Ok(_) => depth <= 64
@@ -407,7 +407,7 @@ pure fn strict_scan_value(s Text, pos JsonByteOff, depth Int) Result[JsonByteOff
 
 /// Validates strict RFC-8259 JSON syntax (forbidding duplicate keys, leading-zero numbers,
 /// negative-zero integers `-0`, and unpaired UTF-16 surrogates).
-pub pure fn validate_strict_json_syntax(raw Text) Result[Bool, KernelErr]
+pub pure fn validate_strict_json_syntax(raw Text) Result[bool, KernelErr]
     ensures match result {
     Ok(_) => raw.len() > 0
     Err(_) => true
@@ -429,7 +429,7 @@ pub pure fn validate_strict_json_syntax(raw Text) Result[Bool, KernelErr]
 // =========================================================================
 
 pub record ReceiptSealVerifier {
-    pub strict Bool
+    pub strict bool
 }
 
 impl ReceiptSealVerifier {
@@ -553,7 +553,7 @@ impl ReceiptSealVerifier {
     /// `layer_coverage_sha256`, `spec_surface_sha256`, `assumptions_sha256`) fail-closed.
     /// Full compiler receipts and `--strict` mode require both `spec_surface` + digest
     /// and `assumptions` + digest.
-    pub pure fn verify_seals_with_mode(root json.JsonValue, strict Bool) CheckResult
+    pub pure fn verify_seals_with_mode(root json.JsonValue, strict bool) CheckResult
         ensures result.checks >= 0
     {
         let sha = root.get_str("receipt_sha256") ?? return CheckResult.rejected(

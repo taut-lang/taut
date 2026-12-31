@@ -16,46 +16,46 @@ import taut_verify_pure as tv
 @test
 fn test_wave_l1b_rule5_sig_roundtrip_separate_caller_and_compat_gates() {
     let lib_v1 = """
-pub record Matrix[M Int, N Int, DType = Float32] {
-    pub tag Int
+pub record Matrix[M int, N int, DType = f32] {
+    pub tag int
 }
 
-pub record MatrixKW[M Int, N Int, *, DType = Float32] {
-    pub tag Int
+pub record MatrixKW[M int, N int, *, DType = f32] {
+    pub tag int
 }
 
-pub record Tensor[...Shape Int, DType = Float32] {
-    pub tag Int
+pub record Tensor[...Shape int, DType = f32] {
+    pub tag int
 }
 
-impl[M Int, N Int, DType = Float32] Matrix[M, N, DType] {
-    pub pure fn get_tag(self) Int {
+impl[M int, N int, DType = f32] Matrix[M, N, DType] {
+    pub pure fn get_tag(self) int {
         self.tag
     }
 }
 
-pub pure fn run_eff[...effect Es](*, mode Int) Int {
+pub pure fn run_eff[...effect Es](*, mode int) int {
     mode
 }
 
-pub pure fn scale(a Int, *, factor Int = 2) Int {
+pub pure fn scale(a int, *, factor int = 2) int {
     let secret_impl = a * factor
     secret_impl
 }
 
-pub pure fn pair_sum(x Int, y Int = 10) Int {
+pub pure fn pair_sum(x int, y int = 10) int {
     x + y
 }
 
-pub pure fn dep_pos(x Positive[Int], y Positive[Int] = x) Positive[Int] {
+pub pure fn dep_pos(x Positive[int], y Positive[int] = x) Positive[int] {
     y
 }
 
-pub pure fn sum_var(...xs Int, offset Int = 0) Int {
+pub pure fn sum_var(...xs int, offset int = 0) int {
     offset + len(xs)
 }
 
-pub pure fn take_f32(m Matrix[3, 4]) Int {
+pub pure fn take_f32(m Matrix[3, 4]) int {
     m.tag
 }
 """
@@ -113,7 +113,7 @@ pub pure fn take_f32(m Matrix[3, 4]) Int {
 
     // 2. Separate-compilation caller verified against ONLY `.taut.sig` (zero implementation bodies!)
     let ok_caller = """
-pub pure fn client_ok(m Matrix[3, 4, DType = Float32], mk MatrixKW[3, 4, DType = Float16], n Positive[Int]) Int {
+pub pure fn client_ok(m Matrix[3, 4, DType = f32], mk MatrixKW[3, 4, DType = f16], n Positive[int]) int {
     let a = scale(5)
     let b = scale(5, factor = 3)
     let c = take_f32(m)
@@ -126,33 +126,33 @@ pub pure fn client_ok(m Matrix[3, 4, DType = Float32], mk MatrixKW[3, 4, DType =
     testing.assert_true(r_ok.ok, "valid separately-compiled caller against .taut.sig MUST PASS")
 
     // Negative separate-compilation caller 1: positional arg into `, *,` fn param -> E0202
-    let bad_caller_fn_kw = "pub pure fn bad_kw() Int { scale(5, 3) }\n"
+    let bad_caller_fn_kw = "pub pure fn bad_kw() int { scale(5, 3) }\n"
     let r_b1 = SigEmitter.check_caller_against_sig(sig_v1, bad_caller_fn_kw)
     testing.assert_true(!r_b1.ok && r_b1.has_code(tv.DiagCode.E0202), "separate caller positional into `, *,` fn MUST fail E0202")
 
     // Negative separate-compilation caller 2: positional arg into `, *,` generic param -> E0202
-    let bad_caller_gen_kw = "pub pure fn bad_gkw(m MatrixKW[3, 4, Float16]) Int { m.tag }\n"
+    let bad_caller_gen_kw = "pub pure fn bad_gkw(m MatrixKW[3, 4, f16]) int { m.tag }\n"
     let r_b2 = SigEmitter.check_caller_against_sig(sig_v1, bad_caller_gen_kw)
     testing.assert_true(!r_b2.ok && r_b2.has_code(tv.DiagCode.E0202), "separate caller positional into `, *,` generic MUST fail E0202")
 
     // Negative separate-compilation caller 3: Float16 matrix passed to Matrix[3, 4] (Float32) -> E0205
-    let bad_caller_mat = "pub pure fn bad_mat(m Matrix[3, 4, DType = Float16]) Int { take_f32(m) }\n"
+    let bad_caller_mat = "pub pure fn bad_mat(m Matrix[3, 4, DType = f16]) int { take_f32(m) }\n"
     let r_b3 = SigEmitter.check_caller_against_sig(sig_v1, bad_caller_mat)
     testing.assert_true(!r_b3.ok && r_b3.has_code(tv.DiagCode.E0205), "separate caller Matrix[3, 4, Float16] != Matrix[3, 4] MUST fail E0205")
 
     // 3. Compatibility checks (`SigEmitter.check_compat`)
     // 3a. Additive backwards-compatible change (new trailing defaulted param) -> COMPATIBLE!
     let lib_compat = """
-pub record Matrix[M Int, N Int, DType = Float32] { pub tag Int }
-pub record MatrixKW[M Int, N Int, *, DType = Float32] { pub tag Int }
-pub record Tensor[...Shape Int, DType = Float32] { pub tag Int }
-impl[M Int, N Int, DType = Float32] Matrix[M, N, DType] { pub pure fn get_tag(self) Int { self.tag } }
-pub pure fn run_eff[...effect Es](*, mode Int) Int { mode }
-pub pure fn scale(a Int, *, factor Int = 2, bias Int = 0) Int { a * factor + bias }
-pub pure fn pair_sum(x Int, y Int = 10) Int { x + y }
-pub pure fn dep_pos(x Positive[Int], y Positive[Int] = x) Positive[Int] { y }
-pub pure fn sum_var(...xs Int, offset Int = 0) Int { offset }
-pub pure fn take_f32(m Matrix[3, 4]) Int { m.tag }
+pub record Matrix[M int, N int, DType = f32] { pub tag int }
+pub record MatrixKW[M int, N int, *, DType = f32] { pub tag int }
+pub record Tensor[...Shape int, DType = f32] { pub tag int }
+impl[M int, N int, DType = f32] Matrix[M, N, DType] { pub pure fn get_tag(self) int { self.tag } }
+pub pure fn run_eff[...effect Es](*, mode int) int { mode }
+pub pure fn scale(a int, *, factor int = 2, bias int = 0) int { a * factor + bias }
+pub pure fn pair_sum(x int, y int = 10) int { x + y }
+pub pure fn dep_pos(x Positive[int], y Positive[int] = x) Positive[int] { y }
+pub pure fn sum_var(...xs int, offset int = 0) int { offset }
+pub pure fn take_f32(m Matrix[3, 4]) int { m.tag }
 """
     let sig_compat = match SigEmitter.emit_source("lib_compat.taut", lib_compat) {
         Ok(r) => r.sig_text
@@ -168,16 +168,16 @@ pub pure fn take_f32(m Matrix[3, 4]) Int { m.tag }
 
     // 3b. Breaking + behavioral changes: rename param, positional -> `, *,`, change default, remove default
     let lib_break = """
-pub record Matrix[M Int, N Int, DType = Float16] { pub tag Int }
-pub record MatrixKW[M Int, N Int, *, DType = Float32] { pub tag Int }
-pub record Tensor[...Shape Int, DType = Float32] { pub tag Int }
-impl[M Int, N Int, DType = Float32] Matrix[M, N, DType] { pub pure fn get_tag(self) Int { self.tag } }
-pub pure fn run_eff[...effect Es](*, mode Int) Int { mode }
-pub pure fn scale(val Int, *, factor Int = 4) Int { val * factor }
-pub pure fn pair_sum(x Int, *, y Int) Int { x + y }
-pub pure fn dep_pos(x Positive[Int], y Positive[Int] = x) Positive[Int] { y }
-pub pure fn sum_var(...xs Int, offset Int = 0) Int { offset }
-pub pure fn take_f32(m Matrix[3, 4]) Int { m.tag }
+pub record Matrix[M int, N int, DType = f16] { pub tag int }
+pub record MatrixKW[M int, N int, *, DType = f32] { pub tag int }
+pub record Tensor[...Shape int, DType = f32] { pub tag int }
+impl[M int, N int, DType = f32] Matrix[M, N, DType] { pub pure fn get_tag(self) int { self.tag } }
+pub pure fn run_eff[...effect Es](*, mode int) int { mode }
+pub pure fn scale(val int, *, factor int = 4) int { val * factor }
+pub pure fn pair_sum(x int, *, y int) int { x + y }
+pub pure fn dep_pos(x Positive[int], y Positive[int] = x) Positive[int] { y }
+pub pure fn sum_var(...xs int, offset int = 0) int { offset }
+pub pure fn take_f32(m Matrix[3, 4]) int { m.tag }
 """
     let sig_break = match SigEmitter.emit_source("lib_break.taut", lib_break) {
         Ok(r) => r.sig_text
@@ -199,16 +199,16 @@ pub pure fn take_f32(m Matrix[3, 4]) Int { m.tag }
 
     // 3c. Behavioral-only change (default value changed, zero renames/tightening) -> source-compatible!
     let lib_behav = """
-pub record Matrix[M Int, N Int, DType = Float32] { pub tag Int }
-pub record MatrixKW[M Int, N Int, *, DType = Float32] { pub tag Int }
-pub record Tensor[...Shape Int, DType = Float32] { pub tag Int }
-impl[M Int, N Int, DType = Float32] Matrix[M, N, DType] { pub pure fn get_tag(self) Int { self.tag } }
-pub pure fn run_eff[...effect Es](*, mode Int) Int { mode }
-pub pure fn scale(a Int, *, factor Int = 4) Int { a * factor }
-pub pure fn pair_sum(x Int, y Int = 10) Int { x + y }
-pub pure fn dep_pos(x Positive[Int], y Positive[Int] = x) Positive[Int] { y }
-pub pure fn sum_var(...xs Int, offset Int = 0) Int { offset }
-pub pure fn take_f32(m Matrix[3, 4]) Int { m.tag }
+pub record Matrix[M int, N int, DType = f32] { pub tag int }
+pub record MatrixKW[M int, N int, *, DType = f32] { pub tag int }
+pub record Tensor[...Shape int, DType = f32] { pub tag int }
+impl[M int, N int, DType = f32] Matrix[M, N, DType] { pub pure fn get_tag(self) int { self.tag } }
+pub pure fn run_eff[...effect Es](*, mode int) int { mode }
+pub pure fn scale(a int, *, factor int = 4) int { a * factor }
+pub pure fn pair_sum(x int, y int = 10) int { x + y }
+pub pure fn dep_pos(x Positive[int], y Positive[int] = x) Positive[int] { y }
+pub pure fn sum_var(...xs int, offset int = 0) int { offset }
+pub pure fn take_f32(m Matrix[3, 4]) int { m.tag }
 """
     let sig_behav = match SigEmitter.emit_source("lib_behav.taut", lib_behav) {
         Ok(r) => r.sig_text
@@ -227,16 +227,16 @@ pub pure fn take_f32(m Matrix[3, 4]) Int { m.tag }
 
     // 3d. Relaxing `named_only` (`true -> false` on BOTH fn `scale`/`run_eff` and generic `MatrixKW`) -> BACKWARDS-COMPATIBLE!
     let lib_relax = """
-pub record Matrix[M Int, N Int, DType = Float32] { pub tag Int }
-pub record MatrixKW[M Int, N Int, DType = Float32] { pub tag Int }
-pub record Tensor[...Shape Int, DType = Float32] { pub tag Int }
-impl[M Int, N Int, DType = Float32] Matrix[M, N, DType] { pub pure fn get_tag(self) Int { self.tag } }
-pub pure fn run_eff[...effect Es](mode Int) Int { mode }
-pub pure fn scale(a Int, factor Int = 2) Int { a * factor }
-pub pure fn pair_sum(x Int, y Int = 10) Int { x + y }
-pub pure fn dep_pos(x Positive[Int], y Positive[Int] = x) Positive[Int] { y }
-pub pure fn sum_var(...xs Int, offset Int = 0) Int { offset }
-pub pure fn take_f32(m Matrix[3, 4]) Int { m.tag }
+pub record Matrix[M int, N int, DType = f32] { pub tag int }
+pub record MatrixKW[M int, N int, DType = f32] { pub tag int }
+pub record Tensor[...Shape int, DType = f32] { pub tag int }
+impl[M int, N int, DType = f32] Matrix[M, N, DType] { pub pure fn get_tag(self) int { self.tag } }
+pub pure fn run_eff[...effect Es](mode int) int { mode }
+pub pure fn scale(a int, factor int = 2) int { a * factor }
+pub pure fn pair_sum(x int, y int = 10) int { x + y }
+pub pure fn dep_pos(x Positive[int], y Positive[int] = x) Positive[int] { y }
+pub pure fn sum_var(...xs int, offset int = 0) int { offset }
+pub pure fn take_f32(m Matrix[3, 4]) int { m.tag }
 """
     let sig_relax = match SigEmitter.emit_source("lib_relax.taut", lib_relax) {
         Ok(r) => r.sig_text
@@ -256,11 +256,11 @@ pub pure fn take_f32(m Matrix[3, 4]) Int { m.tag }
 @test
 fn test_wave_l1b_end_to_end_pipeline_hir_to_mir_to_kbc() {
     let src = """
-pub pure fn combine(a Int, b Int = a + 1, *, scale Int = 2) Int {
+pub pure fn combine(a int, b int = a + 1, *, scale int = 2) int {
     (a * 10 + b) * scale
 }
 
-pub pure fn main() Int {
+pub pure fn main() int {
     let x = combine(b = 4, a = 3, scale = 1)
     let y = combine(5)
     x + y

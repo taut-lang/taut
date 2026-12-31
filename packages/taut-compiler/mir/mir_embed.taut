@@ -38,8 +38,8 @@ pub record MirBitfieldDef {
     pub name         Text
     pub repr_ty      MirType
     pub field_names  List[Text]
-    pub field_shifts List[Int]
-    pub field_masks  List[Int]
+    pub field_shifts List[int]
+    pub field_masks  List[int]
 }
 
 /// Fail-closed validation of `@embed("<rel_path>")` relative paths:
@@ -160,7 +160,7 @@ pure fn mir_extract_ffi_repr_int_name(arena syntax.AstArena, attrs List[syntax.A
     ""
 }
 
-pure fn mir_bitfield_mask(bit_w Int) Int {
+pure fn mir_bitfield_mask(bit_w int) int {
     if bit_w <= 0 {
         return 0
     }
@@ -222,7 +222,7 @@ impl AstLowerer {
     }
 
     /// Resolves generic `Ptr[T]` / `MutPtr[T]` / `Span[T]` / `MutSpan[T]` AST type nodes.
-    pure fn try_resolve_ptr_or_span_type_node(self, tn syntax.TypeNode, depth Int) Option[MirType] {
+    pure fn try_resolve_ptr_or_span_type_node(self, tn syntax.TypeNode, depth int) Option[MirType] {
         if (tn.name == "Ptr" || tn.name == "MutPtr") && tn.args.len() > 0 {
             let inner = self.resolve_type_id(tn.args[0], mir_inc(depth))
             return Some(MirType {
@@ -276,7 +276,7 @@ impl AstLowerer {
     }
 
     /// Registers an `@embed("<rel_path>") const NAME Span[UInt8]` into static `.rodata` (fail-closed!).
-    pure fn register_embed_const_decl(inout self, d syntax.DeclNode) Result[Bool, Text] {
+    pure fn register_embed_const_decl(inout self, d syntax.DeclNode) Result[bool, Text] {
         let Some(rel_p) = mir_extract_embed_attr_path(self.arena, d.attrs)? else {
             return Ok(false)
         }
@@ -419,7 +419,7 @@ impl AstLowerer {
         inout self,
         eid syntax.ExprId,
         e syntax.ExprNode,
-        depth Int
+        depth int
     ) Result[Option[MirValId], Text] {
         let Some(cb) = self.find_embed_const_for_expr(e.lhs) else {
             return Ok(None)
@@ -514,9 +514,9 @@ impl AstLowerer {
     pure fn ensure_freestanding_mmio_extern(
         inout self,
         intr_name Text,
-        is_write Bool,
+        is_write bool,
         elem_ty MirType
-    ) Int {
+    ) int {
         let existing = self.module.find_func(intr_name)
         if existing >= 0 {
             return existing
@@ -592,7 +592,7 @@ impl AstLowerer {
         Ok(dst)
     }
 
-    pure fn find_bitfield_def(self, name Text) Int {
+    pure fn find_bitfield_def(self, name Text) int {
         var i = 0
         while i < self.bitfields.len() {
             if self.bitfields[i].name == name {
@@ -605,7 +605,7 @@ impl AstLowerer {
 
     /// Registers an `@ffi.repr(<Int>)` bitfield record (`Armv7mMpuRasr`, `Rv32PmpCfg`, etc.)
     /// as a zero-overhead scalar erased directly to its integer representation!
-    pure fn try_register_bitfield_record(inout self, d syntax.DeclNode) Bool {
+    pure fn try_register_bitfield_record(inout self, d syntax.DeclNode) bool {
         let repr_nm = mir_extract_ffi_repr_int_name(self.arena, d.attrs)
         if repr_nm.is_empty() {
             return false
@@ -624,8 +624,8 @@ impl AstLowerer {
         }
         let repr_ty = self.resolve_type_name(repr_nm, 0)
         var fnames List[Text] = []
-        var shifts List[Int] = []
-        var masks List[Int] = []
+        var shifts List[int] = []
+        var masks List[int] = []
         var cur_shift = 0
         fi = 0
         while fi < d.fields.len() {
@@ -665,7 +665,7 @@ impl AstLowerer {
         inout self,
         rname Text,
         e syntax.ExprNode,
-        depth Int
+        depth int
     ) Result[Option[MirValId], Text] {
         let bidx = self.find_bitfield_def(rname)
         if bidx < 0 || bidx >= self.bitfields.len() {
@@ -792,7 +792,7 @@ impl MirModule {
             return
         }
         var live = List.filled(nf, false)
-        var queue List[Int] = []
+        var queue List[int] = []
         var ri = 0
         while ri < root_names.len() {
             let fidx = self.find_func(root_names[ri])
@@ -1000,7 +1000,7 @@ impl MirModule {
 }
 
 impl AstLowerer {
-    pure fn val_provably_u32_in_cur_bb(self, vid MirValId) Bool {
+    pure fn val_provably_u32_in_cur_bb(self, vid MirValId) bool {
         let bi = self.cur_bb.raw()
         if !vid.is_some() || bi < 0 || bi >= self.cur_fn.blocks.len() {
             return false
@@ -1037,7 +1037,7 @@ impl AstLowerer {
     }
 }
 
-pure fn mir_text_list_has(xs List[Text], item Text) Bool {
+pure fn mir_text_list_has(xs List[Text], item Text) bool {
     var i = 0
     while i < xs.len() {
         if xs[i] == item {
@@ -1052,7 +1052,7 @@ pure fn mir_ast_collect_type_refs(
     arena syntax.AstArena,
     tid syntax.TypeId,
     inout queue List[Text],
-    depth Int
+    depth int
 ) {
     if !tid.is_some() || depth > 16 {
         return
@@ -1077,7 +1077,7 @@ pure fn mir_ast_collect_expr_refs(
     arena syntax.AstArena,
     eid syntax.ExprId,
     inout queue List[Text],
-    depth Int
+    depth int
 ) {
     if !eid.is_some() || depth > 256 {
         return
@@ -1122,7 +1122,7 @@ pure fn mir_ast_collect_stmt_refs(
     arena syntax.AstArena,
     sid syntax.StmtId,
     inout queue List[Text],
-    depth Int
+    depth int
 ) {
     if !sid.is_some() || depth > 256 {
         return
@@ -1159,11 +1159,11 @@ pure fn mir_ast_collect_fn_sig_refs(arena syntax.AstArena, d syntax.DeclNode, in
 }
 
 impl AstLowerer {
-    pure fn is_unsupported_scalar_name(tname Text) Bool {
+    pure fn is_unsupported_scalar_name(tname Text) bool {
         tname.match("Int128" | "UInt128")
     }
 
-    pure fn validate_type_id_supported(self, tid syntax.TypeId) Result[Bool, Text] {
+    pure fn validate_type_id_supported(self, tid syntax.TypeId) Result[bool, Text] {
         if !tid.is_some() {
             return Ok(true)
         }

@@ -7,7 +7,7 @@
 // `Backward`, `Forward`, and `Full` compatibility modes.
 
 /// Converts a single base-10 digit `0..=9` to its decimal character.
-pure fn decimal_digit(d Int) Text
+pure fn decimal_digit(d int) Text
     requires 0 <= d && d <= 9
 {
     match d {
@@ -25,14 +25,14 @@ pure fn decimal_digit(d Int) Text
 }
 
 /// Formats a non-negative integer as decimal `Text` (zero overflow, zero std.text dep).
-pure fn format_nonneg(n Int) Text
+pure fn format_nonneg(n int) Text
     requires n >= 0
 {
     n.to_text()
 }
 
 /// Formats any signed integer safely as decimal `Text` without overflow (handles `i64::MIN` explicitly).
-pure fn format_int_label(n Int) Text {
+pure fn format_int_label(n int) Text {
     if n == -9223372036854775807 - 1 {
         "-9223372036854775808"
     } else if n < 0 {
@@ -80,17 +80,17 @@ pub enum ViolationKind {
 
 /// Single versioned field descriptor in a schema.
 pub record FieldDef {
-    tag         Int
+    tag         int
     name        Text
     field_type  FieldType
-    required    Bool
-    has_default Bool
+    required    bool
+    has_default bool
 }
 
 /// Structured compatibility or schema-well-formedness violation.
 pub record CompatViolation {
     kind       ViolationKind
-    tag        Int
+    tag        int
     field_name Text
     detail     Text
 }
@@ -98,17 +98,17 @@ pub record CompatViolation {
 /// Immutable versioned schema descriptor with wire fields and retired/reserved tags.
 pub record SchemaVersion {
     name          Text
-    version       Int
+    version       int
     fields        List[FieldDef]
-    reserved_tags List[Int]
+    reserved_tags List[int]
 }
 
 /// Result of checking compatibility between two `SchemaVersion` values.
 pub record CompatReport {
-    compatible   Bool
+    compatible   bool
     mode         CompatMode
-    from_version Int
-    to_version   Int
+    from_version int
+    to_version   int
     violations   List[CompatViolation]
     where (!compatible || violations.len() == 0) && (compatible || violations.len() > 0)
 }
@@ -118,7 +118,7 @@ pub record CompatReport {
 // =========================================================================
 
 /// Returns `true` iff a wire tag is strictly positive (`tag >= 1`).
-pub pure fn field_tag_valid(tag Int) Bool
+pub pure fn field_tag_valid(tag int) bool
     ensures result == (tag >= 1)
 {
     tag >= 1
@@ -127,7 +127,7 @@ pub pure fn field_tag_valid(tag Int) Bool
 /// Exact widening relation over canonical scalar type codes:
 /// `0=Bool, 1=Int32, 2=Int64, 3=UInt32, 4=UInt64, 5=Float32, 6=Float64, 7=Text, 8=Bytes, 9=Message`.
 /// Allows reflexive identity plus lossless widening (`Int32 -> Int64`, `UInt32 -> UInt64`, `Float32 -> Float64`).
-pub pure fn field_type_can_widen_code(from_code Int, to_code Int) Bool
+pub pure fn field_type_can_widen_code(from_code int, to_code int) bool
     requires 0 <= from_code && from_code <= 9
     requires 0 <= to_code && to_code <= 9
     ensures (from_code == to_code) => result
@@ -152,7 +152,7 @@ pub pure fn field_type_can_widen_code(from_code Int, to_code Int) Bool
 }
 
 /// Detects illegal numeric narrowing (`Int64 -> Int32`, `UInt64 -> UInt32`, `Float64 -> Float32`).
-pub pure fn is_numeric_narrowing_code(from_code Int, to_code Int) Bool
+pub pure fn is_numeric_narrowing_code(from_code int, to_code int) bool
     requires 0 <= from_code && from_code <= 9
     requires 0 <= to_code && to_code <= 9
     ensures result => from_code != to_code
@@ -172,7 +172,7 @@ pub pure fn is_numeric_narrowing_code(from_code Int, to_code Int) Bool
 }
 
 /// Proves every illegal numeric narrowing fails forward widening and is the exact reverse of a valid widening.
-pub ghost pure fn lemma_numeric_narrowing_disjoint_from_widen(from_code Int, to_code Int) Bool
+pub ghost pure fn lemma_numeric_narrowing_disjoint_from_widen(from_code Int, to_code Int) bool
     requires 0 <= from_code && from_code <= 9
     requires 0 <= to_code && to_code <= 9
     ensures result
@@ -182,7 +182,7 @@ pub ghost pure fn lemma_numeric_narrowing_disjoint_from_widen(from_code Int, to_
 }
 
 /// Proves widening is reflexive across all field type codes.
-pub ghost pure fn lemma_widen_reflexive(code Int) Bool
+pub ghost pure fn lemma_widen_reflexive(code Int) bool
     requires 0 <= code && code <= 9
     ensures result
 {
@@ -190,7 +190,7 @@ pub ghost pure fn lemma_widen_reflexive(code Int) Bool
 }
 
 /// Proves widening is antisymmetric: mutual widening implies exact type identity (`Full` mode).
-pub ghost pure fn lemma_widen_antisymmetric(a Int, b Int) Bool
+pub ghost pure fn lemma_widen_antisymmetric(a Int, b Int) bool
     requires 0 <= a && a <= 9
     requires 0 <= b && b <= 9
     requires field_type_can_widen_code(a, b) && field_type_can_widen_code(b, a)
@@ -200,7 +200,7 @@ pub ghost pure fn lemma_widen_antisymmetric(a Int, b Int) Bool
 }
 
 /// Proves widening is transitive: `a <= b` and `b <= c` implies `a <= c`.
-pub ghost pure fn lemma_widen_transitive(a Int, b Int, c Int) Bool
+pub ghost pure fn lemma_widen_transitive(a Int, b Int, c Int) bool
     requires 0 <= a && a <= 9
     requires 0 <= b && b <= 9
     requires 0 <= c && c <= 9
@@ -211,7 +211,7 @@ pub ghost pure fn lemma_widen_transitive(a Int, b Int, c Int) Bool
 }
 
 /// Returns `true` iff adding a new field is legal under `mode_code` (`0=Backward, 1=Forward, 2=Full`).
-pub pure fn can_add_field_code(required Bool, has_default Bool, mode_code Int) Bool
+pub pure fn can_add_field_code(required bool, has_default bool, mode_code int) bool
     requires 0 <= mode_code && mode_code <= 2
     ensures (mode_code == 0 || mode_code == 2) && required && !has_default => !result
     ensures mode_code == 1 => result
@@ -226,7 +226,7 @@ pub pure fn can_add_field_code(required Bool, has_default Bool, mode_code Int) B
 }
 
 /// Returns `true` iff removing an existing field is legal under `mode_code` (`0=Backward, 1=Forward, 2=Full`).
-pub pure fn can_remove_field_code(required Bool, has_default Bool, mode_code Int) Bool
+pub pure fn can_remove_field_code(required bool, has_default bool, mode_code int) bool
     requires 0 <= mode_code && mode_code <= 2
     ensures (mode_code == 1 || mode_code == 2) && required && !has_default => !result
     ensures mode_code == 0 => result
@@ -242,16 +242,16 @@ pub pure fn can_remove_field_code(required Bool, has_default Bool, mode_code Int
 
 /// Formal compatibility predicate for a matched wire field pair across `mode_code` (`0=Backward, 1=Forward, 2=Full`).
 pub pure fn field_pair_compat_code(
-    old_tag Int,
-    new_tag Int,
-    old_ty Int,
-    new_ty Int,
-    old_req Bool,
-    new_req Bool,
-    old_def Bool,
-    new_def Bool,
-    mode_code Int
-) Bool
+    old_tag int,
+    new_tag int,
+    old_ty int,
+    new_ty int,
+    old_req bool,
+    new_req bool,
+    old_def bool,
+    new_def bool,
+    mode_code int
+) bool
     requires 0 <= old_ty && old_ty <= 9
     requires 0 <= new_ty && new_ty <= 9
     requires 0 <= mode_code && mode_code <= 2
@@ -281,10 +281,10 @@ pub pure fn field_pair_compat_code(
 pub ghost pure fn lemma_field_compat_reflexive(
     tag Int,
     ty Int,
-    req Bool,
-    has_def Bool,
+    req bool,
+    has_def bool,
     mode_code Int
-) Bool
+) bool
     requires tag >= 1
     requires 0 <= ty && ty <= 9
     requires 0 <= mode_code && mode_code <= 2
@@ -299,11 +299,11 @@ pub ghost pure fn lemma_full_equals_backward_and_forward(
     new_tag Int,
     old_ty Int,
     new_ty Int,
-    old_req Bool,
-    new_req Bool,
-    old_def Bool,
-    new_def Bool
-) Bool
+    old_req bool,
+    new_req bool,
+    old_def bool,
+    new_def bool
+) bool
     requires 0 <= old_ty && old_ty <= 9
     requires 0 <= new_ty && new_ty <= 9
     ensures result
@@ -320,11 +320,11 @@ pub ghost pure fn lemma_full_compat_preserves_tag_and_type(
     new_tag Int,
     old_ty Int,
     new_ty Int,
-    old_req Bool,
-    new_req Bool,
-    old_def Bool,
-    new_def Bool
-) Bool
+    old_req bool,
+    new_req bool,
+    old_def bool,
+    new_def bool
+) bool
     requires 0 <= old_ty && old_ty <= 9
     requires 0 <= new_ty && new_ty <= 9
     requires field_pair_compat_code(old_tag, new_tag, old_ty, new_ty, old_req, new_req, old_def, new_def, 2)
@@ -338,7 +338,7 @@ pub ghost pure fn lemma_full_compat_preserves_tag_and_type(
 // =========================================================================
 
 impl FieldType {
-    pub pure fn code(self) Int
+    pub pure fn code(self) int
         ensures 0 <= result && result <= 9
     {
         match self {
@@ -377,22 +377,22 @@ impl FieldType {
         }
     }
 
-    pub pure fn equals(self, other FieldType) Bool {
+    pub pure fn equals(self, other FieldType) bool {
         self.code() == other.code() && self.message_name() == other.message_name()
     }
 
     /// Returns `true` iff values of `self` can be losslessly widened to `target`.
-    pub pure fn can_widen_to(self, target FieldType) Bool {
+    pub pure fn can_widen_to(self, target FieldType) bool {
         field_type_can_widen_code(self.code(), target.code()) && self.message_name() == target.message_name()
     }
 
-    pub pure fn is_narrowing_to(self, target FieldType) Bool {
+    pub pure fn is_narrowing_to(self, target FieldType) bool {
         is_numeric_narrowing_code(self.code(), target.code())
     }
 }
 
 impl CompatMode {
-    pub pure fn code(self) Int
+    pub pure fn code(self) int
         ensures 0 <= result && result <= 2
     {
         match self {
@@ -412,7 +412,7 @@ impl CompatMode {
 }
 
 impl ViolationKind {
-    pub pure fn code(self) Int
+    pub pure fn code(self) int
         ensures 0 <= result && result <= 10
     {
         match self {
@@ -430,35 +430,35 @@ impl ViolationKind {
         }
     }
 
-    pub pure fn equals(self, other ViolationKind) Bool {
+    pub pure fn equals(self, other ViolationKind) bool {
         self.code() == other.code()
     }
 }
 
 impl FieldDef {
     pub pure fn new(
-        tag Int,
+        tag int,
         name Text,
         field_type FieldType,
-        required Bool,
-        has_default Bool
+        required bool,
+        has_default bool
     ) FieldDef {
         FieldDef { tag, name, field_type, required, has_default }
     }
 
-    pub pure fn required_field(tag Int, name Text, field_type FieldType) FieldDef
+    pub pure fn required_field(tag int, name Text, field_type FieldType) FieldDef
         ensures result.required && !result.has_default && result.tag == tag
     {
         FieldDef { tag, name, field_type, required = true, has_default = false }
     }
 
-    pub pure fn required_with_default(tag Int, name Text, field_type FieldType) FieldDef
+    pub pure fn required_with_default(tag int, name Text, field_type FieldType) FieldDef
         ensures result.required && result.has_default && result.tag == tag
     {
         FieldDef { tag, name, field_type, required = true, has_default = true }
     }
 
-    pub pure fn optional_field(tag Int, name Text, field_type FieldType) FieldDef
+    pub pure fn optional_field(tag int, name Text, field_type FieldType) FieldDef
         ensures !result.required && result.has_default && result.tag == tag
     {
         FieldDef { tag, name, field_type, required = false, has_default = true }
@@ -466,7 +466,7 @@ impl FieldDef {
 }
 
 impl CompatViolation {
-    pub pure fn new(kind ViolationKind, tag Int, field_name Text, detail Text) CompatViolation {
+    pub pure fn new(kind ViolationKind, tag int, field_name Text, detail Text) CompatViolation {
         CompatViolation { kind, tag, field_name, detail }
     }
 }
@@ -474,8 +474,8 @@ impl CompatViolation {
 impl CompatReport {
     pub pure fn from_violations(
         mode CompatMode,
-        from_version Int,
-        to_version Int,
+        from_version int,
+        to_version int,
         violations List[CompatViolation]
     ) CompatReport
         ensures (!result.compatible || result.violations.len() == 0)
@@ -503,7 +503,7 @@ impl CompatReport {
         }
     }
 
-    pub pure fn is_compatible(self) Bool
+    pub pure fn is_compatible(self) bool
         ensures result == self.compatible
         ensures result => self.violations.len() == 0
         ensures !result => self.violations.len() > 0
@@ -511,7 +511,7 @@ impl CompatReport {
         self.compatible
     }
 
-    pub pure fn violation_count(self) Int
+    pub pure fn violation_count(self) int
         ensures result >= 0
         ensures result == self.violations.len()
         ensures self.compatible => result == 0
@@ -520,7 +520,7 @@ impl CompatReport {
         self.violations.len()
     }
 
-    pub pure fn has_violation_kind(self, target ViolationKind) Bool
+    pub pure fn has_violation_kind(self, target ViolationKind) bool
         ensures self.violations.len() == 0 => !result
     {
         let n = self.violations.len()
@@ -540,13 +540,13 @@ impl CompatReport {
 }
 
 impl SchemaVersion {
-    pub pure fn new(name Text, version Int) SchemaVersion
+    pub pure fn new(name Text, version int) SchemaVersion
         ensures result.fields.len() == 0
         ensures result.reserved_tags.len() == 0
         ensures result.version == version
     {
         let empty_fields List[FieldDef] = []
-        let empty_reserved List[Int] = []
+        let empty_reserved List[int] = []
         SchemaVersion {
             name,
             version,
@@ -568,7 +568,7 @@ impl SchemaVersion {
         }
     }
 
-    pub pure fn with_reserved_tag(self, tag Int) SchemaVersion
+    pub pure fn with_reserved_tag(self, tag int) SchemaVersion
         ensures result.reserved_tags.len() == self.reserved_tags.len() + 1
         ensures result.version == self.version
     {
@@ -581,14 +581,14 @@ impl SchemaVersion {
         }
     }
 
-    pub pure fn field_count(self) Int
+    pub pure fn field_count(self) int
         ensures result >= 0
         ensures result == self.fields.len()
     {
         self.fields.len()
     }
 
-    pub pure fn has_reserved_tag(self, tag Int) Bool {
+    pub pure fn has_reserved_tag(self, tag int) bool {
         let n = self.reserved_tags.len()
         var i = 0
         while i < n
@@ -602,7 +602,7 @@ impl SchemaVersion {
         false
     }
 
-    pub pure fn find_by_tag(self, tag Int) Option[FieldDef] {
+    pub pure fn find_by_tag(self, tag int) Option[FieldDef] {
         let n = self.fields.len()
         var i = 0
         while i < n
@@ -684,7 +684,7 @@ impl SchemaVersion {
         out
     }
 
-    pub pure fn is_valid(self) Bool
+    pub pure fn is_valid(self) bool
         ensures self.version < 1 => !result
     {
         if self.version < 1 {

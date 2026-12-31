@@ -15,36 +15,36 @@
 
 import std.verify
 
-pub const GGUF_MAGIC_LE  Int = 1179993927 // "GGUF" = 0x46554747
-pub const GGUF_VERSION_3 Int = 3
+pub const GGUF_MAGIC_LE  int = 1179993927 // "GGUF" = 0x46554747
+pub const GGUF_VERSION_3 int = 3
 
-pub const GGUF_TYPE_UINT8   Int = 0
-pub const GGUF_TYPE_INT8    Int = 1
-pub const GGUF_TYPE_UINT16  Int = 2
-pub const GGUF_TYPE_INT16   Int = 3
-pub const GGUF_TYPE_UINT32  Int = 4
-pub const GGUF_TYPE_INT32   Int = 5
-pub const GGUF_TYPE_FLOAT32 Int = 6
-pub const GGUF_TYPE_BOOL    Int = 7
-pub const GGUF_TYPE_STRING  Int = 8
-pub const GGUF_TYPE_ARRAY   Int = 9
-pub const GGUF_TYPE_UINT64  Int = 10
-pub const GGUF_TYPE_INT64   Int = 11
-pub const GGUF_TYPE_FLOAT64 Int = 12
+pub const GGUF_TYPE_UINT8   int = 0
+pub const GGUF_TYPE_INT8    int = 1
+pub const GGUF_TYPE_UINT16  int = 2
+pub const GGUF_TYPE_INT16   int = 3
+pub const GGUF_TYPE_UINT32  int = 4
+pub const GGUF_TYPE_INT32   int = 5
+pub const GGUF_TYPE_FLOAT32 int = 6
+pub const GGUF_TYPE_BOOL    int = 7
+pub const GGUF_TYPE_STRING  int = 8
+pub const GGUF_TYPE_ARRAY   int = 9
+pub const GGUF_TYPE_UINT64  int = 10
+pub const GGUF_TYPE_INT64   int = 11
+pub const GGUF_TYPE_FLOAT64 int = 12
 
-pub const GGML_TYPE_F32  Int = 0
-pub const GGML_TYPE_F16  Int = 1
-pub const GGML_TYPE_Q4_0 Int = 2
-pub const GGML_TYPE_Q4_1 Int = 3
-pub const GGML_TYPE_Q8_0 Int = 8
-pub const GGML_TYPE_Q4_K Int = 12
-pub const GGML_TYPE_Q5_K Int = 13
-pub const GGML_TYPE_Q6_K Int = 14
+pub const GGML_TYPE_F32  int = 0
+pub const GGML_TYPE_F16  int = 1
+pub const GGML_TYPE_Q4_0 int = 2
+pub const GGML_TYPE_Q4_1 int = 3
+pub const GGML_TYPE_Q8_0 int = 8
+pub const GGML_TYPE_Q4_K int = 12
+pub const GGML_TYPE_Q5_K int = 13
+pub const GGML_TYPE_Q6_K int = 14
 
 pub record GgufHeader {
-    version      Int
-    tensor_count Int
-    kv_count     Int
+    version      int
+    tensor_count int
+    kv_count     int
 }
 
 /// Validates and parses a GGUF v3 binary file header (`"GGUF"` magic + version + tensor/kv counts).
@@ -52,21 +52,21 @@ pub pure fn gguf_parse_header(raw Bytes) Result[GgufHeader, Text] {
     if raw.len() < 24 {
         return Err("GGUF buffer shorter than 24-byte header")
     }
-    let magic = bytes_read_u32_le(raw, 0).as(Int)
+    let magic = bytes_read_u32_le(raw, 0).as(int)
     if magic != GGUF_MAGIC_LE {
         return Err("invalid GGUF magic bytes (expected 'GGUF')")
     }
-    let ver = bytes_read_u32_le(raw, 4).as(Int)
+    let ver = bytes_read_u32_le(raw, 4).as(int)
     if ver < 2 || ver > 3 {
         return Err("unsupported GGUF version")
     }
-    let tc = bytes_read_u64_le(raw, 8).as(Int)
-    let kc = bytes_read_u64_le(raw, 16).as(Int)
+    let tc = bytes_read_u64_le(raw, 8).as(int)
+    let kc = bytes_read_u64_le(raw, 16).as(int)
     Ok(GgufHeader { version = ver, tensor_count = tc, kv_count = kc })
 }
 
 /// Emits a valid GGUF v3 24-byte file header + tensor payload descriptor for checkpoint export!
-pub pure fn gguf_encode_header(tensor_count Int, kv_count Int) Bytes {
+pub pure fn gguf_encode_header(tensor_count int, kv_count int) Bytes {
     var out = bytes_filled(24, 0)
     out = bytes_write_u32_le(out, 0, GGUF_MAGIC_LE)
     out = bytes_write_u32_le(out, 4, GGUF_VERSION_3)
@@ -76,24 +76,24 @@ pub pure fn gguf_encode_header(tensor_count Int, kv_count Int) Bytes {
 }
 
 /// Zero-copy GGUF string range reader: returns `(byte_start, byte_len, next_off)` with ZERO allocations!
-pub pure fn gguf_read_str_range(buf Bytes, off Int) (Int, Int, Int) {
+pub pure fn gguf_read_str_range(buf Bytes, off int) (int, int, int) {
     let blen = buf.len()
     if off < 0 || off + 8 > blen { return (0, 0, blen) }
-    let slen = bytes_read_u64_le(buf, off).as(Int)
+    let slen = bytes_read_u64_le(buf, off).as(int)
     let start = off + 8
     if slen <= 0 || start + slen > blen { return (start, 0, start) }
     (start, slen, start + slen)
 }
 
 /// Reads a GGUF length-prefixed UTF-8 string using a single bulk `bytes_slice_to_text` copy.
-pub pure fn gguf_read_str(buf Bytes, off Int) (Text, Int) {
+pub pure fn gguf_read_str(buf Bytes, off int) (Text, int) {
     let (start, slen, next_off) = gguf_read_str_range(buf, off)
     if slen <= 0 { return ("", next_off) }
     (bytes_slice_to_text(buf, start, start + slen), next_off)
 }
 
 /// Zero-allocation suffix check on a byte range `[start, start + slen)` inside `buf`.
-pub pure fn gguf_range_ends_with(buf Bytes, start Int, slen Int, suf Text) Bool {
+pub pure fn gguf_range_ends_with(buf Bytes, start int, slen int, suf Text) bool {
     let lp = suf.len()
     if slen < lp { return false }
     bytes_eq_text_range(buf, start + slen - lp, lp, suf)
@@ -101,7 +101,7 @@ pub pure fn gguf_range_ends_with(buf Bytes, start Int, slen Int, suf Text) Bool 
 
 /// Bounded-depth internal GGUF metadata skipper preventing untrusted-input integer overflow,
 /// backwards cursor movement, or unbounded recursive nesting.
-pure fn gguf_skip_val_depth(buf Bytes, off Int, vtype Int, depth Int) Int
+pure fn gguf_skip_val_depth(buf Bytes, off int, vtype int, depth int) int
     ensures result >= 0 && result <= buf.len()
 {
     if depth <= 0 || off < 0 || off >= buf.len() { return buf.len() }
@@ -127,7 +127,7 @@ pure fn gguf_skip_val_depth(buf Bytes, off Int, vtype Int, depth Int) Int
     }
     if vtype == 8 {
         if off > buf.len() - 8 { return buf.len() }
-        let slen = bytes_read_u64_le(buf, off).as(Int)
+        let slen = bytes_read_u64_le(buf, off).as(int)
         let body_start = off + 8
         if slen < 0 || slen > buf.len() - body_start { return buf.len() }
         let nxt = body_start + slen
@@ -136,8 +136,8 @@ pure fn gguf_skip_val_depth(buf Bytes, off Int, vtype Int, depth Int) Int
     }
     if vtype == 9 {
         if off > buf.len() - 12 { return buf.len() }
-        let elem_t = bytes_read_u32_le(buf, off).as(Int)
-        let cnt = bytes_read_u64_le(buf, off + 4).as(Int)
+        let elem_t = bytes_read_u32_le(buf, off).as(int)
+        let cnt = bytes_read_u64_le(buf, off + 4).as(int)
         var cur = off + 12
         let rem = buf.len() - cur
         if cnt < 0 { return buf.len() }
@@ -184,7 +184,7 @@ pure fn gguf_skip_val_depth(buf Bytes, off Int, vtype Int, depth Int) Int
 }
 
 /// Skips any GGUF metadata value (including O(1) fast-path for primitive arrays).
-pub pure fn gguf_skip_val(buf Bytes, off Int, vtype Int) Int
+pub pure fn gguf_skip_val(buf Bytes, off int, vtype int) int
     ensures result >= 0 && result <= buf.len()
 {
     let r = gguf_skip_val_depth(buf, off, vtype, 16)
@@ -194,29 +194,29 @@ pub pure fn gguf_skip_val(buf Bytes, off Int, vtype Int) Int
 
 /// Reads an integer/bool GGUF scalar value of any width (`u8..u64`) and returns `(value, next_off)`.
 @verify.lean("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_nn_gguf_read_int_contract")
-pub pure fn gguf_read_int(buf Bytes, off Int, vtype Int) (Int, Int) {
+pub pure fn gguf_read_int(buf Bytes, off int, vtype int) (int, int) {
     let blen = buf.len()
     if off < 0 || off >= blen { return (0, blen) }
     if vtype == 4 || vtype == 5 {
         if off > blen - 4 { return (0, blen) }
-        return (bytes_read_u32_le(buf, off).as(Int), off + 4)
+        return (bytes_read_u32_le(buf, off).as(int), off + 4)
     }
     if vtype == 10 || vtype == 11 {
         if off > blen - 8 { return (0, blen) }
-        return (bytes_read_u64_le(buf, off).as(Int), off + 8)
+        return (bytes_read_u64_le(buf, off).as(int), off + 8)
     }
     if vtype == 2 || vtype == 3 {
         if off > blen - 2 { return (0, blen) }
-        return (bytes_read_u16_le(buf, off).as(Int), off + 2)
+        return (bytes_read_u16_le(buf, off).as(int), off + 2)
     }
     if vtype.match(0 | 1 | 7) {
-        return (bytes_get(buf, off).as(Int), off + 1)
+        return (bytes_get(buf, off).as(int), off + 1)
     }
     (0, gguf_skip_val(buf, off, vtype))
 }
 
 /// Computes exact byte size of a GGML-quantized tensor (`F32`/`F16`/`Q4_0`/`Q4_1`/`Q8_0`/`Q4_K`/`Q5_K`/`Q6_K`).
-pub pure fn ggml_tensor_bytes(n_elems Int where self >= 0, ggml_type Int) Int
+pub pure fn ggml_tensor_bytes(n_elems int where self >= 0, ggml_type int) int
     ensures result >= 0
 {
     let cap = 2305843009213693951

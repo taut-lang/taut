@@ -7,40 +7,40 @@
 import std.text
 
 impl McSpecJitEmitter {
-    pure fn load_ptr_at(inout f JitKbcFn, base Int, byte_off Int) Int {
+    pure fn load_ptr_at(inout f JitKbcFn, base int, byte_off int) int {
         let p = f.ptr_add_const(base, byte_off)
         f.load_ptr(p)
     }
 
-    pure fn load_i64_at(inout f JitKbcFn, base Int, byte_off Int) Int {
+    pure fn load_i64_at(inout f JitKbcFn, base int, byte_off int) int {
         let p = f.ptr_add_const(base, byte_off)
         f.load_i64(p)
     }
 
-    pure fn store_i64_at(inout f JitKbcFn, base Int, byte_off Int, val_v Int) {
+    pure fn store_i64_at(inout f JitKbcFn, base int, byte_off int, val_v int) {
         let p = f.ptr_add_const(base, byte_off)
         f.store_i64(p, val_v)
     }
 
-    pure fn load_i64_idx(inout f JitKbcFn, base Int, idx_v Int, c3 Int) Int {
+    pure fn load_i64_idx(inout f JitKbcFn, base int, idx_v int, c3 int) int {
         let bo = f.binop(JIT_K_OP_SHL, idx_v, c3)
         let p = f.ptr_add_v(base, bo)
         f.load_i64(p)
     }
 
-    pure fn store_i64_idx(inout f JitKbcFn, base Int, idx_v Int, c3 Int, val_v Int) {
+    pure fn store_i64_idx(inout f JitKbcFn, base int, idx_v int, c3 int, val_v int) {
         let bo = f.binop(JIT_K_OP_SHL, idx_v, c3)
         let p = f.ptr_add_v(base, bo)
         f.store_i64(p, val_v)
     }
 
-    pure fn inc_slot(inout f JitKbcFn, slot Int, c1 Int) {
+    pure fn inc_slot(inout f JitKbcFn, slot int, c1 int) {
         let v = f.load_i64(slot)
         let nxt = f.binop(JIT_K_OP_ADD, v, c1)
         f.store_i64(slot, nxt)
     }
 
-    pure fn store_const_slot(inout f JitKbcFn, slot Int, val Int) {
+    pure fn store_const_slot(inout f JitKbcFn, slot int, val int) {
         let cv = f.const_i64(val)
         f.store_i64(slot, cv)
     }
@@ -49,15 +49,15 @@ impl McSpecJitEmitter {
     /// FIFO BFS state-space exploration, transition/state invariants, SplitMix64 open-addressing
     /// dedup, deadlock checking, and witness checks natively inside `MAP_JIT` with 0 heap allocs.
     pub pure fn emit_bfs_fn(
-        stride Int,
-        hash_fn_idx Int,
-        step_fn_idx Int,
-        state_inv_start Int,
-        state_inv_count Int,
-        trans_inv_start Int,
-        trans_inv_count Int,
-        witness_start Int,
-        witness_count Int
+        stride int,
+        hash_fn_idx int,
+        step_fn_idx int,
+        state_inv_start int,
+        state_inv_count int,
+        trans_inv_start int,
+        trans_inv_count int,
+        witness_start int,
+        witness_count int
     ) JitKbcFn
         requires stride >= 1 && state_inv_count >= 0 && trans_inv_count >= 0 && witness_count >= 0
         ensures result.blk_insts.len() >= 1

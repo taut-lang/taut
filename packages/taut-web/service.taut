@@ -20,11 +20,11 @@ pub attr api_endpoint(spec Text)
 @derive(SqlDdl, Eq, Display)
 pub record AccountEntity {
     @db.primary_key
-    id          types.Positive[Int]
+    id          types.Positive[int]
     @db.unique
     @db.col("account_email")
     email       Text
-    credit_cents Int where self >= 0 && self <= 100000000
+    credit_cents int where self >= 0 && self <= 100000000
 }
 
 @api_endpoint("GET /health")
@@ -140,7 +140,7 @@ pub comptime fn derive_api_meta(info TypeInfo) {
             pub pure fn api_type_name() Text {
                 unquote(type_name)
             }
-            pub pure fn api_field_count() Int
+            pub pure fn api_field_count() int
                 ensures result == unquote(field_count)
             {
                 unquote(field_count)
@@ -152,24 +152,24 @@ pub comptime fn derive_api_meta(info TypeInfo) {
 /// Verified API response envelope with compile-time derived JSON codec, JSON Schema & AST `ApiMeta`!
 @derive(Serialize, Deserialize, JsonSchema, ApiMeta)
 pub record ApiEnvelope {
-    pub status  Int where self >= 100 && self <= 599
+    pub status  int where self >= 100 && self <= 599
     pub code    Text
     pub message Text
 }
 
 /// Verified token-bucket rate limiter: dependent record invariant guarantees `0 <= tokens <= capacity`!
 pub record RateLimiter {
-    capacity   types.Positive[Int]
-    tokens     Int where self >= 0 && self <= capacity
-    refill_per types.Positive[Int]
+    capacity   types.Positive[int]
+    tokens     int where self >= 0 && self <= capacity
+    refill_per types.Positive[int]
 }
 
 impl RateLimiter {
-    pub pure fn new(capacity types.Positive[Int], refill_per types.Positive[Int]) RateLimiter {
+    pub pure fn new(capacity types.Positive[int], refill_per types.Positive[int]) RateLimiter {
         RateLimiter { capacity, tokens = capacity, refill_per }
     }
 
-    pub pure fn refill(self, ticks types.NonNegative[Int]) RateLimiter
+    pub pure fn refill(self, ticks types.NonNegative[int]) RateLimiter
         ensures result.capacity == self.capacity && result.tokens >= 0 && result.tokens <= result.capacity
     {
         let cap = self.capacity
@@ -186,7 +186,7 @@ impl RateLimiter {
     }
 
     @verify.lean("proofs/lean4/Tier2PackagesSoundness.lean#thm_rate_limiter_try_acquire_contract")
-    pub pure fn try_acquire(self, cost types.Positive[Int]) (RateLimiter, Bool) {
+    pub pure fn try_acquire(self, cost types.Positive[int]) (RateLimiter, bool) {
         if self.tokens >= cost {
             let rem = self.tokens - cost
             (RateLimiter { ..self, tokens = rem }, true)
@@ -251,7 +251,7 @@ pub enum OrderEvent {
 }
 
 pub record OrderWorkflow {
-    order_id types.Positive[Int]
+    order_id types.Positive[int]
     stage    OrderStage
 }
 

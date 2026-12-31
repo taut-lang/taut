@@ -22,7 +22,7 @@ pub enum ContextError {
 }
 
 impl ContextError {
-    pure fn kind_id(self) Int
+    pure fn kind_id(self) int
         ensures result >= 0 && result <= 1
     {
         match self {
@@ -40,7 +40,7 @@ impl ContextError {
 }
 
 impl ops.PartialEq for ContextError {
-    pub pure fn eq(self, other ContextError) Bool {
+    pub pure fn eq(self, other ContextError) bool {
         self.kind_id() == other.kind_id()
     }
 }
@@ -87,7 +87,7 @@ impl CancelToken {
     }
 
     /// Returns `true` if this token or any ancestor token in its chain has been cancelled.
-    pub fn is_cancelled(self) Bool
+    pub fn is_cancelled(self) bool
         ensures len(self.flags) != 0 || !result
     {
         let n = len(self.flags)
@@ -123,7 +123,7 @@ impl CancelToken {
     }
 }
 
-pure fn ctx_add_timeout_ns(now_ns Int, ms Int) Int
+pure fn ctx_add_timeout_ns(now_ns int, ms int) int
     ensures ms > 0 || result == now_ns
 {
     if ms <= 0 {
@@ -146,8 +146,8 @@ pure fn ctx_add_timeout_ns(now_ns Int, ms Int) Int
 /// Request-scoped cancellation and monotonic deadline propagation context.
 pub record Context {
     tok          CancelToken
-    has_deadline Bool
-    deadline_val Int
+    has_deadline bool
+    deadline_val int
 }
 
 impl Context {
@@ -166,7 +166,7 @@ impl Context {
     }
 
     /// Creates a cancellable context that expires after `ms` milliseconds on the monotonic clock.
-    pub fn with_timeout_ms(ms Int) Context
+    pub fn with_timeout_ms(ms int) Context
         ensures result.has_deadline
     {
         let dl = ctx_add_timeout_ns(time.monotonic_ns(), ms)
@@ -174,7 +174,7 @@ impl Context {
     }
 
     /// Creates a cancellable context that expires at monotonic timestamp `deadline_ns` (nanoseconds).
-    pub fn with_deadline_ns(deadline_ns Int) Context
+    pub fn with_deadline_ns(deadline_ns int) Context
         ensures result.has_deadline && result.deadline_val == deadline_ns
     {
         Context { tok = CancelToken.new(), has_deadline = true, deadline_val = deadline_ns }
@@ -193,7 +193,7 @@ impl Context {
     }
 
     /// Returns `Some(deadline_ns)` if this context (or an ancestor) has a monotonic deadline, else `None`.
-    pub pure fn deadline_ns(self) Option[Int]
+    pub pure fn deadline_ns(self) Option[int]
         ensures match result {
         Some(d) => self.has_deadline && d == self.deadline_val
         None => !self.has_deadline
@@ -208,7 +208,7 @@ impl Context {
 
     /// Returns remaining milliseconds until the monotonic deadline (`Some(0)` if already expired),
     /// or `None` if no deadline is attached.
-    pub fn remaining_ms(self) Option[Int]
+    pub fn remaining_ms(self) Option[int]
         ensures match result {
         Some(ms) => self.has_deadline && ms >= 0
         None => !self.has_deadline
@@ -256,7 +256,7 @@ impl Context {
 
     /// Returns `true` if this context has been cancelled (directly or via an ancestor)
     /// or its monotonic deadline has expired.
-    pub fn is_cancelled(self) Bool
+    pub fn is_cancelled(self) bool
         ensures !result || self.has_deadline || len(self.tok.flags) > 0
     {
         if !self.has_deadline && len(self.tok.flags) == 0 {
@@ -282,7 +282,7 @@ impl Context {
 
     /// Derives a child context with a monotonic deadline no later than `now + ms`.
     /// If `self` already has an earlier deadline, the tighter parent deadline is preserved.
-    pub fn child_with_timeout_ms(self, ms Int) Context
+    pub fn child_with_timeout_ms(self, ms int) Context
         ensures result.has_deadline && (!self.has_deadline || result.deadline_val <= self.deadline_val)
     {
         let cand = ctx_add_timeout_ns(time.monotonic_ns(), ms)
@@ -300,7 +300,7 @@ impl Context {
 
     /// Derives a child context with a monotonic deadline no later than `deadline_ns`.
     /// If `self` already has an earlier deadline, the tighter parent deadline is preserved.
-    pub fn child_with_deadline_ns(self, deadline_ns Int) Context
+    pub fn child_with_deadline_ns(self, deadline_ns int) Context
         ensures result.has_deadline && result.deadline_val <= deadline_ns
         && (!self.has_deadline || result.deadline_val <= self.deadline_val)
     {

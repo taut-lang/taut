@@ -41,11 +41,11 @@ fn test_diff_spec_guard_file_and_dir_e2e() {
     discard fs.mkdir_all(head_ok_dir ++ "/sub")
     discard fs.mkdir_all(head_bad_dir ++ "/sub")
 
-    let base_mod = "@verify.checkfree\npub pure fn score(x Int) Int\n    requires x > 0\n    ensures result >= 1\n{\n    x\n}\n"
-    let head_ok_mod = "@verify.checkfree\n@mem.no_heap\npub pure fn score(x Int) Int\n    requires x >= 0\n    ensures result >= 1 && result <= 1000\n{\n    if x < 1 { 1 } else if x > 1000 { 1000 } else { x }\n}\n"
-    let head_bad_mod = "pub pure fn score(x Int) Int\n    requires x > 10\n    ensures result >= 0\n{\n    unsafe { x }\n}\n"
-    let sub_base = "pub pure fn helper(n Int) Int\n    ensures result >= 0\n{\n    if n < 0 { 0 } else { n }\n}\n"
-    let sub_bad = "pub pure fn helper(n Int) Int\n    requires false\n    ensures result == result\n{\n    n\n}\n"
+    let base_mod = "@verify.checkfree\npub pure fn score(x int) int\n    requires x > 0\n    ensures result >= 1\n{\n    x\n}\n"
+    let head_ok_mod = "@verify.checkfree\n@mem.no_heap\npub pure fn score(x int) int\n    requires x >= 0\n    ensures result >= 1 && result <= 1000\n{\n    if x < 1 { 1 } else if x > 1000 { 1000 } else { x }\n}\n"
+    let head_bad_mod = "pub pure fn score(x int) int\n    requires x > 10\n    ensures result >= 0\n{\n    unsafe { x }\n}\n"
+    let sub_base = "pub pure fn helper(n int) int\n    ensures result >= 0\n{\n    if n < 0 { 0 } else { n }\n}\n"
+    let sub_bad = "pub pure fn helper(n int) int\n    requires false\n    ensures result == result\n{\n    n\n}\n"
 
     discard fs.write(base_dir ++ "/mod.taut", base_mod)
     discard fs.write(base_dir ++ "/sub/helper.taut", sub_base)

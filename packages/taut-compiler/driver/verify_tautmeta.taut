@@ -13,7 +13,7 @@ import taut_kernel
 import taut_verify_pure as tv
 
 impl VerifyFineCache {
-    pure fn ints_to_jarr(xs List[Int]) json.JsonValue {
+    pure fn ints_to_jarr(xs List[int]) json.JsonValue {
         var arr List[json.JsonValue] = []
         var i = 0
         while i < xs.len() {
@@ -33,10 +33,10 @@ impl VerifyFineCache {
         json.JArr(arr)
     }
 
-    pure fn jarr_to_ints(jv json.JsonValue, field Text) Option[List[Int]] {
+    pure fn jarr_to_ints(jv json.JsonValue, field Text) Option[List[int]] {
         match jv.get(field) {
             Some(json.JArr(arr)) => {
-                var out List[Int] = []
+                var out List[int] = []
                 var i = 0
                 while i < arr.len() {
                     match arr[i] { json.JInt(v) => out.push(v), _ => { return None } }
@@ -70,7 +70,7 @@ impl VerifyFineCache {
         var psi = 0
         while psi < rec.proved_sites.len() {
             b.push("\nP|"); b.push_int(rec.proved_sites[psi].expr_id.raw())
-            b.push(":"); b.push_int(rec.proved_sites[psi].kind.tag().as(Int))
+            b.push(":"); b.push_int(rec.proved_sites[psi].kind.tag().as(int))
             psi = d_inc(psi)
         }
         crypto.crypto_sha256_hex(b.finish())
@@ -93,7 +93,7 @@ impl VerifyFineCache {
         var psi = 0
         while psi < rec.proved_sites.len() {
             psarr.push(json.JInt(rec.proved_sites[psi].expr_id.raw()))
-            psarr.push(json.JInt(rec.proved_sites[psi].kind.tag().as(Int)))
+            psarr.push(json.JInt(rec.proved_sites[psi].kind.tag().as(int)))
             psi = d_inc(psi)
         }
         json.JsonValue.object()
@@ -160,7 +160,7 @@ impl VerifyFineCache {
                     let eid_i = match parr[pi] { json.JInt(n) => n, _ => { return None } }
                     let kt_i = match parr[pi1] { json.JInt(n) => n, _ => { return None } }
                     let eid = syntax.ExprId.try_from(eid_i) ?? return None
-                    let kt_u8 = kt_i.as?(UInt8) ?? return None
+                    let kt_u8 = kt_i.as?(u8) ?? return None
                     let kind = tv.ProvedSiteKind.from_tag(kt_u8) ?? return None
                     psites.push(tv.ProvedSiteEntry { expr_id = eid, kind = kind })
                     pi = pi + 2
@@ -195,9 +195,9 @@ impl VerifyFineCache {
         dep_verified_ensures List[Text],
         dep_may_trap List[Text],
         dep_frames List[tv.FnFrameSummary],
-        dep_prefix_end_line Int,
+        dep_prefix_end_line int,
         tm_rec TautMetaCacheRecord
-    ) Option[(tv.VerifyReport, Int, Int)]
+    ) Option[(tv.VerifyReport, int, int)]
         ensures match result { Some(_) => tm_rec.fn_seeds.len() > 0, None => true }
     {
         if tm_rec.fn_seeds.len() == 0 { return None }
@@ -333,7 +333,7 @@ impl VerifyFineCache {
 
     /// Fast fail-closed probe checking whether a verified whole-bundle `.tautmeta.bin` (or `.tautmeta.json`)
     /// already exists for `path` (e.g. populated by a prior `tautc build` in another worktree via CoW Store).
-    pub fn has_warm_whole_tautmeta(path Text, opts CompileOptions) Bool
+    pub fn has_warm_whole_tautmeta(path Text, opts CompileOptions) bool
         ensures path.len() == 0 => !result
     {
         if path.len() == 0 || opts.no_cache {
@@ -386,7 +386,7 @@ impl VerifyFineCache {
     }
 
     /// Fail-closed `tautc cache doctor` validator for binary `.tautmeta.bin` (`TMBC`) & `.tautfn.bin` (`TMBF`).
-    pub fn verify_bin_artifact_for_doctor(path Text) Result[Bool, Text]
+    pub fn verify_bin_artifact_for_doctor(path Text) Result[bool, Text]
         ensures match result { Ok(_) => path.len() > 0, Err(_) => true }
     {
         if path.len() == 0 {
@@ -541,12 +541,12 @@ impl ObjCowCache {
     }
 
     /// Checks whether a cached `.objmeta.json` satisfies the requested coverage/verify policy fail-closed.
-    pub pure fn satisfies_policy(rec ObjMetaRecord, opts CompileOptions) Bool
+    pub pure fn satisfies_policy(rec ObjMetaRecord, opts CompileOptions) bool
         ensures opts.skip_verify => result
     {
         if opts.skip_verify {
             true
-        } else if rec.gate_tag != spec.GateVerdict.GatePassed.tag().as(Int) {
+        } else if rec.gate_tag != spec.GateVerdict.GatePassed.tag().as(int) {
             false
         } else {
             match opts.coverage_policy {
@@ -596,7 +596,7 @@ pub pure fn verify_kernel_certs_semantic_binding(
     obl_shas List[Text],
     obl_prop_shas List[Text],
     obl_toks List[List[LeanLexTok]]
-) Result[Bool, Text]
+) Result[bool, Text]
     ensures match result { Ok(_) => kernel_src.len() > 0, Err(_) => true }
 {
     if kernel_src.len() == 0 {

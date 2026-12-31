@@ -18,18 +18,18 @@ pub record CallOutcome {
 pub record ComptimeEvaluator {
     pub ctx                           ComptimeContext
     pub heap                          CtHeap
-    pub steps                         Int
-    pub call_depth                    Int
-    pub macro_depth                   Int
-    pub used_whole_program_reflection Bool
-    pub in_wrapping                   Bool
+    pub steps                         int
+    pub call_depth                    int
+    pub macro_depth                   int
+    pub used_whole_program_reflection bool
+    pub in_wrapping                   bool
     pub active_macro_hyg_id           HygieneId
     pub active_macro_avoid            List[Text]
     pub runtime_locals                List[Text]
     pub generic_type_params           List[Text]
     pub quote_entry_rt                List[Text]
-    pub in_quote                      Bool
-    pub rt_shadow_depth               Int
+    pub in_quote                      bool
+    pub rt_shadow_depth               int
     pub quote_target_pkg              Text
     pub quote_target_imports          List[ImportBinding]
     pub quote_injected_imports        List[ImportBinding]
@@ -60,12 +60,12 @@ impl ComptimeEvaluator {
 
     /// Returns true iff `name` is shadowed by a quoted runtime parameter/local at the current
     /// `rt_shadow_depth`, preventing outer quoter `env` bindings from leaking through any lookup/place path (`R8`).
-    pure fn is_shadowed_by_runtime(self, env CtEnv, name Text) Bool {
+    pure fn is_shadowed_by_runtime(self, env CtEnv, name Text) bool {
         self.rt_shadow_depth >= 0 && list_contains_name(self.runtime_locals, name)
             && env.binding_depth(name) < self.rt_shadow_depth
     }
 
-    pure fn tick(inout self, sp syntax.Span) Result[Bool, ComptimeError] {
+    pure fn tick(inout self, sp syntax.Span) Result[bool, ComptimeError] {
         if self.steps >= MAX_EVAL_STEPS {
             return Err(ComptimeError.budget_exceeded("comptime evaluation exceeded step limit", sp))
         }
@@ -73,7 +73,7 @@ impl ComptimeEvaluator {
         Ok(true)
     }
 
-    pure fn eval_stmts(inout self, stmts List[syntax.StmtId], inout env CtEnv, depth Int) CtFlow {
+    pure fn eval_stmts(inout self, stmts List[syntax.StmtId], inout env CtEnv, depth int) CtFlow {
         var last = self.heap.alloc_unit()
         var i = 0
         while i < len(stmts) {
@@ -87,7 +87,7 @@ impl ComptimeEvaluator {
         CtFlow.ok(last)
     }
 
-    pure fn eval_stmt(inout self, sid syntax.StmtId, inout env CtEnv, depth Int) CtFlow {
+    pure fn eval_stmt(inout self, sid syntax.StmtId, inout env CtEnv, depth int) CtFlow {
         if depth > MAX_EVAL_DEPTH {
             return CtFlow.fail(ComptimeError.budget_exceeded("comptime statement depth exceeded limit", syntax.Span.zero()))
         }
@@ -296,7 +296,7 @@ impl ComptimeEvaluator {
         iter_eid syntax.ExprId,
         inout env CtEnv,
         sp syntax.Span,
-        depth Int
+        depth int
     ) Result[List[CtValId], ComptimeError] {
         let ie = match self.ctx.get_expr(iter_eid) {
             Some(x) => x
@@ -343,7 +343,7 @@ impl ComptimeEvaluator {
         Err(ComptimeError.eval_err("`for` iterator must evaluate to a Range or List in comptime", sp))
     }
 
-    pure fn eval_for_stmt(inout self, s syntax.StmtNode, inout env CtEnv, depth Int) CtFlow {
+    pure fn eval_for_stmt(inout self, s syntax.StmtNode, inout env CtEnv, depth int) CtFlow {
         let items = match self.eval_iter_list(s.expr, env, s.span, depth) {
             Ok(xs) => xs
             Err(e) => { return CtFlow.fail(e) }
@@ -394,7 +394,7 @@ impl ComptimeEvaluator {
     }
 
     /// Matches a pattern against `val_id`, binding any captured variables into `env`.
-    pure fn match_pattern(inout self, pid syntax.PatId, val_id CtValId, inout env CtEnv, depth Int) Bool {
+    pure fn match_pattern(inout self, pid syntax.PatId, val_id CtValId, inout env CtEnv, depth int) bool {
         if depth > MAX_EVAL_DEPTH {
             return false
         }
@@ -540,7 +540,7 @@ impl ComptimeEvaluator {
         }
     }
 
-    pure fn eval_expr(inout self, eid syntax.ExprId, inout env CtEnv, depth Int) CtFlow {
+    pure fn eval_expr(inout self, eid syntax.ExprId, inout env CtEnv, depth int) CtFlow {
         if depth > MAX_EVAL_DEPTH {
             return CtFlow.fail(ComptimeError.budget_exceeded("comptime expression depth exceeded limit", syntax.Span.zero()))
         }
@@ -829,7 +829,7 @@ impl ComptimeEvaluator {
                         let n = len(ln.bytes_val)
                         let c_lo = if lo < 0 { 0 } else if lo > n { n } else { lo }
                         let c_hi = if hi < c_lo { c_lo } else if hi > n { n } else { hi }
-                        var sliced List[Int] = []
+                        var sliced List[int] = []
                         var bi = c_lo
                         while bi < c_hi && bi < len(ln.bytes_val) {
                             sliced.push(ln.bytes_val[bi])
@@ -888,7 +888,7 @@ impl ComptimeEvaluator {
                 if ln.kind.tag() == CtValKind.CvBytes.tag() {
                     let n = len(ln.bytes_val)
                     let c_hi = if hi < 0 { 0 } else if hi > n { n } else { hi }
-                    var sliced List[Int] = []
+                    var sliced List[int] = []
                     var bi = 0
                     while bi < c_hi && bi < len(ln.bytes_val) {
                         sliced.push(ln.bytes_val[bi])
@@ -1084,8 +1084,8 @@ impl ComptimeEvaluator {
         inout self,
         tname Text,
         sp syntax.Span,
-        depth Int
-    ) Result[Bool, ComptimeError] {
+        depth int
+    ) Result[bool, ComptimeError] {
         var tpkg = ""
         var tleaf = tname
         match tname.rfind(".") {
@@ -1187,7 +1187,7 @@ impl ComptimeEvaluator {
         ret_ty syntax.TypeId,
         expr syntax.ExprId,
         sp syntax.Span,
-        depth Int
+        depth int
     ) CtFlow {
         let prev_pkg = self.ctx.active_pkg
         let prev_file = self.ctx.active_file
@@ -1264,7 +1264,7 @@ impl ComptimeEvaluator {
         res
     }
 
-    pure fn eval_field_access(inout self, e syntax.ExprNode, inout env CtEnv, depth Int) CtFlow {
+    pure fn eval_field_access(inout self, e syntax.ExprNode, inout env CtEnv, depth int) CtFlow {
         // `T.type` or `pkg.T.type` reflection projection (D-76): fail closed on unknown/cyclic/deep types (`badtype`, R4 `cycleSize`/`65size`)!
         if e.text == "type" {
             match self.ctx.get_expr(e.lhs) {

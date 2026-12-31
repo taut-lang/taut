@@ -5,9 +5,9 @@ import std.core as ops
 import std.collections as heap
 import std.random as rngmod
 
-pub fn main() Int {
+pub fn main() int {
     var rng = rngmod.Rng.from_seed(246813579)
-    var h = heap.MinHeap[Int].new()
+    var h = heap.MinHeap[int].new()
     var i = 0
     while i < 100000 {
         h.push(rng.next_int() & 1073741823)

@@ -124,7 +124,7 @@ impl L0Verifier {
         en syntax.ExprNode,
         inout env L0Env,
         types TypeTable,
-        depth Int
+        depth int
     ) Interval {
         var field_ivs List[Interval] = []
         var ci = 0
@@ -415,7 +415,7 @@ pure fn copy_record_lit_subfields(src Text, fnm Text, sfn Text, env L0Env, inout
     }
 }
 
-pure fn is_result_expr(arena syntax.AstArena, eid syntax.ExprId, env L0Env) Bool {
+pure fn is_result_expr(arena syntax.AstArena, eid syntax.ExprId, env L0Env) bool {
     let base = unwrap_int_cast_or_raw(arena, eid, env, 0)
     match arena_get_expr(arena, base) {
         Some(en) => en.kind.tag() == syntax.ExprKind.ExIdent.tag() && en.text == "result"
@@ -489,7 +489,7 @@ pure fn match_unit_dec_with_pos_dec(
     ctr Text,
     av List[Text],
     pdec List[Text]
-) Bool {
+) bool {
     if match_unit_dec_expr(a, eid, ctr) {
         return true
     }
@@ -546,9 +546,9 @@ pure fn analyze_bounded_push_stmts(
     frames L0FrameIndex,
     non_inout List[Text],
     has_inout List[Text],
-    allow_ctr_inc Bool,
-    depth Int
-) (Bool, Int, Int) {
+    allow_ctr_inc bool,
+    depth int
+) (bool, int, int) {
     if depth > 16 { return (false, 0, 0) }
     var max_p = 0
     var inc_cnt = 0
@@ -618,8 +618,8 @@ pure fn analyze_bounded_push_expr(
     frames L0FrameIndex,
     non_inout List[Text],
     has_inout List[Text],
-    depth Int
-) (Bool, Int) {
+    depth int
+) (bool, int) {
     if !eid.is_some() { return (true, 0) }
     if depth > 16 { return (false, 0) }
     let e = match arena_get_expr(arena, eid) { Some(v) => v, None => { return (false, 0) } }

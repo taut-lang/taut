@@ -93,7 +93,7 @@ impl SkillGenerator {
         b.push_line("import std.ffi")
         b.push_line("import std.text")
         b.push_line("")
-        b.push_line("@ffi.repr(UInt8)")
+        b.push_line("@ffi.repr(u8)")
         b.push_line("@derive(Eq, EnumName)")
         b.push_line("pub enum SkillTopic {")
         b.push_line("    TopicOverview = 0")
@@ -170,7 +170,7 @@ impl SkillGenerator {
         b.push_line("    }")
         b.push_line("")
         b.push_line("    @deny(wildcard_match)")
-        b.push_line("    pub pure fn is_valid(self) Bool {")
+        b.push_line("    pub pure fn is_valid(self) bool {")
         b.push_line("        match self {")
         b.push_line("            SkillTopic.TopicUnknown => false")
         b.push_line("            SkillTopic.TopicOverview | SkillTopic.TopicCore | SkillTopic.TopicVerify")
@@ -405,7 +405,7 @@ impl SkillGenerator {
         ok_empty
     }
 
-    pub fn sync_to_disk(self) Result[Int, List[Text]] {
+    pub fn sync_to_disk(self) Result[int, List[Text]] {
         let expected = self.generate()?
         let out_file = self.out_path()
         match fs.write(out_file, expected) {

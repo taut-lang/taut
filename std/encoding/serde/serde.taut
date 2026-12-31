@@ -44,53 +44,53 @@ pub attr untagged_str()
 /// Error returned by any `Deserializer` or derived `Deserialize` implementation.
 @derive(Eq, Display)
 pub record SerdeError {
-    pub pos     Int
+    pub pos     int
     pub message Text
 }
 
-pub pure fn serde_err(pos Int, message Text) SerdeError {
+pub pure fn serde_err(pos int, message Text) SerdeError {
     SerdeError { pos, message }
 }
 
 /// Format-agnostic streaming sink (`inout self` MVS — zero heap AST overhead).
 pub trait Serializer {
     pure fn emit_null(inout self)
-    pure fn emit_bool(inout self, v Bool)
-    pure fn emit_int(inout self, v Int)
-    pure fn emit_float(inout self, v Float)
+    pure fn emit_bool(inout self, v bool)
+    pure fn emit_int(inout self, v int)
+    pure fn emit_float(inout self, v float)
     pure fn emit_text(inout self, v Text)
     pure fn emit_bytes(inout self, v Bytes)
 
-    pure fn begin_record(inout self, name Text, field_count Int)
+    pure fn begin_record(inout self, name Text, field_count int)
     pure fn record_field(inout self, key Text)
     pure fn end_record(inout self)
 
-    pure fn begin_seq(inout self, count Int)
+    pure fn begin_seq(inout self, count int)
     pure fn seq_elem(inout self)
     pure fn end_seq(inout self)
 
-    pure fn begin_variant(inout self, enum_name Text, variant Text, tag_key Text, has_payload Bool)
-    pure fn end_variant(inout self, has_payload Bool)
+    pure fn begin_variant(inout self, enum_name Text, variant Text, tag_key Text, has_payload bool)
+    pure fn end_variant(inout self, has_payload bool)
 }
 
 /// Format-agnostic streaming source (`inout self` MVS cursor — supports out-of-order fields).
 pub trait Deserializer {
-    pure fn is_next_null(inout self) Bool
-    pure fn expect_bool(inout self) Result[Bool, SerdeError]
-    pure fn expect_int(inout self) Result[Int, SerdeError]
-    pure fn expect_float(inout self) Result[Float, SerdeError]
+    pure fn is_next_null(inout self) bool
+    pure fn expect_bool(inout self) Result[bool, SerdeError]
+    pure fn expect_int(inout self) Result[int, SerdeError]
+    pure fn expect_float(inout self) Result[float, SerdeError]
     pure fn expect_text(inout self) Result[Text, SerdeError]
     pure fn expect_bytes(inout self) Result[Bytes, SerdeError]
 
-    pure fn begin_record(inout self) Result[Int, SerdeError]
+    pure fn begin_record(inout self) Result[int, SerdeError]
     pure fn next_field(inout self) Result[Option[Text], SerdeError]
-    pure fn skip_value(inout self) Result[Bool, SerdeError]
+    pure fn skip_value(inout self) Result[bool, SerdeError]
 
-    pure fn begin_seq(inout self) Result[Int, SerdeError]
-    pure fn next_seq_elem(inout self) Result[Bool, SerdeError]
+    pure fn begin_seq(inout self) Result[int, SerdeError]
+    pure fn next_seq_elem(inout self) Result[bool, SerdeError]
 
-    pure fn begin_variant(inout self, tag_key Text) Result[(Text, Bool), SerdeError]
-    pure fn end_variant(inout self, has_payload Bool) Result[Bool, SerdeError]
+    pure fn begin_variant(inout self, tag_key Text) Result[(Text, bool), SerdeError]
+    pure fn end_variant(inout self, has_payload bool) Result[bool, SerdeError]
 }
 
 /// Any value that can stream itself into an arbitrary `Serializer`.
@@ -110,12 +110,12 @@ pub trait Deserialize {
 comptime {
     let h = buf_new()
     let int_tys = [
-        "Int8", "Int16", "Int32", "Int64",
-        "UInt8", "UInt16", "UInt32", "UInt64",
-        "ISize", "USize", "Byte",
+        "i8", "i16", "i32", "i64",
+        "u8", "u16", "u32", "u64",
+        "isize", "usize", "byte",
     ]
     for ty in int_tys {
-        let to_int = if ty == "UInt64" || ty == "USize" { "self.wrapping_as(Int)" } else { "self.as(Int)" }
+        let to_int = if ty == "u64" || ty == "usize" { "self.wrapping_as(int)" } else { "self.as(int)" }
         discard buf_push_str(h, f"""
 impl Serialize for {ty} {{
     pub pure fn serialize[S Serializer](self, inout s S) {{
@@ -135,17 +135,17 @@ impl Deserialize for {ty} {{
 }}
 """)
         }
-        let float_tys = ["Float32", "Float64"]
+        let float_tys = ["f32", "f64"]
         for ty in float_tys {
-            let deser_body = if ty == "Float32" {
-                "match v.as?(Float32) {\n                Some(c) => Ok(c)\n                None => Err(serde_err(0, \"float out of range for `Float32`\"))\n            }"
+            let deser_body = if ty == "f32" {
+                "match v.as?(f32) {\n                Some(c) => Ok(c)\n                None => Err(serde_err(0, \"float out of range for `f32`\"))\n            }"
             } else {
-                "Ok(v.as(Float64))"
+                "Ok(v.as(f64))"
             }
             discard buf_push_str(h, f"""
 impl Serialize for {ty} {{
     pub pure fn serialize[S Serializer](self, inout s S) {{
-        s.emit_float(self.as(Float))
+        s.emit_float(self.as(float))
     }}
 }}
 impl Deserialize for {ty} {{
@@ -161,38 +161,38 @@ impl Deserialize for {ty} {{
             buf_finish(h)
         }
 
-        impl Serialize for Int {
+        impl Serialize for int {
             pub pure fn serialize[S Serializer](self, inout s S) {
                 s.emit_int(self)
             }
         }
 
-        impl Deserialize for Int {
-            pub pure fn deserialize[D Deserializer](inout d D) Result[Int, SerdeError] {
+        impl Deserialize for int {
+            pub pure fn deserialize[D Deserializer](inout d D) Result[int, SerdeError] {
                 d.expect_int()
             }
         }
 
-        impl Serialize for Float {
+        impl Serialize for float {
             pub pure fn serialize[S Serializer](self, inout s S) {
                 s.emit_float(self)
             }
         }
 
-        impl Deserialize for Float {
-            pub pure fn deserialize[D Deserializer](inout d D) Result[Float, SerdeError] {
+        impl Deserialize for float {
+            pub pure fn deserialize[D Deserializer](inout d D) Result[float, SerdeError] {
                 d.expect_float()
             }
         }
 
-        impl Serialize for Bool {
+        impl Serialize for bool {
             pub pure fn serialize[S Serializer](self, inout s S) {
                 s.emit_bool(self)
             }
         }
 
-        impl Deserialize for Bool {
-            pub pure fn deserialize[D Deserializer](inout d D) Result[Bool, SerdeError] {
+        impl Deserialize for bool {
+            pub pure fn deserialize[D Deserializer](inout d D) Result[bool, SerdeError] {
                 d.expect_bool()
             }
         }
@@ -285,7 +285,7 @@ impl Deserialize for {ty} {{
             if al.exists { al.base_ty } else { ty }
         }
 
-        comptime fn _serde_needs_refinement_check(ty Text, depth Int) Bool {
+        comptime fn _serde_needs_refinement_check(ty Text, depth int) bool {
             if depth > 16 {
                 return false
             }
@@ -301,7 +301,7 @@ impl Deserialize for {ty} {{
             false
         }
 
-        comptime fn _serde_deser_checked_expr(ty Text, label Text, uid Int, depth Int, check_outer_alias Bool) Text {
+        comptime fn _serde_deser_checked_expr(ty Text, label Text, uid int, depth int, check_outer_alias bool) Text {
             let al = type_alias_info(ty)
             let base = if al.exists { al.base_ty } else { ty }
             let parts = type_generic_parts(base)
@@ -355,23 +355,23 @@ impl Deserialize for {ty} {{
             raw
         }
 
-        comptime fn _serde_is_upper(b Int) Bool {
+        comptime fn _serde_is_upper(b int) bool {
             b >= 65 && b <= 90
         }
 
-        comptime fn _serde_is_lower(b Int) Bool {
+        comptime fn _serde_is_lower(b int) bool {
             b >= 97 && b <= 122
         }
 
-        comptime fn _serde_is_digit(b Int) Bool {
+        comptime fn _serde_is_digit(b int) bool {
             b >= 48 && b <= 57
         }
 
-        comptime fn _serde_to_lower_byte(b Int) Int {
+        comptime fn _serde_to_lower_byte(b int) int {
             if b >= 65 && b <= 90 { b + 32 } else { b }
         }
 
-        comptime fn _serde_to_upper_byte(b Int) Int {
+        comptime fn _serde_to_upper_byte(b int) int {
             if b >= 97 && b <= 122 { b - 32 } else { b }
         }
 
@@ -420,7 +420,7 @@ impl Deserialize for {ty} {{
             words
         }
 
-        comptime fn _serde_push_word_lower(h Int, w Text) {
+        comptime fn _serde_push_word_lower(h int, w Text) {
             let n = len(w)
             var i = 0
             while i < n {
@@ -429,7 +429,7 @@ impl Deserialize for {ty} {{
             }
         }
 
-        comptime fn _serde_push_word_upper(h Int, w Text) {
+        comptime fn _serde_push_word_upper(h int, w Text) {
             let n = len(w)
             var i = 0
             while i < n {
@@ -438,7 +438,7 @@ impl Deserialize for {ty} {{
             }
         }
 
-        comptime fn _serde_push_word_cap(h Int, w Text) {
+        comptime fn _serde_push_word_cap(h int, w Text) {
             let n = len(w)
             var i = 0
             while i < n {
@@ -515,7 +515,7 @@ impl Deserialize for {ty} {{
             ""
         }
 
-        comptime fn _serde_check_untagged_str(info TypeInfo) Bool {
+        comptime fn _serde_check_untagged_str(info TypeInfo) bool {
             if !has_attr(info, "serde.untagged_str") {
                 return false
             }

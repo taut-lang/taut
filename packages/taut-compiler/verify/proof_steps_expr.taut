@@ -15,17 +15,17 @@ record P2ProofLoopState {
     cur_lhs_txt Text
     cur_rhs_txt Text
     cur_goal_txt Text
-    goal_closed Bool
-    saw_rw_or_lemma Bool
-    top_level_rw_only Bool
+    goal_closed bool
+    saw_rw_or_lemma bool
+    top_level_rw_only bool
 }
 
 impl P2ByContext {
     pure fn push_snap(
         inout self,
-        si Int,
-        line Int,
-        col Int,
+        si int,
+        line int,
+        col int,
         tactic Text,
         assumps List[Text],
         before_goal Text,
@@ -50,10 +50,10 @@ impl L0Verifier {
         inout self,
         arena syntax.AstArena,
         st syntax.StmtNode,
-        si Int,
+        si int,
         before_goal Text,
         assumps_now List[Text],
-        is_eq_goal Bool,
+        is_eq_goal bool,
         goal_eid syntax.ExprId,
         eq_lhs_eid syntax.ExprId,
         eq_rhs_eid syntax.ExprId,
@@ -62,7 +62,7 @@ impl L0Verifier {
         inout ls P2ProofLoopState,
         inout bctx P2ByContext,
         types TypeTable
-    ) Result[Bool, Text] {
+    ) Result[bool, Text] {
         let call_txt = syntax.SyntaxFmt.expr_to_text(arena, st.expr)
         let (cname, cargs) = match p2_extract_call_name_args(arena, st.expr) {
             Some(p) => p
@@ -639,7 +639,7 @@ impl L0Verifier {
 }
 
 /// Closed classification of a function declaration body for flat vs wrapped `proof fn` dispatch.
-@ffi.repr(UInt8)
+@ffi.repr(u8)
 pub enum ProofFnBodyKind {
     PfbNonProof = 0
     PfbWrappedProofBlock = 1
@@ -648,7 +648,7 @@ pub enum ProofFnBodyKind {
 }
 
 impl ProofFnBodyKind {
-    pub pure fn is_tactic_body(self) Bool {
+    pub pure fn is_tactic_body(self) bool {
         match self {
             PfbWrappedProofBlock | PfbFlatTacticBody => true
             PfbNonProof | PfbStructuralBody => false
@@ -866,7 +866,7 @@ impl D85ProofScriptEngine {
 }
 
 impl VerifyOptions {
-    pub pure fn with_defining_std_proof_pkg(self, is_std_proof Bool) VerifyOptions
+    pub pure fn with_defining_std_proof_pkg(self, is_std_proof bool) VerifyOptions
         ensures result.is_defining_std_proof_pkg == is_std_proof
     {
         VerifyOptions { strict_overflow = self.strict_overflow, max_z3_per_fn = self.max_z3_per_fn, ptr_width_bits = self.ptr_width_bits, embed_lens = self.embed_lens, lean_pkgs = self.lean_pkgs, is_defining_std_proof_pkg = is_std_proof, no_runtime = self.no_runtime }
@@ -876,16 +876,16 @@ impl VerifyOptions {
 /// Fail-closed per-function verdict emitted by `D85ProofScriptEngine`.
 pub record D85VerifiedFnVerdict {
     pub fn_name Text
-    pub script_ok Bool
-    pub remaining_goals Int
-    pub used_sorry Bool
-    pub steps_executed Int
-    pub policy_clean Bool
-    pub has_block_failure Bool
+    pub script_ok bool
+    pub remaining_goals int
+    pub used_sorry bool
+    pub steps_executed int
+    pub policy_clean bool
+    pub has_block_failure bool
 }
 
 impl D85VerifiedFnVerdict {
-    pub pure fn is_sound_complete_discharge(self) Bool
+    pub pure fn is_sound_complete_discharge(self) bool
         ensures !result || (self.script_ok && self.remaining_goals == 0 && !self.used_sorry
         && self.steps_executed > 0 && self.policy_clean && !self.has_block_failure)
     {
@@ -901,7 +901,7 @@ impl D85VerifiedFnVerdict {
 }
 
 impl D85ProofScriptEngine {
-    pure fn fn_has_d85_policy_err(d syntax.DeclNode, d85_errs List[syntax.SyntaxError]) Bool {
+    pure fn fn_has_d85_policy_err(d syntax.DeclNode, d85_errs List[syntax.SyntaxError]) bool {
         if d85_errs.len() == 0 { return false }
         let ds = d.span.start.raw()
         let de = d.span.end.raw()
@@ -915,7 +915,7 @@ impl D85ProofScriptEngine {
         false
     }
 
-    pure fn non_proof_fn_eligible_for_bridge(arena syntax.AstArena, d syntax.DeclNode) Bool {
+    pure fn non_proof_fn_eligible_for_bridge(arena syntax.AstArena, d syntax.DeclNode) bool {
         if d.body.len() != 1 { return false }
         let rtxt = if d.ret_ty.is_some() { syntax.SyntaxFmt.type_to_text(arena, d.ret_ty).trim() } else { "" }
         if !rtxt.is_empty() && !rtxt.match("Unit" | "()") { return false }
@@ -1221,7 +1221,7 @@ impl ProofStepGate {
     pub pure fn check_std_proof_gate_with_verdicts_in_pkg(
         arena syntax.AstArena,
         prog syntax.ProgramNode,
-        is_defining_std_proof_pkg Bool,
+        is_defining_std_proof_pkg bool,
         inout diags List[Diag]
     ) List[D85VerifiedFnVerdict]
         ensures prog.decls.len() == 0 => diags.len() == old(diags.len()) && result.len() == 0

@@ -31,7 +31,7 @@ pub enum AbiType {
 ///   0: VariantName   1: C99Type      2: PyCtype      3: RustType
 ///   4: TsType        5: GoType       6: GoCgoType    7: SwiftRawType
 ///   8: KotlinType    9: KotlinInit  10: SizeBytes   11: AlignBytes
-pub const ABI_SCALAR_TABLE List[(Text, Text, Text, Text, Text, Text, Text, Text, Text, Text, Int, Int)] = [
+pub const ABI_SCALAR_TABLE List[(Text, Text, Text, Text, Text, Text, Text, Text, Text, Text, int, int)] = [
     ("Void", "void", "None", "()", "void", "", "void", "Void", "Unit", "Unit", 0, 1),
     ("Bool", "bool", "ctypes.c_bool", "bool", "boolean", "bool", "C.bool", "Bool", "Boolean", "false", 1, 1),
     ("I8", "int8_t", "ctypes.c_int8", "i8", "number", "int8", "C.int8_t", "Int8", "Byte", "0", 1, 1),
@@ -89,16 +89,16 @@ pub record AbiModule {
 /// Computed C-ABI byte layout for a single struct field.
 pub record FieldLayout {
     name   Text
-    offset Int
-    size   Int
-    align  Int
+    offset int
+    size   int
+    align  int
     where offset >= 0 && size >= 0 && align >= 1 && (align == 1 || align == 2 || align == 4 || align == 8)
 }
 
 /// Computed C-ABI byte layout for a complete struct.
 pub record StructLayout {
-    size   Int
-    align  Int
+    size   int
+    align  int
     fields List[FieldLayout]
     where size >= 0 && align >= 1 && (align == 1 || align == 2 || align == 4 || align == 8)
 }
@@ -108,14 +108,14 @@ pub record StructLayout {
 // =========================================================================
 
 /// Power-of-two C-ABI alignment predicate (`1`, `2`, `4`, or `8` bytes on LP64/LLP64).
-pub pure fn is_pow2_align(a Int) Bool
+pub pure fn is_pow2_align(a int) bool
     ensures result == (a == 1 || a == 2 || a == 4 || a == 8)
 {
     a == 1 || a == 2 || a == 4 || a == 8
 }
 
 /// Size of an ABI type code (`0=Void`, `1..=15` non-void types).
-pub pure fn abi_size_of_code(code Int) Int
+pub pure fn abi_size_of_code(code int) int
     requires 0 <= code && code <= 15
     ensures (code == 0) == (result == 0)
     ensures (code >= 1) => (result == 1 || result == 2 || result == 4 || result == 8)
@@ -135,7 +135,7 @@ pub pure fn abi_size_of_code(code Int) Int
 
 /// Alignment of an ABI type code (`0..=15`): always a power of two in `{1, 2, 4, 8}`.
 @verify.lean("proofs/lean4/Tier2PackagesSoundness.lean#thm_abi_align_of_code_contract")
-pub pure fn abi_align_of_code(code Int) Int
+pub pure fn abi_align_of_code(code int) int
     requires 0 <= code && code <= 15
     ensures 1 <= result && result <= 8
     ensures result == 1 || result == 2 || result == 4 || result == 8
@@ -154,7 +154,7 @@ pub pure fn abi_align_of_code(code Int) Int
 
 /// Rounds `offset` upward to the next multiple of power-of-two `align`.
 @verify.lean("proofs/lean4/Tier2PackagesSoundness.lean#thm_abi_align_up_contract")
-pub pure fn abi_align_up(offset Int, align Int) Int
+pub pure fn abi_align_up(offset int, align int) int
     requires 0 <= offset && offset <= 1073741824
     requires align >= 1 && (align == 1 || align == 2 || align == 4 || align == 8)
     ensures offset <= result && result < offset + align
@@ -170,7 +170,7 @@ pub pure fn abi_align_up(offset Int, align Int) Int
 }
 
 /// Monotonic maximum of two power-of-two alignments.
-pub pure fn abi_max_align(a Int, b Int) Int
+pub pure fn abi_max_align(a int, b int) int
     requires a >= 1 && (a == 1 || a == 2 || a == 4 || a == 8)
     requires b >= 1 && (b == 1 || b == 2 || b == 4 || b == 8)
     ensures result >= 1 && (result == 1 || result == 2 || result == 4 || result == 8)
@@ -186,7 +186,7 @@ pub ghost pure fn theorem_struct_layout_step_monotonic(
     cur_align Int,
     field_size Int,
     field_align Int
-) Bool
+) bool
     requires 0 <= cur_offset && cur_offset <= 1000000
     requires cur_align >= 1 && (cur_align == 1 || cur_align == 2 || cur_align == 4 || cur_align == 8)
     requires 1 <= field_size && field_size <= 1000000
@@ -208,7 +208,7 @@ pub ghost pure fn theorem_struct_layout_step_monotonic(
 
 /// Proves every non-void ABI scalar code (`1..=15`) has positive power-of-two size and alignment
 /// with zero internal padding (`size % align == 0`) across all 7 polyglot FFI targets.
-pub ghost pure fn theorem_polyglot_scalar_size_align(code Int) Bool
+pub ghost pure fn theorem_polyglot_scalar_size_align(code Int) bool
     requires 1 <= code && code <= 15
     ensures result
 {
@@ -224,7 +224,7 @@ pub ghost pure fn theorem_two_field_layout_disjoint(
     a1 Int,
     s2 Int,
     a2 Int
-) Bool
+) bool
     requires 1 <= s1 && s1 <= 1024
     requires 1 <= s2 && s2 <= 1024
     requires a1 >= 1 && (a1 == 1 || a1 == 2 || a1 == 4 || a1 == 8)
@@ -241,7 +241,7 @@ pub ghost pure fn theorem_two_field_layout_disjoint(
 // =========================================================================
 
 impl AbiType {
-    pub pure fn code(self) Int
+    pub pure fn code(self) int
         ensures 0 <= result && result <= 15
     {
         match self {
@@ -264,21 +264,21 @@ impl AbiType {
         }
     }
 
-    pub pure fn is_void(self) Bool {
+    pub pure fn is_void(self) bool {
         match self {
             AbiType.Void => true
             _ => false
         }
     }
 
-    pub pure fn is_cstr(self) Bool {
+    pub pure fn is_cstr(self) bool {
         match self {
             AbiType.CStr => true
             _ => false
         }
     }
 
-    pub pure fn is_ptr(self) Bool {
+    pub pure fn is_ptr(self) bool {
         match self {
             AbiType.Ptr => true
             AbiType.MutPtr => true
@@ -288,7 +288,7 @@ impl AbiType {
 
     /// Returns the byte size of an `AbiType` (64-bit LP64/LLP64 C ABI; `Void => 0`, non-void `>= 1`).
     @verify.lean("proofs/lean4/Tier2PackagesSoundness.lean#thm_abi_type_size_contract")
-    pub pure fn size(self) Int
+    pub pure fn size(self) int
         ensures 0 <= result && result <= 8
         ensures result == 0 || result == 1 || result == 2 || result == 4 || result == 8
     {
@@ -302,7 +302,7 @@ impl AbiType {
 
     /// Returns the required power-of-two byte alignment of an `AbiType` (`1`, `2`, `4`, or `8`, always `>= 1`).
     @verify.lean("proofs/lean4/Tier2PackagesSoundness.lean#thm_abi_type_align_contract")
-    pub pure fn align(self) Int
+    pub pure fn align(self) int
         ensures 1 <= result && result <= 8
         ensures result == 1 || result == 2 || result == 4 || result == 8
     {
@@ -661,7 +661,7 @@ pure fn parse_abi_func_json(v json.JsonValue) Result[AbiFunc, Text] {
     Ok(AbiFunc.new(fname, c_symbol, doc, params, ret_ty))
 }
 
-pure fn has_struct_named(structs List[AbiStruct], target Text) Bool {
+pure fn has_struct_named(structs List[AbiStruct], target Text) bool {
     let n = structs.len()
     var i = 0
     while i < n
@@ -675,7 +675,7 @@ pure fn has_struct_named(structs List[AbiStruct], target Text) Bool {
     false
 }
 
-pure fn validate_type_ref(structs List[AbiStruct], ty AbiType) Result[Bool, Text] {
+pure fn validate_type_ref(structs List[AbiStruct], ty AbiType) Result[bool, Text] {
     match ty {
         AbiType.Struct(sname) => {
             if !has_struct_named(structs, sname) {

@@ -15,12 +15,12 @@ pub fn layer(a tensor.Tensor2D, b tensor.Tensor2D, bias tensor.Tensor2D) tensor.
     tensor.tensor2d_add_relu(product, bias)
 }
 
-pub fn main() Int
+pub fn main() int
     ensures result == 0 || result == 1
 {
-    let a_data List[Float32] = [1.0f32, -2.0f32, 0.5f32, 4.0f32, 1.0f32, -1.0f32]
-    let b_data List[Float32] = [2.0f32, -1.0f32, 3.0f32, 0.5f32, 4.0f32, 2.0f32]
-    let bias_data List[Float32] = [1.0f32, 2.0f32, 0.25f32, 1.0f32]
+    let a_data List[f32] = [1.0f32, -2.0f32, 0.5f32, 4.0f32, 1.0f32, -1.0f32]
+    let b_data List[f32] = [2.0f32, -1.0f32, 3.0f32, 0.5f32, 4.0f32, 2.0f32]
+    let bias_data List[f32] = [1.0f32, 2.0f32, 0.25f32, 1.0f32]
     if a_data.len() != 6 || b_data.len() != 6 || bias_data.len() != 4 { return 1 }
     let a = tensor.tensor2d_from_data(2, 3, a_data)
     let b = tensor.tensor2d_from_data(3, 2, b_data)
@@ -43,7 +43,7 @@ pub fn main() Int
     let correct = match runtime.gpu_run_linear_relu(a, b, bias, runtime.FallbackPolicy.CpuOnly) {
         Err(_) => false
         Ok(cpu) => {
-            let expected List[Float32] = [0.0f32, 1.0f32, 7.25f32, 0.0f32]
+            let expected List[f32] = [0.0f32, 1.0f32, 7.25f32, 0.0f32]
             if output.data.len() != 4 || cpu.output.data.len() != 4 || expected.len() != 4 {
                 false
             } else {

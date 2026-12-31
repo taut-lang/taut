@@ -5,12 +5,12 @@ import std.text
 pub record BarRowSpec {
     pub label   Text
     pub val_str Text
-    pub val     Float
+    pub val     float
     pub cls     Text
 }
 
 impl BarRowSpec {
-    pub pure fn new(label Text, val_str Text, val Float, cls Text) BarRowSpec {
+    pub pure fn new(label Text, val_str Text, val float, cls Text) BarRowSpec {
         BarRowSpec { label, val_str, val, cls }
     }
 }
@@ -29,7 +29,7 @@ pub record ReadmeBlocks {
 }
 
 pub record PerfRenderer {
-    pub unit Int
+    pub unit int
 }
 
 impl PerfRenderer {
@@ -39,13 +39,13 @@ impl PerfRenderer {
 
     pure fn draw_svg_row(
         b text.TextBuilder,
-        y_top Float,
+        y_top float,
         label Text,
-        r_taut Float,
-        r_c Float,
-        r_rust Float,
-        r_go Float,
-        bold Bool
+        r_taut float,
+        r_c float,
+        r_rust float,
+        r_go float,
+        bold bool
     ) {
         let x0 = 204.0
         let scale = 122.0
@@ -64,13 +64,13 @@ impl PerfRenderer {
 
     pure fn draw_svg_bar(
         b text.TextBuilder,
-        x0 Float,
-        scale Float,
-        max_ratio_vis Float,
-        by Float,
-        ratio Float,
+        x0 float,
+        scale float,
+        max_ratio_vis float,
+        by float,
+        ratio float,
         fill Text,
-        show_lbl Bool,
+        show_lbl bool,
         lbl_fill Text
     ) {
         let clamped = if ratio < max_ratio_vis { ratio } else { max_ratio_vis }
@@ -91,7 +91,7 @@ impl PerfRenderer {
         }
     }
 
-    pure fn svg_log_bar(kb Float) Float {
+    pure fn svg_log_bar(kb float) float {
         let clamped_kb = if kb > 10.0 { kb } else { 10.0 }
         let v = (SiteFmt.log10(clamped_kb) - SiteFmt.log10(10.0)) / (SiteFmt.log10(4500.0) - SiteFmt.log10(10.0))
         let px = v * 282.0
@@ -106,10 +106,10 @@ impl PerfRenderer {
 
     pure fn push_svg_size_row(
         b text.TextBuilder,
-        sy Int,
+        sy int,
         label Text,
         val_txt Text,
-        kb_val Float,
+        kb_val float,
         bar_col Text,
         txt_col Text
     ) {

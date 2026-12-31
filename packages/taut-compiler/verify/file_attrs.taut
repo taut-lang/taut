@@ -10,8 +10,8 @@ import taut_compiler.syntax
 /// Byte-range edit produced when lowering per-file `@file(...)` directives into item-level
 /// attributes during multi-file bundling (guaranteeing File A's `@file(...)` never leaks to File B).
 pub record FileAttrSourceEdit {
-    pub start Int
-    pub end   Int
+    pub start int
+    pub end   int
     pub repl  Text
 }
 
@@ -20,7 +20,7 @@ pub record FileAttrNormalizer {}
 impl FileAttrNormalizer {
     /// Extracts a dotted attribute path (`mem.no_heap`, `verify.checkfree`, `unsafe`) from an
     /// `ExIdent` / `ExField` expression chain inside `@file(...)`.
-    pure fn extract_dotted_path(arena syntax.AstArena, eid syntax.ExprId, depth Int) Option[Text] {
+    pure fn extract_dotted_path(arena syntax.AstArena, eid syntax.ExprId, depth int) Option[Text] {
         if depth > 16 || !eid.is_some() {
             return None
         }
@@ -108,25 +108,25 @@ impl FileAttrNormalizer {
         }
     }
 
-    pure fn is_runtime_restriction_attr(path Text) Bool {
+    pure fn is_runtime_restriction_attr(path Text) bool {
         path.match("mem.no_heap" | "mem.no_cow" | "mem.max_stack" | "verify.checkfree")
     }
 
-    pure fn is_warning_only_allow_name(nm Text) Bool {
+    pure fn is_warning_only_allow_name(nm Text) bool {
         nm.match("legacy_wrapping_block" | "W0460" | "redundant_check" | "W0451" | "legacy_type_info" | "W0455")
     }
 
-    pure fn is_known_deny_name(nm Text) Bool {
+    pure fn is_known_deny_name(nm Text) bool {
         nm.match("wildcard_match" | "warnings")
     }
 
-    pure fn is_safety_opt_out_allow_name(nm Text) Bool {
+    pure fn is_safety_opt_out_allow_name(nm Text) bool {
         nm.match("heap_alloc" | "no_heap" | "no_cow" | "checkfree" | "max_stack" | "unsafe" | "mem.no_heap" |
             "mem.no_cow" | "verify.checkfree")
     }
 
     /// Evaluates a positive integer literal argument for `mem.max_stack(N)`.
-    pure fn parse_positive_stack_arg(arena syntax.AstArena, args List[syntax.ExprId]) Option[Int] {
+    pure fn parse_positive_stack_arg(arena syntax.AstArena, args List[syntax.ExprId]) Option[int] {
         if args.len() != 1 {
             return None
         }
@@ -141,7 +141,7 @@ impl FileAttrNormalizer {
     }
 
     /// Validates one attribute inside `@file(...)` against the strict `D-88` monotonic allowlist.
-    pure fn validate_file_spec_attr(arena syntax.AstArena, a syntax.AttrNode) Result[Bool, Text] {
+    pure fn validate_file_spec_attr(arena syntax.AstArena, a syntax.AttrNode) Result[bool, Text] {
         let p = a.path
         if p.match("mem.no_heap" | "mem.no_cow" | "verify.checkfree") {
             if a.args.len() != 0 {
@@ -200,7 +200,7 @@ impl FileAttrNormalizer {
         Err("forbidden attribute `" ++ p ++ "` in `@file(...)`: D-88 permits only monotonic restrictions (`mem.no_heap`, `mem.no_cow`, `mem.max_stack(N)`, `verify.checkfree`, `deny(...)`) or warning-only `allow(...)`")
     }
 
-    pure fn is_propagatable_impl_attr(arena syntax.AstArena, a syntax.AttrNode) Bool {
+    pure fn is_propagatable_impl_attr(arena syntax.AstArena, a syntax.AttrNode) bool {
         if a.path.match("mem.no_heap" | "mem.no_cow" | "mem.max_stack" | "verify.checkfree" | "deny") {
             return true
         }
@@ -221,7 +221,7 @@ impl FileAttrNormalizer {
     }
 
     /// Extracts the tightest positive `mem.max_stack(N)` limit from `attrs` (`-1` if none).
-    pure fn min_max_stack(arena syntax.AstArena, attrs List[syntax.AttrNode]) Int {
+    pure fn min_max_stack(arena syntax.AstArena, attrs List[syntax.AttrNode]) int {
         var best = -1
         var i = 0
         while i < attrs.len() {
@@ -305,7 +305,7 @@ impl FileAttrNormalizer {
         }
     }
 
-    pure fn attr_list_has_exact(arena syntax.AstArena, attrs List[syntax.AttrNode], cand syntax.AttrNode) Bool {
+    pure fn attr_list_has_exact(arena syntax.AstArena, attrs List[syntax.AttrNode], cand syntax.AttrNode) bool {
         var i = 0
         while i < attrs.len() {
             if attrs[i].path == cand.path && attrs[i].args.len() == cand.args.len() {
@@ -330,7 +330,7 @@ impl FileAttrNormalizer {
         arena syntax.AstArena,
         existing List[syntax.AttrNode],
         extra List[syntax.AttrNode],
-        is_erased_spec Bool
+        is_erased_spec bool
     ) List[syntax.AttrNode] {
         var out = existing
         var i = 0
@@ -525,7 +525,7 @@ impl FileAttrNormalizer {
         (norm_parsed, diags)
     }
 
-    pure fn pat_is_enum_variant_like(arena syntax.AstArena, pid syntax.PatId, depth Int) Bool {
+    pure fn pat_is_enum_variant_like(arena syntax.AstArena, pid syntax.PatId, depth int) bool {
         if depth > 12 || !pid.is_some() {
             return false
         }
@@ -556,7 +556,7 @@ impl FileAttrNormalizer {
         eid syntax.ExprId,
         fn_name Text,
         inout diags List[Diag],
-        depth Int
+        depth int
     ) {
         if depth > 48 || !eid.is_some() {
             return
@@ -641,7 +641,7 @@ impl FileAttrNormalizer {
         stmts List[syntax.StmtId],
         fn_name Text,
         inout diags List[Diag],
-        depth Int
+        depth int
     ) {
         if depth > 48 {
             return
@@ -722,7 +722,7 @@ impl FileAttrNormalizer {
         }
     }
 
-    pure fn render_attr_lines(arena syntax.AstArena, attrs List[syntax.AttrNode], is_erased Bool) Text {
+    pure fn render_attr_lines(arena syntax.AstArena, attrs List[syntax.AttrNode], is_erased bool) Text {
         let b = text.TextBuilder.new()
         var i = 0
         while i < attrs.len() {

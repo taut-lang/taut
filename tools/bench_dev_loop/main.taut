@@ -7,11 +7,11 @@ import std.os.io
 import std.os.path
 
 pub record BenchCli {
-    pub trials    Int
+    pub trials    int
     pub taut_path Text
     pub json_out  Text
     pub root_dir  Text
-    pub show_help Bool
+    pub show_help bool
 }
 
 impl BenchCli {
@@ -97,7 +97,7 @@ impl BenchCli {
         }
     }
 
-    pub fn run(self) Int {
+    pub fn run(self) int {
         if self.show_help {
             BenchCli.print_help()
             return 0
@@ -138,7 +138,7 @@ impl BenchCli {
     }
 }
 
-pub fn main() Int {
+pub fn main() int {
     let cli = match BenchCli.parse(args.program_args()) {
         Ok(c) => c
         Err(msg) => {

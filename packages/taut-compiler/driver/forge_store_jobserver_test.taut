@@ -19,7 +19,7 @@ import std.time
 import taut_compiler.loader
 import taut_compiler_driver.spec
 
-fn forge_write_file(path Text, content Text) Bool {
+fn forge_write_file(path Text, content Text) bool {
     let dir = loader.PathUtil.parent_dir(path)
     if !dir.is_empty() && !fs.is_dir(dir) {
         if !fs.mkdir_all(dir) {
@@ -29,7 +29,7 @@ fn forge_write_file(path Text, content Text) Bool {
     fs.write(path, content).is_ok()
 }
 
-fn forge_count_files_with_suffix(dir Text, suffix Text) Int {
+fn forge_count_files_with_suffix(dir Text, suffix Text) int {
     if !fs.is_dir(dir) {
         return 0
     }
@@ -45,7 +45,7 @@ fn forge_count_files_with_suffix(dir Text, suffix Text) Int {
     cnt
 }
 
-fn forge_setup_two_pkg_workspace(root Text, dep_val Int) (Text, Text, Text) {
+fn forge_setup_two_pkg_workspace(root Text, dep_val int) (Text, Text, Text) {
     let dep_dir = loader.PathUtil.join(root, "pkg_dep")
     let app_dir = loader.PathUtil.join(root, "pkg_app")
     let dep_file = loader.PathUtil.join(dep_dir, "dep.taut")
@@ -59,7 +59,7 @@ fn forge_setup_two_pkg_workspace(root Text, dep_val Int) (Text, Text, Text) {
     )
     assert forge_write_file(
         dep_file,
-        "pub pure fn base_val(x Int) Int\n"
+        "pub pure fn base_val(x int) int\n"
         ++ "    requires x >= 0 && x <= 1000\n"
         ++ "    ensures result >= 0\n"
         ++ "{\n    x + " ++ text.from_int(dep_val) ++ "\n}\n"
@@ -71,11 +71,11 @@ fn forge_setup_two_pkg_workspace(root Text, dep_val Int) (Text, Text, Text) {
     assert forge_write_file(
         loader.PathUtil.join(app_dir, "main.taut"),
         "import std.text\nimport pkg_dep\n\n"
-        ++ "pub pure fn compute(n Int) Int\n"
+        ++ "pub pure fn compute(n int) int\n"
         ++ "    requires n >= 0 && n <= 500\n"
         ++ "    ensures result >= 0\n"
         ++ "{\n    pkg_dep.base_val(n)\n}\n\n"
-        ++ "pub fn main() Int {\n"
+        ++ "pub fn main() int {\n"
         ++ "    println(\"FORGE_VAL=\" ++ text.from_int(compute(2)))\n"
         ++ "    0\n}\n"
     )
@@ -247,7 +247,7 @@ fn test_forge_p0_cross_worktree_cow_store_du_and_doctor() {
     // 1f. Negative control: 1-byte edit in `wt_b/pkg_dep/dep.taut` misses CoW cache & updates binary
     assert forge_write_file(
         dep_file_b,
-        "pub pure fn base_val(x Int) Int\n"
+        "pub pure fn base_val(x int) int\n"
         ++ "    requires x >= 0 && x <= 1000\n"
         ++ "    ensures result >= 0\n"
         ++ "{\n    x + 41\n}\n"
@@ -496,7 +496,7 @@ fn test_forge_p0_noop_build_seal_fast_shadow_and_negative_controls() {
     // 3d. NEGATIVE CONTROL 1: Edit 1 byte (same file length!) in imported `pkg_dep/dep.taut` -> MUST invalidate & rebuild!
     assert forge_write_file(
         dep_file,
-        "pub pure fn base_val(x Int) Int\n"
+        "pub pure fn base_val(x int) int\n"
         ++ "    requires x >= 0 && x <= 1000\n"
         ++ "    ensures result >= 0\n"
         ++ "{\n    x + 41\n}\n"
@@ -765,10 +765,10 @@ fn test_sprint_b_cow_store_std_path_independence_and_tamper_fail_closed() {
     let shared_store = loader.PathUtil.join(work, "shared_taut_store")
 
     // Populate two distinct worktree `std/` directories with identical content
-    assert forge_write_file(loader.PathUtil.join(std_a, "core/types.taut"), "pub type Pos = Int where self >= 1\n")
-    assert forge_write_file(loader.PathUtil.join(std_b, "core/types.taut"), "pub type Pos = Int where self >= 1\n")
-    assert forge_write_file(loader.PathUtil.join(wt_a, "pkg/main.taut"), "pub pure fn f() Int ensures result == 1 { 1 }\n")
-    assert forge_write_file(loader.PathUtil.join(wt_b, "pkg/main.taut"), "pub pure fn f() Int ensures result == 1 { 1 }\n")
+    assert forge_write_file(loader.PathUtil.join(std_a, "core/types.taut"), "pub type Pos = int where self >= 1\n")
+    assert forge_write_file(loader.PathUtil.join(std_b, "core/types.taut"), "pub type Pos = int where self >= 1\n")
+    assert forge_write_file(loader.PathUtil.join(wt_a, "pkg/main.taut"), "pub pure fn f() int ensures result == 1 { 1 }\n")
+    assert forge_write_file(loader.PathUtil.join(wt_b, "pkg/main.taut"), "pub pure fn f() int ensures result == 1 { 1 }\n")
 
     // 1. `--std` content digest MUST be identical across `wt_one/std` and `wt_two/std` (path-independent!)
     let sd_a = CacheDepHasher.compute_std_content_digest(std_a)
@@ -825,7 +825,7 @@ fn test_sprint_b_cow_store_std_path_independence_and_tamper_fail_closed() {
     testing.assert_true(match fetch_b { Ok(Some(_)) => fs.is_file(dst_b), _ => false }, "cow_fetch_verified MUST materialize artifact into wt_b")
 
     // 4. Negative control: 1-byte mutation in `wt_two/std/core/types.taut` MUST change `std` digest and miss!
-    assert forge_write_file(loader.PathUtil.join(std_b, "core/types.taut"), "pub type Pos = Int where self >= 2\n")
+    assert forge_write_file(loader.PathUtil.join(std_b, "core/types.taut"), "pub type Pos = int where self >= 2\n")
     let sd_b_mut = CacheDepHasher.compute_std_content_digest(std_b)
     testing.assert_true(sd_b_mut != sd_a, "1-byte mutation in std/ MUST invalidate std content digest")
     let k_b_mut = StoreKeyBuilder.canonical_source_tree_key(

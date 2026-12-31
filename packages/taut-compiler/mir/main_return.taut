@@ -44,11 +44,11 @@ pub pure fn mir_canonical_scalar_impl_owner(name Text) Text {
     cn
 }
 
-pure fn mir_float_lit_is_f32(t Text) Bool {
+pure fn mir_float_lit_is_f32(t Text) bool {
     t.ends_with("f32") || t.ends_with("f16") || t.ends_with("bf16")
 }
 
-pure fn mir_alg_scalar_ty_d90(raw_name Text, ptr_bits Int) Option[MirType] {
+pure fn mir_alg_scalar_ty_d90(raw_name Text, ptr_bits int) Option[MirType] {
     let name = mir_canonical_prim_name(raw_name)
     if name == "Int" || name == "Int64" { return Some(MirType.int64()) }
     if name == "UInt64" { return Some(MirType.uint64()) }
@@ -63,7 +63,7 @@ pure fn mir_alg_scalar_ty_d90(raw_name Text, ptr_bits Int) Option[MirType] {
     None
 }
 
-@ffi.repr(UInt8)
+@ffi.repr(u8)
 pub enum MirProvedFlag {
     MpfNsw = 1
     MpfNuw = 2
@@ -75,14 +75,14 @@ pub enum MirProvedFlag {
 }
 
 impl MirProvedFlag {
-    pub pure fn bit(self) Int
+    pub pure fn bit(self) int
         ensures result >= 0 && result <= 255
     {
-        self.tag().as(Int)
+        self.tag().as(int)
     }
 }
 
-@ffi.repr(UInt8)
+@ffi.repr(u8)
 pub enum MirCallHintKind {
     MchNone = 0
     MchDirect = 1
@@ -93,10 +93,10 @@ pub enum MirCallHintKind {
 }
 
 impl MirCallHintKind {
-    pub pure fn code(self) Int
+    pub pure fn code(self) int
         ensures result >= 0 && result <= 255
     {
-        self.tag().as(Int)
+        self.tag().as(int)
     }
 }
 
@@ -107,20 +107,20 @@ pub record MirExprTypeHint {
 
 pub record MirProvedSiteHint {
     pub expr_id syntax.ExprId
-    pub flags   Int
+    pub flags   int
 }
 
 pub record MirResolvedCallHint {
     pub expr_id    syntax.ExprId
-    pub kind_tag   Int
+    pub kind_tag   int
     pub target     Text
     pub owner_type Text
 }
 
 pub record MirLowerConfig {
-    pub ptr_bits           Int
-    pub has_hir            Bool
-    pub record_prov        Bool
+    pub ptr_bits           int
+    pub has_hir            bool
+    pub record_prov        bool
     pub expr_hints         List[MirExprTypeHint]
     pub proved_sites       List[MirProvedSiteHint]
     pub resolved_calls     List[MirResolvedCallHint]
@@ -131,7 +131,7 @@ pub record MirLowerConfig {
     pub skip_std_shim_mods     List[Text]
     pub precompiled_std_stub_src Text
     pub fn_escape_hints        List[MirFnEscapeHint]
-    pub hosted_c_main          Bool
+    pub hosted_c_main          bool
 }
 
 // ============================================================================
@@ -139,7 +139,7 @@ pub record MirLowerConfig {
 // ============================================================================
 
 /// Closed MIR classification of top-level executable `fn main()` return types (0 `_ =>`).
-@ffi.repr(UInt8)
+@ffi.repr(u8)
 @derive(Eq)
 pub enum MirMainReturnKind {
     MainUnit       = 0
@@ -150,7 +150,7 @@ pub enum MirMainReturnKind {
 }
 
 impl MirMainReturnKind {
-    pub pure fn is_valid_hosted(self) Bool
+    pub pure fn is_valid_hosted(self) bool
         ensures result == (self.tag() <= 3u8)
     {
         match self {
@@ -160,7 +160,7 @@ impl MirMainReturnKind {
         }
     }
 
-    pub pure fn is_valid_direct_c_main(self) Bool
+    pub pure fn is_valid_direct_c_main(self) bool
         ensures result == (self.tag() <= 1u8)
     {
         match self {
@@ -169,7 +169,7 @@ impl MirMainReturnKind {
         }
     }
 
-    pub pure fn is_result_mode(self) Bool
+    pub pure fn is_result_mode(self) bool
         ensures result == (self.tag() == 2u8 || self.tag() == 3u8)
     {
         match self {
@@ -219,7 +219,7 @@ impl MirType {
 
 impl MirModule {
     /// Fail-closed gate invoked by both hosted and freestanding KBC emitters before emitting C `main`.
-    pub pure fn validate_main_for_kbc_emit(self, target_c_main Bool, freestanding Bool) Result[Bool, Text]
+    pub pure fn validate_main_for_kbc_emit(self, target_c_main bool, freestanding bool) Result[bool, Text]
         ensures match result { Ok(_) => true, Err(_) => target_c_main }
     {
         if !target_c_main {
@@ -253,7 +253,7 @@ impl MirModule {
         )
     }
 
-    pure fn resolve_main_err_mir_ty(self, raw_name Text, depth Int) MirType {
+    pure fn resolve_main_err_mir_ty(self, raw_name Text, depth int) MirType {
         if depth > 16 || raw_name.is_empty() {
             return MirType.int64()
         }
@@ -312,7 +312,7 @@ impl MirModule {
         MirType.int64()
     }
 
-    pure fn find_main_err_formatter_for_method(self, ty_name Text, method Text) Int {
+    pure fn find_main_err_formatter_for_method(self, ty_name Text, method Text) int {
         if ty_name.is_empty() || method.is_empty() {
             return -1
         }
@@ -355,7 +355,7 @@ impl MirModule {
         if hits == 1 { found } else { -1 }
     }
 
-    pure fn find_main_err_formatter_idx(self, err_ty MirType) Int {
+    pure fn find_main_err_formatter_idx(self, err_ty MirType) int {
         let tn = err_ty.name
         if tn.is_empty() { return -1 }
         let m0 = self.find_main_err_formatter_for_method(tn, "to_text")
@@ -367,7 +367,7 @@ impl MirModule {
         self.find_main_err_formatter_for_method(tn, "name")
     }
 
-    pure fn ensure_os_write_fd_extern(inout self) Int
+    pure fn ensure_os_write_fd_extern(inout self) int
         ensures result >= 0 && result < self.funcs.len()
     {
         let existing = self.find_func("__mir_os_write_fd")
@@ -390,7 +390,7 @@ impl MirModule {
         inout wf MirFunc,
         bb MirBlockId,
         fd2 MirValId,
-        write_fd_idx Int,
+        write_fd_idx int,
         lit Text
     ) {
         let sidx = self.intern_string(lit)
@@ -411,7 +411,7 @@ impl MirModule {
         inout wf MirFunc,
         bb MirBlockId,
         fd2 MirValId,
-        write_fd_idx Int,
+        write_fd_idx int,
         txt_val MirValId
     ) {
         let cv = wf.alloc_val()
@@ -426,7 +426,7 @@ impl MirModule {
     /// top-level `fn main()` returns `Result[Unit, E]` or `Result[Int|Int32, E]`.
     /// Must run BEFORE `PerceusPlanner` so both `__taut_user_main` and synthesized `main`
     /// receive full Perceus RC epilogue drops (`live_objects == 0` on both `Ok` and `Err` paths).
-    pure fn wrap_hosted_result_main(inout self) Result[Bool, Text] {
+    pure fn wrap_hosted_result_main(inout self) Result[bool, Text] {
         let midx = self.find_func("main")
         if midx < 0 || midx >= self.funcs.len() {
             return Ok(false)

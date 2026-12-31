@@ -15,10 +15,10 @@ pub enum WsRej {
 }
 
 pub record WsState {
-    top Int
-    bot Int
-    pushed Int
-    taken Int
+    top int
+    bot int
+    pushed int
+    taken int
     where 0 <= top && top <= bot && bot <= 4
         && 0 <= pushed && pushed <= 4 && 0 <= taken && taken <= 4
 }
@@ -32,7 +32,7 @@ pub pure fn ws_evs(_s WsState) List[WsEv] {
 }
 
 // No lost task, no double-executed task: `(bot - top) + taken == pushed`!
-pub pure fn inv_ws_exact_once(s WsState) Bool {
+pub pure fn inv_ws_exact_once(s WsState) bool {
     (s.bot - s.top) + s.taken == s.pushed && s.taken <= s.pushed
 }
 
@@ -62,4 +62,4 @@ impl StateMachine for WsState {
     }
 }
 
-pub fn main() Int { 0 }
+pub fn main() int { 0 }

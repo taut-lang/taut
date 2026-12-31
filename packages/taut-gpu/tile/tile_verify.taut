@@ -33,11 +33,11 @@ impl TileVerifyIssue {
 }
 
 pub record TileVerifyReport {
-    pub ok                  Bool
-    pub verified_kernels    Int
-    pub total_smem_bytes    Int
-    pub max_wg_threads      Int
-    pub aligned_arena_bytes Int
+    pub ok                  bool
+    pub verified_kernels    int
+    pub total_smem_bytes    int
+    pub max_wg_threads      int
+    pub aligned_arena_bytes int
     pub issues              List[TileVerifyIssue]
 }
 
@@ -72,11 +72,11 @@ impl TileVerifyReport {
 }
 
 pub record TileVerifier {
-    pub max_smem_bytes Int
+    pub max_smem_bytes int
 }
 
 impl TileVerifier {
-    pub pure fn new(max_smem_bytes Int) TileVerifier {
+    pub pure fn new(max_smem_bytes int) TileVerifier {
         let cap = if max_smem_bytes >= 0 && max_smem_bytes <= 1048576 {
             max_smem_bytes
         } else {
@@ -95,7 +95,7 @@ impl TileVerifier {
         self,
         k TileKernelSpec,
         target TileTarget
-    ) Result[Int, TileVerifyIssue] {
+    ) Result[int, TileVerifyIssue] {
         // 1. Reject Float64 (`E0844`) on all GPU shader targets
         if k.dtype.is_float64() || k.weight_dtype.is_float64() {
             return Err(

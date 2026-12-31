@@ -2,7 +2,7 @@
 // Provenance: Single-fault mutant indexing `a[i]` when `i == -1` (already descending array).
 // License: MIT
 
-pub pure fn next_perm_missing_guard(xs List[Int]) Int
+pub pure fn next_perm_missing_guard(xs List[int]) int
     requires len(xs) >= 2 && len(xs) <= 1000
 {
     var i = len(xs) - 2

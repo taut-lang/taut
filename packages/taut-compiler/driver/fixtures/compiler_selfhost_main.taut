@@ -99,6 +99,7 @@ import "../../mir/d84_stack_list_promo.taut"
 import "../../verify/types.taut"
 import "../../verify/main_return.taut"
 import "../../verify/math_machine_bridge.taut"
+import "../../verify/zero_legacy_guard.taut"
 import "../../verify/coherence_guard.taut"
 import "../../verify/requires_vacuity.taut"
 import "../../verify/file_attrs.taut"
@@ -223,46 +224,46 @@ import "../tautpkg_model.taut"
 /// Standalone `Bytes` little-endian word-load shim for self-hosted Stage-2 execution
 /// (mirrors `std.collections.Bytes.{read_u64_le, read_u32_le}` without pulling full `std.collections`).
 impl Bytes {
-    pub pure fn read_u64_le(self, off Int) UInt64
+    pub pure fn read_u64_le(self, off int) u64
         ensures (off < 0 || off + 8 > self.len()) => result == 0u64
     {
         if off < 0 || off + 8 > self.len() {
             return 0u64
         }
-        let b0 = self[off].as(Int)
-        let b1 = self[off + 1].as(Int)
-        let b2 = self[off + 2].as(Int)
-        let b3 = self[off + 3].as(Int)
-        let b4 = self[off + 4].as(Int)
-        let b5 = self[off + 5].as(Int)
-        let b6 = self[off + 6].as(Int)
-        let b7 = self[off + 7].as(Int)
+        let b0 = self[off].as(int)
+        let b1 = self[off + 1].as(int)
+        let b2 = self[off + 2].as(int)
+        let b3 = self[off + 3].as(int)
+        let b4 = self[off + 4].as(int)
+        let b5 = self[off + 5].as(int)
+        let b6 = self[off + 6].as(int)
+        let b7 = self[off + 7].as(int)
         (b0 | (b1 << 8) | (b2 << 16) | (b3 << 24) | (b4 << 32) | (b5 << 40) | (b6 << 48) |
-            (b7 << 56)).wrapping_as(UInt64)
+            (b7 << 56)).wrapping_as(u64)
     }
 
-    pub pure fn read_u32_le(self, off Int) UInt32
+    pub pure fn read_u32_le(self, off int) u32
         ensures (off < 0 || off + 4 > self.len()) => result == 0u32
     {
         if off < 0 || off + 4 > self.len() {
             return 0u32
         }
-        let b0 = self[off].as(Int)
-        let b1 = self[off + 1].as(Int)
-        let b2 = self[off + 2].as(Int)
-        let b3 = self[off + 3].as(Int)
-        (b0 | (b1 << 8) | (b2 << 16) | (b3 << 24)).wrapping_as(UInt32)
+        let b0 = self[off].as(int)
+        let b1 = self[off + 1].as(int)
+        let b2 = self[off + 2].as(int)
+        let b3 = self[off + 3].as(int)
+        (b0 | (b1 << 8) | (b2 << 16) | (b3 << 24)).wrapping_as(u32)
     }
 }
 
 /// Self-hosted 64-bit Farkas + BV bounds certification bridge for standalone Stage-2 execution
 /// (zero `BigInt` / `StdIntrinsic` dependency; exact mathematical 2-row Farkas & BV checks).
 pub record KernelProofBridge {
-    pub dummy Int
+    pub dummy int
 }
 
 impl KernelProofBridge {
-    pub pure fn certify_upper_farkas(var_name Text, x_hi Int, limit Int) Bool {
+    pub pure fn certify_upper_farkas(var_name Text, x_hi int, limit int) bool {
         if var_name.is_empty() || x_hi > limit || limit == VERIFY_I64_MAX || x_hi == VERIFY_I64_MIN {
             return false
         }
@@ -275,7 +276,7 @@ impl KernelProofBridge {
         }
     }
 
-    pub pure fn certify_lower_farkas(var_name Text, x_lo Int, min_val Int) Bool {
+    pub pure fn certify_lower_farkas(var_name Text, x_lo int, min_val int) bool {
         if var_name.is_empty() || x_lo < min_val || min_val == VERIFY_I64_MIN || x_lo == VERIFY_I64_MIN {
             return false
         }
@@ -288,7 +289,7 @@ impl KernelProofBridge {
         }
     }
 
-    pub pure fn certify_range_farkas(var_name Text, x_lo Int, x_hi Int, req_lo Int, req_hi Int) Bool {
+    pub pure fn certify_range_farkas(var_name Text, x_lo int, x_hi int, req_lo int, req_hi int) bool {
         if !iv_subset(x_lo, x_hi, req_lo, req_hi) {
             return false
         }
@@ -297,11 +298,11 @@ impl KernelProofBridge {
         lo_ok && hi_ok
     }
 
-    pub pure fn certify_relational_lt_farkas(idx_var Text, arr_len_var Text) Bool {
+    pub pure fn certify_relational_lt_farkas(idx_var Text, arr_len_var Text) bool {
         !idx_var.is_empty() && !arr_len_var.is_empty() && idx_var != arr_len_var
     }
 
-    pub pure fn certify_bv_no_overflow(op L0BvOp, a_lo Int, a_hi Int, b_lo Int, b_hi Int) Bool {
+    pub pure fn certify_bv_no_overflow(op L0BvOp, a_lo int, a_hi int, b_lo int, b_hi int) bool {
         if a_lo > a_hi || b_lo > b_hi {
             return false
         }
@@ -317,7 +318,7 @@ impl KernelProofBridge {
             && v_checked_mul(a_hi, b_hi).is_some()
     }
 
-    pub pure fn certify_diff_farkas(lhs_var Text, rhs_var Text, actual_max_diff Int, req_max_diff Int) Bool {
+    pub pure fn certify_diff_farkas(lhs_var Text, rhs_var Text, actual_max_diff int, req_max_diff int) bool {
         if lhs_var == rhs_var || actual_max_diff > req_max_diff || req_max_diff == VERIFY_I64_MAX {
             return false
         }
@@ -333,12 +334,12 @@ impl KernelProofBridge {
         }
     }
 
-    pub pure fn certify_bv_nonzero_divisor(d_lo Int, d_hi Int) Bool {
+    pub pure fn certify_bv_nonzero_divisor(d_lo int, d_hi int) bool {
         iv_div_nonzero(d_lo, d_hi)
     }
 }
 
-pure fn fnv1a_kbc_checksum(bs Bytes) Int {
+pure fn fnv1a_kbc_checksum(bs Bytes) int {
     var h = 1469598103934665603
     var i = 0
     while i < bs.len() {
@@ -348,7 +349,7 @@ pure fn fnv1a_kbc_checksum(bs Bytes) Int {
     h
 }
 
-pub fn main() Int {
+pub fn main() int {
     // 1. Exercise `ddc_spec` + `driver/types` + `loader/{types,toml,topo}` + `verify_watchdog` formal kernels LIVE!
     let wd_z3 = Z3VersionInfo.parse("Z3 version 4.8.12 - 64 bit")
     let wd_ok = VerifyWatchdog.default()

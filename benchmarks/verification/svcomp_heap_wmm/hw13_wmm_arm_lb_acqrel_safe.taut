@@ -16,12 +16,12 @@ pub enum LbSafeRej {
 }
 
 pub record LbSafeState {
-    x Int
-    y Int
-    pc0 Int
-    pc1 Int
-    r0 Int
-    r1 Int
+    x int
+    y int
+    pc0 int
+    pc1 int
+    r0 int
+    r1 int
     where 0 <= x && x <= 1 && 0 <= y && y <= 1
         && 0 <= pc0 && pc0 <= 2 && 0 <= pc1 && pc1 <= 2
         && -1 <= r0 && r0 <= 1 && -1 <= r1 && r1 <= 1
@@ -36,7 +36,7 @@ pub pure fn lb_safe_evs(_s LbSafeState) List[LbSafeEv] {
 }
 
 // Acquire-Release forbids causal cycle `r0 == 1 && r1 == 1`!
-pub pure fn inv_lb_no_cycle(s LbSafeState) Bool {
+pub pure fn inv_lb_no_cycle(s LbSafeState) bool {
     !(s.r0 == 1 && s.r1 == 1)
 }
 
@@ -61,4 +61,4 @@ impl StateMachine for LbSafeState {
     }
 }
 
-pub fn main() Int { 0 }
+pub fn main() int { 0 }

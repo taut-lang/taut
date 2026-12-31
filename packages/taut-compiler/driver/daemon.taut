@@ -27,22 +27,22 @@ import taut_compiler_driver.spec
 pub const DAEMON_STATE_SCHEMA Text = "tautd-state-v1"
 pub const DAEMON_REQ_SCHEMA Text = "tautd-req-v1"
 pub const DAEMON_RESP_SCHEMA Text = "tautd-resp-v1"
-pub const DAEMON_POLL_MS Int = 2
-pub const DAEMON_DEFAULT_IDLE_MS Int = 300000
-pub const DAEMON_CLIENT_TIMEOUT_MS Int = 120000
-pub const DAEMON_MAX_RAM_ENTRIES Int = 128
+pub const DAEMON_POLL_MS int = 2
+pub const DAEMON_DEFAULT_IDLE_MS int = 300000
+pub const DAEMON_CLIENT_TIMEOUT_MS int = 120000
+pub const DAEMON_MAX_RAM_ENTRIES int = 128
 
 pub record DaemonState {
-    pub pid               Int
+    pub pid               int
     pub nonce             Text
     pub cache_dir         Text
-    pub started_s         Int
-    pub last_active_s     Int
-    pub requests_served   Int
-    pub ram_hits          Int
-    pub ram_misses        Int
-    pub ram_invalidations Int
-    pub running           Bool
+    pub started_s         int
+    pub last_active_s     int
+    pub requests_served   int
+    pub ram_hits          int
+    pub ram_misses        int
+    pub ram_invalidations int
+    pub running           bool
 }
 
 impl DaemonState {
@@ -171,16 +171,16 @@ impl DaemonRequest {
 
 pub record DaemonResponse {
     pub req_id     Text
-    pub exit_code  Int
+    pub exit_code  int
     pub stdout     Text
     pub stderr     Text
-    pub ram_hit    Bool
-    pub delegated  Bool
-    pub elapsed_ms Int
+    pub ram_hit    bool
+    pub delegated  bool
+    pub elapsed_ms int
 }
 
 impl DaemonResponse {
-    pure fn fail(req_id Text, ec Int, msg Text, ms Int) DaemonResponse
+    pure fn fail(req_id Text, ec int, msg Text, ms int) DaemonResponse
         ensures result.exit_code == ec && !result.ram_hit && !result.delegated
     {
         DaemonResponse {
@@ -223,7 +223,7 @@ pub record DaemonRamCheckEntry {
     pub disk_fp     Text
     pub extra_paths List[Text]
     pub extra_shas  List[Text]
-    pub exit_code   Int
+    pub exit_code   int
     pub stdout      Text
     pub stderr      Text
 }
@@ -233,7 +233,7 @@ pub record DaemonRamBuildEntry {
     pub disk_fp    Text
     pub out_path   Text
     pub out_sha256 Text
-    pub exit_code  Int
+    pub exit_code  int
     pub stdout     Text
     pub stderr     Text
 }
@@ -282,7 +282,7 @@ pure fn tautd_opts_fingerprint(mode Text, target Text, opts CompileOptions) Text
     b.push("tautd-opts-v1|m="); b.push(mode)
     b.push("|t="); b.push(target)
     b.push("|out="); b.push(opts.out_path)
-    b.push("|opt="); b.push_int(opts.opt_level.tag().as(Int))
+    b.push("|opt="); b.push_int(opts.opt_level.tag().as(int))
     b.push("|tgt="); b.push(opts.target_override)
     b.push("|std="); b.push(opts.std_override)
     b.push("|so="); b.push(if opts.strict_overflow { "1" } else { "0" })
@@ -291,8 +291,8 @@ pure fn tautd_opts_fingerprint(mode Text, target Text, opts CompileOptions) Text
     b.push("|nr="); b.push(if opts.no_runtime { "1" } else { "0" })
     b.push("|st="); b.push(if opts.strip_symbols { "1" } else { "0" })
     b.push("|dbg="); b.push(if opts.debug_info { "1" } else { "0" })
-    b.push("|lk="); b.push_int(opts.lib_kind.tag().as(Int))
-    b.push("|cp="); b.push_int(opts.coverage_policy.tag().as(Int))
+    b.push("|lk="); b.push_int(opts.lib_kind.tag().as(int))
+    b.push("|cp="); b.push_int(opts.coverage_policy.tag().as(int))
     b.push("|pc="); b.push(if opts.proof_coverage { "1" } else { "0" })
     b.push("|pcj="); b.push(if opts.proof_coverage_json { "1" } else { "0" })
     b.push("|pco="); b.push(opts.proof_coverage_out)
@@ -438,14 +438,14 @@ pub record DaemonServer {
     pub outbox_dir        Text
     pub state_path        Text
     pub stop_path         Text
-    pub pid               Int
+    pub pid               int
     pub nonce             Text
-    pub started_s         Int
-    pub last_active_s     Int
-    pub requests_served   Int
-    pub ram_hits          Int
-    pub ram_misses        Int
-    pub ram_invalidations Int
+    pub started_s         int
+    pub last_active_s     int
+    pub requests_served   int
+    pub ram_hits          int
+    pub ram_misses        int
+    pub ram_invalidations int
     pub check_entries     List[DaemonRamCheckEntry]
     pub build_entries     List[DaemonRamBuildEntry]
 }
@@ -486,7 +486,7 @@ impl DaemonServer {
         }
     }
 
-    pub pure fn snapshot_state(self, running Bool) DaemonState
+    pub pure fn snapshot_state(self, running bool) DaemonState
         ensures result.running == running && result.pid == self.pid
     {
         DaemonState {
@@ -498,7 +498,7 @@ impl DaemonServer {
         }
     }
 
-    fn write_state_file(self, running Bool) Bool
+    fn write_state_file(self, running bool) bool
         ensures self.state_path.len() == 0 => !result
     {
         if self.state_path.len() == 0 { return false }
@@ -511,7 +511,7 @@ impl DaemonServer {
         }
     }
 
-    pure fn find_check_idx(self, req_key Text) Option[Int]
+    pure fn find_check_idx(self, req_key Text) Option[int]
         ensures match result { Some(i) => i >= 0 && i < self.check_entries.len(), None => true }
     {
         var i = 0
@@ -524,7 +524,7 @@ impl DaemonServer {
         None
     }
 
-    pure fn find_build_idx(self, req_key Text) Option[Int]
+    pure fn find_build_idx(self, req_key Text) Option[int]
         ensures match result { Some(i) => i >= 0 && i < self.build_entries.len(), None => true }
     {
         var i = 0
@@ -595,7 +595,7 @@ impl DaemonServer {
 
     /// Fail-closed artifact coherence check: build cache hit requires BOTH live disk fingerprint
     /// equality AND live output binary SHA-256 equality on disk.
-    pub fn is_build_entry_coherent(ent DaemonRamBuildEntry, live_fp Text) Bool
+    pub fn is_build_entry_coherent(ent DaemonRamBuildEntry, live_fp Text) bool
         ensures result => ent.out_path.len() > 0 && ent.out_sha256.len() == 64
     {
         if ent.disk_fp != live_fp || ent.out_path.len() == 0 || ent.out_sha256.len() != 64 {
@@ -611,7 +611,7 @@ impl DaemonServer {
         }
     }
 
-    pure fn check_opts_must_delegate(parsed ParsedDriverCli) Bool {
+    pure fn check_opts_must_delegate(parsed ParsedDriverCli) bool {
         let o = parsed.opts
         parsed.extra_targets.len() > 0
             || !o.export_lean4_dir.is_empty()
@@ -790,7 +790,7 @@ impl DaemonServer {
         inout self,
         target Text,
         opts CompileOptions
-    ) Result[(Text, Text, Bool), Text]
+    ) Result[(Text, Text, bool), Text]
         ensures match result { Ok(_) => target.len() > 0, Err(_) => true }
     {
         if target.len() == 0 { return Err("error: empty build target") }
@@ -947,7 +947,7 @@ impl DaemonServer {
     }
 
     /// Polls `inbox/` once, serving any pending `.req` files atomically into `outbox/<id>.resp`.
-    pub fn poll_once(inout self) Int
+    pub fn poll_once(inout self) int
         ensures result >= 0
     {
         if !fs.is_dir(self.inbox_dir) { return 0 }
@@ -984,7 +984,7 @@ impl DaemonServer {
         served
     }
 
-    pub fn serve_loop(inout self, max_idle_ms Int, max_requests Int) Int
+    pub fn serve_loop(inout self, max_idle_ms int, max_requests int) int
         ensures result >= 0
     {
         if fs.is_file(self.stop_path) { discard fs.remove_file(self.stop_path) }
@@ -1127,7 +1127,7 @@ impl TautDaemon {
             ++ "  tautc daemon stop [--cache-dir <dir>]\n"
     }
 
-    pub fn run_argv(sub_argv List[Text]) Int
+    pub fn run_argv(sub_argv List[Text]) int
         ensures result >= 0 && result <= 2
     {
         if sub_argv.len() == 0 || sub_argv[0].match("--help" | "-h" | "help") {

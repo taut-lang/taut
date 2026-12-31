@@ -14,7 +14,7 @@ import std.mem
 
 @mem.no_heap
 @ffi.export("taut_arena_enter")
-pub fn rt_arena_enter() Int {
+pub fn rt_arena_enter() int {
     let st = unsafe { taut_arena_state_ptr_abi() }
     if st.is_null() { return -1 }
     let idx = st.read_depth()
@@ -31,7 +31,7 @@ pub fn rt_arena_enter() Int {
 
 @mem.no_heap
 @ffi.export("taut_arena_exit")
-pub fn rt_arena_exit(mark Int) {
+pub fn rt_arena_exit(mark int) {
     let st = unsafe { taut_arena_state_ptr_abi() }
     if st.is_null() { return }
     let cur_depth = st.read_depth()
@@ -75,7 +75,7 @@ pub fn rt_arena_exit(mark Int) {
 
 @mem.no_heap
 @ffi.export("taut_alloc_scope_prepare")
-pub fn rt_alloc_scope_prepare(cap_bytes Int) Int {
+pub fn rt_alloc_scope_prepare(cap_bytes int) int {
     if cap_bytes <= 0 || cap_bytes > 1073741824 {
         return ScopePrepErr.InvalidCap.code()
     }
@@ -94,7 +94,7 @@ pub fn rt_alloc_scope_prepare(cap_bytes Int) Int {
     let avail = if !cur_slab.is_null() && cur_cap > cur_used { cur_cap - cur_used } else { 0 }
     if avail < cap_bytes {
         let alloc_cap = rt_scope_norm_cap(cap_bytes)
-        let new_slab = SlabPtr.from(unsafe { malloc((64 + alloc_cap).as(USize)).as(Int) })
+        let new_slab = SlabPtr.from(unsafe { malloc((64 + alloc_cap).as(usize)).as(int) })
         if new_slab.is_null() {
             return ScopePrepErr.OutOfMemory.code()
         }
@@ -123,7 +123,7 @@ pub fn rt_alloc_scope_commit() {
 @mem.no_heap
 @ffi.export("taut_alloc_scope_enter")
 @lean_model("proofs/lean4/TautRtRuntimeSoundness.lean#thm_core_alloc_scope_enter_exit_depth")
-pub fn rt_alloc_scope_enter(cap_bytes Int) Int {
+pub fn rt_alloc_scope_enter(cap_bytes int) int {
     let mark = rt_alloc_scope_prepare(cap_bytes)
     if mark >= 0 {
         rt_alloc_scope_commit()
@@ -134,13 +134,13 @@ pub fn rt_alloc_scope_enter(cap_bytes Int) Int {
 @mem.no_heap
 @ffi.export("taut_alloc_scope_exit")
 @lean_model("proofs/lean4/TautRtRuntimeSoundness.lean#thm_core_alloc_scope_enter_exit_depth")
-pub fn rt_alloc_scope_exit(mark Int) {
+pub fn rt_alloc_scope_exit(mark int) {
     rt_arena_exit(mark)
 }
 
 @mem.no_heap
 @ffi.export("taut_alloc_scope_used")
-pub fn rt_alloc_scope_used() Int {
+pub fn rt_alloc_scope_used() int {
     let st = unsafe { taut_arena_state_ptr_abi() }
     if st.is_null() { return 0 }
     let depth = st.read_depth()
@@ -170,7 +170,7 @@ pub fn rt_alloc_scope_used() Int {
 
 @mem.no_heap
 @ffi.export("taut_alloc_scope_active")
-pub fn rt_alloc_scope_active() Int {
+pub fn rt_alloc_scope_active() int {
     let st = unsafe { taut_arena_state_ptr_abi() }
     if st.is_null() { return 0 }
     if st.read_depth() > 0 { 1 } else { 0 }
@@ -178,7 +178,7 @@ pub fn rt_alloc_scope_active() Int {
 
 @mem.no_heap
 @ffi.export("taut_arena_alloc_obj_abi")
-pub fn rt_arena_alloc_obj_abi(st ArenaStatePtr, tag Int, lu Int, cap Int) Int {
+pub fn rt_arena_alloc_obj_abi(st ArenaStatePtr, tag int, lu int, cap int) int {
     if st.is_null() { return 0 }
     let pad = if tag.match(17 | 18 | 21) { 3 } else { 0 }
     let align_mask = if pad > 0 { 63 } else { 7 }
@@ -193,7 +193,7 @@ pub fn rt_arena_alloc_obj_abi(st ArenaStatePtr, tag Int, lu Int, cap Int) Int {
     }
     if slab.is_null() || start + bytes > slab.cap() {
         let scap = if bytes > 65536 { bytes } else { 65536 }
-        let ns = SlabPtr.from(unsafe { taut_alloc_aligned64_abi((64 + scap).as(USize)).raw() })
+        let ns = SlabPtr.from(unsafe { taut_alloc_aligned64_abi((64 + scap).as(usize)).raw() })
         if ns.is_null() { return 0 }
         ns.set_prev(slab)
         ns.set_used(0)
@@ -217,7 +217,7 @@ pub fn rt_arena_alloc_obj_abi(st ArenaStatePtr, tag Int, lu Int, cap Int) Int {
 /// Returns `1` if a cached `TautBuf` was reclaimed, `0` otherwise.
 @mem.no_heap
 @ffi.export("taut_perceus_tls_on_thread_exit_abi")
-pub fn rt_perceus_tls_on_thread_exit_abi() Int
+pub fn rt_perceus_tls_on_thread_exit_abi() int
     ensures result == 0 || result == 1
 {
     unsafe {

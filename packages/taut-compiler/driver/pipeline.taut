@@ -21,13 +21,13 @@ import taut_verify_pure
 
 record KbcCompileOutput {
     kbc          Bytes
-    fn_count     Int
-    rc_plans     Int
+    fn_count     int
+    rc_plans     int
     gate         spec.GateVerdict
     summary      CheckSummary
     expanded_src Text
     parsed       syntax.ParseOutput
-    has_report   Bool
+    has_report   bool
     report       taut_verify_pure.VerifyReport
 }
 
@@ -36,13 +36,13 @@ record KbcPreparedStage {
     kbc_path       Text
     kbc_bytes      ArtifactBytes
     kbc_sha        Text
-    fn_count       Int
-    rc_plans       Int
+    fn_count       int
+    rc_plans       int
     gate           spec.GateVerdict
     check_stats    CheckSummary
     cov_mode_label Text
-    pkg_kbc_hits      Int
-    pkg_kbc_misses    Int, unit_kbcs List[Bytes]
+    pkg_kbc_hits      int
+    pkg_kbc_misses    int, unit_kbcs List[Bytes]
     tautpkg_obj_paths List[Text]
     exported_syms     List[Text]
     hdr_src        Text
@@ -205,11 +205,41 @@ impl CompilerPipeline {
         src Text,
         target_triple Text
     ) Result[(Text, syntax.ParseOutput), Text] {
-        let (did_expand, out_src, kept_parsed) = ct.expand_or_keep_parsed_for_target(
-            mod_name, src, target_triple, ct.ExpandFormatOptions.clean()
-        )?
-        if !did_expand {
-            return Ok((out_src, kept_parsed))
+        if src.len() == 0 {
+            return Ok((
+                    "",
+                    syntax.ParseOutput {
+                        arena = syntax.AstArena.new()
+                        program = syntax.ProgramNode { id = syntax.NodeId.dummy(), decls = [], span = syntax.Span.zero() }
+                        errors = []
+                    }
+            ))
+        }
+        let parsed = match syntax.Parser.parse_source(src) {
+            Ok(p) => p
+            Err(pe) => {
+                let pcode = if pe.code.starts_with("E045") { pe.code } else { "E0100" }
+                return Err(mod_name ++ ": error[" ++ pcode ++ "]: parse error: " ++ pe.message)
+            }
+        }
+        if !ct.arena_needs_comptime_expansion(parsed.arena) {
+            return Ok((src, parsed))
+        }
+        // D-90 zero-legacy fail-closed gate BEFORE comptime folds `.type.size` / `comptime { ... }`!
+        let is_std_proof = mod_name == "std.proof" || mod_name.starts_with("std.proof.")
+            || mod_name == "std/proof" || mod_name.starts_with("std/proof/")
+            || mod_name.contains("/std/proof/") || mod_name.ends_with("/std/proof")
+        var zdiags List[taut_verify_pure.Diag] = []
+        taut_verify_pure.ZeroLegacyPrimGuard.check_program(parsed.arena, parsed.program, is_std_proof, zdiags)
+        if zdiags.len() > 0 {
+            return Err(mod_name ++ ": error[E0460]: " ++ zdiags[0].message)
+        }
+        let prog_decls = parsed.program.decls
+        let out_src = match ct.expand_arena_to_source_for_target(
+            parsed.arena, prog_decls, target_triple, ct.ExpandFormatOptions.clean()
+        ) {
+            Ok(s) => s
+            Err(ce) => { return Err(ce.format(mod_name)) }
         }
         match syntax.Parser.parse_source(out_src) {
             Ok(ep) => Ok((out_src, ep))
@@ -511,17 +541,18 @@ impl CompilerPipeline {
     pure fn mir_type_from_sem_ty(
         types taut_verify_pure.TypeTable,
         tid taut_verify_pure.SemTypeId,
-        ptr_bits Int,
-        depth Int
+        ptr_bits int,
+        depth int
     ) mir.MirType {
         if depth > 8 || tid.raw() == 0 {
             return mir.MirType.unit()
         }
         let t = types.get(tid)
-        if t.name == "ISize" {
+        let ct_name = taut_verify_pure.canonical_prim_type_name(t.name)
+        if ct_name == "ISize" {
             return mir.MirType.isize_ty(ptr_bits)
         }
-        if t.name == "USize" {
+        if ct_name == "USize" {
             return mir.MirType.usize_ty(ptr_bits)
         }
         if t.name == "Float32x4" { return mir.MirType.f32x4() }
@@ -591,7 +622,7 @@ impl CompilerPipeline {
         }
     }
 
-    pure fn mir_proved_bit_from_kind(k taut_verify_pure.ProvedSiteKind) Int {
+    pure fn mir_proved_bit_from_kind(k taut_verify_pure.ProvedSiteKind) int {
         match k {
             taut_verify_pure.ProvedSiteKind.PsNoSignedWrap => mir.MirProvedFlag.MpfNsw.bit()
             taut_verify_pure.ProvedSiteKind.PsNoUnsignedWrap => mir.MirProvedFlag.MpfNuw.bit()
@@ -604,7 +635,7 @@ impl CompilerPipeline {
         }
     }
 
-    pure fn mir_call_kind_from_hir(k taut_verify_pure.ResolvedCallKind) Int {
+    pure fn mir_call_kind_from_hir(k taut_verify_pure.ResolvedCallKind) int {
         match k {
             taut_verify_pure.ResolvedCallKind.RcDirectFn => mir.MirCallHintKind.MchDirect.code()
             taut_verify_pure.ResolvedCallKind.RcStaticMethod => mir.MirCallHintKind.MchStatic.code()
@@ -621,7 +652,7 @@ impl CompilerPipeline {
         mod_name Text,
         parsed syntax.ParseOutput,
         hir taut_verify_pure.VerifiedHir,
-        ptr_bits Int,
+        ptr_bits int,
         embeds List[mir.MirEmbedBlob],
         prune_roots List[Text]
     ) Result[mir.MirModule, Text]
@@ -665,9 +696,9 @@ impl CompilerPipeline {
     pub pure fn compile_source_to_kbc(
         mod_name Text,
         src Text,
-        strict_overflow Bool,
-        skip_verify Bool
-    ) Result[(Bytes, Int, Int, spec.GateVerdict, CheckSummary), Text]
+        strict_overflow bool,
+        skip_verify bool
+    ) Result[(Bytes, int, int, spec.GateVerdict, CheckSummary), Text]
         ensures match result { Ok(_) => mod_name.len() > 0, Err(_) => true }
     {
         if mod_name.len() == 0 { return Err("FAIL-CLOSED: empty module name") }
@@ -678,10 +709,10 @@ impl CompilerPipeline {
     pub pure fn compile_source_to_kbc_for_target(
         mod_name Text,
         src Text,
-        strict_overflow Bool,
-        skip_verify Bool,
+        strict_overflow bool,
+        skip_verify bool,
         target_triple Text
-    ) Result[(Bytes, Int, Int, spec.GateVerdict, CheckSummary), Text]
+    ) Result[(Bytes, int, int, spec.GateVerdict, CheckSummary), Text]
         ensures match result { Ok(_) => mod_name.len() > 0, Err(_) => true }
     {
         if mod_name.len() == 0 { return Err("FAIL-CLOSED: empty module name") }
@@ -697,8 +728,8 @@ impl CompilerPipeline {
     pure fn compile_source_to_kbc_full(
         mod_name Text,
         src Text,
-        strict_overflow Bool,
-        skip_verify Bool,
+        strict_overflow bool,
+        skip_verify bool,
         target_triple Text
     ) Result[KbcCompileOutput, Text]
         ensures match result { Ok(_) => mod_name.len() > 0, Err(_) => true }
@@ -713,12 +744,12 @@ impl CompilerPipeline {
     pure fn compile_source_to_kbc_full_with_embeds(
         mod_name Text,
         src Text,
-        strict_overflow Bool,
-        max_z3_per_fn Int,
-        skip_verify Bool,
+        strict_overflow bool,
+        max_z3_per_fn int,
+        skip_verify bool,
         target_triple Text,
-        is_lib_mode Bool,
-        no_runtime Bool,
+        is_lib_mode bool,
+        no_runtime bool,
         embeds List[mir.MirEmbedBlob]
     ) Result[KbcCompileOutput, Text]
         ensures match result { Ok(_) => mod_name.len() > 0, Err(_) => true }
@@ -733,14 +764,14 @@ impl CompilerPipeline {
     pure fn compile_source_to_kbc_full_with_embeds_opt(
         mod_name Text,
         src Text,
-        strict_overflow Bool,
-        max_z3_per_fn Int,
-        skip_verify Bool,
+        strict_overflow bool,
+        max_z3_per_fn int,
+        skip_verify bool,
         target_triple Text,
-        is_lib_mode Bool,
-        no_runtime Bool,
+        is_lib_mode bool,
+        no_runtime bool,
         embeds List[mir.MirEmbedBlob],
-        enable_mir_opt Bool
+        enable_mir_opt bool
     ) Result[KbcCompileOutput, Text]
         ensures match result { Ok(_) => mod_name.len() > 0, Err(_) => true }
     {
@@ -755,15 +786,15 @@ impl CompilerPipeline {
     pure fn compile_source_to_kbc_full_with_embeds_opt_ext(
         mod_name Text,
         src Text,
-        strict_overflow Bool,
-        max_z3_per_fn Int,
-        skip_verify Bool,
+        strict_overflow bool,
+        max_z3_per_fn int,
+        skip_verify bool,
         target_triple Text,
-        is_lib_mode Bool,
-        no_runtime Bool,
+        is_lib_mode bool,
+        no_runtime bool,
         embeds List[mir.MirEmbedBlob],
-        enable_mir_opt Bool,
-        simd_ext Int
+        enable_mir_opt bool,
+        simd_ext int
     ) Result[KbcCompileOutput, Text]
         ensures match result { Ok(_) => mod_name.len() > 0, Err(_) => true }
     {
@@ -887,7 +918,7 @@ impl CompilerPipeline {
     fn prepare_kbc_stage(
         in_path Text,
         target Text,
-        is_lib_mode Bool,
+        is_lib_mode bool,
         opts CompileOptions,
         work_dir Text,
         inout prof PhaseProfiler
@@ -1255,7 +1286,7 @@ impl CompilerPipeline {
     }
 
     /// Formats a `.taut` source file losslessly and idempotently via `SourceFormatter.format_source`.
-    pub fn format_file(in_path Text, check_only Bool) Result[(Bool, Text), Text]
+    pub fn format_file(in_path Text, check_only bool) Result[(bool, Text), Text]
         ensures match result { Ok(_) => in_path.len() > 0, Err(_) => true }
     {
         if in_path.len() == 0 { return Err("empty format path") }

@@ -18,26 +18,26 @@ import taut_verify_pure
 pub record FnProfileEntry {
     pub fn_name    Text
     pub module     Text
-    pub total_us   Int
-    pub l0_count   Int
-    pub l1_queries Int
-    pub max_z3_us  Int
-    pub cache_hit  Bool
+    pub total_us   int
+    pub l0_count   int
+    pub l1_queries int
+    pub max_z3_us  int
+    pub cache_hit  bool
 }
 
 pub record VerifyProfileReport {
     pub target_path         Text
     pub target_key          Text
-    pub is_target_dependent Bool
-    pub total_us            Int
-    pub cache_hits          Int
-    pub cache_misses        Int
-    pub corrupt_rejects     Int
+    pub is_target_dependent bool
+    pub total_us            int
+    pub cache_hits          int
+    pub cache_misses        int
+    pub corrupt_rejects     int
     pub entries             List[FnProfileEntry]
 }
 
 impl VerifyProfileReport {
-    pub pure fn empty(target_path Text, target_key Text, is_target_dep Bool) VerifyProfileReport {
+    pub pure fn empty(target_path Text, target_key Text, is_target_dep bool) VerifyProfileReport {
         VerifyProfileReport {
             target_path = target_path
             target_key = target_key
@@ -51,7 +51,7 @@ impl VerifyProfileReport {
     }
 
     /// Formats microsecond duration `us` cleanly as milliseconds with 3 fractional digits (e.g. `1234` -> `"1.234"`).
-    pure fn format_us_as_ms(us Int) Text {
+    pure fn format_us_as_ms(us int) Text {
         let clamped = if us < 0 { 0 } else { us }
         let whole = clamped / 1000
         let frac = clamped % 1000
@@ -97,7 +97,7 @@ impl VerifyProfileReport {
         out
     }
 
-    pure fn pad_right(b text.TextBuilder, s Text, width Int) {
+    pure fn pad_right(b text.TextBuilder, s Text, width int) {
         b.push(s)
         var n = s.len()
         while n < width {
@@ -106,7 +106,7 @@ impl VerifyProfileReport {
         }
     }
 
-    pure fn pad_left(b text.TextBuilder, s Text, width Int) {
+    pure fn pad_left(b text.TextBuilder, s Text, width int) {
         var n = s.len()
         while n < width {
             b.push(" ")
@@ -117,11 +117,11 @@ impl VerifyProfileReport {
 
     /// Renders a clean descending top-`N` table showing:
     /// `fn_name`, `module`, `total_ms`, `l0_count`, `l1_queries`, `max_z3_ms`, and `cache_hit`.
-    pub pure fn render_table(self, top_n Int) Text {
+    pub pure fn render_table(self, top_n int) Text {
         self.render_table_impl(top_n)
     }
 
-    pure fn render_table_impl(self, top_n Int) Text {
+    pure fn render_table_impl(self, top_n int) Text {
         let sorted = self.sorted_entries_desc()
         let limit = if top_n <= 0 { 20 } else if top_n < sorted.len() { top_n } else { sorted.len() }
         let shown = if limit < sorted.len() { limit } else { sorted.len() }
@@ -198,11 +198,11 @@ impl VerifyProfileReport {
     }
 
     /// Emits deterministic structured JSON for `--profile-json <path>`.
-    pub pure fn to_json(self, top_n Int) Text {
+    pub pure fn to_json(self, top_n int) Text {
         self.to_json_impl(top_n)
     }
 
-    pure fn to_json_impl(self, top_n Int) Text {
+    pure fn to_json_impl(self, top_n int) Text {
         let sorted = self.sorted_entries_desc()
         let limit = if top_n <= 0 { sorted.len() } else if top_n < sorted.len() { top_n } else { sorted.len() }
         var fn_arr List[json.JsonValue] = []
@@ -239,7 +239,7 @@ impl VerifyProfileReport {
         .stringify()
     }
 
-    pub fn write_json_file(self, out_path Text, top_n Int) Result[Bool, Text]
+    pub fn write_json_file(self, out_path Text, top_n int) Result[bool, Text]
         ensures match result { Ok(_) => out_path.len() > 0, Err(_) => true }
     {
         if out_path.len() == 0 {
@@ -270,9 +270,9 @@ impl VerifyProfileReport {
 
 /// Opt-in zero-overhead phase timer activated strictly when `TAUTC_PROFILE_PHASES=1`.
 pub record PhaseProfiler {
-    pub enabled Bool
+    pub enabled bool
     pub t0      time.Instant
-    pub last_ms Int
+    pub last_ms int
 }
 
 impl PhaseProfiler {
@@ -284,7 +284,7 @@ impl PhaseProfiler {
         PhaseProfiler { enabled = on, t0 = t, last_ms = 0 }
     }
 
-    pub fn mark(inout self, phase Text) Bool
+    pub fn mark(inout self, phase Text) bool
         ensures !self.enabled => !result
     {
         if self.enabled {
@@ -344,14 +344,14 @@ impl CompilerPipeline {
     fn compile_source_to_kbc_profiled(
         mod_name Text,
         src Text,
-        strict_overflow Bool,
-        max_z3_per_fn Int,
-        skip_verify Bool,
+        strict_overflow bool,
+        max_z3_per_fn int,
+        skip_verify bool,
         target_triple Text,
-        is_lib_mode Bool,
-        no_runtime Bool,
+        is_lib_mode bool,
+        no_runtime bool,
         embeds List[mir.MirEmbedBlob],
-        enable_mir_opt Bool,
+        enable_mir_opt bool,
         inout prof PhaseProfiler
     ) Result[KbcCompileOutput, Text]
         ensures match result { Ok(_) => mod_name.len() > 0, Err(_) => true }
@@ -488,12 +488,12 @@ pub record ObjMetaRecord {
     pub target                  Text
     pub opt_level               Text
     pub backend                 Text
-    pub is_test_mode            Bool
-    pub fn_count                Int
-    pub rc_plans                Int
-    pub gate_tag                Int
+    pub is_test_mode            bool
+    pub fn_count                int
+    pub rc_plans                int
+    pub gate_tag                int
     pub coverage_mode           Text
-    pub full_coverage_certified Bool
+    pub full_coverage_certified bool
     pub exported_syms           List[Text]
 }
 
@@ -507,13 +507,13 @@ impl ObjCowCache {
         verify_meta_key Text,
         pkg_id Text,
         target Text,
-        ptr_bits Int,
+        ptr_bits int,
         opt_level spec.OptLevel,
         backend_label Text,
-        is_lib_mode Bool,
-        is_test_mode Bool,
-        debug_info Bool,
-        no_runtime Bool,
+        is_lib_mode bool,
+        is_test_mode bool,
+        debug_info bool,
+        no_runtime bool,
         kbc_or_dep_sha Text,
         embed_sha Text
     ) Text {
@@ -632,8 +632,8 @@ impl ObjCowCache {
 
 pub record SealFileEntry {
     pub path     Text
-    pub size     Int
-    pub mtime_ns Int
+    pub size     int
+    pub mtime_ns int
     pub sha256   Text
 }
 
@@ -650,16 +650,16 @@ record ParsedBuildSeal {
     out_path       Text
     config_sha256  Text
     out_entry      SealFileEntry
-    kbc_bytes      Int
-    obj_bytes      Int
+    kbc_bytes      int
+    obj_bytes      int
     kbc_sha256     Text
     obj_sha256     Text
-    fn_count       Int
-    rc_plans       Int
-    gate_tag       Int
+    fn_count       int
+    rc_plans       int
+    gate_tag       int
     coverage_mode  Text
-    zero_c_linked  Bool
-    zero_c_bytes   Int
+    zero_c_linked  bool
+    zero_c_bytes   int
     zero_c_sha256  Text
     header_path    Text
     receipt_path   Text
@@ -671,7 +671,7 @@ pub record NoopBuildSeal {}
 
 impl NoopBuildSeal {
     /// Resolves effective No-Op seal mode (`--fast-noop` CLI override -> `TAUT_FAST_NOOP` -> `NoopOff`).
-    pub fn resolve_mode(opts CompileOptions, force_off Bool = false) Result[NoopMode, Text]
+    pub fn resolve_mode(opts CompileOptions, force_off bool = false) Result[NoopMode, Text]
         ensures match result { Ok(_) => true, Err(_) => !force_off }
     {
         if force_off {
@@ -687,7 +687,7 @@ impl NoopBuildSeal {
 
     /// Returns true when a build should emit `.taut_seal_build.json` into `<build_dir>`
     /// (true on normal builds & `TAUT_FAST_NOOP=1|shadow`; false on `--no-cache` or `TAUT_FAST_NOOP=0`).
-    pub fn should_write_seal(opts CompileOptions) Bool
+    pub fn should_write_seal(opts CompileOptions) bool
         ensures (opts.no_cache || opts.out_path.len() == 0) => !result
     {
         if opts.no_cache || opts.out_path.len() == 0 {
@@ -961,10 +961,10 @@ impl NoopBuildSeal {
         Some(rec)
     }
 
-    pure fn gate_from_tag(t Int) spec.GateVerdict {
-        if t == spec.GateVerdict.GatePassed.tag().as(Int) {
+    pure fn gate_from_tag(t int) spec.GateVerdict {
+        if t == spec.GateVerdict.GatePassed.tag().as(int) {
             spec.GateVerdict.GatePassed
-        } else if t == spec.GateVerdict.GateSkipped.tag().as(Int) {
+        } else if t == spec.GateVerdict.GateSkipped.tag().as(int) {
             spec.GateVerdict.GateSkipped
         } else {
             spec.GateVerdict.GateBlocked
@@ -1111,7 +1111,7 @@ impl NoopBuildSeal {
             obj_sha256 = art.obj_sha256
             fn_count = art.fn_count
             rc_plans = art.rc_plans
-            gate_tag = art.gate.tag().as(Int)
+            gate_tag = art.gate.tag().as(int)
             coverage_mode = art.coverage_mode
             zero_c_linked = art.zero_c_rt_linked
             zero_c_bytes = art.zero_c_obj_bytes.raw()
@@ -1132,7 +1132,7 @@ impl NoopBuildSeal {
         sealed NoopSealMatch,
         fresh BuildArtifact,
         lib_kind BuildLibKind
-    ) Result[Bool, Text]
+    ) Result[bool, Text]
         ensures match result { Ok(_) => fresh.fn_count >= 0, Err(_) => true }
     {
         if fresh.fn_count < 0 {

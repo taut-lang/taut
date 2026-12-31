@@ -58,7 +58,7 @@ pure fn jni_symbol_prefix(java_pkg Text, class_name Text) Text {
     "Java_" ++ escape_jni_ident(pkg) ++ "_" ++ escape_jni_ident(cls) ++ "_"
 }
 
-pure fn jni_param_needs_cleanup(kind AbiTypeKind) Bool {
+pure fn jni_param_needs_cleanup(kind AbiTypeKind) bool {
     match kind {
         TyText => true
         TyBytes => true

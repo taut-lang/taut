@@ -152,7 +152,7 @@ pub comptime fn derive_from_json_impl(info TypeInfo) Text {
                 if skip_none && inner_head == "JsonValue" {
                     discard buf_push_str(h, f"        let {local_name} = match {lookup} {{\n            None => None\n            Some({jv_bind}) => Some({inner_dec})\n        }}\n")
                 } else if !skip_none || _json_is_int_ty(inner_head) || _json_is_float_ty(inner_head)
-                    || inner_head == "Bool" || inner_head == "Text" || inner_head == "List"
+                    || inner_head == "bool" || inner_head == "Text" || inner_head == "List"
                     || inner_head == "Option" {
                     discard buf_push_str(h, f"        let {local_name} = match {lookup} {{\n            None => None\n            Some({jv_bind}) => match {jv_bind} {{\n                JNull => None\n                _ => Some({inner_dec})\n            }}\n        }}\n")
                 } else {

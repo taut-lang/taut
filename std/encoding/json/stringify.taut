@@ -9,7 +9,7 @@ import std.text as builder
 // 4. O(n) Buffered JSON Serializer (`TextBuilder`)
 // =========================================================================
 
-pure fn json_hex_nibble(v Int) Text {
+pure fn json_hex_nibble(v int) Text {
     match v {
         0 => "0"
         1 => "1"
@@ -30,7 +30,7 @@ pure fn json_hex_nibble(v Int) Text {
     }
 }
 
-pure fn json_write_escaped(b builder.TextBuilder, s Text) Int
+pure fn json_write_escaped(b builder.TextBuilder, s Text) int
     ensures result >= 0
 {
     if s.len() <= 0 {
@@ -109,7 +109,7 @@ pure fn json_write_escaped(b builder.TextBuilder, s Text) Int
     if total < 0 { 0 } else { total }
 }
 
-pure fn json_write_value(b builder.TextBuilder, v JsonValue) Int
+pure fn json_write_value(b builder.TextBuilder, v JsonValue) int
     ensures result >= 1
 {
     match v {

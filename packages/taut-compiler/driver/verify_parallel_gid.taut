@@ -23,7 +23,7 @@ pub record GidTaggedShardOutcome {
 }
 
 pub record GidParallelCheckOutcome {
-    pub ok            Bool
+    pub ok            bool
     pub summary       CheckSummary
     pub report        tv.VerifyReport
     pub gid_table     tv.SymbolGidTable
@@ -31,7 +31,7 @@ pub record GidParallelCheckOutcome {
     pub pbt_report    tv.PbtProgramReport
     pub cov_opt       Option[ProofCoverageReport]
     pub cov_warn      Text
-    pub jobs_used     Int
+    pub jobs_used     int
     pub json_body     Text
 }
 
@@ -40,13 +40,13 @@ pub record ShardedGidPbtOutcome {
     pub gid_table     tv.SymbolGidTable
     pub freeze_report tv.ParallelFreezeReport
     pub pbt_report    tv.PbtProgramReport
-    pub shards_used   Int
-    pub pbt_seed_used Int
+    pub shards_used   int
+    pub pbt_seed_used int
 }
 
 pub record VerifyParallelGidRunner {}
 
-pure fn gid_tagged_less(items List[GidTaggedShardOutcome], ia Int, ib Int) Bool {
+pure fn gid_tagged_less(items List[GidTaggedShardOutcome], ia int, ib int) bool {
     if ia < 0 || ia >= items.len() || ib < 0 || ib >= items.len() {
         return ia < ib
     }
@@ -69,7 +69,7 @@ pure fn sort_gid_tagged_outcomes(items List[GidTaggedShardOutcome]) List[GidTagg
     if n <= 1 {
         return items
     }
-    var idx List[Int] = []
+    var idx List[int] = []
     var i = 0
     while i < n
         invariant i >= 0 && i <= n && idx.len() == i
@@ -176,9 +176,9 @@ impl VerifyParallelGidRunner {
         exp_src Text,
         vopts tv.VerifyOptions,
         module_path Text,
-        num_shards Int,
-        pbt_on_unknown Bool,
-        pbt_seed Int,
+        num_shards int,
+        pbt_on_unknown bool,
+        pbt_seed int,
         target_path Text
     ) ShardedGidPbtOutcome
         ensures result.shards_used >= 1 && result.pbt_seed_used >= 0
@@ -194,7 +194,7 @@ impl VerifyParallelGidRunner {
             let sorry_taint = tv.SorryTaintAnalyzer.analyze_program(norm_p.arena, norm_p.program)
             let spec_plan = VerifyParallelRunner.compute_speculated_ensures_mask(norm_p, order, sorry_taint)
             let spec_mask = spec_plan.mask
-            var all_indices List[Int] = []
+            var all_indices List[int] = []
             var ai = 0
             while ai < order.len() {
                 all_indices.push(ai)
@@ -289,9 +289,9 @@ impl VerifyParallelGidRunner {
         gid_table tv.SymbolGidTable,
         freeze_rep tv.ParallelFreezeReport,
         pbt_rep tv.PbtProgramReport,
-        jobs_used Int,
-        include_gid Bool,
-        include_pbt Bool
+        jobs_used int,
+        include_gid bool,
+        include_pbt bool
     ) Text {
         var obj = json.JsonValue.object()
         .set("ok", json.JBool(summary.ok))
@@ -368,7 +368,7 @@ impl VerifyParallelGidRunner {
 
     /// Runs `tautc check` with `--parallel-gid` and/or `--pbt-on-unknown` / `--jobs <N>`,
     /// preserving full proof-coverage policy (`LOCKED_100` / `E0791`) and absolute PBT soundness.
-    pub fn check_path_cli(target Text, opts CompileOptions) Int
+    pub fn check_path_cli(target Text, opts CompileOptions) int
         ensures result >= 0 && result <= 2
     {
         if target.is_empty() {

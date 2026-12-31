@@ -6,7 +6,7 @@ import std.os.path
 import std.text
 
 pub record SiteFmt {
-    pub unit Int
+    pub unit int
 }
 
 impl SiteFmt {
@@ -53,7 +53,7 @@ impl SiteFmt {
     }
 
     /// Pure-Taut IEEE-754 double-precision natural logarithm (`x > 0.0`).
-    pub pure fn ln(x Float) Float {
+    pub pure fn ln(x float) float {
         if x <= 0.0 {
             return 0.0
         }
@@ -79,24 +79,24 @@ impl SiteFmt {
             d = d + 2.0
             step += 1
         }
-        2.0 * sum + k.as(Float) * 0.6931471805599453
+        2.0 * sum + k.as(float) * 0.6931471805599453
     }
 
     /// Pure-Taut base-10 logarithm (`x > 0.0`).
-    pub pure fn log10(x Float) Float {
+    pub pure fn log10(x float) float {
         SiteFmt.ln(x) / 2.302585092994046
     }
 
     /// IEEE-754 round-half-to-even matching Python `round()` / `f"{x:.Nf}"`.
-    pub pure fn round_half_even(x Float) Int {
+    pub pure fn round_half_even(x float) int {
         if x < 0.0 {
             return wrapping { -SiteFmt.round_half_even(-x) }
         }
         if x >= 4503599627370496.0 {
-            return x.as!(Int)
+            return x.as!(int)
         }
-        let fl = x.as!(Int)
-        let frac = x - fl.as(Float)
+        let fl = x.as!(int)
+        let frac = x - fl.as(float)
         if frac > 0.5 {
             fl + 1
         } else if frac < 0.5 {
@@ -108,15 +108,15 @@ impl SiteFmt {
         }
     }
 
-    pub pure fn round_div_1024(byte_count Int) Int {
-        SiteFmt.round_half_even(byte_count.as(Float) / 1024.0)
+    pub pure fn round_div_1024(byte_count int) int {
+        SiteFmt.round_half_even(byte_count.as(float) / 1024.0)
     }
 
-    pub pure fn fixed_0(x Float) Text {
+    pub pure fn fixed_0(x float) Text {
         SiteFmt.round_half_even(x).to_text()
     }
 
-    pub pure fn fixed_1(x Float) Text {
+    pub pure fn fixed_1(x float) Text {
         let neg = x < 0.0
         let ax = if neg { -x } else { x }
         let scaled = SiteFmt.round_half_even(ax * 10.0)
@@ -126,7 +126,7 @@ impl SiteFmt {
         sign ++ whole.to_text() ++ "." ++ frac.to_text()
     }
 
-    pub pure fn fixed_2(x Float) Text {
+    pub pure fn fixed_2(x float) Text {
         let neg = x < 0.0
         let ax = if neg { -x } else { x }
         let scaled = SiteFmt.round_half_even(ax * 100.0)
@@ -137,7 +137,7 @@ impl SiteFmt {
         sign ++ whole.to_text() ++ "." ++ f_str
     }
 
-    pub pure fn comma_int(n Int) Text {
+    pub pure fn comma_int(n int) Text {
         if n < 0 {
             return "-" ++ SiteFmt.comma_int(wrapping { -n })
         }
@@ -161,7 +161,7 @@ impl SiteFmt {
         b.finish()
     }
 
-    pub pure fn comma_0(x Float) Text {
+    pub pure fn comma_0(x float) Text {
         SiteFmt.comma_int(SiteFmt.round_half_even(x))
     }
 
@@ -170,7 +170,7 @@ impl SiteFmt {
         content Text,
         marker Text,
         replacement Text,
-        is_js Bool
+        is_js bool
     ) Result[Text, Text] {
         let begin_tag = if is_js {
             "/* BEGIN AUTO-GENERATED:" ++ marker ++ " */"
@@ -201,19 +201,19 @@ impl SiteFmt {
         }
     }
 
-    pub pure fn is_word_byte(b Int) Bool {
+    pub pure fn is_word_byte(b int) bool {
         (b >= b'a' && b <= b'z') || (b >= b'A' && b <= b'Z') || (b >= b'0' && b <= b'9') || b == b'_'
     }
 
-    pub pure fn is_ident_start(b Int) Bool {
+    pub pure fn is_ident_start(b int) bool {
         (b >= b'a' && b <= b'z') || (b >= b'A' && b <= b'Z') || b == b'_'
     }
 
-    pub pure fn is_digit_byte(b Int) Bool {
+    pub pure fn is_digit_byte(b int) bool {
         b >= b'0' && b <= b'9'
     }
 
-    pub pure fn is_space_byte(b Int) Bool {
+    pub pure fn is_space_byte(b int) bool {
         b.match(32 | 9 | 10 | 13)
     }
 
@@ -222,7 +222,7 @@ impl SiteFmt {
         root Text,
         subdir Text,
         ext Text,
-        skip_tests Bool
+        skip_tests bool
     ) List[Text] {
         var out List[Text] = []
         let base = if subdir.is_empty() { root } else { path.Path.join(root, subdir) }
@@ -237,7 +237,7 @@ impl SiteFmt {
         abs_dir Text,
         rel_dir Text,
         ext Text,
-        skip_tests Bool,
+        skip_tests bool,
         inout out List[Text]
     ) {
         var entries = fs.read_dir(abs_dir)

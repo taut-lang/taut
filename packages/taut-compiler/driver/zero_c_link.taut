@@ -167,7 +167,7 @@ impl ZeroCRuntimeLinker {
         if trimmed.is_empty() || trimmed.ends_with(":") {
             return ""
         }
-        var last_ws Int = -1
+        var last_ws int = -1
         var j = 0
         while j < trimmed.len() {
             let b = trimmed.byte_at(j)
@@ -176,7 +176,7 @@ impl ZeroCRuntimeLinker {
             }
             j = j + 1
         }
-        let start Int = if last_ws >= 0 && last_ws + 1 < trimmed.len() { last_ws + 1 } else { 0 }
+        let start int = if last_ws >= 0 && last_ws + 1 < trimmed.len() { last_ws + 1 } else { 0 }
         let tok = if start >= 0 && start < trimmed.len() { trimmed[start..trimmed.len()] } else { trimmed }
         if tok.starts_with("_") && tok.len() > 1 {
             tok[1..tok.len()]
@@ -187,7 +187,7 @@ impl ZeroCRuntimeLinker {
 
     /// Audits raw `nm -u` stdout text for ZERO undefined `taut_*` / `kova_taut_*` runtime symbols
     /// across both Mach-O (`_taut_*`) and ELF64 (`U taut_*`) formats.
-    pub pure fn audit_nm_undef_output(nm_stdout Text, label Text) Result[Int, Text]
+    pub pure fn audit_nm_undef_output(nm_stdout Text, label Text) Result[int, Text]
         ensures match result { Ok(n) => n >= 0, Err(_) => true }
     {
         let lines = nm_stdout.lines()
@@ -216,7 +216,7 @@ impl ZeroCRuntimeLinker {
 
     /// Verifies via `nm -u <obj>` that a Kova-compiled Pure-Taut runtime object has
     /// ZERO undefined `taut_*` / `kova_taut_*` C11 or Rust runtime symbols.
-    pub fn audit_zero_c_undefs(obj_path Text) Result[Int, Text]
+    pub fn audit_zero_c_undefs(obj_path Text) Result[int, Text]
         ensures match result { Ok(n) => n >= 0 && obj_path.len() > 0, Err(_) => true }
     {
         if obj_path.len() == 0 {
@@ -336,7 +336,7 @@ impl ZeroCRuntimeLinker {
 
     /// Links user Kova `.o` + Pure-Taut Zero-C11 `zero_c.o` directly with ZERO C11 files
     /// and ZERO Rust runtime objects.
-    pub fn link_zero_c_executable(app_obj Text, zero_c_obj Text, out_bin Text) Result[Bool, Text]
+    pub fn link_zero_c_executable(app_obj Text, zero_c_obj Text, out_bin Text) Result[bool, Text]
         ensures match result { Ok(_) => out_bin.len() > 0, Err(_) => true }
     {
         if app_obj.len() == 0 || zero_c_obj.len() == 0 || out_bin.len() == 0 {
@@ -358,7 +358,7 @@ impl ZeroCRuntimeLinker {
         out_bin Text,
         target Text,
         opts CompileOptions
-    ) Result[Bool, Text]
+    ) Result[bool, Text]
         ensures match result { Ok(_) => out_bin.len() > 0, Err(_) => true }
     {
         if app_obj.len() == 0 || zero_c_obj.len() == 0 || out_bin.len() == 0 {
@@ -407,7 +407,7 @@ impl ZeroCRuntimeLinker {
         while i < lines.len() {
             let line = lines[i].trim()
             if !line.is_empty() {
-                var sp Int = line.len()
+                var sp int = line.len()
                 var j = 0
                 while j < line.len() {
                     if line.byte_at(j) == b' ' {

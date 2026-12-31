@@ -94,7 +94,7 @@ impl SyncEcosystemCli {
         io.println("  --root ROOT  Repository root directory (default: .)")
     }
 
-    pub fn run(self) Int {
+    pub fn run(self) int {
         if self.cfg.show_help {
             SyncEcosystemCli.print_help()
             return 0
@@ -118,7 +118,7 @@ impl SyncEcosystemCli {
     }
 }
 
-pub fn main() Int {
+pub fn main() int {
     let cli = match SyncEcosystemCli.parse(args.program_args()) {
         Ok(c) => c
         Err(msg) => {

@@ -7,7 +7,7 @@ import std.text
 
 attr lean_model(pin Text)
 
-pure fn io_bool_text(b Bool) Text {
+pure fn io_bool_text(b bool) Text {
     if b { "true" } else { "false" }
 }
 
@@ -25,7 +25,7 @@ pure fn io_join_space(first Text, rest List[Text]) Text {
 }
 
 pub record Stdout {
-    fd Int
+    fd int
 }
 
 impl Stdout {
@@ -37,23 +37,23 @@ impl Stdout {
 }
 
 impl ops.Writer for Stdout {
-    fn write_str(inout self, s Text) Int
+    fn write_str(inout self, s Text) int
         ensures result >= 0
     {
-        let n Int = types.clamp_non_neg(sys_write_stdout(s))
+        let n int = types.clamp_non_neg(sys_write_stdout(s))
         if n >= 0 { n } else { 0 }
     }
 
-    fn write_byte(inout self, b types.ByteVal) Int
+    fn write_byte(inout self, b types.ByteVal) int
         ensures result >= 0
     {
-        let n Int = types.clamp_non_neg(sys_write_stdout(Text.from_byte(b)))
+        let n int = types.clamp_non_neg(sys_write_stdout(Text.from_byte(b)))
         if n >= 0 { n } else { 0 }
     }
 }
 
 pub record Stderr {
-    fd Int
+    fd int
 }
 
 impl Stderr {
@@ -65,23 +65,23 @@ impl Stderr {
 }
 
 impl ops.Writer for Stderr {
-    fn write_str(inout self, s Text) Int
+    fn write_str(inout self, s Text) int
         ensures result >= 0
     {
-        let n Int = types.clamp_non_neg(sys_write_stderr(s))
+        let n int = types.clamp_non_neg(sys_write_stderr(s))
         if n >= 0 { n } else { 0 }
     }
 
-    fn write_byte(inout self, b types.ByteVal) Int
+    fn write_byte(inout self, b types.ByteVal) int
         ensures result >= 0
     {
-        let n Int = types.clamp_non_neg(sys_write_stderr(Text.from_byte(b)))
+        let n int = types.clamp_non_neg(sys_write_stderr(Text.from_byte(b)))
         if n >= 0 { n } else { 0 }
     }
 }
 
 pub record Console {
-    fd Int
+    fd int
 }
 
 impl Console {
@@ -96,17 +96,17 @@ impl Console {
     }
 
     @lean_model("proofs/lean4/StdWave3Soundness.lean#console_print_contract")
-    pub fn print(n Int) {
+    pub fn print(n int) {
         sys_write_stdout(text.from_int(n))
     }
 
     @lean_model("proofs/lean4/StdWave3Soundness.lean#console_print_contract")
-    pub fn print(x Float) {
+    pub fn print(x float) {
         sys_write_stdout(Text.from_float(x))
     }
 
     @lean_model("proofs/lean4/StdWave3Soundness.lean#console_print_contract")
-    pub fn print(b Bool) {
+    pub fn print(b bool) {
         sys_write_stdout(io_bool_text(b))
     }
 
@@ -121,17 +121,17 @@ impl Console {
     }
 
     @lean_model("proofs/lean4/StdWave3Soundness.lean#console_println_contract")
-    pub fn println(n Int) {
+    pub fn println(n int) {
         sys_write_stdout(text.from_int(n) ++ "\n")
     }
 
     @lean_model("proofs/lean4/StdWave3Soundness.lean#console_println_contract")
-    pub fn println(x Float) {
+    pub fn println(x float) {
         sys_write_stdout(Text.from_float(x) ++ "\n")
     }
 
     @lean_model("proofs/lean4/StdWave3Soundness.lean#console_println_contract")
-    pub fn println(b Bool) {
+    pub fn println(b bool) {
         sys_write_stdout(io_bool_text(b) ++ "\n")
     }
 
@@ -146,17 +146,17 @@ impl Console {
     }
 
     @lean_model("proofs/lean4/StdWave3Soundness.lean#console_eprint_contract")
-    pub fn eprint(n Int) {
+    pub fn eprint(n int) {
         sys_write_stderr(text.from_int(n))
     }
 
     @lean_model("proofs/lean4/StdWave3Soundness.lean#console_eprint_contract")
-    pub fn eprint(x Float) {
+    pub fn eprint(x float) {
         sys_write_stderr(Text.from_float(x))
     }
 
     @lean_model("proofs/lean4/StdWave3Soundness.lean#console_eprint_contract")
-    pub fn eprint(b Bool) {
+    pub fn eprint(b bool) {
         sys_write_stderr(io_bool_text(b))
     }
 
@@ -171,17 +171,17 @@ impl Console {
     }
 
     @lean_model("proofs/lean4/StdWave3Soundness.lean#console_eprintln_contract")
-    pub fn eprintln(n Int) {
+    pub fn eprintln(n int) {
         sys_write_stderr(text.from_int(n) ++ "\n")
     }
 
     @lean_model("proofs/lean4/StdWave3Soundness.lean#console_eprintln_contract")
-    pub fn eprintln(x Float) {
+    pub fn eprintln(x float) {
         sys_write_stderr(Text.from_float(x) ++ "\n")
     }
 
     @lean_model("proofs/lean4/StdWave3Soundness.lean#console_eprintln_contract")
-    pub fn eprintln(b Bool) {
+    pub fn eprintln(b bool) {
         sys_write_stderr(io_bool_text(b) ++ "\n")
     }
 
@@ -206,17 +206,17 @@ pub fn print(first Text, ...rest Text) {
 }
 
 @lean_model("proofs/lean4/StdWave3Soundness.lean#console_print_contract")
-pub fn print(n Int) {
+pub fn print(n int) {
     Console.print(n)
 }
 
 @lean_model("proofs/lean4/StdWave3Soundness.lean#console_print_contract")
-pub fn print(x Float) {
+pub fn print(x float) {
     Console.print(x)
 }
 
 @lean_model("proofs/lean4/StdWave3Soundness.lean#console_print_contract")
-pub fn print(b Bool) {
+pub fn print(b bool) {
     Console.print(b)
 }
 
@@ -231,17 +231,17 @@ pub fn println(first Text, ...rest Text) {
 }
 
 @lean_model("proofs/lean4/StdWave3Soundness.lean#console_println_contract")
-pub fn println(n Int) {
+pub fn println(n int) {
     Console.println(n)
 }
 
 @lean_model("proofs/lean4/StdWave3Soundness.lean#console_println_contract")
-pub fn println(x Float) {
+pub fn println(x float) {
     Console.println(x)
 }
 
 @lean_model("proofs/lean4/StdWave3Soundness.lean#console_println_contract")
-pub fn println(b Bool) {
+pub fn println(b bool) {
     Console.println(b)
 }
 
@@ -256,17 +256,17 @@ pub fn eprint(first Text, ...rest Text) {
 }
 
 @lean_model("proofs/lean4/StdWave3Soundness.lean#console_eprint_contract")
-pub fn eprint(n Int) {
+pub fn eprint(n int) {
     Console.eprint(n)
 }
 
 @lean_model("proofs/lean4/StdWave3Soundness.lean#console_eprint_contract")
-pub fn eprint(x Float) {
+pub fn eprint(x float) {
     Console.eprint(x)
 }
 
 @lean_model("proofs/lean4/StdWave3Soundness.lean#console_eprint_contract")
-pub fn eprint(b Bool) {
+pub fn eprint(b bool) {
     Console.eprint(b)
 }
 
@@ -281,17 +281,17 @@ pub fn eprintln(first Text, ...rest Text) {
 }
 
 @lean_model("proofs/lean4/StdWave3Soundness.lean#console_eprintln_contract")
-pub fn eprintln(n Int) {
+pub fn eprintln(n int) {
     Console.eprintln(n)
 }
 
 @lean_model("proofs/lean4/StdWave3Soundness.lean#console_eprintln_contract")
-pub fn eprintln(x Float) {
+pub fn eprintln(x float) {
     Console.eprintln(x)
 }
 
 @lean_model("proofs/lean4/StdWave3Soundness.lean#console_eprintln_contract")
-pub fn eprintln(b Bool) {
+pub fn eprintln(b bool) {
     Console.eprintln(b)
 }
 

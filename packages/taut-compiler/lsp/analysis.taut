@@ -42,7 +42,7 @@ impl OpenDoc {
         }
     }
 
-    pub pure fn open(uri Text, version Int, content Text) OpenDoc {
+    pub pure fn open(uri Text, version int, content Text) OpenDoc {
         let ver = if version < 0 { 0 } else { version }
         let parsed = syntax.Parser.parse_source_with_recovery(content)
         let imps = loader.ImportNormalizer.extract_imports(parsed.arena, parsed.program)
@@ -60,7 +60,7 @@ impl OpenDoc {
 }
 
 pub record DocAnalyzer {
-    pub strict Bool
+    pub strict bool
 }
 
 impl DocAnalyzer {
@@ -68,13 +68,13 @@ impl DocAnalyzer {
         DocAnalyzer { strict = true }
     }
 
-    pure fn is_ident_byte(b Int) Bool {
+    pure fn is_ident_byte(b int) bool {
         (b >= b'a' && b <= b'z') || (b >= b'A' && b <= b'Z')
             || (b >= b'0' && b <= b'9') || b == b'_'
     }
 
     /// Extracts `(qualifier, ident)` at UTF-8 byte offset `off` (e.g. `foo.bar` -> `("foo", "bar")`).
-    pure fn symbol_at_offset(src Text, off Int) (Text, Text) {
+    pure fn symbol_at_offset(src Text, off int) (Text, Text) {
         let n = src.len()
         if n == 0 {
             return ("", "")
@@ -129,14 +129,14 @@ impl DocAnalyzer {
         }
     }
 
-    pure fn render_type(arena syntax.AstArena, tid syntax.TypeId, depth Int) Text {
+    pure fn render_type(arena syntax.AstArena, tid syntax.TypeId, depth int) Text {
         if !tid.is_some() || depth > 16 {
             return ""
         }
         syntax.SyntaxFmt.type_to_text(arena, tid)
     }
 
-    pure fn render_expr_short(arena syntax.AstArena, eid syntax.ExprId, depth Int) Text {
+    pure fn render_expr_short(arena syntax.AstArena, eid syntax.ExprId, depth int) Text {
         if !eid.is_some() || depth > 16 {
             return ""
         }
@@ -344,7 +344,7 @@ impl DocAnalyzer {
             items.push(
                 json.JsonValue.object()
                 .set("range", doc.mapper.span_to_range(err.span).to_json())
-                .set("severity", json.JInt(DiagSeverity.SevError.tag().as(Int)))
+                .set("severity", json.JInt(DiagSeverity.SevError.tag().as(int)))
                 .set("code", json.JStr(err.code))
                 .set("source", json.JStr("taut-lsp-pure"))
                 .set("message", json.JStr(err.message))
@@ -359,7 +359,7 @@ impl DocAnalyzer {
             items.push(
                 json.JsonValue.object()
                 .set("range", LspRange.new(LspPos.new(0, 0), LspPos.new(0, 1)).to_json())
-                .set("severity", json.JInt(DiagSeverity.SevError.tag().as(Int)))
+                .set("severity", json.JInt(DiagSeverity.SevError.tag().as(int)))
                 .set("code", json.JStr(cerr.code))
                 .set("source", json.JStr("taut-loader-pure"))
                 .set("message", json.JStr(cerr.message))
@@ -394,7 +394,7 @@ impl DocAnalyzer {
                         }
                         var sym = json.JsonValue.object()
                         .set("name", json.JStr(disp_name))
-                        .set("kind", json.JInt(DocAnalyzer.decl_symbol_kind(d.kind).tag().as(Int)))
+                        .set("kind", json.JInt(DocAnalyzer.decl_symbol_kind(d.kind).tag().as(int)))
                         .set("range", range_j)
                         .set("selectionRange", range_j)
                         if d.methods.len() > 0 {
@@ -412,7 +412,7 @@ impl DocAnalyzer {
                                         children.push(
                                             json.JsonValue.object()
                                             .set("name", json.JStr(m.name))
-                                            .set("kind", json.JInt(SymbolKindTag.SkMethod.tag().as(Int)))
+                                            .set("kind", json.JInt(SymbolKindTag.SkMethod.tag().as(int)))
                                             .set("range", mr)
                                             .set("selectionRange", mr)
                                         )
@@ -569,7 +569,7 @@ impl DocAnalyzer {
     }
 
     /// Scans backward from byte offset `off` to find the active call `(qual, callee, active_param)`.
-    pure fn find_active_call(src Text, off Int) Option[(Text, Text, Int)] {
+    pure fn find_active_call(src Text, off int) Option[(Text, Text, int)] {
         let n = src.len()
         if n == 0 || off <= 0 {
             return None
@@ -686,9 +686,9 @@ impl DocAnalyzer {
         arena syntax.AstArena,
         stmts List[syntax.StmtId],
         inout goals List[json.JsonValue],
-        inout gid Int,
-        depth Int
-    ) Bool
+        inout gid int,
+        depth int
+    ) bool
         ensures depth > 16 => !result
     {
         if depth > 16 {
@@ -762,7 +762,7 @@ impl DocAnalyzer {
     }
 
     /// Finds the enclosing declaration (or method) containing byte offset `off`.
-    pure fn find_enclosing_decl(arena syntax.AstArena, prog syntax.ProgramNode, off Int) Option[syntax.DeclNode] {
+    pure fn find_enclosing_decl(arena syntax.AstArena, prog syntax.ProgramNode, off int) Option[syntax.DeclNode] {
         var i = 0
         while i < prog.decls.len() {
             let did = prog.decls[i]

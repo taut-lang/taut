@@ -11,6 +11,6 @@ pub enum KernelLocks {
 }
 
 @lock.acquires(KernelLocks.StorageTxnLock, KernelLocks.SessionLock)
-pub fn deadlock_prone_op(x Int) Int {
+pub fn deadlock_prone_op(x int) int {
     x
 }

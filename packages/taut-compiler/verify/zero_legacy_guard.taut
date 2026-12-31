@@ -1,0 +1,914 @@
+// packages/taut-compiler/verify/zero_legacy_guard.taut
+// Zero-Legacy `tautc-next` (`v0.9.0-next`, `D-90`) Fail-Closed Primitive Cutover Guard (`E0460`).
+//   - Rejects ALL 18 retired PascalCase machine primitives (`Int8..Int64`, `ISize`, `UInt8`,
+//     `Byte`, `UInt16..UInt64`, `USize`, `Float`, `Float16`, `BFloat16`, `Float32`, `Float64`,
+//     `Bool`, `Char`) EVERYWHERE in type/cast/repr/reflection/static-call/const-generic/closure/
+//     quantifier positions with `DiagCode.E0460`.
+//   - Rejects `Int` EVERYWHERE OUTSIDE mathematical/proof contexts (`proof fn`, `proof { ... }`,
+//     `ghost` decls/fields/blocks, `SpecView[...]`, `assert ... by { ... }`, `calc { ... }`,
+//     `@proof.inductive`, `std.proof.*` math signatures) with `DiagCode.E0460`.
+//   - Accepts all 19 lowercase machine primitives (`int`, `i8..i64`, `isize`, `u8`, `byte`,
+//     `u16..u64`, `usize`, `float`, `f16`, `bf16`, `f32`, `f64`, `bool`, `char`), all 5 0-byte
+//     mathematical types (`Nat`, `Int` [math/proof only], `Rat`, `Real`, `Prop`), all PascalCase
+//     composites (`Text`, `Bytes`, `List`, `Map`, `Set`, `Option`, `Result`, `Ptr`, `MutPtr`,
+//     `CStr`, `CVoid`, `CInt`.., `Unit`, `AtomicInt`, SIMD `Float32x4`..`V128`), and user-defined
+//     concrete records/enums/variants (`pub record Rat`, `ExprKind.Int`, `AstTypeKind.Bool`) with
+//     ZERO false positives.
+//   - Zero `_ =>` wildcards on closed compiler enums (`H22`), zero external dependencies (`H25`).
+
+import std.ffi
+import std.text
+import taut_compiler.syntax
+
+/// Closed classification of all 19 legacy PascalCase machine primitive spellings (`0 = active/other`).
+/// Variant `LpInt = 1` uniquely identifies `Int` (allowed strictly in mathematical/proof contexts).
+/// Variants `LpInt8..LpChar = 2..=19` are unconditionally retired in ALL contexts (`E0460`).
+@ffi.repr(u8)
+@derive(Eq)
+pub enum LegacyPrimKind {
+    LpNone     = 0
+    LpInt      = 1
+    LpInt8     = 2
+    LpInt16    = 3
+    LpInt32    = 4
+    LpInt64    = 5
+    LpISize    = 6
+    LpUInt8    = 7
+    LpByte     = 8
+    LpUInt16   = 9
+    LpUInt32   = 10
+    LpUInt64   = 11
+    LpUSize    = 12
+    LpFloat    = 13
+    LpFloat16  = 14
+    LpBFloat16 = 15
+    LpFloat32  = 16
+    LpFloat64  = 17
+    LpBool     = 18
+    LpChar     = 19
+}
+
+impl LegacyPrimKind {
+    /// Classifies a type/qualifier identifier into the closed 19-entry retired legacy table.
+    pub pure fn from_name(name Text) LegacyPrimKind
+        ensures result.tag() <= 19u8
+    {
+        if name == "Int" { return LegacyPrimKind.LpInt }
+        if name == "Int8" { return LegacyPrimKind.LpInt8 }
+        if name == "Int16" { return LegacyPrimKind.LpInt16 }
+        if name == "Int32" { return LegacyPrimKind.LpInt32 }
+        if name == "Int64" { return LegacyPrimKind.LpInt64 }
+        if name == "ISize" { return LegacyPrimKind.LpISize }
+        if name == "UInt8" { return LegacyPrimKind.LpUInt8 }
+        if name == "Byte" { return LegacyPrimKind.LpByte }
+        if name == "UInt16" { return LegacyPrimKind.LpUInt16 }
+        if name == "UInt32" { return LegacyPrimKind.LpUInt32 }
+        if name == "UInt64" { return LegacyPrimKind.LpUInt64 }
+        if name == "USize" { return LegacyPrimKind.LpUSize }
+        if name == "Float" { return LegacyPrimKind.LpFloat }
+        if name == "Float16" { return LegacyPrimKind.LpFloat16 }
+        if name == "BFloat16" { return LegacyPrimKind.LpBFloat16 }
+        if name == "Float32" { return LegacyPrimKind.LpFloat32 }
+        if name == "Float64" { return LegacyPrimKind.LpFloat64 }
+        if name == "Bool" { return LegacyPrimKind.LpBool }
+        if name == "Char" { return LegacyPrimKind.LpChar }
+        LegacyPrimKind.LpNone
+    }
+
+    pub pure fn is_legacy_any(self) bool
+        ensures result == (self.tag() >= 1u8)
+    {
+        self.tag() >= 1u8
+    }
+
+    pub pure fn is_fixed_width_retired(self) bool
+        ensures result == (self.tag() >= 2u8)
+    {
+        self.tag() >= 2u8
+    }
+
+    /// Canonical fail-closed zero-legacy decision kernel (`E0460` when `true`):
+    ///   - All 18 fixed-width PascalCase primitives (`Int8..Char`) ALWAYS rejected (`true`).
+    ///   - `Int` rejected iff `!in_math_ctx`.
+    ///   - All lowercase primitives, mathematical types, composites, and user types accepted (`false`).
+    pub pure fn is_rejected_legacy(self, in_math_ctx bool) bool
+        ensures self.tag() == 0u8 => !result
+        ensures (self.tag() >= 2u8 && self.tag() <= 19u8) => result
+        ensures self.tag() == 1u8 => result == !in_math_ctx
+    {
+        match self {
+            LegacyPrimKind.LpNone => false
+            LegacyPrimKind.LpInt => !in_math_ctx
+            LegacyPrimKind.LpInt8 | LegacyPrimKind.LpInt16 | LegacyPrimKind.LpInt32
+                | LegacyPrimKind.LpInt64 | LegacyPrimKind.LpISize | LegacyPrimKind.LpUInt8
+                | LegacyPrimKind.LpByte | LegacyPrimKind.LpUInt16 | LegacyPrimKind.LpUInt32
+                | LegacyPrimKind.LpUInt64 | LegacyPrimKind.LpUSize | LegacyPrimKind.LpFloat
+                | LegacyPrimKind.LpFloat16 | LegacyPrimKind.LpBFloat16 | LegacyPrimKind.LpFloat32
+                | LegacyPrimKind.LpFloat64 | LegacyPrimKind.LpBool | LegacyPrimKind.LpChar => true
+        }
+    }
+
+    pub pure fn canonical_replacement(self) Text
+        ensures self.tag() == 0u8 => result == ""
+    {
+        match self {
+            LegacyPrimKind.LpNone => ""
+            LegacyPrimKind.LpInt => "int"
+            LegacyPrimKind.LpInt8 => "i8"
+            LegacyPrimKind.LpInt16 => "i16"
+            LegacyPrimKind.LpInt32 => "i32"
+            LegacyPrimKind.LpInt64 => "i64"
+            LegacyPrimKind.LpISize => "isize"
+            LegacyPrimKind.LpUInt8 => "u8"
+            LegacyPrimKind.LpByte => "byte"
+            LegacyPrimKind.LpUInt16 => "u16"
+            LegacyPrimKind.LpUInt32 => "u32"
+            LegacyPrimKind.LpUInt64 => "u64"
+            LegacyPrimKind.LpUSize => "usize"
+            LegacyPrimKind.LpFloat => "float"
+            LegacyPrimKind.LpFloat16 => "f16"
+            LegacyPrimKind.LpBFloat16 => "bf16"
+            LegacyPrimKind.LpFloat32 => "f32"
+            LegacyPrimKind.LpFloat64 => "f64"
+            LegacyPrimKind.LpBool => "bool"
+            LegacyPrimKind.LpChar => "char"
+        }
+    }
+
+    pub pure fn legacy_name(self) Text
+        ensures self.tag() == 0u8 => result == ""
+    {
+        match self {
+            LegacyPrimKind.LpNone => ""
+            LegacyPrimKind.LpInt => "Int"
+            LegacyPrimKind.LpInt8 => "Int8"
+            LegacyPrimKind.LpInt16 => "Int16"
+            LegacyPrimKind.LpInt32 => "Int32"
+            LegacyPrimKind.LpInt64 => "Int64"
+            LegacyPrimKind.LpISize => "ISize"
+            LegacyPrimKind.LpUInt8 => "UInt8"
+            LegacyPrimKind.LpByte => "Byte"
+            LegacyPrimKind.LpUInt16 => "UInt16"
+            LegacyPrimKind.LpUInt32 => "UInt32"
+            LegacyPrimKind.LpUInt64 => "UInt64"
+            LegacyPrimKind.LpUSize => "USize"
+            LegacyPrimKind.LpFloat => "Float"
+            LegacyPrimKind.LpFloat16 => "Float16"
+            LegacyPrimKind.LpBFloat16 => "BFloat16"
+            LegacyPrimKind.LpFloat32 => "Float32"
+            LegacyPrimKind.LpFloat64 => "Float64"
+            LegacyPrimKind.LpBool => "Bool"
+            LegacyPrimKind.LpChar => "Char"
+        }
+    }
+}
+
+/// True iff `name` is one of the 18 unconditionally retired PascalCase machine primitive names.
+pub pure fn is_retired_legacy_prim_name(name Text) bool
+    ensures name.len() == 0 => !result
+{
+    if name.len() == 0 {
+        return false
+    }
+    LegacyPrimKind.from_name(name).is_fixed_width_retired()
+}
+
+/// True iff `name` is rejected with `E0460` in context `in_math_ctx`.
+pub pure fn is_retired_legacy_prim_in_context(name Text, in_math_ctx bool) bool
+    ensures name.len() == 0 => !result
+{
+    if name.len() == 0 {
+        return false
+    }
+    LegacyPrimKind.from_name(name).is_rejected_legacy(in_math_ctx)
+}
+
+/// Pure tag-based decision kernel for formal verification (`taut-kernel` + `taut-lean --strict`):
+///   `kind_tag == 0` -> accepted (`false`)
+///   `kind_tag == 1` (`Int`) -> rejected iff `!in_math_ctx`
+///   `kind_tag in 2..=19` (18 retired PascalCase primitives) -> always rejected (`true`).
+@verify.checkfree
+pub pure fn zero_legacy_tag_is_rejected(kind_tag int, in_math_ctx bool) bool
+    requires kind_tag >= 0 && kind_tag <= 19
+    ensures kind_tag == 0 => !result
+    ensures (kind_tag >= 2 && kind_tag <= 19) => result
+    ensures kind_tag == 1 => result == !in_math_ctx
+{
+    if kind_tag == 0 {
+        false
+    } else if kind_tag == 1 {
+        !in_math_ctx
+    } else {
+        true
+    }
+}
+
+pub record ZeroLegacyPrimGuard {}
+
+impl ZeroLegacyPrimGuard {
+    pure fn emit_e0460(lp LegacyPrimKind, ctx_desc Text, sp syntax.Span, inout diags List[Diag]) {
+        let leg = lp.legacy_name()
+        let rep = lp.canonical_replacement()
+        let msg = if lp.tag() == LegacyPrimKind.LpInt.tag() {
+            "retired legacy primitive `Int` in runtime " ++ ctx_desc
+            ++ " (D-90 zero-legacy): use lowercase `int` for 64-bit machine integers; `Int` is reserved for unbounded mathematical integers in `proof`/`ghost`/`SpecView` contexts"
+        } else {
+            "retired legacy PascalCase machine primitive `" ++ leg ++ "` in " ++ ctx_desc
+            ++ " (D-90 zero-legacy): use canonical lowercase `" ++ rep ++ "`"
+        }
+        let hint = "replace `" ++ leg ++ "` with `" ++ rep ++ "`"
+        diags.push(Diag.new(DiagCode.E0460, msg, hint, sp))
+    }
+
+    pure fn check_ident_as_type_or_target(
+        raw_name Text,
+        in_math_ctx bool,
+        ctx_desc Text,
+        sp syntax.Span,
+        inout diags List[Diag]
+    ) {
+        let leaf = strip_mod_qual_name(raw_name.trim())
+        let lp = LegacyPrimKind.from_name(leaf)
+        if lp.is_rejected_legacy(in_math_ctx) {
+            ZeroLegacyPrimGuard.emit_e0460(lp, ctx_desc, sp, diags)
+        }
+    }
+
+    pure fn check_type_id(
+        arena syntax.AstArena,
+        tid syntax.TypeId,
+        in_math_ctx bool,
+        inout diags List[Diag],
+        depth int
+    ) {
+        if depth > 24 || !tid.is_some() {
+            return
+        }
+        let idx = tid.raw() - 1
+        if idx < 0 || idx >= arena.types.len() {
+            return
+        }
+        let tn = arena.types[idx]
+        var child_math = in_math_ctx
+        match tn.kind {
+            syntax.TypeKind.TyNamed => {
+                let leaf = strip_mod_qual_name(tn.name.trim())
+                if leaf == "SpecView" {
+                    child_math = true
+                } else {
+                    let lp = LegacyPrimKind.from_name(leaf)
+                    if lp.is_rejected_legacy(in_math_ctx) {
+                        ZeroLegacyPrimGuard.emit_e0460(lp, "type annotation", tn.span, diags)
+                    }
+                }
+            }
+            syntax.TypeKind.TyTuple | syntax.TypeKind.TyArray | syntax.TypeKind.TyFn
+                | syntax.TypeKind.TyDyn | syntax.TypeKind.TyInferred => {}
+        }
+        var ai = 0
+        while ai < tn.args.len()
+            invariant ai >= 0
+        {
+            ZeroLegacyPrimGuard.check_type_id(arena, tn.args[ai], child_math, diags, v_inc(depth))
+            ai = v_inc(ai)
+        }
+        var gi = 0
+        while gi < tn.generic_args.len()
+            invariant gi >= 0
+        {
+            let ga = tn.generic_args[gi]
+            if ga.ty.is_some() {
+                ZeroLegacyPrimGuard.check_type_id(arena, ga.ty, child_math, diags, v_inc(depth))
+            }
+            gi = v_inc(gi)
+        }
+        if tn.ret_ty.is_some() {
+            ZeroLegacyPrimGuard.check_type_id(arena, tn.ret_ty, child_math, diags, v_inc(depth))
+        }
+        if tn.arr_len.is_some() {
+            ZeroLegacyPrimGuard.check_expr(arena, tn.arr_len, child_math, [], diags, v_inc(depth))
+        }
+    }
+
+    pure fn check_attr_type_args(
+        arena syntax.AstArena,
+        attrs List[syntax.AttrNode],
+        inout diags List[Diag],
+        depth int
+    ) {
+        if depth > 16 {
+            return
+        }
+        var ai = 0
+        while ai < attrs.len()
+            invariant ai >= 0
+        {
+            let a = attrs[ai]
+            if a.path.match("ffi.repr" | "std.ffi.repr" | "repr") && a.args.len() > 0 {
+                match arena_get_expr(arena, a.args[0]) {
+                    Some(en) => {
+                        if en.kind.tag() == syntax.ExprKind.ExIdent.tag() {
+                            ZeroLegacyPrimGuard.check_ident_as_type_or_target(
+                                en.text, false, "`@ffi.repr(...)` attribute", en.span, diags
+                            )
+                        }
+                    }
+                    None => {}
+                }
+            } else if a.path.match("gpu.specialize" | "std.gpu.specialize") {
+                var gi = 0
+                while gi < a.args.len()
+                    invariant gi >= 0
+                {
+                    match arena_get_expr(arena, a.args[gi]) {
+                        Some(en) => {
+                            if en.kind.tag() == syntax.ExprKind.ExIdent.tag() {
+                                ZeroLegacyPrimGuard.check_ident_as_type_or_target(
+                                    en.text, false, "`@gpu.specialize(...)` attribute", en.span, diags
+                                )
+                            }
+                        }
+                        None => {}
+                    }
+                    gi = v_inc(gi)
+                }
+            } else if a.path == "file" {
+                var fi = 0
+                while fi < a.args.len()
+                    invariant fi >= 0
+                {
+                    match arena_get_expr(arena, a.args[fi]) {
+                        Some(en) => {
+                            if en.kind.tag() == syntax.ExprKind.ExMethodCall.tag()
+                                && en.text == "repr" && en.args.len() > 0 {
+                                match arena_get_expr(arena, en.args[0]) {
+                                    Some(rn) => {
+                                        if rn.kind.tag() == syntax.ExprKind.ExIdent.tag() {
+                                            ZeroLegacyPrimGuard.check_ident_as_type_or_target(
+                                                rn.text, false, "`@file(ffi.repr(...))` attribute", rn.span, diags
+                                            )
+                                        }
+                                    }
+                                    None => {}
+                                }
+                            }
+                        }
+                        None => {}
+                    }
+                    fi = v_inc(fi)
+                }
+            }
+            ai = v_inc(ai)
+        }
+    }
+
+    pure fn check_generic_params(
+        arena syntax.AstArena,
+        gparams List[syntax.GenericParamNode],
+        in_math_ctx bool,
+        inout diags List[Diag],
+        depth int
+    ) {
+        var i = 0
+        while i < gparams.len()
+            invariant i >= 0
+        {
+            let gp = gparams[i]
+            if gp.const_ty.is_some() {
+                ZeroLegacyPrimGuard.check_type_id(arena, gp.const_ty, in_math_ctx, diags, v_inc(depth))
+            }
+            if gp.def_type.is_some() {
+                ZeroLegacyPrimGuard.check_type_id(arena, gp.def_type, in_math_ctx, diags, v_inc(depth))
+            }
+            if gp.def_expr.is_some() {
+                ZeroLegacyPrimGuard.check_expr(arena, gp.def_expr, in_math_ctx, [], diags, v_inc(depth))
+            }
+            i = v_inc(i)
+        }
+    }
+
+    pure fn check_expr_generic_args(
+        arena syntax.AstArena,
+        en syntax.ExprNode,
+        in_math_ctx bool,
+        shadowed List[Text],
+        inout diags List[Diag],
+        depth int
+    ) {
+        var ti = 0
+        while ti < en.type_args.len()
+            invariant ti >= 0
+        {
+            ZeroLegacyPrimGuard.check_type_id(arena, en.type_args[ti], in_math_ctx, diags, v_inc(depth))
+            ti = v_inc(ti)
+        }
+        var gi = 0
+        while gi < en.generic_args.len()
+            invariant gi >= 0
+        {
+            let ga = en.generic_args[gi]
+            if ga.ty.is_some() {
+                ZeroLegacyPrimGuard.check_type_id(arena, ga.ty, in_math_ctx, diags, v_inc(depth))
+            }
+            if ga.const_expr.is_some() {
+                ZeroLegacyPrimGuard.check_expr(arena, ga.const_expr, in_math_ctx, shadowed, diags, v_inc(depth))
+            }
+            gi = v_inc(gi)
+        }
+    }
+
+    pure fn is_scalar_static_field_name(member Text) bool {
+        member.match("type" | "MIN" | "MAX" | "BITS" | "ZERO" | "ONE" | "NAN" | "INFINITY" | "NEG_INFINITY" | "EPSILON")
+    }
+
+    pure fn check_expr(
+        arena syntax.AstArena,
+        eid syntax.ExprId,
+        in_math_ctx bool,
+        shadowed List[Text],
+        inout diags List[Diag],
+        depth int
+    ) {
+        if depth > VERIFY_MAX_DEPTH || !eid.is_some() {
+            return
+        }
+        let en = match arena_get_expr(arena, eid) {
+            Some(e) => e
+            None => { return }
+        }
+        ZeroLegacyPrimGuard.check_expr_generic_args(arena, en, in_math_ctx, shadowed, diags, depth)
+        match en.kind {
+            syntax.ExprKind.ExCast => {
+                ZeroLegacyPrimGuard.check_type_id(arena, en.ty, in_math_ctx, diags, v_inc(depth))
+                ZeroLegacyPrimGuard.check_expr(arena, en.lhs, in_math_ctx, shadowed, diags, v_inc(depth))
+            }
+            syntax.ExprKind.ExPackBits => {
+                ZeroLegacyPrimGuard.check_type_id(arena, en.ty, false, diags, v_inc(depth))
+                var ai = 0
+                while ai < en.args.len()
+                    invariant ai >= 0
+                {
+                    ZeroLegacyPrimGuard.check_expr(arena, en.args[ai], in_math_ctx, shadowed, diags, v_inc(depth))
+                    ai = v_inc(ai)
+                }
+            }
+            syntax.ExprKind.ExMethodCall => {
+                match arena_get_expr(arena, en.lhs) {
+                    Some(ln) => {
+                        if ln.kind.tag() == syntax.ExprKind.ExIdent.tag()
+                            && !list_has_text(shadowed, ln.text) {
+                            ZeroLegacyPrimGuard.check_ident_as_type_or_target(
+                                ln.text, in_math_ctx, "static call `" ++ ln.text ++ "." ++ en.text ++ "(...)`", ln.span, diags
+                            )
+                        }
+                    }
+                    None => {}
+                }
+                ZeroLegacyPrimGuard.check_expr(arena, en.lhs, in_math_ctx, shadowed, diags, v_inc(depth))
+                var ai = 0
+                while ai < en.args.len()
+                    invariant ai >= 0
+                {
+                    ZeroLegacyPrimGuard.check_expr(arena, en.args[ai], in_math_ctx, shadowed, diags, v_inc(depth))
+                    ai = v_inc(ai)
+                }
+            }
+            syntax.ExprKind.ExField => {
+                match arena_get_expr(arena, en.lhs) {
+                    Some(ln) => {
+                        if ln.kind.tag() == syntax.ExprKind.ExIdent.tag()
+                            && !list_has_text(shadowed, ln.text)
+                            && ZeroLegacyPrimGuard.is_scalar_static_field_name(en.text) {
+                            ZeroLegacyPrimGuard.check_ident_as_type_or_target(
+                                ln.text,
+                                if en.text == "type" { false } else { in_math_ctx },
+                                "scalar projection `" ++ ln.text ++ "." ++ en.text ++ "`",
+                                ln.span,
+                                diags
+                            )
+                        }
+                    }
+                    None => {}
+                }
+                ZeroLegacyPrimGuard.check_expr(arena, en.lhs, in_math_ctx, shadowed, diags, v_inc(depth))
+            }
+            syntax.ExprKind.ExLambda => {
+                var pi = 0
+                while pi < en.param_types.len()
+                    invariant pi >= 0
+                {
+                    ZeroLegacyPrimGuard.check_type_id(arena, en.param_types[pi], in_math_ctx, diags, v_inc(depth))
+                    pi = v_inc(pi)
+                }
+                if en.ty.is_some() {
+                    ZeroLegacyPrimGuard.check_type_id(arena, en.ty, in_math_ctx, diags, v_inc(depth))
+                }
+                var lam_sh = shadowed
+                var ni = 0
+                while ni < en.arg_names.len()
+                    invariant ni >= 0
+                {
+                    if !en.arg_names[ni].is_empty() && !list_has_text(lam_sh, en.arg_names[ni]) {
+                        lam_sh.push(en.arg_names[ni])
+                    }
+                    ni = v_inc(ni)
+                }
+                if en.lhs.is_some() {
+                    ZeroLegacyPrimGuard.check_expr(arena, en.lhs, in_math_ctx, lam_sh, diags, v_inc(depth))
+                }
+                if en.stmts.len() > 0 {
+                    ZeroLegacyPrimGuard.check_stmts(arena, en.stmts, in_math_ctx, lam_sh, diags, v_inc(depth))
+                }
+            }
+            syntax.ExprKind.ExForall | syntax.ExprKind.ExExists => {
+                if en.ty.is_some() {
+                    ZeroLegacyPrimGuard.check_type_id(arena, en.ty, in_math_ctx, diags, v_inc(depth))
+                }
+                var pi = 0
+                while pi < en.param_types.len()
+                    invariant pi >= 0
+                {
+                    ZeroLegacyPrimGuard.check_type_id(arena, en.param_types[pi], in_math_ctx, diags, v_inc(depth))
+                    pi = v_inc(pi)
+                }
+                if en.lhs.is_some() {
+                    ZeroLegacyPrimGuard.check_expr(arena, en.lhs, in_math_ctx, shadowed, diags, v_inc(depth))
+                }
+                if en.rhs.is_some() {
+                    ZeroLegacyPrimGuard.check_expr(arena, en.rhs, in_math_ctx, shadowed, diags, v_inc(depth))
+                }
+                if en.cond.is_some() {
+                    ZeroLegacyPrimGuard.check_expr(arena, en.cond, in_math_ctx, shadowed, diags, v_inc(depth))
+                }
+                if en.stmts.len() > 0 {
+                    ZeroLegacyPrimGuard.check_stmts(arena, en.stmts, in_math_ctx, shadowed, diags, v_inc(depth))
+                }
+            }
+            syntax.ExprKind.ExIf => {
+                ZeroLegacyPrimGuard.check_expr(arena, en.cond, in_math_ctx, shadowed, diags, v_inc(depth))
+                ZeroLegacyPrimGuard.check_stmts(arena, en.stmts, in_math_ctx, shadowed, diags, v_inc(depth))
+                if en.rhs.is_some() {
+                    ZeroLegacyPrimGuard.check_expr(arena, en.rhs, in_math_ctx, shadowed, diags, v_inc(depth))
+                }
+            }
+            syntax.ExprKind.ExMatch => {
+                ZeroLegacyPrimGuard.check_expr(arena, en.lhs, in_math_ctx, shadowed, diags, v_inc(depth))
+                var ai = 0
+                while ai < en.arms.len()
+                    invariant ai >= 0
+                {
+                    let arm = en.arms[ai]
+                    if arm.guard.is_some() {
+                        ZeroLegacyPrimGuard.check_expr(arena, arm.guard, in_math_ctx, shadowed, diags, v_inc(depth))
+                    }
+                    if arm.body.is_some() {
+                        ZeroLegacyPrimGuard.check_expr(arena, arm.body, in_math_ctx, shadowed, diags, v_inc(depth))
+                    }
+                    ai = v_inc(ai)
+                }
+            }
+            syntax.ExprKind.ExBlock | syntax.ExprKind.ExWrapping | syntax.ExprKind.ExUnsafe
+                | syntax.ExprKind.ExComptime => {
+                ZeroLegacyPrimGuard.check_stmts(arena, en.stmts, in_math_ctx, shadowed, diags, v_inc(depth))
+            }
+            syntax.ExprKind.ExCall | syntax.ExprKind.ExRecordLit | syntax.ExprKind.ExTuple
+                | syntax.ExprKind.ExList | syntax.ExprKind.ExArrayRepeat | syntax.ExprKind.ExFStr
+                | syntax.ExprKind.ExMacroCall => {
+                if en.lhs.is_some() {
+                    ZeroLegacyPrimGuard.check_expr(arena, en.lhs, in_math_ctx, shadowed, diags, v_inc(depth))
+                }
+                var ai = 0
+                while ai < en.args.len()
+                    invariant ai >= 0
+                {
+                    ZeroLegacyPrimGuard.check_expr(arena, en.args[ai], in_math_ctx, shadowed, diags, v_inc(depth))
+                    ai = v_inc(ai)
+                }
+            }
+            syntax.ExprKind.ExBinary | syntax.ExprKind.ExImplies | syntax.ExprKind.ExRange
+                | syntax.ExprKind.ExCoalesce | syntax.ExprKind.ExIndex => {
+                ZeroLegacyPrimGuard.check_expr(arena, en.lhs, in_math_ctx, shadowed, diags, v_inc(depth))
+                ZeroLegacyPrimGuard.check_expr(arena, en.rhs, in_math_ctx, shadowed, diags, v_inc(depth))
+            }
+            syntax.ExprKind.ExSlice => {
+                ZeroLegacyPrimGuard.check_expr(arena, en.lhs, in_math_ctx, shadowed, diags, v_inc(depth))
+                if en.rhs.is_some() {
+                    ZeroLegacyPrimGuard.check_expr(arena, en.rhs, in_math_ctx, shadowed, diags, v_inc(depth))
+                }
+                if en.cond.is_some() {
+                    ZeroLegacyPrimGuard.check_expr(arena, en.cond, in_math_ctx, shadowed, diags, v_inc(depth))
+                }
+            }
+            syntax.ExprKind.ExUnary | syntax.ExprKind.ExTry | syntax.ExprKind.ExAwait
+                | syntax.ExprKind.ExTupleIdx | syntax.ExprKind.ExOld | syntax.ExprKind.ExUnquote => {
+                ZeroLegacyPrimGuard.check_expr(arena, en.lhs, in_math_ctx, shadowed, diags, v_inc(depth))
+            }
+            syntax.ExprKind.ExInt | syntax.ExprKind.ExFloat | syntax.ExprKind.ExBool
+                | syntax.ExprKind.ExStr | syntax.ExprKind.ExCStr | syntax.ExprKind.ExByteStr
+                | syntax.ExprKind.ExIdent | syntax.ExprKind.ExQuote | syntax.ExprKind.ExBreak
+                | syntax.ExprKind.ExContinue => {}
+        }
+    }
+
+    pure fn check_stmts(
+        arena syntax.AstArena,
+        stmts List[syntax.StmtId],
+        in_math_ctx bool,
+        shadowed List[Text],
+        inout diags List[Diag],
+        depth int
+    ) {
+        if depth > VERIFY_MAX_DEPTH {
+            return
+        }
+        var cur_sh = shadowed
+        var i = 0
+        while i < stmts.len()
+            invariant i >= 0
+        {
+            match arena_get_stmt(arena, stmts[i]) {
+                Some(st) => {
+                    match st.kind {
+                        syntax.StmtKind.StGhost | syntax.StmtKind.StProof => {
+                            if st.lhs.is_some() {
+                                ZeroLegacyPrimGuard.check_expr(arena, st.lhs, true, cur_sh, diags, v_inc(depth))
+                            }
+                            if st.expr.is_some() {
+                                ZeroLegacyPrimGuard.check_expr(arena, st.expr, true, cur_sh, diags, v_inc(depth))
+                            }
+                            ZeroLegacyPrimGuard.check_stmts(arena, st.body, true, cur_sh, diags, v_inc(depth))
+                        }
+                        syntax.StmtKind.StAssert => {
+                            if st.expr.is_some() {
+                                ZeroLegacyPrimGuard.check_expr(arena, st.expr, in_math_ctx, cur_sh, diags, v_inc(depth))
+                            }
+                            if st.body.len() > 0 {
+                                ZeroLegacyPrimGuard.check_stmts(arena, st.body, true, cur_sh, diags, v_inc(depth))
+                            }
+                        }
+                        syntax.StmtKind.StLet | syntax.StmtKind.StVar => {
+                            if st.ty.is_some() {
+                                ZeroLegacyPrimGuard.check_type_id(arena, st.ty, in_math_ctx, diags, v_inc(depth))
+                            }
+                            if st.expr.is_some() {
+                                ZeroLegacyPrimGuard.check_expr(arena, st.expr, in_math_ctx, cur_sh, diags, v_inc(depth))
+                            }
+                            if !st.name.is_empty() && !list_has_text(cur_sh, st.name) {
+                                cur_sh.push(st.name)
+                            }
+                            if st.else_body.len() > 0 {
+                                ZeroLegacyPrimGuard.check_stmts(arena, st.else_body, in_math_ctx, cur_sh, diags, v_inc(depth))
+                            }
+                        }
+                        syntax.StmtKind.StAssign => {
+                            if st.lhs.is_some() {
+                                ZeroLegacyPrimGuard.check_expr(arena, st.lhs, in_math_ctx, cur_sh, diags, v_inc(depth))
+                            }
+                            if st.expr.is_some() {
+                                ZeroLegacyPrimGuard.check_expr(arena, st.expr, in_math_ctx, cur_sh, diags, v_inc(depth))
+                            }
+                        }
+                        syntax.StmtKind.StReturn | syntax.StmtKind.StExpr | syntax.StmtKind.StDiscard => {
+                            if st.expr.is_some() {
+                                ZeroLegacyPrimGuard.check_expr(arena, st.expr, in_math_ctx, cur_sh, diags, v_inc(depth))
+                            }
+                        }
+                        syntax.StmtKind.StWhile | syntax.StmtKind.StFor => {
+                            if st.expr.is_some() {
+                                ZeroLegacyPrimGuard.check_expr(arena, st.expr, in_math_ctx, cur_sh, diags, v_inc(depth))
+                            }
+                            var ii = 0
+                            while ii < st.invariants.len()
+                                invariant ii >= 0
+                            {
+                                ZeroLegacyPrimGuard.check_expr(arena, st.invariants[ii], in_math_ctx, cur_sh, diags, v_inc(depth))
+                                ii = v_inc(ii)
+                            }
+                            if st.decreases.is_some() {
+                                ZeroLegacyPrimGuard.check_expr(arena, st.decreases, in_math_ctx, cur_sh, diags, v_inc(depth))
+                            }
+                            var body_sh = cur_sh
+                            if !st.name.is_empty() && !list_has_text(body_sh, st.name) {
+                                body_sh.push(st.name)
+                            }
+                            ZeroLegacyPrimGuard.check_stmts(arena, st.body, in_math_ctx, body_sh, diags, v_inc(depth))
+                            if st.else_body.len() > 0 {
+                                ZeroLegacyPrimGuard.check_stmts(arena, st.else_body, in_math_ctx, cur_sh, diags, v_inc(depth))
+                            }
+                        }
+                        syntax.StmtKind.StDefer | syntax.StmtKind.StPhase => {
+                            if st.expr.is_some() {
+                                ZeroLegacyPrimGuard.check_expr(arena, st.expr, in_math_ctx, cur_sh, diags, v_inc(depth))
+                            }
+                            ZeroLegacyPrimGuard.check_stmts(arena, st.body, in_math_ctx, cur_sh, diags, v_inc(depth))
+                        }
+                        syntax.StmtKind.StDecl => {
+                            if st.decl_id.is_some() {
+                                ZeroLegacyPrimGuard.check_decl_id(arena, st.decl_id, in_math_ctx, diags, v_inc(depth))
+                            }
+                        }
+                        syntax.StmtKind.StBreak | syntax.StmtKind.StContinue => {}
+                    }
+                }
+                None => {}
+            }
+            i = v_inc(i)
+        }
+    }
+
+    pure fn check_decl_id(
+        arena syntax.AstArena,
+        did syntax.DeclId,
+        parent_math_ctx bool,
+        inout diags List[Diag],
+        depth int
+    ) {
+        if depth > VERIFY_MAX_DEPTH || !did.is_some() {
+            return
+        }
+        let d = match arena_get_decl(arena, did) {
+            Some(dn) => dn
+            None => { return }
+        }
+        let decl_math = parent_math_ctx || d.is_proof || d.is_ghost
+            || attrs_has(d.attrs, "proof.inductive")
+            || attrs_has(d.attrs, "ghost")
+            || attrs_has(d.attrs, "verify.ghost")
+        ZeroLegacyPrimGuard.check_attr_type_args(arena, d.attrs, diags, depth)
+        ZeroLegacyPrimGuard.check_generic_params(arena, d.generic_params, decl_math, diags, depth)
+
+        match d.kind {
+            syntax.DeclKind.DkFn => {
+                var sh List[Text] = []
+                var pi = 0
+                while pi < d.params.len()
+                    invariant pi >= 0
+                {
+                    let pm = d.params[pi]
+                    if pm.ty.is_some() {
+                        ZeroLegacyPrimGuard.check_type_id(arena, pm.ty, decl_math, diags, v_inc(depth))
+                    }
+                    if pm.def_expr.is_some() {
+                        ZeroLegacyPrimGuard.check_expr(arena, pm.def_expr, decl_math, sh, diags, v_inc(depth))
+                    }
+                    if pm.where_expr.is_some() {
+                        ZeroLegacyPrimGuard.check_expr(arena, pm.where_expr, decl_math, sh, diags, v_inc(depth))
+                    }
+                    if !pm.name.is_empty() && !list_has_text(sh, pm.name) {
+                        sh.push(pm.name)
+                    }
+                    pi = v_inc(pi)
+                }
+                if d.ret_ty.is_some() {
+                    ZeroLegacyPrimGuard.check_type_id(arena, d.ret_ty, decl_math, diags, v_inc(depth))
+                }
+                var ci = 0
+                while ci < d.clauses.len()
+                    invariant ci >= 0
+                {
+                    ZeroLegacyPrimGuard.check_expr(arena, d.clauses[ci], decl_math, sh, diags, v_inc(depth))
+                    ci = v_inc(ci)
+                }
+                if d.body.len() > 0 {
+                    ZeroLegacyPrimGuard.check_stmts(arena, d.body, decl_math, sh, diags, v_inc(depth))
+                }
+            }
+            syntax.DeclKind.DkRecord | syntax.DeclKind.DkUnion => {
+                var fi = 0
+                while fi < d.fields.len()
+                    invariant fi >= 0
+                {
+                    let f = d.fields[fi]
+                    let f_math = decl_math || f.is_ghost
+                    ZeroLegacyPrimGuard.check_attr_type_args(arena, f.attrs, diags, v_inc(depth))
+                    if f.ty.is_some() {
+                        ZeroLegacyPrimGuard.check_type_id(arena, f.ty, f_math, diags, v_inc(depth))
+                    }
+                    if f.pred.is_some() {
+                        ZeroLegacyPrimGuard.check_expr(arena, f.pred, f_math, [], diags, v_inc(depth))
+                    }
+                    if f.def_expr.is_some() {
+                        ZeroLegacyPrimGuard.check_expr(arena, f.def_expr, f_math, [], diags, v_inc(depth))
+                    }
+                    fi = v_inc(fi)
+                }
+                var ci = 0
+                while ci < d.clauses.len()
+                    invariant ci >= 0
+                {
+                    ZeroLegacyPrimGuard.check_expr(arena, d.clauses[ci], decl_math, [], diags, v_inc(depth))
+                    ci = v_inc(ci)
+                }
+            }
+            syntax.DeclKind.DkEnum => {
+                // Variant names (`enum E { Int, Bool }`) are NEVER checked; only payload & record-variant field types!
+                var vi = 0
+                while vi < d.variants.len()
+                    invariant vi >= 0
+                {
+                    let v = d.variants[vi]
+                    ZeroLegacyPrimGuard.check_attr_type_args(arena, v.attrs, diags, v_inc(depth))
+                    var pi = 0
+                    while pi < v.payload.len()
+                        invariant pi >= 0
+                    {
+                        ZeroLegacyPrimGuard.check_type_id(arena, v.payload[pi], decl_math, diags, v_inc(depth))
+                        pi = v_inc(pi)
+                    }
+                    var fi = 0
+                    while fi < v.fields.len()
+                        invariant fi >= 0
+                    {
+                        let vf = v.fields[fi]
+                        let vf_math = decl_math || vf.is_ghost
+                        if vf.ty.is_some() {
+                            ZeroLegacyPrimGuard.check_type_id(arena, vf.ty, vf_math, diags, v_inc(depth))
+                        }
+                        fi = v_inc(fi)
+                    }
+                    if v.ret_ty.is_some() {
+                        ZeroLegacyPrimGuard.check_type_id(arena, v.ret_ty, decl_math, diags, v_inc(depth))
+                    }
+                    vi = v_inc(vi)
+                }
+            }
+            syntax.DeclKind.DkImpl => {
+                if !d.name.is_empty() {
+                    ZeroLegacyPrimGuard.check_ident_as_type_or_target(
+                        d.name, decl_math, "`impl` target type", d.span, diags
+                    )
+                }
+                if d.ret_ty.is_some() {
+                    ZeroLegacyPrimGuard.check_type_id(arena, d.ret_ty, decl_math, diags, v_inc(depth))
+                }
+                if d.trait_ty.is_some() {
+                    ZeroLegacyPrimGuard.check_type_id(arena, d.trait_ty, decl_math, diags, v_inc(depth))
+                }
+                var mi = 0
+                while mi < d.methods.len()
+                    invariant mi >= 0
+                {
+                    ZeroLegacyPrimGuard.check_decl_id(arena, d.methods[mi], decl_math, diags, v_inc(depth))
+                    mi = v_inc(mi)
+                }
+            }
+            syntax.DeclKind.DkTrait | syntax.DeclKind.DkExtern => {
+                var mi = 0
+                while mi < d.methods.len()
+                    invariant mi >= 0
+                {
+                    ZeroLegacyPrimGuard.check_decl_id(arena, d.methods[mi], decl_math, diags, v_inc(depth))
+                    mi = v_inc(mi)
+                }
+            }
+            syntax.DeclKind.DkTypeAlias => {
+                if d.ret_ty.is_some() {
+                    ZeroLegacyPrimGuard.check_type_id(arena, d.ret_ty, decl_math, diags, v_inc(depth))
+                }
+                var ci = 0
+                while ci < d.clauses.len()
+                    invariant ci >= 0
+                {
+                    ZeroLegacyPrimGuard.check_expr(arena, d.clauses[ci], decl_math, [], diags, v_inc(depth))
+                    ci = v_inc(ci)
+                }
+            }
+            syntax.DeclKind.DkConst | syntax.DeclKind.DkStaticVar => {
+                if d.ret_ty.is_some() {
+                    ZeroLegacyPrimGuard.check_type_id(arena, d.ret_ty, decl_math, diags, v_inc(depth))
+                }
+                if d.expr.is_some() {
+                    ZeroLegacyPrimGuard.check_expr(arena, d.expr, decl_math, [], diags, v_inc(depth))
+                }
+            }
+            syntax.DeclKind.DkComptime => {
+                if d.body.len() > 0 {
+                    ZeroLegacyPrimGuard.check_stmts(arena, d.body, decl_math, [], diags, v_inc(depth))
+                }
+            }
+            syntax.DeclKind.DkImport | syntax.DeclKind.DkMacro | syntax.DeclKind.DkAttr
+                | syntax.DeclKind.DkMacroCall => {}
+        }
+    }
+
+    /// Runs the fail-closed Zero-Legacy `E0460` cutover guard across all declarations in `prog`.
+    pub pure fn check_program(
+        arena syntax.AstArena,
+        prog syntax.ProgramNode,
+        is_defining_std_proof_pkg bool,
+        inout diags List[Diag]
+    )
+        ensures prog.decls.len() == 0 => diags.len() == old(diags.len())
+    {
+        if prog.decls.len() == 0 {
+            return
+        }
+        var i = 0
+        while i < prog.decls.len()
+            invariant i >= 0
+        {
+            ZeroLegacyPrimGuard.check_decl_id(arena, prog.decls[i], is_defining_std_proof_pkg, diags, 0)
+            i = v_inc(i)
+        }
+    }
+}

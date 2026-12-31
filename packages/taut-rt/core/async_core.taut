@@ -15,32 +15,32 @@ import std.ffi
 import std.mem
 import std.verify
 
-const ASYNC_SUSP_EX_SLOTS Int = 16
+const ASYNC_SUSP_EX_SLOTS int = 16
 
-@static_global var g_async_susp_next_slot Int = 0
-@static_global var g_async_susp_overflow Int = 0
-@static_global var g_async_susp_s0 Int = 0
-@static_global var g_async_susp_s1 Int = 0
-@static_global var g_async_susp_s2 Int = 0
-@static_global var g_async_susp_s3 Int = 0
-@static_global var g_async_susp_s4 Int = 0
-@static_global var g_async_susp_s5 Int = 0
-@static_global var g_async_susp_s6 Int = 0
-@static_global var g_async_susp_s7 Int = 0
-@static_global var g_async_susp_s8 Int = 0
-@static_global var g_async_susp_s9 Int = 0
-@static_global var g_async_susp_s10 Int = 0
-@static_global var g_async_susp_s11 Int = 0
-@static_global var g_async_susp_s12 Int = 0
-@static_global var g_async_susp_s13 Int = 0
-@static_global var g_async_susp_s14 Int = 0
-@static_global var g_async_susp_s15 Int = 0
+@static_global var g_async_susp_next_slot int = 0
+@static_global var g_async_susp_overflow int = 0
+@static_global var g_async_susp_s0 int = 0
+@static_global var g_async_susp_s1 int = 0
+@static_global var g_async_susp_s2 int = 0
+@static_global var g_async_susp_s3 int = 0
+@static_global var g_async_susp_s4 int = 0
+@static_global var g_async_susp_s5 int = 0
+@static_global var g_async_susp_s6 int = 0
+@static_global var g_async_susp_s7 int = 0
+@static_global var g_async_susp_s8 int = 0
+@static_global var g_async_susp_s9 int = 0
+@static_global var g_async_susp_s10 int = 0
+@static_global var g_async_susp_s11 int = 0
+@static_global var g_async_susp_s12 int = 0
+@static_global var g_async_susp_s13 int = 0
+@static_global var g_async_susp_s14 int = 0
+@static_global var g_async_susp_s15 int = 0
 
 // Per-thread cached slot: 0 = uninitialized, 1..=16 = exclusive slot (id - 1), 17 = shared overflow.
-@thread_local var tls_async_susp_slot Int = 0
+@thread_local var tls_async_susp_slot int = 0
 
 @mem.no_heap
-pub pure fn rt_async_susp_slot_class(raw_id Int) Int
+pub pure fn rt_async_susp_slot_class(raw_id int) int
     requires raw_id >= 0
     ensures 1 <= result && result <= 17
     ensures raw_id < 16 => result == raw_id + 1
@@ -88,7 +88,7 @@ pub fn rt_async_on_suspend_abi() {
 
 @mem.no_heap
 @ffi.export("taut_async_suspends_count")
-pub fn rt_async_suspends_count() Int {
+pub fn rt_async_suspends_count() int {
     unsafe {
         let a = atomic_load_raw(static_addr(g_async_susp_s0), 0)
         .wrapping_add(atomic_load_raw(static_addr(g_async_susp_s1), 0))
@@ -110,11 +110,11 @@ pub fn rt_async_suspends_count() Int {
     }
 }
 
-const TAG_ASYNC_FRAME Int = 6
+const TAG_ASYNC_FRAME int = 6
 
 @mem.no_heap
 @ffi.export("taut_async_yield_poll")
-pub fn rt_async_yield_poll(frame_raw Int) Int
+pub fn rt_async_yield_poll(frame_raw int) int
     ensures result == 0 || result == 1
 {
     let frame = AsyncFramePtr.from(frame_raw)
@@ -135,14 +135,14 @@ pub fn rt_async_yield_poll(frame_raw Int) Int
 
 @mem.no_heap
 @ffi.export("taut_async_yield_poll_ptr_abi")
-pub fn rt_async_yield_poll_ptr_abi() Int {
-    unsafe { c_fn_ptr(rt_async_yield_poll).as(Int) }
+pub fn rt_async_yield_poll_ptr_abi() int {
+    unsafe { c_fn_ptr(rt_async_yield_poll).as(int) }
 }
 
 @mem.no_heap
 @ffi.export("taut_async_frame_alloc")
 @lean_model("proofs/lean4/TautRtRuntimeSoundness.lean#thm_core_async_frame_slots_min4")
-pub fn rt_async_frame_alloc(total_slots Int, poll_fn_ptr RawAddr) Int {
+pub fn rt_async_frame_alloc(total_slots int, poll_fn_ptr RawAddr) int {
     let slots = if total_slots < 4 { 4 } else { total_slots }
     let f = AsyncFramePtr.from(rt_rc_alloc(TAG_ASYNC_FRAME, slots))
     let obj = f.as_obj()
@@ -155,7 +155,7 @@ pub fn rt_async_frame_alloc(total_slots Int, poll_fn_ptr RawAddr) Int {
 @mem.no_heap
 @ffi.export("taut_async_frame_alloc_overflow")
 @lean_model("proofs/lean4/TautRtRuntimeSoundness.lean#thm_core_async_frame_slots_min4")
-pub fn rt_async_frame_alloc_overflow(total_slots Int, poll_fn_ptr RawAddr, bitmap_ptr RawAddr) Int {
+pub fn rt_async_frame_alloc_overflow(total_slots int, poll_fn_ptr RawAddr, bitmap_ptr RawAddr) int {
     let slots = if total_slots < 4 { 4 } else { total_slots }
     let f = AsyncFramePtr.from(rt_rc_alloc_overflow(TAG_ASYNC_FRAME, slots, bitmap_ptr))
     let obj = f.as_obj()
@@ -168,7 +168,7 @@ pub fn rt_async_frame_alloc_overflow(total_slots Int, poll_fn_ptr RawAddr, bitma
 @mem.no_heap
 @ffi.export("taut_async_yield_create")
 @lean_model("proofs/lean4/TautRtRuntimeSoundness.lean#thm_core_async_frame_slots_min4")
-pub fn rt_async_yield_create(val Int) Int {
+pub fn rt_async_yield_create(val int) int {
     let poll_ptr = RawAddr.from(rt_async_yield_poll_ptr_abi())
     let f = AsyncFramePtr.from(rt_async_frame_alloc(5, poll_ptr))
     let obj = f.as_obj()
@@ -180,7 +180,7 @@ pub fn rt_async_yield_create(val Int) Int {
 
 @mem.no_heap
 @ffi.export("taut_async_poll_frame")
-pub fn rt_async_poll_frame(frame_raw Int) Int {
+pub fn rt_async_poll_frame(frame_raw int) int {
     let frame = AsyncFramePtr.from(frame_raw)
     if frame.is_null() { return 1 }
     let pp = RawAddr.from(frame.as_obj().slot_addr(1).rd_i64())
@@ -190,7 +190,7 @@ pub fn rt_async_poll_frame(frame_raw Int) Int {
 
 @mem.no_heap
 @ffi.export("taut_async_take_result")
-pub fn rt_async_take_result(frame_raw Int) Int
+pub fn rt_async_take_result(frame_raw int) int
     ensures frame_raw == 0 => result == 0
 {
     if frame_raw == 0 { return 0 }
@@ -203,7 +203,7 @@ pub fn rt_async_take_result(frame_raw Int) Int
 
 @mem.no_heap
 @ffi.export("taut_async_wait_hint")
-pub fn rt_async_wait_hint(frame_raw Int) Int
+pub fn rt_async_wait_hint(frame_raw int) int
     ensures frame_raw == 0 => result == 0
 {
     if frame_raw == 0 { return 0 }

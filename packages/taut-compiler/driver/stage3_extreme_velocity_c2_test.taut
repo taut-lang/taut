@@ -17,7 +17,7 @@ import taut_compiler.syntax
 import taut_compiler_driver.spec
 import taut_verify_pure as tv
 
-fn c2t_write_file(path Text, content Text) Bool {
+fn c2t_write_file(path Text, content Text) bool {
     let dir = loader.PathUtil.parent_dir(path)
     if !dir.is_empty() && !fs.is_dir(dir) {
         if !fs.mkdir_all(dir) { return false }
@@ -25,7 +25,7 @@ fn c2t_write_file(path Text, content Text) Bool {
     fs.write(path, content).is_ok()
 }
 
-fn c2t_flip_byte(src Bytes, idx Int) Bytes {
+fn c2t_flip_byte(src Bytes, idx int) Bytes {
     var out = Bytes.with_capacity(src.len())
     var i = 0
     while i < src.len()
@@ -43,7 +43,7 @@ fn c2t_flip_byte(src Bytes, idx Int) Bytes {
     out
 }
 
-fn c2t_slice_bytes(src Bytes, new_len Int) Bytes {
+fn c2t_slice_bytes(src Bytes, new_len int) Bytes {
     let cap = if new_len > 0 { new_len } else { 0 }
     var out = Bytes.with_capacity(cap)
     var i = 0
@@ -258,35 +258,35 @@ fn test_c2_pillar1_cov_replay_json_fallback_and_fn_body_incremental_replay() {
     let root = "/tmp/taut_c2_p1_" ++ text.from_int(time.monotonic_ns())
     let cdir = loader.PathUtil.join(root, "cache")
     let fpath = loader.PathUtil.join(root, "app.taut")
-    let src_v1 = """pub pure fn f_leaf(x Int) Int
+    let src_v1 = """pub pure fn f_leaf(x int) int
     requires x >= 0 && x <= 100
     ensures result >= 1 && result <= 101
 {
     x + 1
 }
 
-pub pure fn f_caller(x Int) Int
+pub pure fn f_caller(x int) int
     requires x >= 0 && x <= 100
     ensures result >= 2 && result <= 102
 {
     f_leaf(x) + 1
 }
 
-pub pure fn f_indep1(x Int) Int
+pub pure fn f_indep1(x int) int
     requires x >= 0 && x <= 50
     ensures result >= 0 && result <= 100
 {
     x + x
 }
 
-pub pure fn f_indep2(x Int) Int
+pub pure fn f_indep2(x int) int
     requires x >= 0 && x <= 50
     ensures result >= 0 && result <= 50
 {
     x
 }
 
-pub pure fn f_indep3(x Int) Int
+pub pure fn f_indep3(x int) int
     requires x >= 1 && x <= 50
     ensures result >= 0 && result <= 49
 {
@@ -346,35 +346,35 @@ pub pure fn f_indep3(x Int) Int
     assert has_bin_tm
 
     // Edit ONLY `f_indep1` body -> unchanged functions replay via prev `.tautmeta.bin` / `.tautfn.bin`, ONLY 1 fn re-verified!
-    let src_v2 = """pub pure fn f_leaf(x Int) Int
+    let src_v2 = """pub pure fn f_leaf(x int) int
     requires x >= 0 && x <= 100
     ensures result >= 1 && result <= 101
 {
     x + 1
 }
 
-pub pure fn f_caller(x Int) Int
+pub pure fn f_caller(x int) int
     requires x >= 0 && x <= 100
     ensures result >= 2 && result <= 102
 {
     f_leaf(x) + 1
 }
 
-pub pure fn f_indep1(x Int) Int
+pub pure fn f_indep1(x int) int
     requires x >= 0 && x <= 50
     ensures result >= 0 && result <= 100
 {
     if x == 0 { 0 } else { x + x }
 }
 
-pub pure fn f_indep2(x Int) Int
+pub pure fn f_indep2(x int) int
     requires x >= 0 && x <= 50
     ensures result >= 0 && result <= 50
 {
     x
 }
 
-pub pure fn f_indep3(x Int) Int
+pub pure fn f_indep3(x int) int
     requires x >= 1 && x <= 50
     ensures result >= 0 && result <= 49
 {
@@ -386,35 +386,35 @@ pub pure fn f_indep3(x Int) Int
     assert chk2.summary.ok
 
     // Negative control A: break `f_indep1` ensures -> MUST fail closed
-    let src_bad_body = """pub pure fn f_leaf(x Int) Int
+    let src_bad_body = """pub pure fn f_leaf(x int) int
     requires x >= 0 && x <= 100
     ensures result >= 1 && result <= 101
 {
     x + 1
 }
 
-pub pure fn f_caller(x Int) Int
+pub pure fn f_caller(x int) int
     requires x >= 0 && x <= 100
     ensures result >= 2 && result <= 102
 {
     f_leaf(x) + 1
 }
 
-pub pure fn f_indep1(x Int) Int
+pub pure fn f_indep1(x int) int
     requires x >= 0 && x <= 50
     ensures result < 0
 {
     x + 1
 }
 
-pub pure fn f_indep2(x Int) Int
+pub pure fn f_indep2(x int) int
     requires x >= 0 && x <= 50
     ensures result >= 0 && result <= 50
 {
     x
 }
 
-pub pure fn f_indep3(x Int) Int
+pub pure fn f_indep3(x int) int
     requires x >= 1 && x <= 50
     ensures result >= 0 && result <= 49
 {
@@ -426,35 +426,35 @@ pub pure fn f_indep3(x Int) Int
     assert !chk_bad1.summary.ok
 
     // Negative control B: strengthen callee `f_leaf` requires -> `f_caller` MUST be invalidated & fail closed!
-    let src_bad_callee = """pub pure fn f_leaf(x Int) Int
+    let src_bad_callee = """pub pure fn f_leaf(x int) int
     requires x >= 50 && x <= 100
     ensures result >= 51 && result <= 101
 {
     x + 1
 }
 
-pub pure fn f_caller(x Int) Int
+pub pure fn f_caller(x int) int
     requires x >= 0 && x <= 100
     ensures result >= 2 && result <= 102
 {
     f_leaf(x) + 1
 }
 
-pub pure fn f_indep1(x Int) Int
+pub pure fn f_indep1(x int) int
     requires x >= 0 && x <= 50
     ensures result >= 0 && result <= 100
 {
     x + x
 }
 
-pub pure fn f_indep2(x Int) Int
+pub pure fn f_indep2(x int) int
     requires x >= 0 && x <= 50
     ensures result >= 0 && result <= 50
 {
     x
 }
 
-pub pure fn f_indep3(x Int) Int
+pub pure fn f_indep3(x int) int
     requires x >= 1 && x <= 50
     ensures result >= 0 && result <= 49
 {
@@ -512,7 +512,7 @@ fn test_c2_pillar2_pkg_obj_cache_multi_obj_link_and_tamper_controls() {
     )
     assert c2t_write_file(
         loader.PathUtil.join(dep_dir, "lib.taut"),
-        "pub pure fn dep_add(a Int, b Int) Int\n    requires a >= 0 && a <= 1000 && b >= 0 && b <= 1000\n    ensures result == a + b\n{\n    a + b\n}\n"
+        "pub pure fn dep_add(a int, b int) int\n    requires a >= 0 && a <= 1000 && b >= 0 && b <= 1000\n    ensures result == a + b\n{\n    a + b\n}\n"
     )
     assert c2t_write_file(
         loader.PathUtil.join(app_dir, "taut.toml"),
@@ -521,7 +521,7 @@ fn test_c2_pillar2_pkg_obj_cache_multi_obj_link_and_tamper_controls() {
     let app_main = loader.PathUtil.join(app_dir, "main.taut")
     assert c2t_write_file(
         app_main,
-        "import std.os.io\nimport std.text\nimport dep_pkg\n\npub pure fn compute(x Int) Int\n    requires x >= 0 && x <= 100\n    ensures result >= 20\n{\n    dep_pkg.dep_add(20, x)\n}\n\npub fn main() Int {\n    io.println(text.from_int(compute(22)))\n    0\n}\n"
+        "import std.os.io\nimport std.text\nimport dep_pkg\n\npub pure fn compute(x int) int\n    requires x >= 0 && x <= 100\n    ensures result >= 20\n{\n    dep_pkg.dep_add(20, x)\n}\n\npub fn main() int {\n    io.println(text.from_int(compute(22)))\n    0\n}\n"
     )
 
     // 1. Baseline merged `--no-cache` build
@@ -585,7 +585,7 @@ fn test_c2_pillar2_pkg_obj_cache_multi_obj_link_and_tamper_controls() {
     // 3. Edit ONLY 1 fn in `app_pkg`: warm multi-`.o` build reuses cached `dep_pkg.o` and emits NEW output!
     assert c2t_write_file(
         app_main,
-        "import std.os.io\nimport std.text\nimport dep_pkg\n\npub pure fn compute(x Int) Int\n    requires x >= 0 && x <= 100\n    ensures result >= 20\n{\n    dep_pkg.dep_add(20, x)\n}\n\npub fn main() Int {\n    io.println(text.from_int(compute(25)))\n    0\n}\n"
+        "import std.os.io\nimport std.text\nimport dep_pkg\n\npub pure fn compute(x int) int\n    requires x >= 0 && x <= 100\n    ensures result >= 20\n{\n    dep_pkg.dep_add(20, x)\n}\n\npub fn main() int {\n    io.println(text.from_int(compute(25)))\n    0\n}\n"
     )
     let art_c2 = match CompilerPipeline.compile_file_to_native(app_main, opts_cached) {
         Ok(a) => a
@@ -644,7 +644,7 @@ pub record LabelBox {
     pub tag   Text
 }
 
-pub pure fn make_label(n Int) Text
+pub pure fn make_label(n int) Text
     requires n >= 0 && n <= 100000
 {
     let s = "item_" ++ text.from_int(n)
@@ -655,7 +655,7 @@ pub pure fn make_label(n Int) Text
     b.finish()
 }
 
-pub fn main() Int {
+pub fn main() int {
     // 1. Mix `.rodata` literals & heap `Text` in List[Text] + CoW clone
     var xs List[Text] = ["lit_a", "lit_b"]
     xs.push("heap_" ++ text.from_int(7))
@@ -720,14 +720,14 @@ fn test_c2_pillar4_daemon_coherence_nonce_auth_and_transparent_fallback() {
     let fpath = loader.PathUtil.join(root, "prog.taut")
     let src_v1 = """import std.os.io
 
-pub pure fn val_ok(x Int) Int
+pub pure fn val_ok(x int) int
     requires x >= 0 && x <= 100
     ensures result >= 1
 {
     x + 1
 }
 
-pub fn main() Int {
+pub fn main() int {
     io.println("v1")
     0
 }
@@ -771,14 +771,14 @@ pub fn main() Int {
     // 5. Disk-dominates-RAM coherence: break `ensures` on disk -> RAM MUST invalidate & reject!
     let src_broken = """import std.os.io
 
-pub pure fn val_ok(x Int) Int
+pub pure fn val_ok(x int) int
     requires x >= 0 && x <= 100
     ensures result < 0
 {
     x + 1
 }
 
-pub fn main() Int {
+pub fn main() int {
     io.println("broken")
     0
 }
@@ -803,14 +803,14 @@ pub fn main() Int {
 
     let src_v2 = """import std.os.io
 
-pub pure fn val_ok(x Int) Int
+pub pure fn val_ok(x int) int
     requires x >= 0 && x <= 100
     ensures result >= 1
 {
     x + 1
 }
 
-pub fn main() Int {
+pub fn main() int {
     io.println("v2")
     0
 }

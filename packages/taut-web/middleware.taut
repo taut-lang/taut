@@ -58,13 +58,13 @@ pub fn request_id_middleware() Middleware {
 }
 
 /// Formats a structured JSON access log entry (`{"method","path","status","latency_us"}`).
-pub pure fn format_access_log_json(method Text, path Text, status Int, latency_us Int) Text {
+pub pure fn format_access_log_json(method Text, path Text, status int, latency_us int) Text {
     "{\"method\":\"" ++ method ++ "\",\"path\":\"" ++ path ++ "\",\"status\":" ++ text.from_int(status) ++ ",\"latency_us\":" ++ text.from_int(latency_us) ++ "}\n"
 }
 
 /// Emits structured JSON access logs to `sink` (e.g. `|line| sys_write_stdout(line)` or an in-memory test collector).
 @lean_model("proofs/lean4/Tier2PackagesSoundness.lean#thm_structured_log_middleware_contract")
-pub fn structured_log_middleware(sink fn(Text) Int) Middleware {
+pub fn structured_log_middleware(sink fn(Text) int) Middleware {
     |ctx, next| {
         let t0 = time.monotonic_ns()
         let m = ctx.req.method

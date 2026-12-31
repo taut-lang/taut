@@ -25,14 +25,14 @@ pub enum MtRaftRej {
 }
 
 pub record MtRaftState {
-    t0_n0 Int
-    v0_n0 Int
-    t0_n1 Int
-    v0_n1 Int
-    t0_n2 Int
-    v0_n2 Int
-    committed_v0 Int
-    leader_t2 Int
+    t0_n0 int
+    v0_n0 int
+    t0_n1 int
+    v0_n1 int
+    t0_n2 int
+    v0_n2 int
+    committed_v0 int
+    leader_t2 int
     where 0 <= t0_n0 && t0_n0 <= 2 && 0 <= v0_n0 && v0_n0 <= 2
         && 0 <= t0_n1 && t0_n1 <= 2 && 0 <= v0_n1 && v0_n1 <= 2
         && 0 <= t0_n2 && t0_n2 <= 2 && 0 <= v0_n2 && v0_n2 <= 2
@@ -58,7 +58,7 @@ pub pure fn mt_raft_evs(s MtRaftState) List[MtRaftEv] {
 }
 
 // Raft Log Matching Property: identical non-zero term at index 0 implies identical value at index 0.
-pub pure fn inv_log_matching(s MtRaftState) Bool {
+pub pure fn inv_log_matching(s MtRaftState) bool {
     let ok01 = (s.t0_n0 == 0 || s.t0_n0 != s.t0_n1) || s.v0_n0 == s.v0_n1
     let ok02 = (s.t0_n0 == 0 || s.t0_n0 != s.t0_n2) || s.v0_n0 == s.v0_n2
     let ok12 = (s.t0_n1 == 0 || s.t0_n1 != s.t0_n2) || s.v0_n1 == s.v0_n2
@@ -67,7 +67,7 @@ pub pure fn inv_log_matching(s MtRaftState) Bool {
 
 // Raft Leader Completeness Property: once slot 0 is committed (`committed_v0 > 0`),
 // any elected Term-2 leader MUST already have that committed value at slot 0.
-pub pure fn inv_leader_completeness(s MtRaftState) Bool {
+pub pure fn inv_leader_completeness(s MtRaftState) bool {
     if s.committed_v0 == 0 || s.leader_t2 == 0 {
         true
     } else if s.leader_t2 == 1 {
@@ -188,7 +188,7 @@ impl StateMachine for MtRaftState {
     }
 }
 
-pub fn main() Int {
+pub fn main() int {
     let s0 = init_mt_raft()
     let s1 = match s0.step(N0AppendT1) { Ok(v) => v, Err(_) => s0 }
     let s2 = match s1.step(ReplicateN0ToN1) { Ok(v) => v, Err(_) => s1 }

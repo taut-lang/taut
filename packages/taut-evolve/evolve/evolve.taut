@@ -33,7 +33,7 @@ pub attr requires_cap(...args Any)
 @builtin_attr("evolve.supports_cap")
 pub attr supports_cap(...args Any)
 
-comptime fn _evolve_contains(xs List[Text], target Text) Bool {
+comptime fn _evolve_contains(xs List[Text], target Text) bool {
     for x in xs {
         if x == target { return true }
     }
@@ -51,7 +51,7 @@ comptime fn _evolve_named_val(keys List[Text], vals List[Text], key Text) Text {
     ""
 }
 
-comptime fn _evolve_valid_migration_key(k Text) Bool {
+comptime fn _evolve_valid_migration_key(k Text) bool {
     if k == "entity" || k == "from" || k == "to" || k == "down" || k == "reup" { return true }
     if k == "retain" || k == "retain_down" || k == "retain_up" || k == "retain_reup" { return true }
     if k == "allow_loss" || k == "allow_loss_down" || k == "allow_loss_up" || k == "allow_loss_reup" { return true }
@@ -107,7 +107,7 @@ pub comptime fn verify_evolve_metadata() {
     if len(migs) > 0 {
         let fns = all_fns()
         var fn_names List[Text] = []
-        var fn_pures List[Bool] = []
+        var fn_pures List[bool] = []
         var fn_spans List[SpanInfo] = []
         for f in fns {
             fn_names = push(fn_names, f.name)

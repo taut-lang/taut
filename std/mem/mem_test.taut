@@ -4,7 +4,7 @@
 
 enum DeepChain {
     Nil
-    Cons(Int, DeepChain)
+    Cons(int, DeepChain)
 }
 
 @test
@@ -82,7 +82,7 @@ fn test_mem_take_and_swap() {
     let taken = take(a, "gamma")
     assert taken == "beta" && a == "gamma"
 
-    var xs List[Int] = [1, 2, 3]
+    var xs List[int] = [1, 2, 3]
     let moved = take(xs, [])
     assert len(moved) == 3 && moved[2] == 3
     assert len(xs) == 0
@@ -93,7 +93,7 @@ fn test_cow_count_and_immortal_count() {
     assert immortal_count() >= 0
 
     // Fresh heap list: unique mutations incur zero CoW clones
-    var uniq List[Int] = list_filled(3, 1)
+    var uniq List[int] = list_filled(3, 1)
     reset_cow_count()
     assert cow_count() == 0
     uniq = push(uniq, 4)

@@ -13,8 +13,8 @@ import taut_compiler.syntax
 
 pub record ViewRecMeta {
     pub name             Text
-    pub is_view          Bool
-    pub has_owned_fields Bool
+    pub is_view          bool
+    pub has_owned_fields bool
     pub view_fields      List[Text]
     pub non_view_fields  List[Text]
 }
@@ -23,44 +23,44 @@ pub record ViewFnMeta {
     pub name              Text
     pub owner_type        Text
     pub param_names       List[Text]
-    pub param_is_view     List[Bool]
-    pub param_is_inout    List[Bool]
+    pub param_is_view     List[bool]
+    pub param_is_inout    List[bool]
     pub ret_ty            Text
-    pub ret_is_view       Bool
+    pub ret_is_view       bool
     pub origin_kind       OriginKind
     pub borrows_param     Text
-    pub borrows_param_idx Int
-    pub is_pub            Bool
-    pub is_unsafe         Bool
-    pub from_verified_if  Bool
+    pub borrows_param_idx int
+    pub is_pub            bool
+    pub is_unsafe         bool
+    pub from_verified_if  bool
 }
 
 pub record ViewVarEntry {
     pub name     Text
     pub ty_name  Text
-    pub is_view  Bool
+    pub is_view  bool
     pub origin   OriginState
 }
 
 pub record LiveUseEntry {
     pub name Text
-    pub line Int
+    pub line int
 }
 
 pub record ViewFlowCtx {
     pub fn_name        Text
     pub owner_type     Text
     pub param_names    List[Text]
-    pub ret_is_view    Bool
-    pub has_borrows    Bool
+    pub ret_is_view    bool
+    pub has_borrows    bool
     pub borrows_param  Text
     pub vars           List[ViewVarEntry]
     pub shadowed_param List[Text]
-    pub temp_counter   Int
+    pub temp_counter   int
 }
 
 impl ViewFlowCtx {
-    pure fn find_var_idx(self, name Text) Int {
+    pure fn find_var_idx(self, name Text) int {
         var i = len(self.vars)
         while i > 0 {
             let idx = v_dec(i)
@@ -81,7 +81,7 @@ impl ViewFlowCtx {
         }
     }
 
-    pure fn set_var(inout self, name Text, ty_name Text, is_view Bool, origin OriginState) {
+    pure fn set_var(inout self, name Text, ty_name Text, is_view bool, origin OriginState) {
         if name.is_empty() {
             return
         }
@@ -93,7 +93,7 @@ impl ViewFlowCtx {
         self.vars.push(ViewVarEntry { name = name, ty_name = ty_name, is_view = is_view, origin = origin })
     }
 
-    pure fn is_view_var(self, name Text) Bool {
+    pure fn is_view_var(self, name Text) bool {
         match self.lookup_var(name) {
             Some(v) => v.is_view
             None => false
@@ -161,10 +161,10 @@ pub record BorrowViewChecker {
     pub fns                List[ViewFnMeta]
     pub verified_ifaces    List[ViewInterfaceManifest]
     pub sig_verified_fns   List[Text]
-    pub enforce_sig_witness Bool
-    pub local_nonview_span Bool
+    pub enforce_sig_witness bool
+    pub local_nonview_span bool
     pub imported_mods      List[Text]
-    pub has_any_iface_err  Bool
+    pub has_any_iface_err  bool
     pub call_bindings      List[CallBindingEntry]
     rec_meta_idx           StrIndex
     fn_meta_idx            StrPairIndex
@@ -199,22 +199,22 @@ pure fn bv_type_head(raw Text) Text {
 }
 
 /// Checks whether a parsed attribute path is `@mem.view` or `@view`.
-pub pure fn bv_is_view_attr(path Text) Bool {
+pub pure fn bv_is_view_attr(path Text) bool {
     path == "mem.view" || path == "view"
 }
 
 /// Checks whether a parsed attribute path is `@mem.borrows` or `@borrows`.
-pub pure fn bv_is_borrows_attr(path Text) Bool {
+pub pure fn bv_is_borrows_attr(path Text) bool {
     path == "mem.borrows" || path == "borrows"
 }
 
 /// Returns true for owned storage types that make a `@mem.view` record hybrid if stored alongside views.
-pub pure fn bv_is_owning_storage_head(head Text) Bool {
+pub pure fn bv_is_owning_storage_head(head Text) bool {
     head.match("Bytes" | "List" | "Map" | "Text" | "Set" | "Deque" | "Cursor" | "BytesWriter")
 }
 
 /// Returns true for container types that MUST NEVER store `@mem.view` elements in v1 (`E0882`).
-pub pure fn bv_is_forbidden_view_container(head Text) Bool {
+pub pure fn bv_is_forbidden_view_container(head Text) bool {
     head.match("List" | "Map" | "Set" | "Deque" | "Channel" | "OrderedMap" | "OrderedSet" | "Store" | "Heap")
 }
 
@@ -245,7 +245,7 @@ impl BorrowViewChecker {
     pure fn with_verified_ifaces_and_sig_fns(
         ifaces List[ViewInterfaceManifest],
         sig_fns List[Text],
-        enforce_sig Bool
+        enforce_sig bool
     ) BorrowViewChecker {
         var c = BorrowViewChecker.new()
         c.verified_ifaces = ifaces
@@ -272,7 +272,7 @@ impl BorrowViewChecker {
         None
     }
 
-    pure fn is_builtin_span_name(self, name Text, has_type_args Bool) Bool {
+    pure fn is_builtin_span_name(self, name Text, has_type_args bool) bool {
         let bare = bv_type_head(name)
         if bare == "MutSpan" {
             return true
@@ -288,7 +288,7 @@ impl BorrowViewChecker {
 
     /// True iff `name` resolves to a `@mem.view` record (explicit `@mem.view`, builtin `Span[T]`/`MutSpan[T]`,
     /// or external `ViewRecordIface` with `is_view == true`).
-    pure fn is_view_record_name(self, name Text) Bool {
+    pure fn is_view_record_name(self, name Text) bool {
         let has_args = name.contains("[")
         let bare = bv_type_head(name)
         if self.is_builtin_span_name(bare, has_args) {
@@ -301,7 +301,7 @@ impl BorrowViewChecker {
     }
 
     /// True iff AST type `tid` IS or CONTAINS a `@mem.view` (directly or inside `Option`/`Result`/tuple).
-    pure fn ast_type_contains_view(self, arena syntax.AstArena, tid syntax.TypeId, depth Int) Bool {
+    pure fn ast_type_contains_view(self, arena syntax.AstArena, tid syntax.TypeId, depth int) bool {
         if depth > 8 || !tid.is_some() {
             return false
         }
@@ -365,7 +365,7 @@ impl BorrowViewChecker {
         tid syntax.TypeId,
         ctx Text,
         sp syntax.Span,
-        depth Int
+        depth int
     ) {
         if depth > 8 || !tid.is_some() {
             return
@@ -912,7 +912,7 @@ impl BorrowViewChecker {
         }
     }
 
-    pure fn find_record_idx(self, name Text) Int {
+    pure fn find_record_idx(self, name Text) int {
         let bare = bv_type_head(name)
         let hit = self.rec_meta_idx.get(bare)
         if hit >= 0 && hit < len(self.records) { return hit }
@@ -947,8 +947,8 @@ impl BorrowViewChecker {
         }
         // Check all param & return type annotations for forbidden `List[View]`/`Map[K, View]`/`Channel[View]`
         var pnames List[Text] = []
-        var pviews List[Bool] = []
-        var pinouts List[Bool] = []
+        var pviews List[bool] = []
+        var pinouts List[bool] = []
         var pi = 0
         while pi < len(d.params) {
             let pm = d.params[pi]
@@ -1233,17 +1233,17 @@ impl BorrowViewChecker {
         self,
         eid syntax.ExprId,
         fm ViewFnMeta,
-        param_offset Int,
+        param_offset int,
         raw_exprs List[syntax.ExprId],
-        raw_views List[Bool],
+        raw_views List[bool],
         raw_origins List[OriginState],
         arg_names List[Text]
-    ) (List[syntax.ExprId], List[Bool], List[OriginState]) {
+    ) (List[syntax.ExprId], List[bool], List[OriginState]) {
         let off = if param_offset < 0 { 0 } else { param_offset }
         match self.find_hir_call_binding(eid) {
             Some(cb) => {
                 var out_e List[syntax.ExprId] = []
-                var out_v List[Bool] = []
+                var out_v List[bool] = []
                 var out_o List[OriginState] = []
                 if off == 1 && len(raw_exprs) >= 1 && len(raw_views) >= 1 && len(raw_origins) >= 1 {
                     out_e.push(raw_exprs[0])
@@ -1297,7 +1297,7 @@ impl BorrowViewChecker {
             Err(_) => { return (raw_exprs, raw_views, raw_origins) }
         }
         var out_e List[syntax.ExprId] = []
-        var out_v List[Bool] = []
+        var out_v List[bool] = []
         var out_o List[OriginState] = []
         if off == 1 && len(raw_exprs) >= 1 && len(raw_views) >= 1 && len(raw_origins) >= 1 {
             out_e.push(raw_exprs[0])
@@ -1398,7 +1398,7 @@ impl BorrowViewChecker {
     }
 }
 
-pure fn bv_ast_type_name_rec(arena syntax.AstArena, tid syntax.TypeId, depth Int) Text {
+pure fn bv_ast_type_name_rec(arena syntax.AstArena, tid syntax.TypeId, depth int) Text {
     if depth > 16 || !tid.is_some() { return "" }
     let idx = tid.raw() - 1
     if idx < 0 || idx >= len(arena.types) { return "" }

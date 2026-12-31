@@ -3,12 +3,12 @@
 // License: MIT
 
 pub record FrameHeader {
-    magic Int
-    version Int
-    payload_len Int
+    magic int
+    version int
+    payload_len int
 }
 
-pub pure fn validate_frame(hdr FrameHeader) Int
+pub pure fn validate_frame(hdr FrameHeader) int
     requires 0 <= hdr.payload_len && hdr.payload_len <= 65536
     ensures result == -1 || (result >= 2 && result <= 65538)
 {
@@ -22,7 +22,7 @@ pub pure fn validate_frame(hdr FrameHeader) Int
     hdr.version + payload_len
 }
 
-pub fn main() Int {
+pub fn main() int {
     let ok = FrameHeader { magic = 0x5441, version = 2, payload_len = 40 }
     let bad = FrameHeader { magic = 0x1234, version = 2, payload_len = 40 }
     assert validate_frame(ok) == 42

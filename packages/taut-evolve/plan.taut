@@ -20,7 +20,7 @@ pub enum FieldDiffKind {
 /// Single field difference between two schema versions.
 pub record FieldDiff {
     kind     FieldDiffKind
-    tag      Int
+    tag      int
     name     Text
     old_type Text
     new_type Text
@@ -30,15 +30,15 @@ pub record FieldDiff {
 /// Structured diff between `prev` and `next` schemas.
 pub record SchemaDiff {
     entity_name  Text
-    from_version Int
-    to_version   Int
+    from_version int
+    to_version   int
     diffs        List[FieldDiff]
 }
 
 /// Audit result for a single hop (`from_version -> to_version`) inside a multi-version chain.
 pub record ChainStepReport {
-    from_version Int
-    to_version   Int
+    from_version int
+    to_version   int
     report       CompatReport
     diff         SchemaDiff
 }
@@ -54,10 +54,10 @@ pub record MigrationChain {
 pub record ChainAuditReport {
     entity_name      Text
     mode             CompatMode
-    version_count    Int
-    hop_count        Int
-    safe_to_release  Bool
-    total_violations Int
+    version_count    int
+    hop_count        int
+    safe_to_release  bool
+    total_violations int
     steps            List[ChainStepReport]
     end_to_end       CompatReport
     where version_count >= 0 && hop_count >= 0 && total_violations >= 0
@@ -66,25 +66,25 @@ pub record ChainAuditReport {
 /// Verified 3-phase Expand-Backfill-Contract SQL migration plan.
 pub record MigrationPlan {
     entity_name     Text
-    from_version    Int
-    to_version      Int
+    from_version    int
+    to_version      int
     mode            CompatMode
-    safe_to_release Bool
-    expand_ops      Int
-    backfill_ops    Int
-    contract_ops    Int
+    safe_to_release bool
+    expand_ops      int
+    backfill_ops    int
+    contract_ops    int
     sql_script      Text
     where expand_ops >= 0 && backfill_ops >= 0 && contract_ops >= 0
 }
 
 /// Single tamper-evident SHA-256 hash-chained evolution deployment receipt.
 pub record EvolutionLockEntry {
-    seq              Int
+    seq              int
     entity_name      Text
-    from_version     Int
-    to_version       Int
-    safe_to_release  Bool
-    violation_count  Int
+    from_version     int
+    to_version       int
+    safe_to_release  bool
+    violation_count  int
     prev_entry_sha256 Text
     entry_sha256     Text
     where seq >= 1 && violation_count >= 0
@@ -100,7 +100,7 @@ pub record EvolutionLedger {
 // =========================================================================
 
 /// Proves 3-version multi-hop type widening transitivity (`v1 -> v2 -> v3` implies `v1 -> v3`).
-pub ghost pure fn theorem_chain_3step_widening_transitive(t1 Int, t2 Int, t3 Int) Bool
+pub ghost pure fn theorem_chain_3step_widening_transitive(t1 Int, t2 Int, t3 Int) bool
     requires 0 <= t1 && t1 <= 9
     requires 0 <= t2 && t2 <= 9
     requires 0 <= t3 && t3 <= 9
@@ -118,13 +118,13 @@ pub ghost pure fn theorem_chain_full_2hop_preserves_identity(
     ty1 Int,
     ty2 Int,
     ty3 Int,
-    req1 Bool,
-    req2 Bool,
-    req3 Bool,
-    def1 Bool,
-    def2 Bool,
-    def3 Bool
-) Bool
+    req1 bool,
+    req2 bool,
+    req3 bool,
+    def1 bool,
+    def2 bool,
+    def3 bool
+) bool
     requires 0 <= ty1 && ty1 <= 9
     requires 0 <= ty2 && ty2 <= 9
     requires 0 <= ty3 && ty3 <= 9
@@ -136,7 +136,7 @@ pub ghost pure fn theorem_chain_full_2hop_preserves_identity(
 }
 
 /// Proves chain hop count consistency: `n >= 2` versions produce exactly `n - 1 >= 1` hops.
-pub pure fn chain_hop_count(n_versions Int) Int
+pub pure fn chain_hop_count(n_versions int) int
     requires n_versions >= 0
     ensures result >= 0
     ensures (n_versions >= 2) => (result == n_versions - 1 && result >= 1)
@@ -391,7 +391,7 @@ impl SchemaDiff {
         }
     }
 
-    pub pure fn change_count(self) Int
+    pub pure fn change_count(self) int
         ensures result >= 0 && result == self.diffs.len()
     {
         self.diffs.len()
@@ -774,12 +774,12 @@ impl MigrationPlan {
 // =========================================================================
 
 pure fn compute_lock_entry_hash(
-    seq Int,
+    seq int,
     entity Text,
-    from_v Int,
-    to_v Int,
-    safe Bool,
-    viols Int,
+    from_v int,
+    to_v int,
+    safe bool,
+    viols int,
     prev_hash Text
 ) Text {
     let payload = seq.to_text()
@@ -834,7 +834,7 @@ impl EvolutionLedger {
     }
 
     /// Re-verifies every SHA-256 hash chain link from genesis; fails closed on any tamper.
-    pub pure fn verify_integrity(self) Bool
+    pub pure fn verify_integrity(self) bool
         ensures self.entries.len() == 0 => result
     {
         let n = self.entries.len()

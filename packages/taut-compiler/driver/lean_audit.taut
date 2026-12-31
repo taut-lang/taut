@@ -16,15 +16,15 @@ import taut_verify_pure
 // ============================================================================
 
 pub record LeanLexTok {
-    pub is_ident Bool
+    pub is_ident bool
     pub text     Text
 }
 
 pub record LeanStaticAuditor {
-    pub strict Bool
+    pub strict bool
 }
 
-pure fn utf8_decode_cp(src Text, i Int) (Int, Int) {
+pure fn utf8_decode_cp(src Text, i int) (int, int) {
     let n = src.len()
     if i < 0 || i >= n {
         return (0, 1)
@@ -57,7 +57,7 @@ pure fn utf8_decode_cp(src Text, i Int) (Int, Int) {
     (b0, 1)
 }
 
-pure fn utf8_prev_cp(src Text, i Int) Int {
+pure fn utf8_prev_cp(src Text, i int) int {
     if i <= 0 || i > src.len() {
         return 0
     }
@@ -76,11 +76,11 @@ pure fn utf8_prev_cp(src Text, i Int) Int {
     cp
 }
 
-pure fn lean_is_hex_digit(b Int) Bool {
+pure fn lean_is_hex_digit(b int) bool {
     (b >= b'0' && b <= b'9') || (b >= b'a' && b <= b'f') || (b >= b'A' && b <= b'F')
 }
 
-pure fn lean_is_ident_cp_start(cp Int) Bool {
+pure fn lean_is_ident_cp_start(cp int) bool {
     (cp >= b'a' && cp <= b'z')
         || (cp >= b'A' && cp <= b'Z')
         || cp == b'_'
@@ -94,7 +94,7 @@ pure fn lean_is_ident_cp_start(cp Int) Bool {
         || (cp >= 119808 && cp <= 120831)
 }
 
-pure fn lean_is_ident_cp_cont(cp Int) Bool {
+pure fn lean_is_ident_cp_cont(cp int) bool {
     lean_is_ident_cp_start(cp)
         || (cp >= b'0' && cp <= b'9')
         || cp.match(b'\'' | 178 | 179 | 185)
@@ -104,7 +104,7 @@ pure fn lean_is_ident_cp_cont(cp Int) Bool {
 /// Returns `true` when a `'` at byte index `i` is a Lean 4 identifier prime suffix or
 /// dependent indexing proof-subscript (`xs[i]'hlt`, `(f x)'h`, `x'`, `α'`, `⟨x⟩'h`)
 /// rather than the start of a character literal `'c'`.
-pure fn lean_prev_allows_prime(src Text, i Int) Bool {
+pure fn lean_prev_allows_prime(src Text, i int) bool {
     if i <= 0 {
         return false
     }
@@ -112,7 +112,7 @@ pure fn lean_prev_allows_prime(src Text, i Int) Bool {
     lean_is_ident_cp_cont(prev_cp) || prev_cp.match(b']' | b')' | 10217 | 10219)
 }
 
-pure fn is_forbidden_lean_token(tok Text) Bool {
+pure fn is_forbidden_lean_token(tok Text) bool {
     tok.match(
         "sorry"
         | "admit"
@@ -127,7 +127,7 @@ pure fn is_forbidden_lean_token(tok Text) Bool {
     )
 }
 
-pure fn lean_text_list_contains(xs List[Text], target Text) Bool {
+pure fn lean_text_list_contains(xs List[Text], target Text) bool {
     var i = 0
     while i < xs.len() {
         if xs[i] == target {
@@ -144,7 +144,7 @@ impl LeanStaticAuditor {
     }
 
     /// Rejects path traversal, empty names, leading `/`, or Windows backslashes in manifest file refs.
-    pure fn is_safe_rel_filename(name Text) Bool {
+    pure fn is_safe_rel_filename(name Text) bool {
         if name.is_empty() || name.starts_with("/") || name.contains("..")
             || name.contains("/") || name.contains("\\") {
             return false
@@ -510,7 +510,7 @@ impl LeanStaticAuditor {
         toks List[LeanLexTok],
         expected List[Text],
         file_label Text
-    ) Result[Bool, Text] {
+    ) Result[bool, Text] {
         let decls = LeanStaticAuditor.collect_declared_theorem_names(toks)
         if decls.len() != expected.len() {
             return Err(
@@ -536,7 +536,7 @@ impl LeanStaticAuditor {
     }
 
     /// Convenience wrapper checking theorem declaration via the unified tokenizer.
-    pub pure fn file_declares_theorem(src Text, thm_name Text) Bool
+    pub pure fn file_declares_theorem(src Text, thm_name Text) bool
         ensures thm_name.len() == 0 => !result
     {
         if thm_name.len() == 0 {
@@ -617,7 +617,7 @@ pure fn compute_lean_manifest_seal(
 }
 
 /// Returns `true` ONLY for real mathematical `taut-kernel` proof rules (NEVER `smt_cert_integrity`!).
-pure fn is_real_math_kernel_rule(step json.JsonValue) Bool {
+pure fn is_real_math_kernel_rule(step json.JsonValue) bool {
     match step.get_str("rule") {
         Some(r) => {
             return r.match(
@@ -717,7 +717,7 @@ pure fn build_signed_kernel_cert_bundle(
 /// Strictly verifies `#print axioms` output from official `lean`: rejects `sorryAx` /
 /// `unknown constant` / any non-standard axiom, AND requires EVERY expected theorem name in
 /// `expected_thms` to appear explicitly with clean standard axioms (no truncated/partial pass!).
-pure fn lean4_axioms_output_matches_all(stdout Text, expected_thms List[Text]) Bool {
+pure fn lean4_axioms_output_matches_all(stdout Text, expected_thms List[Text]) bool {
     if expected_thms.len() == 0 || stdout.contains("sorryAx")
         || stdout.contains("unknown constant") || stdout.contains("error:") {
         return false
@@ -786,7 +786,7 @@ pure fn validate_manifest_files_table(
     receipt_sha Text,
     obl_files List[Text],
     obl_shas List[Text]
-) Result[Bool, Text] {
+) Result[bool, Text] {
     var exp_paths List[Text] = [spec_file, kernel_file, receipt_file]
     var exp_shas List[Text] = [spec_sha, kernel_sha, receipt_sha]
     var oi = 0
@@ -828,7 +828,7 @@ pure fn verify_receipt_provenance(
     src_sha Text,
     obl_fns List[Text],
     obl_thms List[Text]
-) Result[Bool, Text] {
+) Result[bool, Text] {
     let rjv = match json.JsonValue.parse(receipt_src) {
         Ok(v) => v
         Err(_) => { return Err("invalid JSON in receipt.json") }
@@ -878,8 +878,8 @@ pure fn verify_receipt_provenance(
 pure fn check_taut_lean_json_output(
     file_label Text,
     stdout Text,
-    expected_roots Int
-) Result[Bool, Text] {
+    expected_roots int
+) Result[bool, Text] {
     let jv = match json.JsonValue.parse(stdout) {
         Ok(v) => v
         Err(_) => { return Err("taut-lean returned non-JSON output on `" ++ file_label ++ "`") }

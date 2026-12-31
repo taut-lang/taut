@@ -5,7 +5,7 @@
 import std.verify
 
 @verify.checkfree
-pub pure fn boundary_i8_overflow(a Int8, b Int8) Int8
+pub pure fn boundary_i8_overflow(a i8, b i8) i8
     requires a >= 0 && a <= 64 && b >= 0 && b <= 64
 {
     // BUG: max sum is 128 > Int8::MAX (127)!

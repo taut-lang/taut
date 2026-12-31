@@ -21,7 +21,7 @@ import std.core as types
 import std.os.io
 import std.os.env
 
-pub fn main() Int {
+pub fn main() int {
     let mode = env.Env.get("PURE_BENCH_MODE").unwrap_or("")
     if mode == "llama" {
         return run_pure_llama_bench()

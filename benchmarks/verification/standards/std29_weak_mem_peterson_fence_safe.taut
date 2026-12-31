@@ -28,15 +28,15 @@ pub enum WmSafeRej {
 }
 
 pub record WmSafeState {
-    mem_f0 Bool
-    mem_f1 Bool
-    sb0_f Bool
-    sb1_f Bool
-    sb0_t Int
-    sb1_t Int
-    turn Int
-    pc0 Int
-    pc1 Int
+    mem_f0 bool
+    mem_f1 bool
+    sb0_f bool
+    sb1_f bool
+    sb0_t int
+    sb1_t int
+    turn int
+    pc0 int
+    pc1 int
     where (turn == 0 || turn == 1)
         && -1 <= sb0_t && sb0_t <= 1
         && -1 <= sb1_t && sb1_t <= 1
@@ -75,7 +75,7 @@ pub pure fn wm_safe_evs(s WmSafeState) List[WmSafeEv] {
     ]
 }
 
-pub pure fn inv_wm_fenced_mutex(s WmSafeState) Bool {
+pub pure fn inv_wm_fenced_mutex(s WmSafeState) bool {
     !(s.pc0 == 4 && s.pc1 == 4)
 }
 
@@ -144,7 +144,7 @@ pub pure fn step_ok(s WmSafeState, ev WmSafeEv) WmSafeState {
     }
 }
 
-pub fn main() Int {
+pub fn main() int {
     let s0 = init_wm_safe()
     let s1 = step_ok(s0, T0BufFlag)
     let s2 = step_ok(s1, T0BufTurn)

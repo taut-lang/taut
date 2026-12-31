@@ -9,25 +9,25 @@ import taut_verify_pure as tv
 
 pub record AstFnBodySlice {
     pub fn_name          Text
-    pub decl_start       Int
-    pub decl_end         Int
-    pub body_open        Int
-    pub body_close       Int
-    pub body_start_line  Int
-    pub has_ret          Bool
-    pub is_unit_ret      Bool
-    pub ret_is_list      Bool
+    pub decl_start       int
+    pub decl_end         int
+    pub body_open        int
+    pub body_close       int
+    pub body_start_line  int
+    pub has_ret          bool
+    pub is_unit_ret      bool
+    pub ret_is_list      bool
     pub list_param_name  Text
-    pub is_law           Bool
-    pub has_inout        Bool
+    pub is_law           bool
+    pub has_inout        bool
     pub inout_param_name Text
     pub inout_rec_name   Text
-    pub inout_is_list    Bool
+    pub inout_is_list    bool
     pub inout_rec_fields List[Text]
     pub param_names      List[Text]
     pub requires_texts   List[Text]
     pub ensures_texts    List[Text]
-    pub body_is_empty    Bool
+    pub body_is_empty    bool
     pub header_text      Text
     pub body_text        Text
     pub trailer_text     Text
@@ -38,7 +38,7 @@ pub record AstMutant {
     pub op             Text
     pub requirement    Text
     pub description    Text
-    pub line           Int
+    pub line           int
     pub ast_span       Text
     pub original       Text
     pub mutated        Text
@@ -48,11 +48,11 @@ pub record AstMutant {
 pub record SpecAstSlicer {}
 
 impl SpecAstSlicer {
-    pure fn is_ident_byte(ch Int) Bool {
+    pure fn is_ident_byte(ch int) bool {
         (ch >= b'a' && ch <= b'z') || (ch >= b'A' && ch <= b'Z') || (ch >= b'0' && ch <= b'9') || ch == b'_'
     }
 
-    pure fn text_has_ident(hay Text, ident Text) Bool {
+    pure fn text_has_ident(hay Text, ident Text) bool {
         let m = ident.len()
         let n = hay.len()
         if m == 0 || m > n { return false }
@@ -75,7 +75,7 @@ impl SpecAstSlicer {
         false
     }
 
-    pub pure fn list_has_text(xs List[Text], s Text) Bool
+    pub pure fn list_has_text(xs List[Text], s Text) bool
         ensures xs.len() == 0 => !result
     {
         if xs.len() == 0 {
@@ -94,7 +94,7 @@ impl SpecAstSlicer {
         }
     }
 
-    pure fn count_lines_before(src Text, byte_off Int) Int {
+    pure fn count_lines_before(src Text, byte_off int) int {
         let hi = if byte_off < 0 { 0 } else if byte_off > src.len() { src.len() } else { byte_off }
         var lines = 1
         var i = 0
@@ -107,7 +107,7 @@ impl SpecAstSlicer {
         lines
     }
 
-    pure fn skip_comment_or_str(src Text, pos Int, limit Int) Int {
+    pure fn skip_comment_or_str(src Text, pos int, limit int) int {
         if pos < 0 || pos >= limit { return pos }
         let b = src.byte_at(pos)
         let b1 = if d_inc(pos) < limit { src.byte_at(d_inc(pos)) } else { -1 }
@@ -151,7 +151,7 @@ impl SpecAstSlicer {
         pos
     }
 
-    pure fn find_matching_brace(src Text, open_pos Int, limit Int) Option[Int] {
+    pure fn find_matching_brace(src Text, open_pos int, limit int) Option[int] {
         if open_pos < 0 || open_pos >= limit || src.byte_at(open_pos) != b'{' {
             return None
         }
@@ -413,7 +413,7 @@ impl SpecAstSlicer {
             return src
         }
         var fn_decls List[syntax.DeclNode] = []
-        var fn_spans List[(Int, Int)] = []
+        var fn_spans List[(int, int)] = []
         var di = 0
         while di < n_decls {
             match tv.arena_get_decl(parsed.arena, parsed.program.decls[di]) {
@@ -484,7 +484,7 @@ impl SpecAstSlicer {
         }
     }
 
-    pure fn is_protected_spec_line(trimmed Text) Bool {
+    pure fn is_protected_spec_line(trimmed Text) bool {
         trimmed.is_empty() || trimmed.starts_with("//") || trimmed.starts_with("/*")
             || trimmed.starts_with("requires ") || trimmed.starts_with("ensures ")
             || trimmed.starts_with("invariant ") || trimmed.starts_with("decreases ")
@@ -494,7 +494,7 @@ impl SpecAstSlicer {
             || trimmed.starts_with("@")
     }
 
-    pure fn rebuild_lines_with(lines List[Text], target_idx Int, repl_line Text, delete_line Bool) Text {
+    pure fn rebuild_lines_with(lines List[Text], target_idx int, repl_line Text, delete_line bool) Text {
         let b = text.TextBuilder.new()
         var i = 0
         while i < lines.len() {
@@ -515,10 +515,10 @@ impl SpecAstSlicer {
 
     pure fn replace_first_non_spec_loc(
         body Text,
-        base_line Int,
+        base_line int,
         needle Text,
         repl Text
-    ) Option[(Text, Int, Text, Text)] {
+    ) Option[(Text, int, Text, Text)] {
         let lines = body.lines()
         var ghost_depth = 0
         var i = 0
@@ -551,7 +551,7 @@ impl SpecAstSlicer {
         None
     }
 
-    pure fn find_assign_eq(ln Text) Option[Int] {
+    pure fn find_assign_eq(ln Text) Option[int] {
         let n = ln.len()
         var i = 0
         var pdepth = 0
@@ -924,11 +924,11 @@ impl SpecAstSlicer {
         out
     }
 
-    pure fn is_len_field(fname Text) Bool {
+    pure fn is_len_field(fname Text) bool {
         fname.match("length" | "len" | "size" | "count" | "cap")
     }
 
-    pure fn infer_fixed_list_len(reqs List[Text], pname Text) Int {
+    pure fn infer_fixed_list_len(reqs List[Text], pname Text) int {
         var i = 0
         while i < reqs.len() {
             let r = reqs[i]

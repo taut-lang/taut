@@ -9,7 +9,7 @@ import std.verify
 pub enum RespValue {
     RespSimple(Text)
     RespErr(Text)
-    RespInt(Int)
+    RespInt(int)
     RespBulk(Text)
     RespNull
     RespArray(List[RespValue])
@@ -17,7 +17,7 @@ pub enum RespValue {
 
 pub record RespParsed {
     value RespValue
-    next  types.NonNegative[Int]
+    next  types.NonNegative[int]
 }
 
 /// Encodes a Redis command array in RESP wire format (`*N\r\n$len\r\narg\r\n...`).
@@ -62,12 +62,12 @@ pub pure fn resp_cmd_set(key Text, val Text) Text {
 }
 
 @verify.lean("proofs/lean4/Tier2PackagesSoundness.lean#thm_resp_cmd_expire_contract")
-pub pure fn resp_cmd_expire(key Text, ttl_secs types.Positive[Int]) Text {
+pub pure fn resp_cmd_expire(key Text, ttl_secs types.Positive[int]) Text {
     let args = ["EXPIRE", key, text.from_int(ttl_secs)]
     if args.len() > 0 { resp_encode_command(args) } else { "" }
 }
 
-pure fn _resp_find_crlf(src Text, pos types.NonNegative[Int]) Int {
+pure fn _resp_find_crlf(src Text, pos types.NonNegative[int]) int {
     let n = src.len()
     var i = pos
     while i + 1 < n {
@@ -79,7 +79,7 @@ pure fn _resp_find_crlf(src Text, pos types.NonNegative[Int]) Int {
     -1
 }
 
-pure fn _resp_parse_int(s Text) Result[Int, Text] {
+pure fn _resp_parse_int(s Text) Result[int, Text] {
     let n = s.len()
     if n == 0 { return Err("resp: empty integer") }
     var sign = 1
@@ -105,7 +105,7 @@ pure fn _resp_parse_int(s Text) Result[Int, Text] {
     Ok(sign * acc)
 }
 
-pure fn _resp_decode_at_rec(src Text, pos types.NonNegative[Int], depth Int) Result[RespParsed, Text]
+pure fn _resp_decode_at_rec(src Text, pos types.NonNegative[int], depth int) Result[RespParsed, Text]
     ensures match result { Ok(_) => pos < src.len(), Err(_) => true }
 {
     let n = src.len()
@@ -188,7 +188,7 @@ pure fn _resp_decode_at_rec(src Text, pos types.NonNegative[Int], depth Int) Res
 }
 
 /// Decodes one RESP2/RESP3 value starting at `pos` in `src`.
-pub pure fn resp_decode_at(src Text, pos types.NonNegative[Int]) Result[RespParsed, Text]
+pub pure fn resp_decode_at(src Text, pos types.NonNegative[int]) Result[RespParsed, Text]
     ensures match result { Ok(_) => pos < src.len(), Err(_) => true }
 {
     if pos >= src.len() {

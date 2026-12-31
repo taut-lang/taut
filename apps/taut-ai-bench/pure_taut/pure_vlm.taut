@@ -29,29 +29,29 @@ import formats as tensor_nn
 import formats as vlm_io
 import std.os.env
 
-pub const VLM_VIS_D_MODEL    Int   = 768
-pub const VLM_VIS_N_HEADS    Int   = 12
-pub const VLM_VIS_HEAD_DIM   Int   = 64
-pub const VLM_VIS_D_FF       Int   = 3072
-pub const VLM_VIS_LAYERS     Int   = 12
-pub const VLM_VIS_GRID       Int   = 32
-pub const VLM_VIS_PATCH      Int   = 16
-pub const VLM_VIS_N_PATCHES  Int   = 1024
-pub const VLM_VIS_LN_EPS     Float = 0.000001
-pub const VLM_SCALE_FACTOR   Int   = 4
-pub const VLM_CONN_IN        Int   = 12288
+pub const VLM_VIS_D_MODEL    int   = 768
+pub const VLM_VIS_N_HEADS    int   = 12
+pub const VLM_VIS_HEAD_DIM   int   = 64
+pub const VLM_VIS_D_FF       int   = 3072
+pub const VLM_VIS_LAYERS     int   = 12
+pub const VLM_VIS_GRID       int   = 32
+pub const VLM_VIS_PATCH      int   = 16
+pub const VLM_VIS_N_PATCHES  int   = 1024
+pub const VLM_VIS_LN_EPS     float = 0.000001
+pub const VLM_SCALE_FACTOR   int   = 4
+pub const VLM_CONN_IN        int   = 12288
 
-pub const VLM_TXT_D_MODEL    Int   = 960
-pub const VLM_TXT_N_HEADS    Int   = 15
-pub const VLM_TXT_N_KV       Int   = 5
-pub const VLM_TXT_HEAD_DIM   Int   = 64
-pub const VLM_TXT_KV_DIM     Int   = 320
-pub const VLM_TXT_D_FF       Int   = 2560
-pub const VLM_TXT_LAYERS     Int   = 32
-pub const VLM_TXT_RMS_EPS    Float = 0.00001
-pub const VLM_TXT_ROPE_THETA Float = 100000.0
-pub const VLM_ATTN_SCALE     Float = 0.125
-pub const VLM_MAX_CTX        Int   = 512
+pub const VLM_TXT_D_MODEL    int   = 960
+pub const VLM_TXT_N_HEADS    int   = 15
+pub const VLM_TXT_N_KV       int   = 5
+pub const VLM_TXT_HEAD_DIM   int   = 64
+pub const VLM_TXT_KV_DIM     int   = 320
+pub const VLM_TXT_D_FF       int   = 2560
+pub const VLM_TXT_LAYERS     int   = 32
+pub const VLM_TXT_RMS_EPS    float = 0.00001
+pub const VLM_TXT_ROPE_THETA float = 100000.0
+pub const VLM_ATTN_SCALE     float = 0.125
+pub const VLM_MAX_CTX        int   = 512
 
 // =========================================================================
 // 1. Composable `GpuModule` Blocks for SigLIP ViT, Connector & SmolLM2-360M
@@ -100,11 +100,11 @@ pub record SiglipEncoderBlock {
     fc1         Linear
     gelu        GELU
     fc2         Linear
-    use_mha     Bool
+    use_mha     bool
 }
 
 impl SiglipEncoderBlock {
-    pub pure fn load(vb tensor_nn.VarBuilder, use_mha Bool) Result[SiglipEncoderBlock, Text] {
+    pub pure fn load(vb tensor_nn.VarBuilder, use_mha bool) Result[SiglipEncoderBlock, Text] {
         let ln1 = LayerNorm.load(vb.pp("layer_norm1"), VLM_VIS_D_MODEL, VLM_VIS_LN_EPS)?
         let sa = vb.pp("self_attn")
         let q = Linear.load(sa.pp("q_proj"), VLM_VIS_D_MODEL, VLM_VIS_D_MODEL, true)?
@@ -309,7 +309,7 @@ impl GpuModule for SmolLm2Block {
 // =========================================================================
 
 pub record PureVlmModel {
-    weights_buf Int
+    weights_buf int
     ctx         GpuContext
     tok         vlm_io.VlmTokenizer
     // Composed Vision Encoder (`patch_embed` + `12x SiglipEncoderBlock` + `post_ln`), Connector, Text Decoder
@@ -322,39 +322,39 @@ pub record PureVlmModel {
     txt_norm    RMSNormF16
     lm_head     Linear
     // Persistent GPU buffers
-    b_rgb       Int // [512*512*3] UInt8 (768 KiB)
-    b_chw_f32   Int // [3*512*512] Float32 (3 MiB, Stage A exact pixel_values.f32 path)
-    b_patches   Int // [1024, 768] FP16
-    b_vis_out   Int // [1024, 768] FP16
-    b_img_emb   Int // [64, 960] FP16
-    b_kcache    Int // [32, VLM_MAX_CTX, 320] FP16
-    b_vcache    Int // [32, VLM_MAX_CTX, 320] FP16
-    b_tok_ids   Int // [VLM_MAX_CTX] Int32
-    b_dec_x     Int // [VLM_MAX_CTX, 960] FP16
-    b_logits    Int // [49280] Float32
-    b_dump_f32  Int // [1024*768] Float32 (reusable dump cast buffer)
+    b_rgb       int // [512*512*3] UInt8 (768 KiB)
+    b_chw_f32   int // [3*512*512] Float32 (3 MiB, Stage A exact pixel_values.f32 path)
+    b_patches   int // [1024, 768] FP16
+    b_vis_out   int // [1024, 768] FP16
+    b_img_emb   int // [64, 960] FP16
+    b_kcache    int // [32, VLM_MAX_CTX, 320] FP16
+    b_vcache    int // [32, VLM_MAX_CTX, 320] FP16
+    b_tok_ids   int // [VLM_MAX_CTX] Int32
+    b_dec_x     int // [VLM_MAX_CTX, 960] FP16
+    b_logits    int // [49280] Float32
+    b_dump_f32  int // [1024*768] Float32 (reusable dump cast buffer)
 }
 
 pub record VlmResult {
     text            Text
-    prompt_tokens   List[Int]
-    gen_tokens      List[Int]
-    img_ms          Float
-    vision_ms       Float
-    prefill_ms      Float
-    ttft_ms         Float
-    decode_ms       Float
-    decode_tps      Float
-    total_ms        Float
+    prompt_tokens   List[int]
+    gen_tokens      List[int]
+    img_ms          float
+    vision_ms       float
+    prefill_ms      float
+    ttft_ms         float
+    decode_ms       float
+    decode_tps      float
+    total_ms        float
     // Optional stage profile breakdown (when PURE_VLM_PROFILE=1)
-    prof_v_embed_ms Float
-    prof_v_blks_ms  Float
-    prof_conn_ms    Float
-    prof_prefill_ms Float
-    prof_decode_ms  Float
+    prof_v_embed_ms float
+    prof_v_blks_ms  float
+    prof_conn_ms    float
+    prof_prefill_ms float
+    prof_decode_ms  float
 }
 
-pub fn pure_vlm_load(model_dir Text, use_mha Bool) Result[PureVlmModel, Text] {
+pub fn pure_vlm_load(model_dir Text, use_mha bool) Result[PureVlmModel, Text] {
     let pipes = ai_compile_pipelines()?
 
     // 1. Parse HuggingFace `tokenizer.json` directly in Pure Taut
@@ -368,7 +368,7 @@ pub fn pure_vlm_load(model_dir Text, use_mha Bool) Result[PureVlmModel, Text] {
         return Err("Failed to mmap FP16 safetensors: " ++ st_path)
     }
     let hdr_prefix = gpu_mmap_read_bytes(mmap_buf, 0, 8)
-    let hlen = hdr_prefix.read_u64_le(0).as(Int)
+    let hlen = hdr_prefix.read_u64_le(0).as(int)
     let hdr_all = gpu_mmap_read_bytes(mmap_buf, 0, 8 + hlen)
     let st_idx = match pure_safetensors.parse_safetensors_header(hdr_all) {
         Ok(s) => s
@@ -488,7 +488,7 @@ pub fn pure_vlm_free(m PureVlmModel) {
     gpu_buf_free(m.b_dump_f32)
 }
 
-fn vlm_dispatch_argmax(ctx GpuContext, logits_buf Int) {
+fn vlm_dispatch_argmax(ctx GpuContext, logits_buf int) {
     gpu_dispatch(ctx.pipes.argmax_s1,
         b0=logits_buf, b1=ctx.b_pv, b2=ctx.b_pi,
         p0=vlm_io.VLM_VOCAB_SIZE,
@@ -516,9 +516,9 @@ pub fn pure_vlm_generate(
     img_path Text,
     pixel_f32_path Text,
     user_prompt Text,
-    max_new_tokens Int,
+    max_new_tokens int,
     dump_dir Text,
-    do_profile Bool,
+    do_profile bool,
 ) Result[VlmResult, Text] {
     let t0 = gpu_now_ms()
 
@@ -541,11 +541,11 @@ pub fn pure_vlm_generate(
         return Err("Prompt + max_new_tokens exceeds VLM_MAX_CTX")
     }
     var img_start = -1
-    var pids_i32 List[Int32] = List.filled(n_prompt, 0.as(Int32))
+    var pids_i32 List[i32] = List.filled(n_prompt, 0.as(i32))
     var pi = 0
     while pi < n_prompt {
         let tid = prompt_tokens[pi]
-        pids_i32[pi] = tid.as!(Int32)
+        pids_i32[pi] = tid.as!(i32)
         if tid == vlm_io.VLM_IMAGE_TOK_ID && img_start < 0 {
             img_start = pi
         }
@@ -645,8 +645,8 @@ pub fn pure_vlm_generate(
     }
 
     let tok0_v = gpu_buf_read_i32(m.ctx.b_tok, 0, 1)
-    var next_tok = tok0_v[0].as(Int)
-    var gen_tokens List[Int] = [next_tok]
+    var next_tok = tok0_v[0].as(int)
+    var gen_tokens List[int] = [next_tok]
 
     // 5. Stage 3: Greedy Autoregressive Decode Loop (GPU-pipelined 8-step mini-batch CommandBuffers!)
     //    Encodes up to 8 decode steps per Metal CommandBuffer using GPU-side `k_vlm_embed_step_f16`
@@ -685,7 +685,7 @@ pub fn pure_vlm_generate(
         let last_v = gpu_buf_read_i32(m.ctx.b_tok, 0, 1)
         var ci = 0
         while ci < chunk {
-            let tid = if ci + 1 < chunk { hist_v[ci + 1].as(Int) } else { last_v[0].as(Int) }
+            let tid = if ci + 1 < chunk { hist_v[ci + 1].as(int) } else { last_v[0].as(int) }
             gen_tokens = push(gen_tokens, tid)
             next_tok = tid
             pos += 1
@@ -706,7 +706,7 @@ pub fn pure_vlm_generate(
     let decode_ms = t_end - t_pre1
     let n_dec_steps = len(gen_tokens) - 1
     let decode_tps = if decode_ms > 0.05 && n_dec_steps > 0 {
-        ((n_dec_steps.as(Float)) * 1000.0) / decode_ms
+        ((n_dec_steps.as(float)) * 1000.0) / decode_ms
     } else {
         0.0
     }
@@ -738,28 +738,28 @@ pub fn pure_vlm_generate(
 @derive(Serialize)
 record VlmBenchMetric {
     engine          Text
-    load_ms         Float
-    warm_img_ms     Float
-    warm_vision_ms  Float
-    warm_prefill_ms Float
-    warm_ttft_ms    Float
-    warm_decode_ms  Float
-    warm_decode_tps Float
-    warm_total_ms   Float
-    phys_mb         Int
-    prompt_len      Int
-    gen_len         Int
-    prompt_tokens   List[Int]
-    gen_tokens      List[Int]
+    load_ms         float
+    warm_img_ms     float
+    warm_vision_ms  float
+    warm_prefill_ms float
+    warm_ttft_ms    float
+    warm_decode_ms  float
+    warm_decode_tps float
+    warm_total_ms   float
+    phys_mb         int
+    prompt_len      int
+    gen_len         int
+    prompt_tokens   List[int]
+    gen_tokens      List[int]
     text            Text
-    prof_v_embed_ms Float
-    prof_v_blks_ms  Float
-    prof_conn_ms    Float
-    prof_prefill_ms Float
-    prof_decode_ms  Float
+    prof_v_embed_ms float
+    prof_v_blks_ms  float
+    prof_conn_ms    float
+    prof_prefill_ms float
+    prof_decode_ms  float
 }
 
-pub fn run_pure_vlm_bench() Int {
+pub fn run_pure_vlm_bench() int {
     let model_env = env.Env.get("PURE_VLM_MODEL").unwrap_or("")
     let model_dir = if len(model_env) > 0 { model_env } else { "/tmp/models/smolvlm2-500m" }
     let img_env = env.Env.get("PURE_VLM_IMAGE").unwrap_or("")
@@ -783,13 +783,13 @@ pub fn run_pure_vlm_bench() Int {
     }
     let load_ms = gpu_now_ms() - t_load0
 
-    var img_list List[Float] = []
-    var vis_list List[Float] = []
-    var pre_list List[Float] = []
-    var ttft_list List[Float] = []
-    var dec_list List[Float] = []
-    var tps_list List[Float] = []
-    var tot_list List[Float] = []
+    var img_list List[float] = []
+    var vis_list List[float] = []
+    var pre_list List[float] = []
+    var ttft_list List[float] = []
+    var dec_list List[float] = []
+    var tps_list List[float] = []
+    var tot_list List[float] = []
     var last_res = VlmResult {
         text = "",
         prompt_tokens = [],

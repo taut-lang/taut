@@ -16,14 +16,14 @@ pub enum LlscRej {
 }
 
 pub record LlscState {
-    count Int
-    ver Int
-    p_obs_ver Int
-    p_loaded Bool
-    c_obs_ver Int
-    c_loaded Bool
-    enq_total Int
-    deq_total Int
+    count int
+    ver int
+    p_obs_ver int
+    p_loaded bool
+    c_obs_ver int
+    c_loaded bool
+    enq_total int
+    deq_total int
     where 0 <= count && count <= 3 && 0 <= ver && ver <= 8
         && 0 <= p_obs_ver && p_obs_ver <= 8 && 0 <= c_obs_ver && c_obs_ver <= 8
         && 0 <= enq_total && enq_total <= 8 && 0 <= deq_total && deq_total <= 8
@@ -41,7 +41,7 @@ pub pure fn llsc_evs(_s LlscState) List[LlscEv] {
 }
 
 // Conservation: exact element balance `count == enq_total - deq_total` and `0 <= count <= 3`!
-pub pure fn inv_llsc_conservation(s LlscState) Bool {
+pub pure fn inv_llsc_conservation(s LlscState) bool {
     s.count == s.enq_total - s.deq_total && s.deq_total <= s.enq_total
 }
 
@@ -79,4 +79,4 @@ impl StateMachine for LlscState {
     }
 }
 
-pub fn main() Int { 0 }
+pub fn main() int { 0 }

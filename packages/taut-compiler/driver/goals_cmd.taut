@@ -19,7 +19,7 @@ pub record GoalsCliRunner {}
 
 impl GoalsCliRunner {
     /// Parses `<file>:<line>:<col>` from the right (preserving Windows drive prefixes like `C:\...`).
-    pub pure fn parse_loc_spec(spec_text Text) Result[(Text, Int, Int), Text]
+    pub pure fn parse_loc_spec(spec_text Text) Result[(Text, int, int), Text]
         ensures match result { Ok(_) => spec_text.len() >= 5, Err(_) => true }
     {
         let n = spec_text.len()
@@ -63,9 +63,9 @@ impl GoalsCliRunner {
     /// Queries live verifier-backed cursor proof goals directly on an in-memory source string.
     pub pure fn query_source_goals(
         src Text,
-        line Int,
-        col Int,
-        strict_overflow Bool
+        line int,
+        col int,
+        strict_overflow bool
     ) Result[tv.CursorProofGoals, Text]
         ensures match result { Ok(_) => src.len() <= 67108864, Err(_) => true }
     {
@@ -124,8 +124,8 @@ impl GoalsCliRunner {
     /// Resolves package/local imports for verification while keeping cursor coordinates exact in `<file>`.
     pub fn query_file_goals(
         file_path Text,
-        line Int,
-        col Int,
+        line int,
+        col int,
         opts CompileOptions
     ) Result[tv.CursorProofGoals, Text]
         ensures match result { Ok(_) => file_path.len() > 0, Err(_) => true }
@@ -143,7 +143,7 @@ impl GoalsCliRunner {
     }
 
     /// Prints JSON or human-readable cursor proof goals for `<file>` at 1-based `(line, col)`.
-    pub fn run_file_line_col(file_path Text, line Int, col Int, opts CompileOptions) Int
+    pub fn run_file_line_col(file_path Text, line int, col int, opts CompileOptions) int
         ensures result >= 0 && result <= 1
     {
         match GoalsCliRunner.query_file_goals(file_path, line, col, opts) {
@@ -163,7 +163,7 @@ impl GoalsCliRunner {
     }
 
     /// Executes `--show-goals <file>:<line>:<col>` and prints JSON or human-readable output.
-    pub fn run_spec(spec_text Text, opts CompileOptions) Int
+    pub fn run_spec(spec_text Text, opts CompileOptions) int
         ensures result >= 0 && result <= 2
     {
         let (file_path, line, col) = match GoalsCliRunner.parse_loc_spec(spec_text) {
@@ -177,7 +177,7 @@ impl GoalsCliRunner {
         rc
     }
 
-    pure fn parse_pos_int_flag(flag_name Text, raw Text) Result[Int, Text] {
+    pure fn parse_pos_int_flag(flag_name Text, raw Text) Result[int, Text] {
         match raw.trim().parse_int() {
             Ok(v) => if v >= 1 { Ok(v) } else {
                 Err("error: `" ++ flag_name ++ "` must be >= 1, got `" ++ raw ++ "`")
@@ -188,7 +188,7 @@ impl GoalsCliRunner {
 
     /// CLI entrypoint for `tautc proof-goals <file> --line <L> --col <C> [--json] [--std <dir>]`
     /// and `tautc goals [--json] [--std <dir>] <file>:<line>:<col>`.
-    pub fn run_argv(tail List[Text]) Int
+    pub fn run_argv(tail List[Text]) int
         ensures result >= 0 && result <= 2
     {
         var opts = CompileOptions.default()
@@ -298,7 +298,7 @@ impl GoalsCliRunner {
 
 pub record DriverLspSession {
     pub inner           lsp.LspServer
-    pub strict_overflow Bool
+    pub strict_overflow bool
 }
 
 impl DriverLspSession {
@@ -387,7 +387,7 @@ impl DriverLspSession {
     }
 
     /// Runs the stdio JSON-RPC loop wired through `DriverLspSession.handle_message`.
-    pub fn run_stdio_loop(inout self) Int
+    pub fn run_stdio_loop(inout self) int
         ensures result >= 0 && result <= 1
     {
         var pending = Bytes.with_capacity(4096)
@@ -443,17 +443,17 @@ impl Layer3ReceiptHelper {
     /// NEVER hardcoded, ALWAYS `(0, 0)` if `skip_verify` or any `sorry()` taint exists!
     pub pure fn live_dep_kernel_counts(
         rep tv.VerifyReport,
-        skip_verify Bool,
-        has_sorry Bool
-    ) (Int, Int) {
+        skip_verify bool,
+        has_sorry bool
+    ) (int, int) {
         Layer3ReceiptHelper.live_dep_kernel_counts_impl(rep, skip_verify, has_sorry)
     }
 
     pure fn live_dep_kernel_counts_impl(
         rep tv.VerifyReport,
-        skip_verify Bool,
-        has_sorry Bool
-    ) (Int, Int) {
+        skip_verify bool,
+        has_sorry bool
+    ) (int, int) {
         if skip_verify || has_sorry {
             return (0, 0)
         }
@@ -466,9 +466,9 @@ impl Layer3ReceiptHelper {
     /// NEVER hardcoded, ALWAYS `0` if `skip_verify` or any `sorry()` taint exists!
     pub pure fn live_proof_step_count(
         rep tv.VerifyReport,
-        skip_verify Bool,
-        has_sorry Bool
-    ) Int
+        skip_verify bool,
+        has_sorry bool
+    ) int
         ensures result >= 0 && ((skip_verify || has_sorry) => result == 0)
     {
         if skip_verify || has_sorry {

@@ -3,13 +3,13 @@
 // License: MIT
 
 pub record BddMkRes {
-    node_id Int
-    vars List[Int]
+    node_id int
+    vars List[int]
     where 0 <= node_id && node_id < len(vars) && len(vars) <= 2049
 }
 
 // Terminal nodes: 0 = False, 1 = True; internal nodes live at indices 2..
-pub pure fn robdd_mk(vars List[Int], v Int, lo Int, hi Int) BddMkRes
+pub pure fn robdd_mk(vars List[int], v int, lo int, hi int) BddMkRes
     requires len(vars) >= 2 && len(vars) <= 2048
     requires 0 <= lo && lo < len(vars) && 0 <= hi && hi < len(vars)
     requires v >= 1
@@ -25,7 +25,7 @@ pub pure fn robdd_mk(vars List[Int], v Int, lo Int, hi Int) BddMkRes
     BddMkRes { node_id = nid, vars = next_vars }
 }
 
-pub fn main() Int {
+pub fn main() int {
     let vars = [0, 0]
     let r1 = robdd_mk(vars, 3, 0, 1)
     assert r1.node_id == 2 && len(r1.vars) == 3

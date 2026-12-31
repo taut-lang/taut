@@ -11,15 +11,15 @@ import std.verify
 // =========================================================================
 
 @derive(Eq, Ord, Hash, Display)
-pub type SemVerMajor = Int where self >= 0
+pub type SemVerMajor = int where self >= 0
 
 @derive(Eq, Ord, Hash, Display)
-pub type SemVerMinor = Int where self >= 0
+pub type SemVerMinor = int where self >= 0
 
 @derive(Eq, Ord, Hash, Display)
-pub type SemVerPatch = Int where self >= 0
+pub type SemVerPatch = int where self >= 0
 
-@ffi.repr(UInt8)
+@ffi.repr(u8)
 pub enum ConstraintOp {
     OpExact    = 0
     OpCaret    = 1
@@ -46,7 +46,7 @@ impl ConstraintOp {
     }
 }
 
-@ffi.repr(UInt8)
+@ffi.repr(u8)
 pub enum PkgErrKind {
     ErrMalformedManifest = 0
     ErrMissingField      = 1
@@ -80,13 +80,13 @@ impl PkgErrKind {
 /// Canonical 3-way lexicographic comparison over non-negative `(major, minor, patch)`.
 /// Returns `-1` if `a < b`, `0` if `a == b`, `1` if `a > b`.
 pub pure fn semver_cmp_core(
-    a_maj Int,
-    a_min Int,
-    a_pat Int,
-    b_maj Int,
-    b_min Int,
-    b_pat Int
-) Int
+    a_maj int,
+    a_min int,
+    a_pat int,
+    b_maj int,
+    b_min int,
+    b_pat int
+) int
     requires a_maj >= 0 && a_min >= 0 && a_pat >= 0
     requires b_maj >= 0 && b_min >= 0 && b_pat >= 0
     ensures result == -1 || result == 0 || result == 1
@@ -114,7 +114,7 @@ pub pure fn semver_cmp_core(
 }
 
 /// Proves reflexivity: every version compares equal to itself.
-pub ghost pure fn lemma_semver_reflexive(maj Int, min Int, pat Int) Bool
+pub ghost pure fn lemma_semver_reflexive(maj Int, min Int, pat Int) bool
     requires maj >= 0 && min >= 0 && pat >= 0
     ensures result
 {
@@ -129,7 +129,7 @@ pub ghost pure fn lemma_semver_antisymmetric(
     b_maj Int,
     b_min Int,
     b_pat Int
-) Bool
+) bool
     requires a_maj >= 0 && a_min >= 0 && a_pat >= 0
     requires b_maj >= 0 && b_min >= 0 && b_pat >= 0
     ensures result
@@ -149,7 +149,7 @@ pub ghost pure fn lemma_semver_transitive(
     c_maj Int,
     c_min Int,
     c_pat Int
-) Bool
+) bool
     requires a_maj >= 0 && a_min >= 0 && a_pat >= 0
     requires b_maj >= 0 && b_min >= 0 && b_pat >= 0
     requires c_maj >= 0 && c_min >= 0 && c_pat >= 0
@@ -172,7 +172,7 @@ pub record SemVer {
     pub build_meta Text
 }
 
-pure fn sv_parse_nonneg_part(raw Text, allow_leading_zero Bool) Result[Int, Text] {
+pure fn sv_parse_nonneg_part(raw Text, allow_leading_zero bool) Result[int, Text] {
     let n = raw.len()
     if n == 0 {
         return Err("empty numeric SemVer component")
@@ -203,14 +203,14 @@ pure fn sv_parse_nonneg_part(raw Text, allow_leading_zero Bool) Result[Int, Text
     Ok(acc)
 }
 
-pure fn sv_is_ident_char(ch Int) Bool {
+pure fn sv_is_ident_char(ch int) bool {
     (ch >= b'0' && ch <= b'9')
         || (ch >= b'a' && ch <= b'z')
         || (ch >= b'A' && ch <= b'Z')
         || ch == b'-'
 }
 
-pure fn sv_all_digits(s Text) Bool {
+pure fn sv_all_digits(s Text) bool {
     let n = s.len()
     if n == 0 {
         return false
@@ -246,7 +246,7 @@ pure fn sv_split_dots(s Text) List[Text] {
     out
 }
 
-pure fn sv_validate_dot_idents(raw Text, is_prerelease Bool) Result[Bool, Text] {
+pure fn sv_validate_dot_idents(raw Text, is_prerelease bool) Result[bool, Text] {
     if raw.is_empty() {
         return Err("empty SemVer metadata/prerelease segment")
     }
@@ -270,7 +270,7 @@ pure fn sv_validate_dot_idents(raw Text, is_prerelease Bool) Result[Bool, Text] 
     Ok(true)
 }
 
-pure fn sv_cmp_text_lex(a Text, b Text) Int
+pure fn sv_cmp_text_lex(a Text, b Text) int
     ensures result == -1 || result == 0 || result == 1
 {
     let na = a.len()
@@ -297,7 +297,7 @@ pure fn sv_cmp_text_lex(a Text, b Text) Int
     0
 }
 
-pure fn sv_cmp_prerelease(a Text, b Text) Int
+pure fn sv_cmp_prerelease(a Text, b Text) int
     ensures result == -1 || result == 0 || result == 1
 {
     if a.is_empty() && b.is_empty() {
@@ -357,7 +357,7 @@ pure fn sv_cmp_prerelease(a Text, b Text) Int
 }
 
 impl SemVer {
-    pub pure fn new(major Int, minor Int, patch Int) SemVer
+    pub pure fn new(major int, minor int, patch int) SemVer
         requires major >= 0 && minor >= 0 && patch >= 0
     {
         SemVer {
@@ -467,7 +467,7 @@ impl SemVer {
     }
 
     /// SemVer 2.0.0 total precedence comparison (`-1`, `0`, `1`; ignores build metadata per §10).
-    pub pure fn cmp(self, other SemVer) Int
+    pub pure fn cmp(self, other SemVer) int
         ensures result == -1 || result == 0 || result == 1
     {
         let core_c = semver_cmp_core(
@@ -484,23 +484,23 @@ impl SemVer {
         sv_cmp_prerelease(self.prerelease, other.prerelease)
     }
 
-    pub pure fn equals(self, other SemVer) Bool {
+    pub pure fn equals(self, other SemVer) bool {
         self.cmp(other) == 0
     }
 
-    pub pure fn lt(self, other SemVer) Bool {
+    pub pure fn lt(self, other SemVer) bool {
         self.cmp(other) < 0
     }
 
-    pub pure fn le(self, other SemVer) Bool {
+    pub pure fn le(self, other SemVer) bool {
         self.cmp(other) <= 0
     }
 
-    pub pure fn gt(self, other SemVer) Bool {
+    pub pure fn gt(self, other SemVer) bool {
         self.cmp(other) > 0
     }
 
-    pub pure fn ge(self, other SemVer) Bool {
+    pub pure fn ge(self, other SemVer) bool {
         self.cmp(other) >= 0
     }
 
@@ -530,9 +530,9 @@ impl SemVer {
 pub record VersionPredicate {
     pub op        ConstraintOp
     pub version   SemVer
-    pub has_major Bool
-    pub has_minor Bool
-    pub has_patch Bool
+    pub has_major bool
+    pub has_minor bool
+    pub has_patch bool
 }
 
 pub record VersionReq {
@@ -540,11 +540,11 @@ pub record VersionReq {
     pub predicates List[VersionPredicate]
 }
 
-pure fn sv_is_wildcard_tok(s Text) Bool {
+pure fn sv_is_wildcard_tok(s Text) bool {
     s == "*" || s == "x" || s == "X"
 }
 
-pure fn sv_parse_partial_version(raw Text) Result[(SemVer, Bool, Bool, Bool, Bool), Text] {
+pure fn sv_parse_partial_version(raw Text) Result[(SemVer, bool, bool, bool, bool), Text] {
     let s = raw.trim()
     if sv_is_wildcard_tok(s) {
         return Ok((SemVer.new(0, 0, 0), false, false, false, true))
@@ -633,7 +633,7 @@ pure fn sv_parse_single_pred(raw Text) Result[VersionPredicate, Text] {
 
 impl VersionPredicate {
     @verify.lean("proofs/lean4/Tier2PackagesSoundness.lean#thm_version_predicate_matches_contract")
-    pub pure fn matches(self, v SemVer) Bool {
+    pub pure fn matches(self, v SemVer) bool {
         let lo = self.version
         let maj = lo.major.raw()
         let min = lo.minor.raw()
@@ -745,7 +745,7 @@ impl VersionReq {
         }
     }
 
-    pub pure fn matches(self, v SemVer) Bool
+    pub pure fn matches(self, v SemVer) bool
         ensures self.predicates.len() == 0 => result
     {
         if self.predicates.len() == 0 {

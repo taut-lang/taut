@@ -8,9 +8,9 @@ import std.ffi
 import std.mem
 
 @mem.no_heap
-extern "C" fn malloc(n USize) MutPtr[CVoid]
+extern "C" fn malloc(n usize) MutPtr[CVoid]
 @mem.no_heap
-extern "C" fn realloc(p MutPtr[CVoid], n USize) MutPtr[CVoid]
+extern "C" fn realloc(p MutPtr[CVoid], n usize) MutPtr[CVoid]
 @mem.no_heap
 extern "C" fn free(p MutPtr[CVoid])
 
@@ -19,17 +19,17 @@ extern "C" fn free(p MutPtr[CVoid])
 //   +8:  len  (Int)
 //   +16: cap  (Int)
 //   +24: inline_buf[256]
-const BUF_OFF_DATA Int = 0
-const BUF_OFF_LEN Int = 8
-const BUF_OFF_CAP Int = 16
-const BUF_OFF_INLINE Int = 24
-const BUF_INLINE_CAP Int = 256
-const BUF_STRUCT_SIZE Int = 280
+const BUF_OFF_DATA int = 0
+const BUF_OFF_LEN int = 8
+const BUF_OFF_CAP int = 16
+const BUF_OFF_INLINE int = 24
+const BUF_INLINE_CAP int = 256
+const BUF_STRUCT_SIZE int = 280
 
-@thread_local var g_buf_cache Int = 0
+@thread_local var g_buf_cache int = 0
 
 @mem.no_heap
-fn rt_buf_grow(b BufHandle, need Int) {
+fn rt_buf_grow(b BufHandle, need int) {
     unsafe {
         let old_data = b.read_data()
         let old_len = b.read_len()
@@ -46,17 +46,17 @@ fn rt_buf_grow(b BufHandle, need Int) {
         }
         let inline_addr = b.inline_addr()
         if old_data == inline_addr {
-            let heap = RawAddr.from(malloc(nc.as(USize)).as(Int))
+            let heap = RawAddr.from(malloc(nc.as(usize)).as(int))
             if heap.is_null() {
                 rt_abort_abi()
                 return
             }
             if old_len > 0 {
-                discard memcpy(heap.as_mut_cvoid(), inline_addr.as_cvoid(), old_len.as(USize))
+                discard memcpy(heap.as_mut_cvoid(), inline_addr.as_cvoid(), old_len.as(usize))
             }
             b.write_data(heap)
         } else {
-            let grown = RawAddr.from(realloc(old_data.as_mut_cvoid(), nc.as(USize)).as(Int))
+            let grown = RawAddr.from(realloc(old_data.as_mut_cvoid(), nc.as(usize)).as(int))
             if grown.is_null() {
                 rt_abort_abi()
                 return
@@ -69,13 +69,13 @@ fn rt_buf_grow(b BufHandle, need Int) {
 
 @mem.no_heap
 @ffi.export("taut_buf_new")
-pub fn rt_buf_new() Int {
+pub fn rt_buf_new() int {
     unsafe {
         var b = BufHandle.from(g_buf_cache)
         if !b.is_null() {
             g_buf_cache = 0
         } else {
-            b = BufHandle.from(malloc(280usize).as(Int))
+            b = BufHandle.from(malloc(280usize).as(int))
         }
         if b.is_null() { return 0 }
         b.write_data(b.inline_addr())
@@ -87,7 +87,7 @@ pub fn rt_buf_new() Int {
 
 @mem.no_heap
 @ffi.export("taut_buf_finish")
-pub fn rt_buf_finish(h_raw Int) Int {
+pub fn rt_buf_finish(h_raw int) int {
     let h = BufHandle.from(h_raw)
     if h.is_null() { return rt_text_new(NULL_ADDR, 0) }
     unsafe {
@@ -108,7 +108,7 @@ pub fn rt_buf_finish(h_raw Int) Int {
 
 @mem.no_heap
 @ffi.export("taut_buf_push_str")
-pub fn rt_buf_push_str(h_raw Int, s_raw Int) Int {
+pub fn rt_buf_push_str(h_raw int, s_raw int) int {
     let h = BufHandle.from(h_raw)
     let s = ObjPtr.from(s_raw)
     if h.is_null() || s.is_null() { return 0 }
@@ -126,7 +126,7 @@ pub fn rt_buf_push_str(h_raw Int, s_raw Int) Int {
                 rt_buf_grow(h, need)
             }
             let data = h.read_data()
-            discard memcpy(data.offset(cur_len).as_mut_cvoid(), s.payload().as_cvoid(), n.as(USize))
+            discard memcpy(data.offset(cur_len).as_mut_cvoid(), s.payload().as_cvoid(), n.as(usize))
             h.write_len(need)
             return need
         }
@@ -136,7 +136,7 @@ pub fn rt_buf_push_str(h_raw Int, s_raw Int) Int {
 
 @mem.no_heap
 @ffi.export("taut_buf_push_slice")
-pub fn rt_buf_push_slice(h_raw Int, s_raw Int, start Int, end Int) Int {
+pub fn rt_buf_push_slice(h_raw int, s_raw int, start int, end int) int {
     let h = BufHandle.from(h_raw)
     let s = ObjPtr.from(s_raw)
     if h.is_null() || s.is_null() { return 0 }
@@ -157,7 +157,7 @@ pub fn rt_buf_push_slice(h_raw Int, s_raw Int, start Int, end Int) Int {
                 rt_buf_grow(h, need)
             }
             let data = h.read_data()
-            discard memcpy(data.offset(cur_len).as_mut_cvoid(), s.payload().byte_addr(st).as_cvoid(), n.as(USize))
+            discard memcpy(data.offset(cur_len).as_mut_cvoid(), s.payload().byte_addr(st).as_cvoid(), n.as(usize))
             h.write_len(need)
             return need
         }
@@ -167,7 +167,7 @@ pub fn rt_buf_push_slice(h_raw Int, s_raw Int, start Int, end Int) Int {
 
 @mem.no_heap
 @ffi.export("taut_buf_push_bytes_range")
-pub fn rt_buf_push_bytes_range(h Int, bytes_obj Int, start Int, end Int) Int
+pub fn rt_buf_push_bytes_range(h int, bytes_obj int, start int, end int) int
     ensures (h == 0 || bytes_obj == 0) => result == 0
 {
     if h == 0 || bytes_obj == 0 { return 0 }
@@ -176,7 +176,7 @@ pub fn rt_buf_push_bytes_range(h Int, bytes_obj Int, start Int, end Int) Int
 
 @mem.no_heap
 @ffi.export("taut_buf_push_byte")
-pub fn rt_buf_push_byte(h_raw Int, byte_val Int) Int {
+pub fn rt_buf_push_byte(h_raw int, byte_val int) int {
     let h = BufHandle.from(h_raw)
     if h.is_null() { return 0 }
     unsafe {
@@ -191,14 +191,14 @@ pub fn rt_buf_push_byte(h_raw Int, byte_val Int) Int {
             rt_buf_grow(h, need)
         }
         let data = h.read_data()
-        data.offset(cur_len).wr_u8((byte_val & 255).as(UInt8))
+        data.offset(cur_len).wr_u8((byte_val & 255).as(u8))
         h.write_len(need)
         need
     }
 }
 
 @mem.no_heap
-fn rt_buf_push_int_into(scratch MutPtr[UInt8], h BufHandle, v Int) Int {
+fn rt_buf_push_int_into(scratch MutPtr[u8], h BufHandle, v int) int {
     let start = rt_fmt_int_back(scratch, v)
     let n = 24 - start
     unsafe {
@@ -213,28 +213,28 @@ fn rt_buf_push_int_into(scratch MutPtr[UInt8], h BufHandle, v Int) Int {
             rt_buf_grow(h, need)
         }
         let data = h.read_data()
-        let src = RawAddr.from(scratch.as(Int)).offset(start)
-        discard memcpy(data.offset(cur_len).as_mut_cvoid(), src.as_cvoid(), n.as!(USize))
+        let src = RawAddr.from(scratch.as(int)).offset(start)
+        discard memcpy(data.offset(cur_len).as_mut_cvoid(), src.as_cvoid(), n.as!(usize))
         h.write_len(need)
         need
     }
 }
 
 @ffi.export("taut_buf_push_int")
-pub fn rt_buf_push_int(h_raw Int, v Int) Int
+pub fn rt_buf_push_int(h_raw int, v int) int
     ensures h_raw == 0 => result == 0
 {
     if h_raw == 0 { return 0 }
     let h = BufHandle.from(h_raw)
     var scratch = FmtScratch32 { w0 = 0, w1 = 0, w2 = 0, w3 = 0 }
-    rt_buf_push_int_into(mut_ptr_of(scratch).as(MutPtr[UInt8]), h, v)
+    rt_buf_push_int_into(mut_ptr_of(scratch).as(MutPtr[u8]), h, v)
 }
 
 /// Idempotently frees any thread-local cached 280B `TautBuf` on foreign `pthread` exit (`taut#465`).
 @mem.no_heap
 @ffi.export("taut_buf_tls_drain_abi")
 @lean_model("proofs/lean4/PalFstatatPthreadTlsSoundness.lean#thm_buf_tls_drain_idempotent_and_arena_null_safe")
-pub fn rt_buf_tls_drain_abi() Int
+pub fn rt_buf_tls_drain_abi() int
     ensures result == 0 || result == 1
 {
     rt_perceus_tls_on_thread_exit_abi()

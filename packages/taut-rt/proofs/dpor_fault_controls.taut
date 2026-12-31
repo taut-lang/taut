@@ -34,12 +34,12 @@ pub enum FaultRcEvent {
 }
 
 pub record FaultRcState {
-    pub alloc_state Int
-    pub rc Int
-    pub t1_ref Bool
-    pub t2_ref Bool
-    pub ever_immortal Bool
-    pub uaf_hit Bool
+    pub alloc_state int
+    pub rc int
+    pub t1_ref bool
+    pub t2_ref bool
+    pub ever_immortal bool
+    pub uaf_hit bool
     where 0 <= alloc_state && alloc_state <= 2
     where 0 <= rc && rc <= 2
 }
@@ -52,7 +52,7 @@ pub pure fn fault_rc_events(s FaultRcState) List[FaultRcEvent] {
     [FRcAlloc, FRcCloneT2, FRcFreeze, FRcDecT1Buggy, FRcReadT2]
 }
 
-pub pure fn inv_fault_rc_immortal_and_zero_uaf(s FaultRcState) Bool {
+pub pure fn inv_fault_rc_immortal_and_zero_uaf(s FaultRcState) bool {
     !s.uaf_hit && (!s.ever_immortal || s.alloc_state == 2)
 }
 
@@ -104,11 +104,11 @@ pub enum FaultMutexEvent {
 }
 
 pub record FaultMutexState {
-    pub t1 Int
-    pub t2 Int
-    pub lock_owner Int
-    pub woken2 Bool
-    pub t1_done Bool
+    pub t1 int
+    pub t2 int
+    pub lock_owner int
+    pub woken2 bool
+    pub t1_done bool
     where 0 <= t1 && t1 <= 2
     where 0 <= t2 && t2 <= 2
     where 0 <= lock_owner && lock_owner <= 2
@@ -122,7 +122,7 @@ pub pure fn fault_mutex_events(s FaultMutexState) List[FaultMutexEvent] {
     [FMutexT1Lock, FMutexT2Lock, FMutexT1UnlockNoWake, FMutexT2WakeAcquire, FMutexT2Unlock]
 }
 
-pub pure fn inv_fault_mutex_exclusion(s FaultMutexState) Bool
+pub pure fn inv_fault_mutex_exclusion(s FaultMutexState) bool
     ensures result == !(s.t1 == 2 && s.t2 == 2)
 {
     !(s.t1 == 2 && s.t2 == 2)
@@ -180,9 +180,9 @@ pub enum FaultChanEvent {
 }
 
 pub record FaultChanState {
-    pub closed_a Bool
-    pub closed_b Bool
-    pub sel_state Int
+    pub closed_a bool
+    pub closed_b bool
+    pub sel_state int
     where 0 <= sel_state && sel_state <= 2
 }
 
@@ -194,8 +194,8 @@ pub pure fn fault_chan_events(s FaultChanState) List[FaultChanEvent] {
     [FChanPark, FChanCloseANoWake, FChanCloseBNoWake, FChanSelectReturn, FChanResetIdle]
 }
 
-pub pure fn pred_fchan_parked(s FaultChanState) Bool { s.sel_state == 1 }
-pub pure fn pred_fchan_woken(s FaultChanState) Bool { s.sel_state != 1 }
+pub pure fn pred_fchan_parked(s FaultChanState) bool { s.sel_state == 1 }
+pub pure fn pred_fchan_woken(s FaultChanState) bool { s.sel_state != 1 }
 
 @verify.model_check(
     name = "fault_chan_close_without_wake",
@@ -245,9 +245,9 @@ pub enum FaultTaskEvent {
 }
 
 pub record FaultTaskState {
-    pub task_loc Int
-    pub task_done Bool
-    pub joiner_returned Bool
+    pub task_loc int
+    pub task_done bool
+    pub joiner_returned bool
     where 0 <= task_loc && task_loc <= 3
 }
 
@@ -259,7 +259,7 @@ pub pure fn fault_task_events(s FaultTaskState) List[FaultTaskEvent] {
     [FTaskSpawn, FTaskRun, FTaskFinish, FTaskJoinEarlyBuggy]
 }
 
-pub pure fn inv_fault_task_join_never_early(s FaultTaskState) Bool {
+pub pure fn inv_fault_task_join_never_early(s FaultTaskState) bool {
     !s.joiner_returned || s.task_done
 }
 
@@ -308,10 +308,10 @@ pub enum FaultReactorEvent {
 }
 
 pub record FaultReactorState {
-    pub fd_state Int
-    pub event_ready Bool
-    pub dispatch_active Bool
-    pub uaf_hit Bool
+    pub fd_state int
+    pub event_ready bool
+    pub dispatch_active bool
+    pub uaf_hit bool
     where 0 <= fd_state && fd_state <= 2
 }
 
@@ -323,7 +323,7 @@ pub pure fn fault_reactor_events(s FaultReactorState) List[FaultReactorEvent] {
     [FReacOpen, FReacRegister, FReacReady, FReacDispatchStart, FReacCloseImmediateBuggy, FReacDispatchEnd]
 }
 
-pub pure fn inv_fault_reactor_zero_uaf(s FaultReactorState) Bool {
+pub pure fn inv_fault_reactor_zero_uaf(s FaultReactorState) bool {
     !s.uaf_hit && !(s.dispatch_active && s.fd_state == 0)
 }
 
@@ -377,12 +377,12 @@ pub enum FaultDef144Event {
 }
 
 pub record FaultDef144State {
-    pub active Bool
-    pub budget Int
-    pub polls_done Int
-    pub preempts_counted Int
-    pub spurious_yields Int
-    pub done Bool
+    pub active bool
+    pub budget int
+    pub polls_done int
+    pub preempts_counted int
+    pub spurious_yields int
+    pub done bool
     where 0 <= budget && budget <= 2
     where 0 <= polls_done && polls_done <= 4
     where 0 <= preempts_counted && preempts_counted <= 4
@@ -400,7 +400,7 @@ pub pure fn fault_def144_events(s FaultDef144State) List[FaultDef144Event] {
     [F144MainClaim, F144MainStepBuggy]
 }
 
-pub pure fn inv_fault_def144_no_thrash(s FaultDef144State) Bool {
+pub pure fn inv_fault_def144_no_thrash(s FaultDef144State) bool {
     s.spurious_yields == 0 && (!s.done || s.preempts_counted >= 1)
 }
 

@@ -5,75 +5,75 @@ import std.ffi
 import std.mem
 
 @target(arch = "wasm32")
-extern "C" fn environ_sizes_get(count_ptr MutPtr[UInt32], buf_size_ptr MutPtr[UInt32]) UInt32
+extern "C" fn environ_sizes_get(count_ptr MutPtr[u32], buf_size_ptr MutPtr[u32]) u32
 
 @target(arch = "wasm32")
-extern "C" fn environ_get(environ_ptr MutPtr[UInt32], environ_buf_ptr MutPtr[UInt8]) UInt32
+extern "C" fn environ_get(environ_ptr MutPtr[u32], environ_buf_ptr MutPtr[u8]) u32
 
 @target(os = "macos")
 @mem.no_heap
 @ffi.export("taut_sys_env")
-pub fn rt_sys_env(key Int) Int {
+pub fn rt_sys_env(key int) int {
     unsafe {
         let v = getenv(rt_text_cstr(PalObjPtr.from(key)))
-        if (v.as(Int)) == 0 { return taut_text_new(PalAddr.from(0), 0isize).raw() }
-        taut_text_new(PalAddr.from(v.as(Int)), strlen(v).as!(ISize)).raw()
+        if (v.as(int)) == 0 { return taut_text_new(PalAddr.from(0), 0isize).raw() }
+        taut_text_new(PalAddr.from(v.as(int)), strlen(v).as!(isize)).raw()
     }
 }
 
 @target(os = "linux")
 @mem.no_heap
 @ffi.export("taut_sys_env")
-pub fn rt_sys_env(key Int) Int {
+pub fn rt_sys_env(key int) int {
     unsafe {
         let v = getenv(rt_text_cstr(PalObjPtr.from(key)))
-        if (v.as(Int)) == 0 { return taut_text_new(PalAddr.from(0), 0isize).raw() }
-        taut_text_new(PalAddr.from(v.as(Int)), strlen(v).as!(ISize)).raw()
+        if (v.as(int)) == 0 { return taut_text_new(PalAddr.from(0), 0isize).raw() }
+        taut_text_new(PalAddr.from(v.as(int)), strlen(v).as!(isize)).raw()
     }
 }
 
 @target(os = "windows")
 @mem.no_heap
 @ffi.export("taut_sys_env")
-pub fn rt_sys_env(key Int) Int {
+pub fn rt_sys_env(key int) int {
     unsafe {
         let v = getenv(rt_text_cstr(PalObjPtr.from(key)))
-        if (v.as(Int)) == 0 { return taut_text_new(PalAddr.from(0), 0isize).raw() }
-        taut_text_new(PalAddr.from(v.as(Int)), strlen(v).as!(ISize)).raw()
+        if (v.as(int)) == 0 { return taut_text_new(PalAddr.from(0), 0isize).raw() }
+        taut_text_new(PalAddr.from(v.as(int)), strlen(v).as!(isize)).raw()
     }
 }
 
 @target(arch = "wasm32")
 @mem.no_heap
 @ffi.export("taut_sys_env")
-pub fn rt_sys_env(key Int) Int {
+pub fn rt_sys_env(key int) int {
     let key_obj = PalObjPtr.from(key)
     let klen = rt_obj_len(key_obj)
     if key_obj.is_null() || klen <= 0 {
         return unsafe { taut_text_new(PalAddr.from(0), 0isize).raw() }
     }
     let key_p = rt_obj_data(key_obj).as_ptr()
-    var count UInt32 = 0u32
-    var buf_size UInt32 = 0u32
+    var count u32 = 0u32
+    var buf_size u32 = 0u32
     let rc1 = unsafe { environ_sizes_get(mut_ptr_of(count), mut_ptr_of(buf_size)) }
     if rc1 != 0u32 || count == 0u32 || buf_size == 0u32 {
         return unsafe { taut_text_new(PalAddr.from(0), 0isize).raw() }
     }
-    let ptrs = unsafe { malloc((count.as(USize)).wrapping_mul(4usize)) }.as(MutPtr[UInt32])
-    let buf = unsafe { malloc(buf_size.as(USize)) }.as(MutPtr[UInt8])
-    if (ptrs.as(USize)) == 0usize || (buf.as(USize)) == 0usize {
-        if (buf.as(USize)) != 0usize { unsafe { free(buf.as(MutPtr[CVoid])) } }
-        if (ptrs.as(USize)) != 0usize { unsafe { free(ptrs.as(MutPtr[CVoid])) } }
+    let ptrs = unsafe { malloc((count.as(usize)).wrapping_mul(4usize)) }.as(MutPtr[u32])
+    let buf = unsafe { malloc(buf_size.as(usize)) }.as(MutPtr[u8])
+    if (ptrs.as(usize)) == 0usize || (buf.as(usize)) == 0usize {
+        if (buf.as(usize)) != 0usize { unsafe { free(buf.as(MutPtr[CVoid])) } }
+        if (ptrs.as(usize)) != 0usize { unsafe { free(ptrs.as(MutPtr[CVoid])) } }
         return unsafe { taut_text_new(PalAddr.from(0), 0isize).raw() }
     }
     var out_txt = unsafe { taut_text_new(PalAddr.from(0), 0isize).raw() }
     if unsafe { environ_get(ptrs, buf) } == 0u32 {
-        var i USize = 0usize
-        let n_entries = count.as(USize)
+        var i usize = 0usize
+        let n_entries = count.as(usize)
         while i < n_entries {
-            let entry_u32 = unsafe { ptrs.add(i.wrapping_as(Int)).read() }
+            let entry_u32 = unsafe { ptrs.add(i.wrapping_as(int)).read() }
             if entry_u32 != 0u32 {
-                let entry_p = (entry_u32.as(USize)).as(Ptr[UInt8])
+                let entry_p = (entry_u32.as(usize)).as(Ptr[u8])
                 var j = 0
                 var matched = true
                 while j < klen {
@@ -91,7 +91,7 @@ pub fn rt_sys_env(key Int) Int {
                     while unsafe { val_p.add(vlen).read() } != 0u8 {
                         vlen += 1
                     }
-                    out_txt = unsafe { taut_text_new(PalAddr.from(val_p.as(Int)), vlen.as!(ISize)).raw() }
+                    out_txt = unsafe { taut_text_new(PalAddr.from(val_p.as(int)), vlen.as!(isize)).raw() }
                     break
                 }
             }
@@ -107,20 +107,20 @@ pub fn rt_sys_env(key Int) Int {
 
 @mem.no_heap
 @ffi.export("taut_sys_random_bytes")
-pub fn rt_sys_random_bytes(n Int) Int {
+pub fn rt_sys_random_bytes(n int) int {
     if n <= 0 || n > 67108864 {
         unsafe { tls_fs_last_errno = if n == 0 { 0 } else { 22 } }
         return unsafe { taut_rc_alloc_raw_abi(TAUT_TAG_BYTES, 0isize, 1) }.raw()
     }
     let w = (n + 7) / 8
     let words = if w < 1 { 1 } else { w }
-    let obj = unsafe { taut_rc_alloc_raw_abi(TAUT_TAG_BYTES, n.as!(ISize), words) }.raw()
+    let obj = unsafe { taut_rc_alloc_raw_abi(TAUT_TAG_BYTES, n.as!(isize), words) }.raw()
     if obj == 0 {
         unsafe { tls_fs_last_errno = 12 } // ENOMEM
         return unsafe { taut_rc_alloc_raw_abi(TAUT_TAG_BYTES, 0isize, 1) }.raw()
     }
     var err = 0
-    let ok = pal_random_bytes((obj + TAUT_OBJ_DATA_OFF).as(MutPtr[UInt8]), n, mut_ptr_of(err))
+    let ok = pal_random_bytes((obj + TAUT_OBJ_DATA_OFF).as(MutPtr[u8]), n, mut_ptr_of(err))
     if ok == 0 {
         unsafe {
             taut_rc_dec(PalObjPtr.from(obj))
@@ -134,7 +134,7 @@ pub fn rt_sys_random_bytes(n Int) Int {
 
 @mem.no_heap
 @ffi.export("taut_sys_args")
-pub fn rt_sys_args() Int {
+pub fn rt_sys_args() int {
     var argc = unsafe { taut_rt_saved_argc_abi() }
     var argv = unsafe { taut_rt_saved_argv_abi() }.raw()
     if argc <= 0 || argv == 0 {
@@ -142,18 +142,18 @@ pub fn rt_sys_args() Int {
         if fb != 0 { return fb }
     }
     if argc <= 0 || argv == 0 { return rt_empty_list_rc_raw() }
-    let list = unsafe { taut_rc_alloc_raw_abi(4, argc.as!(ISize), argc) }.raw()
+    let list = unsafe { taut_rc_alloc_raw_abi(4, argc.as!(isize), argc) }.raw()
     if list == 0 { return 0 }
-    unsafe { ptr_write((list + 32).as(MutPtr[Int]), -1) }
+    unsafe { ptr_write((list + 32).as(MutPtr[int]), -1) }
     var i = 0
     while i < argc {
-        let s_ptr = unsafe { ptr_read((argv + i * 8).as(Ptr[Int])) }
+        let s_ptr = unsafe { ptr_read((argv + i * 8).as(Ptr[int])) }
         let item = if s_ptr != 0 {
-            unsafe { taut_text_new(PalAddr.from(s_ptr), strlen(s_ptr.as(CStr)).as!(ISize)) }.raw()
+            unsafe { taut_text_new(PalAddr.from(s_ptr), strlen(s_ptr.as(CStr)).as!(isize)) }.raw()
         } else {
             rt_empty_text_raw()
         }
-        unsafe { ptr_write((list + TAUT_OBJ_DATA_OFF + i * 8).as(MutPtr[Int]), item) }
+        unsafe { ptr_write((list + TAUT_OBJ_DATA_OFF + i * 8).as(MutPtr[int]), item) }
         i += 1
     }
     list

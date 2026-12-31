@@ -33,7 +33,7 @@ record StdPkgDiscovered {
 }
 
 pub record TautPkgBuildPreload {
-    pub active             Bool
+    pub active             bool
     pub pkg_names          List[Text]
     pub stub_prefix_src    Text
     pub skip_std_shim_mods List[Text]
@@ -42,7 +42,7 @@ pub record TautPkgBuildPreload {
     pub std_obj_paths      List[Text]
     pub rt_abi_obj_path    Text
     pub rt_abi_defined_fns List[Text]
-    pub corrupt_rejects    Int
+    pub corrupt_rejects    int
 }
 
 impl TautPkgBuildPreload {
@@ -68,11 +68,11 @@ pub record TautPkgPrecompileReport {
     pub target       Text
     pub opt_level    Text
     pub kova_ver     Text
-    pub total_pkgs   Int
-    pub kbc_obj_pkgs Int
-    pub proved_pkgs  Int
-    pub total_bytes  Int
-    pub elapsed_ms   Int
+    pub total_pkgs   int
+    pub kbc_obj_pkgs int
+    pub proved_pkgs  int
+    pub total_bytes  int
+    pub elapsed_ms   int
 }
 
 impl TautPkgPrecompileReport {
@@ -118,11 +118,11 @@ impl TautPkgPrecompileReport {
 // Pure Classification & Import Scanning Helpers
 // ============================================================================
 
-pure fn tpkg_is_kbc_precompile_std_pkg(mod_key Text) Bool {
+pure fn tpkg_is_kbc_precompile_std_pkg(mod_key Text) bool {
     mod_key.match("std.text" | "std.collections" | "std.encoding.json" | "std.random" | "std.crypto")
 }
 
-pure fn tpkg_is_verified_std_pkg(mod_key Text) Bool {
+pure fn tpkg_is_verified_std_pkg(mod_key Text) bool {
     mod_key == "std.math.bigint"
 }
 
@@ -182,7 +182,7 @@ pure fn tpkg_scan_std_imports_from_source(src Text) List[Text] {
     out
 }
 
-pure fn tpkg_is_externalized_runtime_sym(mod_key Text, fn_name Text) Bool {
+pure fn tpkg_is_externalized_runtime_sym(mod_key Text, fn_name Text) bool {
     if mod_key == "std.crypto" && fn_name == "__mir_os_random_bytes" {
         return false
     }
@@ -212,7 +212,7 @@ pure fn tpkg_symbol_entries_from_program(
             let e = tbl.entries[idx]
             out.push(TautPkgSymbolEntry {
                     name = e.qual_name
-                    decl_tag = e.decl_tag.tag().as(Int)
+                    decl_tag = e.decl_tag.tag().as(int)
                     w0 = e.gid.w0
                     w1 = e.gid.w1
                     w2 = e.gid.w2
@@ -372,7 +372,7 @@ impl TautPkgStdManager {
     fn discover_std_packages_rec(
         std_root Text,
         rel_dir Text,
-        depth Int,
+        depth int,
         inout out List[StdPkgDiscovered]
     )
         ensures out.len() >= 0
@@ -510,7 +510,7 @@ impl TautPkgStdManager {
             Err(e) => { return Err("KBC emit failed for `" ++ mod_key ++ "`: " ++ e) }
         }
         let pu = pobj_parse_kbc_unit(raw_kbc) ?? return Err("KBC unit parse failed for `" ++ mod_key ++ "`")
-        var ext_mask List[Bool] = []
+        var ext_mask List[bool] = []
         var fi = 0
         while fi < pu.fns.len()
             invariant fi >= 0
@@ -662,7 +662,7 @@ impl TautPkgStdManager {
         out_objs_dir Text,
         work_dir Text,
         opts CompileOptions
-    ) Result[(TautPkgIndexEntry, Int), Text]
+    ) Result[(TautPkgIndexEntry, int), Text]
         ensures match result { Ok(_) => pkg.mod_key.len() > 0, Err(_) => true }
     {
         if pkg.mod_key.len() == 0 { return Err("empty std mod_key") }
@@ -753,7 +753,7 @@ impl TautPkgStdManager {
     }
 
     /// Parallel worker entrypoint `tautc __precompile-tautpkg <job.json>` for independent wave pkgs.
-    pub fn run_worker_cli(argv List[Text]) Int
+    pub fn run_worker_cli(argv List[Text]) int
         ensures result >= 0 && result <= 2
     {
         if argv.len() < 2 {
@@ -840,7 +840,7 @@ impl TautPkgStdManager {
                 .set("has_obj", json.JBool(ent.has_obj))
                 .set("kova_ver", json.JStr(ent.kova_ver))
                 .set("obj_sha256", json.JStr(ent.obj_sha256))
-                .set("proof_status", json.JInt(ent.proof_status.tag().as(Int)))
+                .set("proof_status", json.JInt(ent.proof_status.tag().as(int)))
                 .set("bytes", json.JInt(nbytes))
                 .stringify()
                 if !res_path.is_empty() && !CowStore.write_text_atomic(res_path, out_j) {
@@ -861,7 +861,7 @@ impl TautPkgStdManager {
         std_override Text,
         out_dir_in Text,
         opts CompileOptions,
-        jobs Int
+        jobs int
     ) Result[TautPkgPrecompileReport, Text]
         ensures match result { Ok(r) => r.total_pkgs > 0 && r.total_bytes >= 0, Err(_) => true }
     {
@@ -909,8 +909,8 @@ impl TautPkgStdManager {
         {
             let wave = waves[wi]
             // Count heavy (KBC/obj or verified) packages in this wave eligible for parallel workers
-            var heavy_idxs List[Int] = []
-            var light_idxs List[Int] = []
+            var heavy_idxs List[int] = []
+            var light_idxs List[int] = []
             var wj = 0
             while wj < wave.len()
                 invariant wj >= 0

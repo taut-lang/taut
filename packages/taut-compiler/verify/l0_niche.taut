@@ -14,16 +14,16 @@ import std.text
 import taut_compiler.syntax
 
 pub record NicheAttrParse {
-    pub found     Bool
-    pub ok        Bool
-    pub niche_val Int
+    pub found     bool
+    pub ok        bool
+    pub niche_val int
     pub err_msg   Text
     pub err_hint  Text
     pub span      syntax.Span
 }
 
 /// Parses a constant integer literal string with optional width suffix (`-1i32`, `255u8`, `0u64`, `0xFFu8`).
-pure fn parse_niche_int_lit(raw Text) Option[Int] {
+pure fn parse_niche_int_lit(raw Text) Option[int] {
     if raw.len() == 0 {
         return None
     }
@@ -49,7 +49,7 @@ pure fn parse_niche_int_lit(raw Text) Option[Int] {
 }
 
 /// Evaluates a constant integer niche argument (including negative literals like `-1` / `-1i32`).
-pure fn parse_niche_int_expr(arena syntax.AstArena, eid syntax.ExprId, depth Int) Option[Int] {
+pure fn parse_niche_int_expr(arena syntax.AstArena, eid syntax.ExprId, depth int) Option[int] {
     if depth > 12 || !eid.is_some() {
         return None
     }
@@ -166,7 +166,7 @@ pub pure fn parse_layout_niche_attr(arena syntax.AstArena, attrs List[syntax.Att
 }
 
 /// Checks whether integer sentinel `v` fits inside fixed-width integer backing type `base_ty`.
-pure fn niche_val_fits_int_ty(v Int, base_ty Ty) Bool {
+pure fn niche_val_fits_int_ty(v int, base_ty Ty) bool {
     match base_ty.kind {
         TyKind.TyInt8 => v >= -128 && v <= 127
         TyKind.TyInt16 => v >= -32768 && v <= 32767
@@ -183,7 +183,7 @@ pure fn niche_val_fits_int_ty(v Int, base_ty Ty) Bool {
     }
 }
 
-pure fn niche_val_fits_repr_name(v Int, repr_name Text) Bool {
+pure fn niche_val_fits_repr_name(v int, repr_name Text) bool {
     let rn = canonical_prim_type_name(repr_name)
     if rn == "Int8" { v >= -128 && v <= 127 }
     else if rn == "Int16" { v >= -32768 && v <= 32767 }
@@ -214,7 +214,7 @@ pure fn extract_ffi_repr_int_name(arena syntax.AstArena, attrs List[syntax.AttrN
 }
 
 /// Exact compile-time integer evaluator for `where` subexpressions with `self = self_val`.
-pure fn eval_where_int_at(arena syntax.AstArena, eid syntax.ExprId, self_val Int, depth Int) Option[Int] {
+pure fn eval_where_int_at(arena syntax.AstArena, eid syntax.ExprId, self_val int, depth int) Option[int] {
     if depth > 24 || !eid.is_some() {
         return None
     }
@@ -292,7 +292,7 @@ pure fn eval_where_int_at(arena syntax.AstArena, eid syntax.ExprId, self_val Int
 /// Exact compile-time Boolean evaluator for nominal `where` predicates at `self = self_val`.
 /// Uses sound short-circuit logic (`false && _` -> `false`, `true || _` -> `true`) and fails closed (`None`)
 /// on unknown subexpressions.
-pure fn eval_where_bool_at(arena syntax.AstArena, eid syntax.ExprId, self_val Int, depth Int) Option[Bool] {
+pure fn eval_where_bool_at(arena syntax.AstArena, eid syntax.ExprId, self_val int, depth int) Option[bool] {
     if depth > 24 || !eid.is_some() {
         return None
     }
@@ -417,7 +417,7 @@ pub pure fn validate_distinct_niche(
     d syntax.DeclNode,
     base_ty Ty,
     wexpr syntax.ExprId
-) (Bool, Int, Option[Diag])
+) (bool, int, Option[Diag])
     ensures d.attrs.len() == 0 => !result.0
 {
     let np = parse_layout_niche_attr(arena, d.attrs)
@@ -476,10 +476,10 @@ pub pure fn validate_distinct_niche(
 pub pure fn validate_enum_niche(
     arena syntax.AstArena,
     d syntax.DeclNode,
-    is_repr Bool,
-    all_unit Bool,
-    discrs List[Int]
-) (Bool, Int, Option[Diag])
+    is_repr bool,
+    all_unit bool,
+    discrs List[int]
+) (bool, int, Option[Diag])
     ensures d.attrs.len() == 0 => !result.0
 {
     let np = parse_layout_niche_attr(arena, d.attrs)
@@ -524,7 +524,7 @@ pub pure fn validate_enum_niche(
 }
 
 /// Checks if `mask` is `2^k - 1` (`mask >= 1 && (mask & (mask + 1)) == 0`), returning `Some(mask + 1)`.
-pure fn pow2_mask_modulus(mask Int) Option[Int] {
+pure fn pow2_mask_modulus(mask int) Option[int] {
     if mask < 1 || mask >= VERIFY_I64_MAX {
         return None
     }
@@ -537,7 +537,7 @@ pure fn pow2_mask_modulus(mask Int) Option[Int] {
 }
 
 /// Extracts `(expr_is_self, mask_or_mod)` from `(self & mask)` or `(self % d)`.
-pure fn extract_self_bitmask_or_mod(arena syntax.AstArena, eid syntax.ExprId) Option[Int] {
+pure fn extract_self_bitmask_or_mod(arena syntax.AstArena, eid syntax.ExprId) Option[int] {
     let en = match arena_get_expr(arena, eid) {
         Some(n) => n
         None => { return None }
@@ -574,7 +574,7 @@ pure fn seed_where_expr_facts_rec(
     var_name Text,
     wexpr syntax.ExprId,
     inout env L0Env,
-    depth Int
+    depth int
 ) {
     if depth > 16 || !wexpr.is_some() || var_name.is_empty() {
         return
@@ -654,8 +654,8 @@ pure fn extract_expr_bitmask_target(
     eid syntax.ExprId,
     env L0Env,
     ret_eid syntax.ExprId,
-    allow_result Bool
-) Option[(Text, Int)] {
+    allow_result bool
+) Option[(Text, int)] {
     let en = match arena_get_expr(arena, eid) {
         Some(n) => n
         None => { return None }
@@ -686,10 +686,10 @@ pure fn verify_bitmask_zero_pred(
     arena syntax.AstArena,
     lhs_eid syntax.ExprId,
     rhs_eid syntax.ExprId,
-    op_tag UInt8,
+    op_tag u8,
     env L0Env,
     ret_eid syntax.ExprId,
-    allow_result Bool
+    allow_result bool
 ) Option[AtomicCheckRes] {
     if op_tag != syntax.BinOpKind.BinEq.tag() && op_tag != syntax.BinOpKind.BinNe.tag() {
         return None
@@ -745,7 +745,7 @@ impl Resolver {
     /// Validates and registers `EnumInfo` (discriminants + `@layout.niche`) for an `enum` declaration.
     pure fn register_enum_info_with_niche(inout self, arena syntax.AstArena, d syntax.DeclNode, tid SemTypeId) {
         var vs List[Text] = []
-        var discrs List[Int] = []
+        var discrs List[int] = []
         var all_unit = true
         var next_d = 0
         var next_d_ok = true
@@ -803,10 +803,10 @@ impl Resolver {
         inout self,
         arena syntax.AstArena,
         d syntax.DeclNode,
-        is_repr_e Bool,
-        all_unit Bool,
-        discrs List[Int]
-    ) (Bool, Int) {
+        is_repr_e bool,
+        all_unit bool,
+        discrs List[int]
+    ) (bool, int) {
         let (has_n, nval, diag_opt) = validate_enum_niche(arena, d, is_repr_e, all_unit, discrs)
         match diag_opt {
             Some(nd) => { self.diagnostics.push(nd) }
@@ -822,7 +822,7 @@ impl Resolver {
         d syntax.DeclNode,
         base_t Ty,
         wexpr syntax.ExprId
-    ) (Bool, Int) {
+    ) (bool, int) {
         let (has_n, nval, diag_opt) = validate_distinct_niche(arena, d, base_t, wexpr)
         match diag_opt {
             Some(nd) => { self.diagnostics.push(nd) }
@@ -846,7 +846,7 @@ impl Resolver {
         arena syntax.AstArena,
         owner Text,
         en syntax.ExprNode,
-        depth Int
+        depth int
     ) SemTypeId {
         if en.kind.tag() == syntax.ExprKind.ExRange.tag() {
             if en.lhs.is_some() { discard self.check_expr(arena, owner, en.lhs, v_inc(depth)) }

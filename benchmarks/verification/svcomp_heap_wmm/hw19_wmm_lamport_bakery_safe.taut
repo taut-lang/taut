@@ -20,12 +20,12 @@ pub enum BakRej {
 }
 
 pub record BakState {
-    c0 Bool
-    c1 Bool
-    n0 Int
-    n1 Int
-    pc0 Int // 0=idle, 1=choosing, 2=waiting, 3=cs
-    pc1 Int
+    c0 bool
+    c1 bool
+    n0 int
+    n1 int
+    pc0 int // 0=idle, 1=choosing, 2=waiting, 3=cs
+    pc1 int
     where 0 <= n0 && n0 <= 4 && 0 <= n1 && n1 <= 4 && 0 <= pc0 && pc0 <= 3 && 0 <= pc1 && pc1 <= 3
 }
 
@@ -37,7 +37,7 @@ pub pure fn bak_evs(_s BakState) List[BakEv] {
     [T0ChooseStart, T0ChooseDone, T0Enter, T0Exit, T1ChooseStart, T1ChooseDone, T1Enter, T1Exit]
 }
 
-pub pure fn inv_bak_mutex(s BakState) Bool {
+pub pure fn inv_bak_mutex(s BakState) bool {
     !(s.pc0 == 3 && s.pc1 == 3)
 }
 
@@ -84,4 +84,4 @@ impl StateMachine for BakState {
     }
 }
 
-pub fn main() Int { 0 }
+pub fn main() int { 0 }

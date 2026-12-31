@@ -8,40 +8,40 @@ pub import taut_nn as gguf
 
 pub record GgufTensorInfo {
     pub name     Text
-    pub ndims    Int
-    pub d0       Int
-    pub d1       Int
-    pub d2       Int
-    pub ggml_ty  Int
-    pub byte_off Int // Absolute byte offset from start of GGUF file!
+    pub ndims    int
+    pub d0       int
+    pub d1       int
+    pub d2       int
+    pub ggml_ty  int
+    pub byte_off int // Absolute byte offset from start of GGUF file!
 }
 
 @derive(Default)
 pub record GgufModelMeta {
     pub arch          Text
-    pub n_layers      Int
-    pub d_model       Int
-    pub d_ff          Int
-    pub n_heads       Int
-    pub n_kv          Int
-    pub n_experts     Int
-    pub n_experts_used Int
-    pub d_ff_expert   Int
-    pub d_ff_shared   Int
-    pub vocab_size    Int
-    pub bos_id        Int = 1
-    pub eos_id        Int = 2
-    pub rope_theta    Float = 10000.0
-    pub rms_eps       Float = 0.00001
-    pub data_start    Int
+    pub n_layers      int
+    pub d_model       int
+    pub d_ff          int
+    pub n_heads       int
+    pub n_kv          int
+    pub n_experts     int
+    pub n_experts_used int
+    pub d_ff_expert   int
+    pub d_ff_shared   int
+    pub vocab_size    int
+    pub bos_id        int = 1
+    pub eos_id        int = 2
+    pub rope_theta    float = 10000.0
+    pub rms_eps       float = 0.00001
+    pub data_start    int
     pub vocab         List[Text]
-    pub tok_buckets   List[Int] // 262144-entry FNV-1a open-addressed hash table -> tok_id + 1 (0=empty)
+    pub tok_buckets   List[int] // 262144-entry FNV-1a open-addressed hash table -> tok_id + 1 (0=empty)
     pub tensors       List[GgufTensorInfo]
 }
 
-const TOK_HASH_MASK Int = 262143
+const TOK_HASH_MASK int = 262143
 
-pure fn _gguf_f32_bits_to_f64(bits Int) Float {
+pure fn _gguf_f32_bits_to_f64(bits int) float {
     let u = bits & 4294967295
     let sign = (u >> 31) & 1
     let exp = (u >> 23) & 255
@@ -49,7 +49,7 @@ pure fn _gguf_f32_bits_to_f64(bits Int) Float {
     if exp == 255 || (exp == 0 && frac == 0) {
         return 0.0
     }
-    var v = if exp == 0 { frac.as(Float) } else { (8388608 + frac).as(Float) }
+    var v = if exp == 0 { frac.as(float) } else { (8388608 + frac).as(float) }
     var shift = if exp == 0 { -149 } else { exp - 150 }
     var steps = 0
     while shift > 0 && steps < 256
@@ -74,12 +74,12 @@ pure fn _gguf_f32_bits_to_f64(bits Int) Float {
 pub pure fn parse_gguf_full(hdr_buf Bytes) Result[GgufModelMeta, Text] {
     let blen = hdr_buf.len()
     if blen < 24 { return Err("GGUF header shorter than 24 bytes") }
-    let magic = hdr_buf.read_u32_le(0).as(Int)
+    let magic = hdr_buf.read_u32_le(0).as(int)
     if magic != gguf.GGUF_MAGIC_LE { return Err("invalid GGUF magic") }
-    let ver = hdr_buf.read_u32_le(4).as(Int)
+    let ver = hdr_buf.read_u32_le(4).as(int)
     if ver < 2 || ver > 3 { return Err("unsupported GGUF version") }
-    let n_tensors = hdr_buf.read_u64_le(8).as(Int)
-    let n_kv = hdr_buf.read_u64_le(16).as(Int)
+    let n_tensors = hdr_buf.read_u64_le(8).as(int)
+    let n_kv = hdr_buf.read_u64_le(16).as(int)
 
     var arch = "llama"
     var n_layers = 16
@@ -97,7 +97,7 @@ pub pure fn parse_gguf_full(hdr_buf Bytes) Result[GgufModelMeta, Text] {
     var rms_eps = 0.00001
     var alignment = 32
     var vocab List[Text] = []
-    var tok_buckets List[Int] = List.filled(262144, 0)
+    var tok_buckets List[int] = List.filled(262144, 0)
 
     var cur = 24
     var kvi = 0
@@ -106,7 +106,7 @@ pub pure fn parse_gguf_full(hdr_buf Bytes) Result[GgufModelMeta, Text] {
     {
         let (key, p1) = gguf.gguf_read_str(hdr_buf, cur)
         if p1 < 0 || p1 > blen - 4 { return Err("truncated GGUF KV entry") }
-        let vtype = hdr_buf.read_u32_le(p1).as(Int)
+        let vtype = hdr_buf.read_u32_le(p1).as(int)
         let vpos = p1 + 4
 
         if key == "general.architecture" && vtype == 8 {
@@ -114,56 +114,56 @@ pub pure fn parse_gguf_full(hdr_buf Bytes) Result[GgufModelMeta, Text] {
             arch = a_str
             cur = next_p
         } else if (key == "llama.block_count" || key == arch ++ ".block_count") && vtype == 4 && vpos <= blen - 4 {
-            n_layers = hdr_buf.read_u32_le(vpos).as(Int)
+            n_layers = hdr_buf.read_u32_le(vpos).as(int)
             cur = vpos + 4
         } else if (key == "llama.embedding_length" || key == arch ++ ".embedding_length") && vtype == 4
             && vpos <= blen - 4 {
-            d_model = hdr_buf.read_u32_le(vpos).as(Int)
+            d_model = hdr_buf.read_u32_le(vpos).as(int)
             cur = vpos + 4
         } else if (key == "llama.feed_forward_length" || key == arch ++ ".feed_forward_length") && vtype == 4
             && vpos <= blen - 4 {
-            d_ff = hdr_buf.read_u32_le(vpos).as(Int)
+            d_ff = hdr_buf.read_u32_le(vpos).as(int)
             cur = vpos + 4
         } else if key == arch ++ ".expert_count" && vtype == 4 && vpos <= blen - 4 {
-            n_experts = hdr_buf.read_u32_le(vpos).as(Int)
+            n_experts = hdr_buf.read_u32_le(vpos).as(int)
             cur = vpos + 4
         } else if key == arch ++ ".expert_used_count" && vtype == 4 && vpos <= blen - 4 {
-            n_experts_used = hdr_buf.read_u32_le(vpos).as(Int)
+            n_experts_used = hdr_buf.read_u32_le(vpos).as(int)
             cur = vpos + 4
         } else if key == arch ++ ".expert_feed_forward_length" && vtype == 4 && vpos <= blen - 4 {
-            d_ff_expert = hdr_buf.read_u32_le(vpos).as(Int)
+            d_ff_expert = hdr_buf.read_u32_le(vpos).as(int)
             cur = vpos + 4
         } else if key == arch ++ ".expert_shared_feed_forward_length" && vtype == 4 && vpos <= blen - 4 {
-            d_ff_shared = hdr_buf.read_u32_le(vpos).as(Int)
+            d_ff_shared = hdr_buf.read_u32_le(vpos).as(int)
             cur = vpos + 4
         } else if (key == "llama.attention.head_count" || key == arch ++ ".attention.head_count") && vtype == 4
             && vpos <= blen - 4 {
-            n_heads = hdr_buf.read_u32_le(vpos).as(Int)
+            n_heads = hdr_buf.read_u32_le(vpos).as(int)
             cur = vpos + 4
         } else if (key == "llama.attention.head_count_kv" || key == arch ++ ".attention.head_count_kv") && vtype == 4
             && vpos <= blen - 4 {
-            n_kv_heads = hdr_buf.read_u32_le(vpos).as(Int)
+            n_kv_heads = hdr_buf.read_u32_le(vpos).as(int)
             cur = vpos + 4
         } else if (key == "llama.rope.freq_base" || key == arch ++ ".rope.freq_base") && vtype == 6
             && vpos <= blen - 4 {
-            rope_theta = _gguf_f32_bits_to_f64(hdr_buf.read_u32_le(vpos).as(Int))
+            rope_theta = _gguf_f32_bits_to_f64(hdr_buf.read_u32_le(vpos).as(int))
             cur = vpos + 4
         } else if (key == "llama.attention.layer_norm_rms_epsilon" || key == arch ++ ".attention.layer_norm_rms_epsilon")
             && vtype == 6 && vpos <= blen - 4 {
-            rms_eps = _gguf_f32_bits_to_f64(hdr_buf.read_u32_le(vpos).as(Int))
+            rms_eps = _gguf_f32_bits_to_f64(hdr_buf.read_u32_le(vpos).as(int))
             cur = vpos + 4
         } else if key == "tokenizer.ggml.bos_token_id" && vtype == 4 && vpos <= blen - 4 {
-            bos_id = hdr_buf.read_u32_le(vpos).as(Int)
+            bos_id = hdr_buf.read_u32_le(vpos).as(int)
             cur = vpos + 4
         } else if key == "tokenizer.ggml.eos_token_id" && vtype == 4 && vpos <= blen - 4 {
-            eos_id = hdr_buf.read_u32_le(vpos).as(Int)
+            eos_id = hdr_buf.read_u32_le(vpos).as(int)
             cur = vpos + 4
         } else if key == "general.alignment" && vtype == 4 && vpos <= blen - 4 {
-            let a = hdr_buf.read_u32_le(vpos).as(Int)
+            let a = hdr_buf.read_u32_le(vpos).as(int)
             if a > 0 && a <= 65536 { alignment = a }
             cur = vpos + 4
         } else if key == "tokenizer.ggml.tokens" && vtype == 9 && vpos <= blen - 12 {
-            let cnt = hdr_buf.read_u64_le(vpos + 4).as(Int)
+            let cnt = hdr_buf.read_u64_le(vpos + 4).as(int)
             var tpos = vpos + 12
             var ti = 0
             while ti < cnt && tpos >= 0 && tpos < blen && ti < 524288
@@ -200,12 +200,12 @@ pub pure fn parse_gguf_full(hdr_buf Bytes) Result[GgufModelMeta, Text] {
 
     // Parse all tensor descriptors (names, dims, ggml_type, relative offset)
     var raw_names List[Text] = []
-    var raw_nd List[Int] = []
-    var raw_d0 List[Int] = []
-    var raw_d1 List[Int] = []
-    var raw_d2 List[Int] = []
-    var raw_ty List[Int] = []
-    var raw_off List[Int] = []
+    var raw_nd List[int] = []
+    var raw_d0 List[int] = []
+    var raw_d1 List[int] = []
+    var raw_d2 List[int] = []
+    var raw_ty List[int] = []
+    var raw_off List[int] = []
 
     var ti = 0
     while ti < n_tensors && cur >= 0 && cur < blen
@@ -213,7 +213,7 @@ pub pure fn parse_gguf_full(hdr_buf Bytes) Result[GgufModelMeta, Text] {
     {
         let (tname, p1) = gguf.gguf_read_str(hdr_buf, cur)
         if p1 < 0 || p1 > blen - 4 { return Err("truncated GGUF tensor info") }
-        let nd = hdr_buf.read_u32_le(p1).as(Int)
+        let nd = hdr_buf.read_u32_le(p1).as(int)
         var p2 = p1 + 4
         var d0 = 1
         var d1 = 1
@@ -222,7 +222,7 @@ pub pure fn parse_gguf_full(hdr_buf Bytes) Result[GgufModelMeta, Text] {
         while di < nd && p2 >= 0 && p2 <= blen - 8
             invariant 0 <= di
         {
-            let dv = hdr_buf.read_u64_le(p2).as(Int)
+            let dv = hdr_buf.read_u64_le(p2).as(int)
             if di == 0 { d0 = dv }
             else if di == 1 { d1 = dv }
             else if di == 2 { d2 = dv }
@@ -230,8 +230,8 @@ pub pure fn parse_gguf_full(hdr_buf Bytes) Result[GgufModelMeta, Text] {
             di += 1
         }
         if p2 < 0 || p2 > blen - 12 { return Err("truncated GGUF tensor tail") }
-        let gty = hdr_buf.read_u32_le(p2).as(Int)
-        let rel_off = hdr_buf.read_u64_le(p2 + 4).as(Int)
+        let gty = hdr_buf.read_u32_le(p2).as(int)
+        let rel_off = hdr_buf.read_u64_le(p2 + 4).as(int)
         raw_names.push(tname)
         raw_nd.push(nd)
         raw_d0.push(d0)
@@ -290,7 +290,7 @@ pub pure fn parse_gguf_full(hdr_buf Bytes) Result[GgufModelMeta, Text] {
     })
 }
 
-pub pure fn gguf_find_tensor_off(meta GgufModelMeta, name Text) Int
+pub pure fn gguf_find_tensor_off(meta GgufModelMeta, name Text) int
     ensures meta.tensors.len() == 0 => result == -1
 {
     if meta.tensors.len() == 0 { return -1 }
@@ -306,7 +306,7 @@ pub pure fn gguf_find_tensor_off(meta GgufModelMeta, name Text) Int
     -1
 }
 
-pub pure fn gguf_find_tensor_type(meta GgufModelMeta, name Text) Int
+pub pure fn gguf_find_tensor_type(meta GgufModelMeta, name Text) int
     ensures meta.tensors.len() == 0 => result == -1
 {
     if meta.tensors.len() == 0 { return -1 }
@@ -333,7 +333,7 @@ pub pure fn gguf_find_tensor_info(meta GgufModelMeta, name Text) Option[GgufTens
     None
 }
 
-pub pure fn gguf_tensor_byte_len(info GgufTensorInfo) Int
+pub pure fn gguf_tensor_byte_len(info GgufTensorInfo) int
     ensures result >= 0
 {
     let d0 = info.d0
@@ -343,7 +343,7 @@ pub pure fn gguf_tensor_byte_len(info GgufTensorInfo) Int
     if d1 <= 0 { return 0 }
     if d2 <= 0 { return 0 }
     let cap = 2305843009213693951
-    let raw Int = if d0 > cap / d1 {
+    let raw int = if d0 > cap / d1 {
         gguf.ggml_tensor_bytes(cap, info.ggml_ty)
     } else {
         let d01 = d0 * d1
@@ -357,7 +357,7 @@ pub pure fn gguf_tensor_byte_len(info GgufTensorInfo) Int
 // Pure-Taut Llama-3 GPT-2 Byte-Level BPE Tokenizer & Detokenizer
 // =========================================================================
 
-pure fn lookup_tok_id(meta GgufModelMeta, piece Text) Int {
+pure fn lookup_tok_id(meta GgufModelMeta, piece Text) int {
     let blen = meta.tok_buckets.len()
     if blen <= TOK_HASH_MASK { return -1 }
     var slot = bpe.fnv1a_text(piece) & TOK_HASH_MASK
@@ -381,10 +381,10 @@ pure fn lookup_tok_id(meta GgufModelMeta, piece Text) Int {
 /// Pure-Taut O(N) Greedy Longest-Match Tokenizer using the GGUF's 128,256-token hash index.
 @codegen.used
 @verify.lean("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_ai_bpe_hash_probe_contract")
-pub pure fn gguf_encode_segment(meta GgufModelMeta, raw Text) List[Int] {
+pub pure fn gguf_encode_segment(meta GgufModelMeta, raw Text) List[int] {
     let s = bpe.gpt2_encode_bytes(raw)
     let n = s.len()
-    var out List[Int] = []
+    var out List[int] = []
     var pos = 0
     while pos < n
         invariant 0 <= pos && pos <= n
@@ -415,7 +415,7 @@ pub pure fn gguf_encode_segment(meta GgufModelMeta, raw Text) List[Int] {
     out
 }
 
-pure fn append_tok_ids(inout dst List[Int], src List[Int]) {
+pure fn append_tok_ids(inout dst List[int], src List[int]) {
     let n = src.len()
     var i = 0
     while i < n
@@ -429,8 +429,8 @@ pure fn append_tok_ids(inout dst List[Int], src List[Int]) {
 /// Encodes a Llama-3.2 Instruct chat turn (`system` + `user`) with exact special token IDs.
 @codegen.used
 @verify.lean("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_ai_bpe_hash_probe_contract")
-pub pure fn gguf_encode_llama3_chat(meta GgufModelMeta, sys_msg Text, user_msg Text) List[Int] {
-    var ids List[Int] = []
+pub pure fn gguf_encode_llama3_chat(meta GgufModelMeta, sys_msg Text, user_msg Text) List[int] {
+    var ids List[int] = []
     let tok_bos = 128000
     let tok_sh = 128006 // <|start_header_id|>
     let tok_eh = 128007 // <|end_header_id|>
@@ -456,7 +456,7 @@ pub pure fn gguf_encode_llama3_chat(meta GgufModelMeta, sys_msg Text, user_msg T
 /// Decodes a GPT-2 byte-level BPE token piece back to clean UTF-8 text.
 @codegen.used
 @verify.lean("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_ai_gpt2_byte_bijection_contract")
-pub pure fn gguf_decode_token(meta GgufModelMeta, tok_id Int) Text {
+pub pure fn gguf_decode_token(meta GgufModelMeta, tok_id int) Text {
     if tok_id < 0 || tok_id >= meta.vocab.len() { return "" }
     bpe.gpt2_decode_piece(meta.vocab[tok_id])
 }

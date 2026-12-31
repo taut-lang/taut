@@ -14,11 +14,11 @@ pub record ResourcePool {
 }
 
 impl ResourcePool {
-    pub pure fn released(self) Int {
+    pub pure fn released(self) int {
         self.log.finish().len()
     }
 
-    pub pure fn live(self) Int {
+    pub pure fn live(self) int {
         1 - self.log.finish().len()
     }
 }
@@ -27,14 +27,14 @@ pub fn new_pool() ResourcePool {
     ResourcePool { log = text.TextBuilder.new() }
 }
 
-pub fn release_res(pool ResourcePool) Int {
+pub fn release_res(pool ResourcePool) int {
     pool.log.push("R")
     pool.released()
 }
 
 /// Compressed 3-state (`0=closed, 1=pending_false, 2=pending_true`) observable-quotient task:
 /// post-suspend observation depends ONLY on `a != b` -> 16B frame (vs 32B naive), `L = U = 3`.
-pub async fn xor_resource_task(a Bool, b Bool, pool ResourcePool) Int {
+pub async fn xor_resource_task(a bool, b bool, pool ResourcePool) int {
     defer release_res(pool)
     discard yield_val(1).await
     if a != b { 1 } else { 0 }
@@ -42,7 +42,7 @@ pub async fn xor_resource_task(a Bool, b Bool, pool ResourcePool) Int {
 
 /// Uncompressed naive 2-bool reference task (observes `a` and `b` individually -> 32B frame)
 /// used to assert exact native runtime parity with the compressed 3-state coroutine.
-pub async fn xor_resource_naive_ref(a Bool, b Bool, pool ResourcePool) Int {
+pub async fn xor_resource_naive_ref(a bool, b bool, pool ResourcePool) int {
     defer release_res(pool)
     discard yield_val(1).await
     let av = if a { 1 } else { 0 }
@@ -51,13 +51,13 @@ pub async fn xor_resource_naive_ref(a Bool, b Bool, pool ResourcePool) Int {
 }
 
 /// Multi-suspend (2 `.await` points) stackless coroutine driven via `block_on`.
-pub async fn fetch_two_step(seed Int) Int {
+pub async fn fetch_two_step(seed int) int {
     let first = yield_val(seed + 10).await
     let second = yield_val(first + 5).await
     second
 }
 
-fn check_path_a(a Bool, b Bool, expected Int) Bool {
+fn check_path_a(a bool, b bool, expected int) bool {
     // 1. Compressed 3-state coroutine: normal suspend -> resume -> complete + post-close idempotence
     let p_comp = new_pool()
     let f_comp = xor_resource_task__ctor(a, b, p_comp)
@@ -92,7 +92,7 @@ fn check_path_a(a Bool, b Bool, expected Int) Bool {
     true
 }
 
-fn check_path_b(a Bool, b Bool) Bool {
+fn check_path_b(a bool, b bool) bool {
     // 1. Compressed 3-state coroutine: suspend -> cancel -> repeated cancel/drop/poll
     let p_comp = new_pool()
     let f_comp = xor_resource_task__ctor(a, b, p_comp)
@@ -128,7 +128,7 @@ fn check_path_b(a Bool, b Bool) Bool {
     true
 }
 
-pub fn main() Int {
+pub fn main() int {
     let a0 = check_path_a(false, false, 0)
     let a1 = check_path_a(false, true, 1)
     let a2 = check_path_a(true, false, 1)

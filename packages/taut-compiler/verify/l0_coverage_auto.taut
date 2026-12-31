@@ -46,7 +46,7 @@ pure fn eval_rec_guard_bound(
     eid syntax.ExprId,
     consts L0ConstTable,
     pnames List[Text]
-) Option[Int] {
+) Option[int] {
     match eval_const_int_expr(a, eid, 0) {
         Some(k) => if k >= 0 && k < VERIFY_I64_MAX { return Some(k) } else { return None }
         None => {}
@@ -70,8 +70,8 @@ pure fn extract_rec_depth_guard(
     p Text,
     consts L0ConstTable,
     pnames List[Text],
-    d Int
-) Option[Int] {
+    d int
+) Option[int] {
     if d > 8 || !cond.is_some() { return None }
     let en = match arena_get_expr(a, cond) { Some(v) => v, None => { return None } }
     if en.kind.tag() != syntax.ExprKind.ExBinary.tag() { return None }
@@ -97,8 +97,8 @@ pure fn expr_struct_eq_pure_with_if(
     a_id syntax.ExprId,
     b_id syntax.ExprId,
     env L0Env,
-    depth Int
-) Bool {
+    depth int
+) bool {
     if depth > 24 || !a_id.is_some() || !b_id.is_some() {
         return false
     }
@@ -193,7 +193,7 @@ impl L0Env {
 pure fn refine_nonneg_sum_eq_zero(
     arena syntax.AstArena,
     cond syntax.ExprId,
-    polarity Bool,
+    polarity bool,
     inout env L0Env
 ) {
     if polarity && cond.is_some() {
@@ -248,10 +248,10 @@ pure fn verify_div_fact_exact_eq(
     arena syntax.AstArena,
     lhs_eid syntax.ExprId,
     rhs_eid syntax.ExprId,
-    op_tag UInt8,
+    op_tag u8,
     env L0Env,
     ret_eid syntax.ExprId,
-    allow_result Bool
+    allow_result bool
 ) Option[AtomicCheckRes] {
     if !allow_result || op_tag != syntax.BinOpKind.BinEq.tag() || !ret_eid.is_some() {
         return None
@@ -306,7 +306,7 @@ impl L0Verifier {
         inout env L0Env,
         inout lit_env L0Env,
         types TypeTable,
-        depth Int
+        depth int
     ) {
         if !en.rhs.is_some() {
             return
@@ -401,13 +401,13 @@ impl L0Verifier {
         inout self,
         arena syntax.AstArena,
         eid syntax.ExprId,
-        polarity Bool,
+        polarity bool,
         env L0Env,
         ret_eid syntax.ExprId,
         ret_iv Interval,
-        allow_result Bool,
+        allow_result bool,
         types TypeTable,
-        depth Int
+        depth int
     ) Option[AtomicCheckRes] {
         if depth > 18 || !eid.is_some() {
             return None
@@ -465,16 +465,16 @@ impl L0Verifier {
         inout self,
         arena syntax.AstArena,
         cond_eid syntax.ExprId,
-        cond_pol Bool,
+        cond_pol bool,
         lhs_eid syntax.ExprId,
         rhs_eid syntax.ExprId,
-        op_tag UInt8,
+        op_tag u8,
         env L0Env,
         ret_eid syntax.ExprId,
         ret_iv Interval,
-        allow_result Bool,
+        allow_result bool,
         types TypeTable,
-        depth Int
+        depth int
     ) AtomicCheckRes {
         if depth > 22 {
             return AtomicCheckRes.unsupported("if-comparison split depth exceeded")
@@ -518,13 +518,13 @@ impl L0Verifier {
         arena syntax.AstArena,
         lhs_eid syntax.ExprId,
         rhs_eid syntax.ExprId,
-        op_tag UInt8,
+        op_tag u8,
         env L0Env,
         ret_eid syntax.ExprId,
         ret_iv Interval,
-        allow_result Bool,
+        allow_result bool,
         types TypeTable,
-        depth Int
+        depth int
     ) AtomicCheckRes {
         if env.is_unreachable() {
             return AtomicCheckRes.proved(ProofTier.TierL0Interval, "unreachable path", false)
@@ -710,7 +710,7 @@ impl L0Verifier {
 
     /// Checks whether `stmts` is a pure loop-free straight-line sequence of `StLet` statements
     /// ending in a single `StExpr` (with zero local mutations/loops/early returns).
-    pure fn is_pure_let_if_chain(a syntax.AstArena, stmts List[syntax.StmtId]) Bool {
+    pure fn is_pure_let_if_chain(a syntax.AstArena, stmts List[syntax.StmtId]) bool {
         let n = stmts.len()
         if n < 2 || n > 8 { return false }
         var i = 0
@@ -733,7 +733,7 @@ impl L0Verifier {
         arena syntax.AstArena,
         ul syntax.ExprId,
         ur syntax.ExprId,
-        op_tag UInt8,
+        op_tag u8,
         env L0Env,
         types TypeTable
     ) Option[AtomicCheckRes] {
@@ -755,13 +755,13 @@ impl L0Verifier {
     pure fn sym_exec_let_chain_cmp_inner(
         inout self,
         arena syntax.AstArena,
-        stmt_idx Int,
+        stmt_idx int,
         ul syntax.ExprId,
         ur syntax.ExprId,
-        op_tag UInt8,
+        op_tag u8,
         env L0Env,
         types TypeTable,
-        splits Int
+        splits int
     ) AtomicCheckRes {
         if env.is_unreachable() {
             return AtomicCheckRes.proved(ProofTier.TierL0Interval, "unreachable let-chain branch", false)
@@ -826,17 +826,17 @@ impl L0Verifier {
     pure fn sym_exec_let_branch(
         inout self,
         arena syntax.AstArena,
-        stmt_idx Int,
+        stmt_idx int,
         var_nm Text,
         cond_eid syntax.ExprId,
-        cond_pol Bool,
+        cond_pol bool,
         val_eid syntax.ExprId,
         ul syntax.ExprId,
         ur syntax.ExprId,
-        op_tag UInt8,
+        op_tag u8,
         env L0Env,
         types TypeTable,
-        splits Int
+        splits int
     ) AtomicCheckRes {
         if splits > 10 { return AtomicCheckRes.unsupported("let-branch split limit") }
         var b_env = env.clone_env()
@@ -876,10 +876,10 @@ impl L0Verifier {
         tail_eid syntax.ExprId,
         ul syntax.ExprId,
         ur syntax.ExprId,
-        op_tag UInt8,
+        op_tag u8,
         env L0Env,
         types TypeTable,
-        splits Int
+        splits int
     ) AtomicCheckRes {
         if env.is_unreachable() {
             return AtomicCheckRes.proved(ProofTier.TierL0Interval, "unreachable tail branch", false)
@@ -953,14 +953,14 @@ impl L0Verifier {
         inout self,
         arena syntax.AstArena,
         cond_eid syntax.ExprId,
-        cond_pol Bool,
+        cond_pol bool,
         branch_eid syntax.ExprId,
         ul syntax.ExprId,
         ur syntax.ExprId,
-        op_tag UInt8,
+        op_tag u8,
         env L0Env,
         types TypeTable,
-        splits Int
+        splits int
     ) AtomicCheckRes {
         if splits > 10 { return AtomicCheckRes.unsupported("tail cond split limit") }
         match arena_get_expr(arena, cond_eid) {
@@ -1020,8 +1020,8 @@ pure fn lhs_is_strict_elem_write_of(
     fs L0FrameIndex,
     nio List[Text],
     hio List[Text],
-    depth Int
-) Bool {
+    depth int
+) bool {
     if depth > 10 || !lhs_eid.is_some() {
         return false
     }
@@ -1052,8 +1052,8 @@ pure fn expr_mut_len_rec_precise(
     fs L0FrameIndex,
     nio List[Text],
     hio List[Text],
-    d Int
-) Bool {
+    d int
+) bool {
     if d > 48 || !eid.is_some() {
         return d > 48
     }
@@ -1110,8 +1110,8 @@ pure fn stmts_mut_len_rec_precise(
     fs L0FrameIndex,
     nio List[Text],
     hio List[Text],
-    d Int
-) Bool {
+    d int
+) bool {
     if d > 48 { return true }
     var i = 0
     while i < stmts.len() {
@@ -1159,7 +1159,7 @@ pure fn collect_counted_loop_guards_ext(
     a syntax.AstArena,
     cond syntax.ExprId,
     env L0Env,
-    d Int,
+    d int,
     inout out List[CountedLoopInfo]
 ) {
     if d > 8 || !cond.is_some() { return }
@@ -1260,8 +1260,8 @@ pure fn match_strict_pos_inc_expr(
     inc_aliases List[Text],
     av List[Text],
     uinc List[Text],
-    d Int
-) Bool {
+    d int
+) bool {
     if d > 4 || !eid.is_some() { return false }
     if match_verified_unit_inc_call(a, eid, ctr, av, uinc) { return true }
     var ai = 0
@@ -1300,15 +1300,15 @@ pure fn stmts_strict_inc_step_ctr(
     a syntax.AstArena,
     stmts List[syntax.StmtId],
     ctr Text,
-    prior Int,
+    prior int,
     inc_aliases List[Text],
     av List[Text],
     uinc List[Text],
     fs L0FrameIndex,
     nio List[Text],
     hio List[Text],
-    d Int
-) (Bool, Int) {
+    d int
+) (bool, int) {
     if d > 32 { return (false, 0) }
     var step = prior
     var aliases = inc_aliases

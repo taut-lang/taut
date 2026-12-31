@@ -334,7 +334,7 @@ impl ShaderBundle {
     pub pure fn emit_cuda_or_hip(
         self,
         extra_tensor_src Text,
-        is_hip Bool
+        is_hip bool
     ) Text {
         let out = text.TextBuilder.new()
         if is_hip {
@@ -462,7 +462,7 @@ impl ShaderBundle {
     }
 }
 
-pure fn sh_glsl_type_from_msl(mt Text) (Text, Bool) {
+pure fn sh_glsl_type_from_msl(mt Text) (Text, bool) {
     if mt == "half" { return ("float16_t", true) }
     if mt == "bfloat" || mt == "uint" { return ("uint", false) }
     if mt == "int" { return ("int", false) }

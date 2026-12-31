@@ -11,4 +11,4 @@ pub fn project_qkv(x tensor.Matrix[3, 67], nw tensor.Matrix[1, 67], wq tensor.Ma
     tensor.tg_gqa_attention(q, k, v)
 }
 
-pub fn main() Int { 0 }
+pub fn main() int { 0 }

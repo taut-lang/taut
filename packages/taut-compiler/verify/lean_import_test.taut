@@ -8,9 +8,9 @@ import std.testing
 import std.text
 
 pure fn p5a_build_fixture_pkg(
-    tamper_bundle_sha Bool,
-    inject_sorry Bool,
-    inject_custom_axiom Bool
+    tamper_bundle_sha bool,
+    inject_sorry bool,
+    inject_custom_axiom bool
 ) LeanPkgInput {
     // Minimal real Lean 4 Export 3.1.0 NDJSON defining `Eq`, `Nat`, `Nat.add`, `MyArith.add_zero`
     let base_ndjson = "{\"meta\":{\"format\":{\"version\":\"3.1.0\"}}}\n"
@@ -172,7 +172,7 @@ import std.proof
 import lean.my_arith
 
 @verify.opaque
-pub pure fn secret_op(n Int) Int { n }
+pub pure fn secret_op(n int) int { n }
 
 proof fn thm_direct(n Int)
     requires n >= 0
@@ -207,7 +207,7 @@ proof fn thm_calc(m Int)
     }
 }
 
-pub pure fn runtime_ok(x Int) Int
+pub pure fn runtime_ok(x int) int
     requires x >= 0 && x <= 100
     ensures result == x + 1
 {
@@ -237,7 +237,7 @@ import std.proof
 import lean.my_arith
 
 @verify.opaque
-pub pure fn secret_op(n Int) Int { n }
+pub pure fn secret_op(n int) int { n }
 
 proof fn thm_missing_lemma(n Int)
     requires n >= 0
@@ -269,7 +269,7 @@ proof fn thm_missing_lemma(n Int)
     let no_std_proof = """
 import lean.my_arith
 
-pub pure fn f(n Int) Int { n }
+pub pure fn f(n int) int { n }
 """
     let r_nosp = PureVerifier.check_source_with_options(no_std_proof, opts_ok)
     testing.assert_true(!r_nosp.ok && r_nosp.has_code(DiagCode.E0750), "import lean.<Mod> without import std.proof must emit E0750")
@@ -308,7 +308,7 @@ proof fn bad_conclusion(n Int)
 import std.proof
 import lean.my_arith
 
-pub pure fn runtime_leak(n Int) Int
+pub pure fn runtime_leak(n int) int
     requires n >= 0
 {
     my_arith.add_zero(n)
@@ -320,7 +320,7 @@ pub pure fn runtime_leak(n Int) Int
 
     // NEGATIVE (e): Ordinary non-proof Taut code (no `import std.proof`) -> completely unaffected!
     let ord_src = """
-pub pure fn clamp_nonneg(x Int) Int
+pub pure fn clamp_nonneg(x int) int
     requires x >= -100 && x <= 100
     ensures result >= 0 && result <= 100
 {

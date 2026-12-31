@@ -9,9 +9,9 @@ import std.ffi
 import std.text
 import std.verify
 
-pub const WASM_MAX_MEMORY_PAGES Int = 65536
+pub const WASM_MAX_MEMORY_PAGES int = 65536
 
-@ffi.repr(UInt8)
+@ffi.repr(u8)
 pub enum WasmValErrKind {
     WasmErrOobType      = 0
     WasmErrOobFunc      = 1
@@ -58,7 +58,7 @@ impl WasmValidationError {
 }
 
 pub record WasmValidationReport {
-    pub ok     Bool
+    pub ok     bool
     pub errors List[WasmValidationError]
 }
 
@@ -93,7 +93,7 @@ impl WasmSig {
         WasmSig { params, results }
     }
 
-    pub pure fn equals(self, other WasmSig) Bool {
+    pub pure fn equals(self, other WasmSig) bool {
         if self.params.len() != other.params.len() || self.results.len() != other.results.len() {
             return false
         }
@@ -123,22 +123,22 @@ pub record WasmImport {
 }
 
 pub record WasmMemorySpec {
-    pub min_pages Int
-    pub has_max   Bool
-    pub max_pages Int
+    pub min_pages int
+    pub has_max   bool
+    pub max_pages int
 }
 
 pub record WasmTableSpec {
-    pub min_elems Int
-    pub has_max   Bool
-    pub max_elems Int
+    pub min_elems int
+    pub has_max   bool
+    pub max_elems int
 }
 
 pub record WasmGlobal {
     pub val_type WasmValType
-    pub mutable  Bool
-    pub init_i64 Int
-    pub init_f64 Float
+    pub mutable  bool
+    pub init_i64 int
+    pub init_f64 float
 }
 
 pub record WasmFuncBody {
@@ -150,18 +150,18 @@ pub record WasmFuncBody {
 pub record WasmExport {
     pub name  Text
     pub kind  WasmExportKind
-    pub index Int
+    pub index int
 }
 
 pub record WasmDataSeg {
-    pub mem_idx Int
+    pub mem_idx int
     pub offset  WasmMemOffset
     pub data    Bytes
 }
 
 pub record WasmElemSeg {
-    pub table_idx    Int
-    pub offset       Int
+    pub table_idx    int
+    pub offset       int
     pub func_indices List[WasmFuncIdx]
 }
 
@@ -173,7 +173,7 @@ pub record WasmModule {
     pub memories List[WasmMemorySpec]
     pub globals  List[WasmGlobal]
     pub exports  List[WasmExport]
-    pub has_start Bool
+    pub has_start bool
     pub start_fn WasmFuncIdx
     pub elems    List[WasmElemSeg]
     pub data     List[WasmDataSeg]
@@ -227,7 +227,7 @@ impl WasmModule {
         WasmFuncIdx.from(idx)
     }
 
-    pub pure fn imported_func_count(self) Int
+    pub pure fn imported_func_count(self) int
         ensures result >= 0
     {
         var cnt = 0
@@ -244,7 +244,7 @@ impl WasmModule {
         if cnt >= 0 { cnt } else { 0 }
     }
 
-    pub pure fn total_func_count(self) Int
+    pub pure fn total_func_count(self) int
         ensures result >= 0
     {
         let imp = self.imported_func_count()
@@ -268,13 +268,13 @@ impl WasmModule {
         WasmFuncIdx.from(idx)
     }
 
-    pub pure fn add_memory(inout self, min_pages Int, has_max Bool, max_pages Int) Int {
+    pub pure fn add_memory(inout self, min_pages int, has_max bool, max_pages int) int {
         let idx = self.memories.len()
         self.memories.push(WasmMemorySpec { min_pages, has_max, max_pages })
         idx
     }
 
-    pub pure fn add_table(inout self, min_elems Int, has_max Bool, max_elems Int) Int {
+    pub pure fn add_table(inout self, min_elems int, has_max bool, max_elems int) int {
         let idx = self.tables.len()
         self.tables.push(WasmTableSpec { min_elems, has_max, max_elems })
         idx
@@ -283,16 +283,16 @@ impl WasmModule {
     pub pure fn add_global(
         inout self,
         val_type WasmValType,
-        mutable Bool,
-        init_i64 Int,
-        init_f64 Float
+        mutable bool,
+        init_i64 int,
+        init_f64 float
     ) WasmGlobalIdx {
         let idx = self.globals.len()
         self.globals.push(WasmGlobal { val_type, mutable, init_i64, init_f64 })
         WasmGlobalIdx.from(idx)
     }
 
-    pub pure fn add_export(inout self, name Text, kind WasmExportKind, index Int) {
+    pub pure fn add_export(inout self, name Text, kind WasmExportKind, index int) {
         self.exports.push(WasmExport { name, kind, index })
     }
 
@@ -300,7 +300,7 @@ impl WasmModule {
         self.exports.push(WasmExport { name, kind = ExpFunc, index = idx.raw() })
     }
 
-    pub pure fn add_export_memory(inout self, name Text, mem_idx Int) {
+    pub pure fn add_export_memory(inout self, name Text, mem_idx int) {
         self.exports.push(WasmExport { name, kind = ExpMem, index = mem_idx })
     }
 
@@ -308,11 +308,11 @@ impl WasmModule {
         self.exports.push(WasmExport { name, kind = ExpGlobal, index = idx.raw() })
     }
 
-    pub pure fn add_data(inout self, mem_idx Int, offset WasmMemOffset, data Bytes) {
+    pub pure fn add_data(inout self, mem_idx int, offset WasmMemOffset, data Bytes) {
         self.data.push(WasmDataSeg { mem_idx, offset, data })
     }
 
-    pub pure fn add_elem(inout self, table_idx Int, offset Int, func_indices List[WasmFuncIdx]) {
+    pub pure fn add_elem(inout self, table_idx int, offset int, func_indices List[WasmFuncIdx]) {
         self.elems.push(WasmElemSeg { table_idx, offset, func_indices })
     }
 
@@ -566,7 +566,7 @@ impl WasmModule {
             var sec = WasmBuf.new()
             sec.push_u32_leb(self.types.len())
             for sig in self.types {
-                sec.push_u8(96.as(UInt8)) // functype 0x60
+                sec.push_u8(96.as(u8)) // functype 0x60
                 sec.push_u32_leb(sig.params.len())
                 for pt in sig.params {
                     sec.push_val_type(pt)
@@ -607,13 +607,13 @@ impl WasmModule {
             var sec = WasmBuf.new()
             sec.push_u32_leb(self.tables.len())
             for t in self.tables {
-                sec.push_u8(112.as(UInt8)) // funcref 0x70
+                sec.push_u8(112.as(u8)) // funcref 0x70
                 if t.has_max {
-                    sec.push_u8(1.as(UInt8))
+                    sec.push_u8(1.as(u8))
                     sec.push_u32_leb(t.min_elems)
                     sec.push_u32_leb(t.max_elems)
                 } else {
-                    sec.push_u8(0.as(UInt8))
+                    sec.push_u8(0.as(u8))
                     sec.push_u32_leb(t.min_elems)
                 }
             }
@@ -626,11 +626,11 @@ impl WasmModule {
             sec.push_u32_leb(self.memories.len())
             for m in self.memories {
                 if m.has_max {
-                    sec.push_u8(1.as(UInt8))
+                    sec.push_u8(1.as(u8))
                     sec.push_u32_leb(m.min_pages)
                     sec.push_u32_leb(m.max_pages)
                 } else {
-                    sec.push_u8(0.as(UInt8))
+                    sec.push_u8(0.as(u8))
                     sec.push_u32_leb(m.min_pages)
                 }
             }
@@ -643,7 +643,7 @@ impl WasmModule {
             sec.push_u32_leb(self.globals.len())
             for g in self.globals {
                 sec.push_val_type(g.val_type)
-                sec.push_u8(if g.mutable { 1.as(UInt8) } else { 0.as(UInt8) })
+                sec.push_u8(if g.mutable { 1.as(u8) } else { 0.as(u8) })
                 match g.val_type {
                     ValI32 => sec.emit_i32_const(g.init_i64)
                     ValI64 => sec.emit_i64_const(g.init_i64)
@@ -702,7 +702,7 @@ impl WasmModule {
                 } else {
                     // Run-length encode consecutive identical local value types
                     var run_types List[WasmValType] = []
-                    var run_counts List[Int] = []
+                    var run_counts List[int] = []
                     var li = 0
                     let ln = f.locals.len()
                     while li < ln

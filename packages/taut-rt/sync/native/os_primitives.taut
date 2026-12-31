@@ -37,7 +37,7 @@ pub type OsCvHandle = MutPtr[CVoid]
 pub type OsThreadFnPtr = Ptr[CVoid]
 
 @derive(Eq, Ord, Hash)
-pub type ThreadHandle = Int
+pub type ThreadHandle = int
 
 pub const NULL_THREAD ThreadHandle = ThreadHandle.from(0)
 
@@ -48,78 +48,78 @@ impl SyncRawPtr {
 
     @inline
     @mem.no_heap
-    pub pure fn from_raw(raw Int) SyncRawPtr { SyncRawPtr.from(raw.as(MutPtr[CVoid])) }
+    pub pure fn from_raw(raw int) SyncRawPtr { SyncRawPtr.from(raw.as(MutPtr[CVoid])) }
 
     @inline
     @mem.no_heap
-    pub pure fn to_raw(self) Int { self.raw().as(Int) }
+    pub pure fn to_raw(self) int { self.raw().as(int) }
 
     @inline
     @mem.no_heap
-    pub pure fn is_null(self) Bool { self.raw().as(Int) == 0 }
+    pub pure fn is_null(self) bool { self.raw().as(int) == 0 }
 
     @inline
     @mem.no_heap
-    pub pure fn add(self, byte_off Int) SyncRawPtr {
-        SyncRawPtr.from(wrapping { self.raw().as(Int) + byte_off }.as(MutPtr[CVoid]))
+    pub pure fn add(self, byte_off int) SyncRawPtr {
+        SyncRawPtr.from(wrapping { self.raw().as(int) + byte_off }.as(MutPtr[CVoid]))
     }
 
     @inline
     @mem.no_heap
-    pub pure fn as_mut_i64(self) MutPtr[Int] { self.raw().as(MutPtr[Int]) }
+    pub pure fn as_mut_i64(self) MutPtr[int] { self.raw().as(MutPtr[int]) }
 }
 
 impl OsMuHandle {
     @inline
     @mem.no_heap
-    pub pure fn from_raw(raw Int) OsMuHandle { OsMuHandle.from(raw.as(MutPtr[CVoid])) }
+    pub pure fn from_raw(raw int) OsMuHandle { OsMuHandle.from(raw.as(MutPtr[CVoid])) }
 
     @inline
     @mem.no_heap
-    pub pure fn to_raw(self) Int { self.raw().as(Int) }
+    pub pure fn to_raw(self) int { self.raw().as(int) }
 
     @inline
     @mem.no_heap
-    pub pure fn is_null(self) Bool { self.raw().as(Int) == 0 }
+    pub pure fn is_null(self) bool { self.raw().as(int) == 0 }
 }
 
 impl OsCvHandle {
     @inline
     @mem.no_heap
-    pub pure fn from_raw(raw Int) OsCvHandle { OsCvHandle.from(raw.as(MutPtr[CVoid])) }
+    pub pure fn from_raw(raw int) OsCvHandle { OsCvHandle.from(raw.as(MutPtr[CVoid])) }
 
     @inline
     @mem.no_heap
-    pub pure fn to_raw(self) Int { self.raw().as(Int) }
+    pub pure fn to_raw(self) int { self.raw().as(int) }
 
     @inline
     @mem.no_heap
-    pub pure fn is_null(self) Bool { self.raw().as(Int) == 0 }
+    pub pure fn is_null(self) bool { self.raw().as(int) == 0 }
 }
 
 impl OsThreadFnPtr {
     @inline
     @mem.no_heap
-    pub pure fn from_raw(raw Int) OsThreadFnPtr { OsThreadFnPtr.from(raw.as(Ptr[CVoid])) }
+    pub pure fn from_raw(raw int) OsThreadFnPtr { OsThreadFnPtr.from(raw.as(Ptr[CVoid])) }
 
     @inline
     @mem.no_heap
-    pub pure fn to_raw(self) Int { self.raw().as(Int) }
+    pub pure fn to_raw(self) int { self.raw().as(int) }
 }
 
 @mem.no_heap
-extern "C" fn calloc(nmemb USize, size USize) MutPtr[CVoid]
+extern "C" fn calloc(nmemb usize, size usize) MutPtr[CVoid]
 @mem.no_heap
 extern "C" fn free(p MutPtr[CVoid])
 @mem.no_heap
 extern "C" fn getenv(name CStr) CStr
 
-@static_global var g_os_active_threads Int = 0
-@static_global var g_os_thread_limit_override Int = 0
+@static_global var g_os_active_threads int = 0
+@static_global var g_os_thread_limit_override int = 0
 
 @target(os = "macos")
 @mem.no_heap
-pub pure fn os_default_max_threads() Int
+pub pure fn os_default_max_threads() int
     ensures result == 256
 {
     256
@@ -127,7 +127,7 @@ pub pure fn os_default_max_threads() Int
 
 @target(os = "linux")
 @mem.no_heap
-pub pure fn os_default_max_threads() Int
+pub pure fn os_default_max_threads() int
     ensures result == 1024
 {
     1024
@@ -135,15 +135,15 @@ pub pure fn os_default_max_threads() Int
 
 @target(os = "windows")
 @mem.no_heap
-pub pure fn os_default_max_threads() Int
+pub pure fn os_default_max_threads() int
     ensures result == 1024
 {
     1024
 }
 
 @mem.no_heap
-pub fn os_parse_positive_thread_cap(s CStr) Int {
-    let base = s.as(Int)
+pub fn os_parse_positive_thread_cap(s CStr) int {
+    let base = s.as(int)
     if base == 0 { return 0 }
     var acc = 0
     var i = 0
@@ -151,7 +151,7 @@ pub fn os_parse_positive_thread_cap(s CStr) Int {
         invariant 0 <= i && i <= 10
         invariant 0 <= acc && acc <= 65536
     {
-        let ch = unsafe { ptr_read(sync_ptr_add(SyncRawPtr.from_raw(base), i).raw().as(Ptr[UInt8])) }.as(Int)
+        let ch = unsafe { ptr_read(sync_ptr_add(SyncRawPtr.from_raw(base), i).raw().as(Ptr[u8])) }.as(int)
         if ch == 0 {
             return if i > 0 { acc } else { 0 }
         }
@@ -172,7 +172,7 @@ pub fn os_parse_positive_thread_cap(s CStr) Int {
 /// Active OS thread hard cap (explicit override -> `TAUT_MAX_OS_THREADS` -> OS default:
 /// 256 on macOS to prevent XNU pthread spinlock panics; 1024 on Linux/Windows).
 @mem.no_heap
-pub fn os_thread_max_limit() Int {
+pub fn os_thread_max_limit() int {
     let ov = unsafe { atomic_load_raw(static_addr(g_os_thread_limit_override), 4) }
     if ov > 0 { return ov }
     let env_v = unsafe { getenv(c"TAUT_MAX_OS_THREADS") }
@@ -182,19 +182,19 @@ pub fn os_thread_max_limit() Int {
 
 /// Sets a process-local OS thread cap override (`limit > 0` sets cap; `limit <= 0` clears).
 @mem.no_heap
-pub fn os_thread_set_limit_override(limit Int) {
+pub fn os_thread_set_limit_override(limit int) {
     let clamped = if limit <= 0 { 0 } else if limit > 65536 { 65536 } else { limit }
     unsafe { atomic_store_raw(static_addr(g_os_thread_limit_override), clamped, 4) }
 }
 
 /// Current live OS thread slots reserved via `os_thread_spawn`.
 @mem.no_heap
-pub fn os_thread_active_count() Int {
+pub fn os_thread_active_count() int {
     unsafe { atomic_load_raw(static_addr(g_os_active_threads), 4) }
 }
 
 @mem.no_heap
-fn os_thread_try_acquire_slot() Bool {
+fn os_thread_try_acquire_slot() bool {
     let cap = os_thread_max_limit()
     let p = unsafe { static_addr(g_os_active_threads) }
     while true {
@@ -224,38 +224,38 @@ fn os_thread_release_slot() {
 
 @inline
 @mem.no_heap
-pure fn sync_ptr_add(base SyncRawPtr, byte_off Int) SyncRawPtr {
+pure fn sync_ptr_add(base SyncRawPtr, byte_off int) SyncRawPtr {
     base.add(byte_off)
 }
 
 @inline
 @mem.no_heap
-fn sync_rd64(addr SyncRawPtr) Int {
-    unsafe { ptr_read(addr.raw().as(Ptr[Int])) }
+fn sync_rd64(addr SyncRawPtr) int {
+    unsafe { ptr_read(addr.raw().as(Ptr[int])) }
 }
 
 @inline
 @mem.no_heap
-fn sync_wr64(addr SyncRawPtr, val Int) {
+fn sync_wr64(addr SyncRawPtr, val int) {
     unsafe { ptr_write(addr.as_mut_i64(), val) }
 }
 
 @inline
 @mem.no_heap
-fn sync_rd32(addr SyncRawPtr) Int {
-    unsafe { ptr_read(addr.raw().as(Ptr[Int32])).as(Int) }
+fn sync_rd32(addr SyncRawPtr) int {
+    unsafe { ptr_read(addr.raw().as(Ptr[i32])).as(int) }
 }
 
 @inline
 @mem.no_heap
-fn sync_wr32(addr SyncRawPtr, val Int) {
-    unsafe { ptr_write(addr.raw().as(MutPtr[Int32]), val.as!(Int32)) }
+fn sync_wr32(addr SyncRawPtr, val int) {
+    unsafe { ptr_write(addr.raw().as(MutPtr[i32]), val.as!(i32)) }
 }
 
-fn os_alloc_zero(bytes Int) SyncRawPtr
+fn os_alloc_zero(bytes int) SyncRawPtr
     requires 0 < bytes && bytes <= 67108864
 {
-    SyncRawPtr.from(unsafe { calloc(1usize, bytes.as(USize)) })
+    SyncRawPtr.from(unsafe { calloc(1usize, bytes.as(usize)) })
 }
 
 fn os_free(ptr SyncRawPtr) {
@@ -333,8 +333,8 @@ extern "C" fn nanosleep(req Ptr[OsTimespec], rem MutPtr[OsTimespec]) CInt
 @target(os = "macos")
 @ffi.repr(C)
 record OsTimespec {
-    sec Int
-    nsec Int
+    sec int
+    nsec int
 }
 
 @target(os = "macos")
@@ -343,7 +343,7 @@ pub fn os_yield() { unsafe { discard sched_yield() } }
 
 @target(os = "macos")
 @mem.no_heap
-pub fn os_sleep_ms(ms Int) {
+pub fn os_sleep_ms(ms int) {
     if ms <= 0 {
         os_yield()
         return
@@ -355,7 +355,7 @@ pub fn os_sleep_ms(ms Int) {
 
 @target(os = "macos")
 @mem.no_heap
-pub fn os_mono_ms() Int {
+pub fn os_mono_ms() int {
     var ts = OsTimespec { sec = 0, nsec = 0 }
     unsafe { discard clock_gettime(6i32, mut_ptr_of(ts)) }
     wrapping { ts.sec * 1000 + ts.nsec / 1000000 }
@@ -384,7 +384,7 @@ fn os_mu_lock(mu OsMuHandle) {
 
 @target(os = "macos")
 @mem.no_heap
-fn os_mu_trylock(mu OsMuHandle) Bool {
+fn os_mu_trylock(mu OsMuHandle) bool {
     if mu.is_null() { return false }
     unsafe { pthread_mutex_trylock(mu.raw()) == 0i32 }
 }
@@ -420,7 +420,7 @@ fn os_cv_wait(cv OsCvHandle, mu OsMuHandle) {
 
 @target(os = "macos")
 @mem.no_heap
-fn os_cv_timedwait_ms(cv OsCvHandle, mu OsMuHandle, timeout_ms Int) Bool {
+fn os_cv_timedwait_ms(cv OsCvHandle, mu OsMuHandle, timeout_ms int) bool {
     if cv.is_null() || mu.is_null() { return false }
     let ms = if timeout_ms < 0 { 0 } else if timeout_ms > 3600000 { 3600000 } else { timeout_ms }
     var ts = OsTimespec { sec = 0, nsec = 0 }
@@ -450,7 +450,7 @@ fn os_thread_spawn(entry OsThreadFnPtr, arg SyncRawPtr) ThreadHandle {
     if !os_thread_try_acquire_slot() { return NULL_THREAD }
     var tid PthreadHandle = PthreadHandle.from(0.as(Ptr[CVoid]))
     let rc = unsafe { pthread_create(mut_ptr_of(tid), 0.as(Ptr[CVoid]), entry.raw(), arg.raw()) }
-    let raw_id = tid.raw().as(Int)
+    let raw_id = tid.raw().as(int)
     if rc != 0i32 || raw_id == 0 {
         os_thread_release_slot()
         return NULL_THREAD
@@ -472,7 +472,7 @@ pub fn os_thread_join(h ThreadHandle) {
 
 @target(os = "linux")
 @mem.no_heap
-extern "C" fn syscall(num Int, a0 Int, a1 Int, a2 Int, a3 Int, a4 Int, a5 Int) Int
+extern "C" fn syscall(num int, a0 int, a1 int, a2 int, a3 int, a4 int, a5 int) int
 
 @target(os = "linux")
 extern "C" fn pthread_create(tid MutPtr[PthreadHandle], attr Ptr[CVoid], start Ptr[CVoid], arg MutPtr[CVoid]) CInt
@@ -495,28 +495,28 @@ extern "C" fn nanosleep(req Ptr[OsTimespec], rem MutPtr[OsTimespec]) CInt
 @target(os = "linux")
 @ffi.repr(C)
 record OsTimespec {
-    sec Int
-    nsec Int
+    sec int
+    nsec int
 }
 
 @target(os = "linux", arch = "x86_64")
 @mem.no_heap
-pure fn linux_sys_futex_nr() Int { 202 }
+pure fn linux_sys_futex_nr() int { 202 }
 
 @target(os = "linux", arch = "aarch64")
 @mem.no_heap
-pure fn linux_sys_futex_nr() Int { 98 }
+pure fn linux_sys_futex_nr() int { 98 }
 
 @target(os = "linux")
 @mem.no_heap
-fn linux_futex_wait(word_addr MutPtr[Int], expected Int, ts_ptr Ptr[OsTimespec]) Int {
-    unsafe { syscall(linux_sys_futex_nr(), word_addr.as(Int), 128, expected, ts_ptr.as(Int), 0, 0) }
+fn linux_futex_wait(word_addr MutPtr[int], expected int, ts_ptr Ptr[OsTimespec]) int {
+    unsafe { syscall(linux_sys_futex_nr(), word_addr.as(int), 128, expected, ts_ptr.as(int), 0, 0) }
 }
 
 @target(os = "linux")
 @mem.no_heap
-fn linux_futex_wake(word_addr MutPtr[Int], count Int) Int {
-    unsafe { syscall(linux_sys_futex_nr(), word_addr.as(Int), 129, count, 0, 0, 0) }
+fn linux_futex_wake(word_addr MutPtr[int], count int) int {
+    unsafe { syscall(linux_sys_futex_nr(), word_addr.as(int), 129, count, 0, 0, 0) }
 }
 
 @target(os = "linux")
@@ -525,7 +525,7 @@ pub fn os_yield() { unsafe { discard sched_yield() } }
 
 @target(os = "linux")
 @mem.no_heap
-pub fn os_sleep_ms(ms Int) {
+pub fn os_sleep_ms(ms int) {
     if ms <= 0 {
         os_yield()
         return
@@ -537,7 +537,7 @@ pub fn os_sleep_ms(ms Int) {
 
 @target(os = "linux")
 @mem.no_heap
-pub fn os_mono_ms() Int {
+pub fn os_mono_ms() int {
     var ts = OsTimespec { sec = 0, nsec = 0 }
     unsafe { discard clock_gettime(1i32, mut_ptr_of(ts)) }
     wrapping { ts.sec * 1000 + ts.nsec / 1000000 }
@@ -555,7 +555,7 @@ fn os_mu_free(mu OsMuHandle) { os_free(SyncRawPtr.from(mu.raw())) }
 @mem.no_heap
 fn os_mu_lock(mu OsMuHandle) {
     if mu.is_null() { return }
-    let p = mu.raw().as(MutPtr[Int])
+    let p = mu.raw().as(MutPtr[int])
     if unsafe { atomic_cas_raw(p, 0, 1, 4, 4) } { return }
     while true {
         let cur = unsafe { atomic_load_raw(p, 4) }
@@ -570,16 +570,16 @@ fn os_mu_lock(mu OsMuHandle) {
 
 @target(os = "linux")
 @mem.no_heap
-fn os_mu_trylock(mu OsMuHandle) Bool {
+fn os_mu_trylock(mu OsMuHandle) bool {
     if mu.is_null() { return false }
-    unsafe { atomic_cas_raw(mu.raw().as(MutPtr[Int]), 0, 1, 4, 4) }
+    unsafe { atomic_cas_raw(mu.raw().as(MutPtr[int]), 0, 1, 4, 4) }
 }
 
 @target(os = "linux")
 @mem.no_heap
 fn os_mu_unlock(mu OsMuHandle) {
     if mu.is_null() { return }
-    let p = mu.raw().as(MutPtr[Int])
+    let p = mu.raw().as(MutPtr[int])
     if unsafe { atomic_xchg_raw(p, 0, 4) } == 2 {
         discard linux_futex_wake(p, 1)
     }
@@ -597,7 +597,7 @@ fn os_cv_free(cv OsCvHandle) { os_free(SyncRawPtr.from(cv.raw())) }
 @mem.no_heap
 fn os_cv_wait(cv OsCvHandle, mu OsMuHandle) {
     if cv.is_null() || mu.is_null() { return }
-    let p = cv.raw().as(MutPtr[Int])
+    let p = cv.raw().as(MutPtr[int])
     let seq = unsafe { atomic_load_raw(p, 4) } & 2147483647
     os_mu_unlock(mu)
     discard linux_futex_wait(p, seq, 0.as(Ptr[OsTimespec]))
@@ -606,10 +606,10 @@ fn os_cv_wait(cv OsCvHandle, mu OsMuHandle) {
 
 @target(os = "linux")
 @mem.no_heap
-fn os_cv_timedwait_ms(cv OsCvHandle, mu OsMuHandle, timeout_ms Int) Bool {
+fn os_cv_timedwait_ms(cv OsCvHandle, mu OsMuHandle, timeout_ms int) bool {
     if cv.is_null() || mu.is_null() { return false }
     let ms = if timeout_ms < 0 { 0 } else if timeout_ms > 3600000 { 3600000 } else { timeout_ms }
-    let p = cv.raw().as(MutPtr[Int])
+    let p = cv.raw().as(MutPtr[int])
     let seq = unsafe { atomic_load_raw(p, 4) } & 2147483647
     var rel = OsTimespec { sec = ms / 1000, nsec = (ms % 1000) * 1000000 }
     os_mu_unlock(mu)
@@ -622,7 +622,7 @@ fn os_cv_timedwait_ms(cv OsCvHandle, mu OsMuHandle, timeout_ms Int) Bool {
 @mem.no_heap
 fn os_cv_signal(cv OsCvHandle) {
     if !cv.is_null() {
-        let p = cv.raw().as(MutPtr[Int])
+        let p = cv.raw().as(MutPtr[int])
         let cur = unsafe { atomic_load_raw(p, 4) }
         unsafe { atomic_store_raw(p, wrapping { cur + 1 } & 2147483647, 4) }
         discard linux_futex_wake(p, 1)
@@ -633,7 +633,7 @@ fn os_cv_signal(cv OsCvHandle) {
 @mem.no_heap
 fn os_cv_broadcast(cv OsCvHandle) {
     if !cv.is_null() {
-        let p = cv.raw().as(MutPtr[Int])
+        let p = cv.raw().as(MutPtr[int])
         let cur = unsafe { atomic_load_raw(p, 4) }
         unsafe { atomic_store_raw(p, wrapping { cur + 1 } & 2147483647, 4) }
         discard linux_futex_wake(p, 2147483647)
@@ -645,7 +645,7 @@ fn os_thread_spawn(entry OsThreadFnPtr, arg SyncRawPtr) ThreadHandle {
     if !os_thread_try_acquire_slot() { return NULL_THREAD }
     var tid PthreadHandle = PthreadHandle.from(0.as(Ptr[CVoid]))
     let rc = unsafe { pthread_create(mut_ptr_of(tid), 0.as(Ptr[CVoid]), entry.raw(), arg.raw()) }
-    let raw_id = tid.raw().as(Int)
+    let raw_id = tid.raw().as(int)
     if rc != 0i32 || raw_id == 0 {
         os_thread_release_slot()
         return NULL_THREAD
@@ -675,7 +675,7 @@ extern "C" fn AcquireSRWLockExclusive(srw MutPtr[CVoid])
 
 @target(os = "windows")
 @mem.no_heap
-extern "C" fn TryAcquireSRWLockExclusive(srw MutPtr[CVoid]) UInt8
+extern "C" fn TryAcquireSRWLockExclusive(srw MutPtr[CVoid]) u8
 
 @target(os = "windows")
 @mem.no_heap
@@ -687,7 +687,7 @@ extern "C" fn InitializeConditionVariable(cv MutPtr[CVoid])
 
 @target(os = "windows")
 @mem.no_heap
-extern "C" fn SleepConditionVariableSRW(cv MutPtr[CVoid], srw MutPtr[CVoid], ms UInt32, flags UInt32) CInt
+extern "C" fn SleepConditionVariableSRW(cv MutPtr[CVoid], srw MutPtr[CVoid], ms u32, flags u32) CInt
 
 @target(os = "windows")
 @mem.no_heap
@@ -700,15 +700,15 @@ extern "C" fn WakeAllConditionVariable(cv MutPtr[CVoid])
 @target(os = "windows")
 extern "C" fn CreateThread(
     sa Ptr[CVoid],
-    stack USize,
+    stack usize,
     entry Ptr[CVoid],
     arg MutPtr[CVoid],
-    flags UInt32,
-    tid MutPtr[UInt32]
+    flags u32,
+    tid MutPtr[u32]
 ) WinHandle
 
 @target(os = "windows")
-extern "C" fn WaitForSingleObject(handle WinHandle, ms UInt32) UInt32
+extern "C" fn WaitForSingleObject(handle WinHandle, ms u32) u32
 
 @target(os = "windows")
 extern "C" fn CloseHandle(handle WinHandle) CInt
@@ -719,11 +719,11 @@ extern "C" fn SwitchToThread() CInt
 
 @target(os = "windows")
 @mem.no_heap
-extern "C" fn Sleep(ms UInt32)
+extern "C" fn Sleep(ms u32)
 
 @target(os = "windows")
 @mem.no_heap
-extern "C" fn GetTickCount64() UInt64
+extern "C" fn GetTickCount64() u64
 
 @target(os = "windows")
 @mem.no_heap
@@ -731,18 +731,18 @@ pub fn os_yield() { unsafe { discard SwitchToThread() } }
 
 @target(os = "windows")
 @mem.no_heap
-pub fn os_sleep_ms(ms Int) {
+pub fn os_sleep_ms(ms int) {
     if ms <= 0 {
         os_yield()
         return
     }
     let clamped = if ms > 3600000 { 3600000 } else { ms }
-    unsafe { Sleep(clamped.as(UInt32)) }
+    unsafe { Sleep(clamped.as(u32)) }
 }
 
 @target(os = "windows")
 @mem.no_heap
-pub fn os_mono_ms() Int { unsafe { GetTickCount64().wrapping_as(Int) } }
+pub fn os_mono_ms() int { unsafe { GetTickCount64().wrapping_as(int) } }
 
 @target(os = "windows")
 fn os_mu_alloc() OsMuHandle {
@@ -763,7 +763,7 @@ fn os_mu_lock(mu OsMuHandle) {
 
 @target(os = "windows")
 @mem.no_heap
-fn os_mu_trylock(mu OsMuHandle) Bool {
+fn os_mu_trylock(mu OsMuHandle) bool {
     if mu.is_null() { return false }
     unsafe { TryAcquireSRWLockExclusive(mu.raw()) != 0u8 }
 }
@@ -795,10 +795,10 @@ fn os_cv_wait(cv OsCvHandle, mu OsMuHandle) {
 
 @target(os = "windows")
 @mem.no_heap
-fn os_cv_timedwait_ms(cv OsCvHandle, mu OsMuHandle, timeout_ms Int) Bool {
+fn os_cv_timedwait_ms(cv OsCvHandle, mu OsMuHandle, timeout_ms int) bool {
     if cv.is_null() || mu.is_null() { return false }
     let ms = if timeout_ms < 0 { 0 } else if timeout_ms > 3600000 { 3600000 } else { timeout_ms }
-    unsafe { SleepConditionVariableSRW(cv.raw(), mu.raw(), ms.as(UInt32), 0u32) != 0i32 }
+    unsafe { SleepConditionVariableSRW(cv.raw(), mu.raw(), ms.as(u32), 0u32) != 0i32 }
 }
 
 @target(os = "windows")
@@ -816,8 +816,8 @@ fn os_cv_broadcast(cv OsCvHandle) {
 @target(os = "windows")
 fn os_thread_spawn(entry OsThreadFnPtr, arg SyncRawPtr) ThreadHandle {
     if !os_thread_try_acquire_slot() { return NULL_THREAD }
-    let h = unsafe { CreateThread(0.as(Ptr[CVoid]), 0usize, entry.raw(), arg.raw(), 0u32, 0.as(MutPtr[UInt32])) }
-    let raw_id = h.raw().as(Int)
+    let h = unsafe { CreateThread(0.as(Ptr[CVoid]), 0usize, entry.raw(), arg.raw(), 0u32, 0.as(MutPtr[u32])) }
+    let raw_id = h.raw().as(int)
     if raw_id == 0 {
         os_thread_release_slot()
         return NULL_THREAD

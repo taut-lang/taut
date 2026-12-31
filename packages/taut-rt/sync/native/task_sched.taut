@@ -13,15 +13,15 @@ import std.mem
 import std.verify
 
 @derive(Eq, Ord, Hash)
-pub type TaskId = Int
+pub type TaskId = int
 
 @derive(Eq, Ord, Hash)
-pub type WorkerId = Int
+pub type WorkerId = int
 
 @derive(Eq, Ord, Hash)
-pub type SchedId = Int
+pub type SchedId = int
 
-@ffi.repr(UInt8)
+@ffi.repr(u8)
 pub enum TaskState {
     Queued = 0
     Running = 1
@@ -32,12 +32,12 @@ pub enum TaskState {
 pub const NULL_TASK TaskId = TaskId.from(0)
 pub const NULL_SCHED SchedId = SchedId.from(0)
 
-const DEQUE_CAP Int = 256
-const DEQUE_MASK Int = 255
-const SCHED_MAX_WORKERS Int = 16
+const DEQUE_CAP int = 256
+const DEQUE_MASK int = 255
+const SCHED_MAX_WORKERS int = 16
 
 @mem.no_heap
-pub pure fn deque_slot(idx Int) Int
+pub pure fn deque_slot(idx int) int
     ensures 0 <= result && result < 256
 {
     idx & DEQUE_MASK
@@ -47,12 +47,12 @@ pub pure fn deque_slot(idx Int) Int
 // 1. Lock-Free Chase-Lev Work-Stealing Deque (256-Slot Ring)
 // =========================================================================
 // Layout: +0=top (atomic), +8=bottom (atomic), +16=buf[256] (2048B) -> 2064 bytes total
-const DQ_OFF_TOP Int = 0
-const DQ_OFF_BOT Int = 8
-const DQ_OFF_BUF Int = 16
+const DQ_OFF_TOP int = 0
+const DQ_OFF_BOT int = 8
+const DQ_OFF_BUF int = 16
 
 @mem.no_heap
-fn dq_push_bottom_raw(dq_p SyncRawPtr, item Int) Bool {
+fn dq_push_bottom_raw(dq_p SyncRawPtr, item int) bool {
     if dq_p.is_null() || item == 0 { return false }
     let b = unsafe { atomic_load_raw(dq_p.add(DQ_OFF_BOT).as_mut_i64(), 0) }
     let t = unsafe { atomic_load_raw(dq_p.add(DQ_OFF_TOP).as_mut_i64(), 1) }
@@ -64,7 +64,7 @@ fn dq_push_bottom_raw(dq_p SyncRawPtr, item Int) Bool {
 }
 
 @mem.no_heap
-fn dq_pop_bottom_raw(dq_p SyncRawPtr) Int {
+fn dq_pop_bottom_raw(dq_p SyncRawPtr) int {
     if dq_p.is_null() { return 0 }
     let b_cur = unsafe { atomic_load_raw(dq_p.add(DQ_OFF_BOT).as_mut_i64(), 0) }
     let t_pre = unsafe { atomic_load_raw(dq_p.add(DQ_OFF_TOP).as_mut_i64(), 4) }
@@ -87,7 +87,7 @@ fn dq_pop_bottom_raw(dq_p SyncRawPtr) Int {
 }
 
 @mem.no_heap
-fn dq_steal_top_raw(dq_p SyncRawPtr) Int {
+fn dq_steal_top_raw(dq_p SyncRawPtr) int {
     if dq_p.is_null() { return 0 }
     let t = unsafe { atomic_load_raw(dq_p.add(DQ_OFF_TOP).as_mut_i64(), 4) }
     let b = unsafe { atomic_load_raw(dq_p.add(DQ_OFF_BOT).as_mut_i64(), 1) }
@@ -112,22 +112,22 @@ impl WorkStealDeque {
         WorkStealDeque { ptr = os_alloc_zero(16 + DEQUE_CAP * 8) }
     }
 
-    pub fn is_valid(self) Bool { !self.ptr.is_null() }
+    pub fn is_valid(self) bool { !self.ptr.is_null() }
 
     @lean_model("proofs/lean4/TautRtRuntimeSoundness.lean#thm_deque_push_pop_lifo")
-    pub fn push_bottom(self, item Int) Bool {
+    pub fn push_bottom(self, item int) bool {
         if self.ptr.is_null() || item == 0 { return false }
         dq_push_bottom_raw(self.ptr, item)
     }
 
     @lean_model("proofs/lean4/TautRtRuntimeSoundness.lean#thm_deque_push_pop_lifo")
-    pub fn pop_bottom(self) Int {
+    pub fn pop_bottom(self) int {
         if self.ptr.is_null() { return 0 }
         dq_pop_bottom_raw(self.ptr)
     }
 
     @lean_model("proofs/lean4/TautRtRuntimeSoundness.lean#thm_deque_steal_fifo")
-    pub fn steal_top(self) Int {
+    pub fn steal_top(self) int {
         if self.ptr.is_null() { return 0 }
         dq_steal_top_raw(self.ptr)
     }
@@ -148,17 +148,17 @@ impl WorkStealDeque {
 //   +40: join_mu
 //   +48: join_cv
 //   +56: claimed (atomic 0 -> 1 CAS guard guaranteeing exactly-once claim)
-const TK_OFF_FN Int = 0
-const TK_OFF_ARG Int = 8
-const TK_OFF_RES Int = 16
-const TK_OFF_STATE Int = 24
-const TK_OFF_EXEC Int = 32
-const TK_OFF_MU Int = 40
-const TK_OFF_CV Int = 48
-const TK_OFF_CLAIMED Int = 56
+const TK_OFF_FN int = 0
+const TK_OFF_ARG int = 8
+const TK_OFF_RES int = 16
+const TK_OFF_STATE int = 24
+const TK_OFF_EXEC int = 32
+const TK_OFF_MU int = 40
+const TK_OFF_CV int = 48
+const TK_OFF_CLAIMED int = 56
 
 @lean_model("proofs/lean4/TautRtRuntimeSoundness.lean#thm_sched_task_alloc_queued")
-fn task_alloc(fn_ptr OsThreadFnPtr, arg Int) TaskId {
+fn task_alloc(fn_ptr OsThreadFnPtr, arg int) TaskId {
     let p = os_alloc_zero(64)
     if p.is_null() { return NULL_TASK }
     let mu = os_mu_alloc()
@@ -171,7 +171,7 @@ fn task_alloc(fn_ptr OsThreadFnPtr, arg Int) TaskId {
     }
     sync_wr64(p.add(TK_OFF_FN), fn_ptr.to_raw())
     sync_wr64(p.add(TK_OFF_ARG), arg)
-    sync_wr64(p.add(TK_OFF_STATE), TaskState.Queued.tag().as(Int))
+    sync_wr64(p.add(TK_OFF_STATE), TaskState.Queued.tag().as(int))
     sync_wr64(p.add(TK_OFF_MU), mu.to_raw())
     sync_wr64(p.add(TK_OFF_CV), cv.to_raw())
     TaskId.from(p.to_raw())
@@ -186,7 +186,7 @@ fn task_execute_once(task_p SyncRawPtr) {
     let mu = OsMuHandle.from_raw(sync_rd64(task_p.add(TK_OFF_MU)))
     let cv = OsCvHandle.from_raw(sync_rd64(task_p.add(TK_OFF_CV)))
     os_mu_lock(mu)
-    sync_wr64(task_p.add(TK_OFF_STATE), TaskState.Running.tag().as(Int))
+    sync_wr64(task_p.add(TK_OFF_STATE), TaskState.Running.tag().as(int))
     os_mu_unlock(mu)
 
     let fn_ptr = sync_rd64(task_p.add(TK_OFF_FN))
@@ -203,12 +203,12 @@ fn task_execute_once(task_p SyncRawPtr) {
         sync_wr64(task_p.add(TK_OFF_EXEC), cur_exec + 1)
     }
     sync_wr64(task_p.add(TK_OFF_RES), res)
-    sync_wr64(task_p.add(TK_OFF_STATE), TaskState.Done.tag().as(Int))
+    sync_wr64(task_p.add(TK_OFF_STATE), TaskState.Done.tag().as(int))
     os_cv_broadcast(cv)
     os_mu_unlock(mu)
 }
 
-pub fn rt_task_abort(tid TaskId) Bool {
+pub fn rt_task_abort(tid TaskId) bool {
     let p = SyncRawPtr.from_raw(tid.raw())
     if p.is_null() { return false }
     if !unsafe { atomic_cas_raw(p.add(TK_OFF_CLAIMED).as_mut_i64(), 0, 1, 4, 4) } {
@@ -218,13 +218,13 @@ pub fn rt_task_abort(tid TaskId) Bool {
     let cv = OsCvHandle.from_raw(sync_rd64(p.add(TK_OFF_CV)))
     os_mu_lock(mu)
     sync_wr64(p.add(TK_OFF_RES), 0)
-    sync_wr64(p.add(TK_OFF_STATE), TaskState.Aborted.tag().as(Int))
+    sync_wr64(p.add(TK_OFF_STATE), TaskState.Aborted.tag().as(int))
     os_cv_broadcast(cv)
     os_mu_unlock(mu)
     true
 }
 
-pub fn rt_task_exec_count(tid TaskId) Int
+pub fn rt_task_exec_count(tid TaskId) int
     ensures tid == NULL_TASK => result == 0
 {
     if tid == NULL_TASK { return 0 }
@@ -232,14 +232,14 @@ pub fn rt_task_exec_count(tid TaskId) Int
     sync_rd64(p.add(TK_OFF_EXEC))
 }
 
-pub fn rt_task_join_and_free(tid TaskId) Int
+pub fn rt_task_join_and_free(tid TaskId) int
     ensures tid == NULL_TASK => result == 0
 {
     if tid == NULL_TASK { return 0 }
     let p = SyncRawPtr.from_raw(tid.raw())
     let mu = OsMuHandle.from_raw(sync_rd64(p.add(TK_OFF_MU)))
     let cv = OsCvHandle.from_raw(sync_rd64(p.add(TK_OFF_CV)))
-    let done_tag = TaskState.Done.tag().as(Int)
+    let done_tag = TaskState.Done.tag().as(int)
     os_mu_lock(mu)
     while sync_rd64(p.add(TK_OFF_STATE)) < done_tag
         invariant done_tag >= 0
@@ -266,17 +266,17 @@ pub fn rt_task_join_and_free(tid TaskId) Int
 //   +40: threads_arr (num_workers * 8B -> ThreadHandle)
 //   +48: worker_args (num_workers * 16B -> {sched_ptr, worker_idx})
 //   +56: global_chan (ChanId fallback + spawn ingress queue)
-const SC_OFF_N Int = 0
-const SC_OFF_STOP Int = 8
-const SC_OFF_MU Int = 16
-const SC_OFF_CV Int = 24
-const SC_OFF_DEQUES Int = 32
-const SC_OFF_THREADS Int = 40
-const SC_OFF_WARGS Int = 48
-const SC_OFF_GCHAN Int = 56
+const SC_OFF_N int = 0
+const SC_OFF_STOP int = 8
+const SC_OFF_MU int = 16
+const SC_OFF_CV int = 24
+const SC_OFF_DEQUES int = 32
+const SC_OFF_THREADS int = 40
+const SC_OFF_WARGS int = 48
+const SC_OFF_GCHAN int = 56
 
 @lean_model("proofs/lean4/TautRtRuntimeSoundness.lean#thm_sched_pop_order_and_bounds")
-fn sched_try_pop_any(sched_p SyncRawPtr, my_idx Int) SyncRawPtr {
+fn sched_try_pop_any(sched_p SyncRawPtr, my_idx int) SyncRawPtr {
     if sched_p.is_null() { return sched_p }
     let n_raw = sync_rd64(sched_p.add(SC_OFF_N))
     let n = if n_raw >= 1 && n_raw <= SCHED_MAX_WORKERS { n_raw } else { 1 }
@@ -300,12 +300,12 @@ fn sched_try_pop_any(sched_p SyncRawPtr, my_idx Int) SyncRawPtr {
     }
     // 3. Fallback global bounded ingress channel
     let gch = ChanId.from(sync_rd64(sched_p.add(SC_OFF_GCHAN)))
-    var ok Int = 0
+    var ok int = 0
     let from_global = rt_chan_try_recv(gch, mut_ptr_of(ok))
     if ok != 0 { SyncRawPtr.from_raw(from_global) } else { SyncRawPtr.null() }
 }
 
-fn sched_worker_loop(ap SyncRawPtr) Int {
+fn sched_worker_loop(ap SyncRawPtr) int {
     if ap.is_null() { return 0 }
     let sched_p = SyncRawPtr.from_raw(sync_rd64(ap))
     let my_idx = sync_rd64(ap.add(8))
@@ -343,27 +343,27 @@ pub record TaskScheduler {
 
 impl TaskScheduler {
     @lean_model("proofs/lean4/TautRtRuntimeSoundness.lean#thm_sched_shutdown_joins_all_workers")
-    pub fn new(num_workers Int) TaskScheduler {
+    pub fn new(num_workers int) TaskScheduler {
         TaskScheduler { id = rt_sched_new(num_workers) }
     }
 
-    pub fn is_valid(self) Bool { self.id != NULL_SCHED }
+    pub fn is_valid(self) bool { self.id != NULL_SCHED }
 
-    pub fn spawn(self, fn_ptr OsThreadFnPtr, arg Int) TaskId
+    pub fn spawn(self, fn_ptr OsThreadFnPtr, arg int) TaskId
         ensures self.id == NULL_SCHED => result == NULL_TASK
     {
         if self.id == NULL_SCHED { return NULL_TASK }
         rt_sched_spawn(self.id, fn_ptr, arg)
     }
 
-    pub fn join(self, tid TaskId) Int
+    pub fn join(self, tid TaskId) int
         ensures tid == NULL_TASK => result == 0
     {
         if tid == NULL_TASK { return 0 }
         rt_task_join_and_free(tid)
     }
 
-    pub fn abort(self, tid TaskId) Bool
+    pub fn abort(self, tid TaskId) bool
         ensures tid == NULL_TASK => !result
     {
         if tid == NULL_TASK { return false }
@@ -376,7 +376,7 @@ impl TaskScheduler {
     }
 }
 
-pub fn rt_sched_new(req_workers Int) SchedId {
+pub fn rt_sched_new(req_workers int) SchedId {
     let n = if req_workers < 1 { 1 } else if req_workers > SCHED_MAX_WORKERS { SCHED_MAX_WORKERS } else { req_workers }
     let p = os_alloc_zero(64)
     let mu = os_mu_alloc()
@@ -429,7 +429,7 @@ pub fn rt_sched_new(req_workers Int) SchedId {
     SchedId.from(p.to_raw())
 }
 
-pub fn rt_sched_spawn(id SchedId, fn_ptr OsThreadFnPtr, arg Int) TaskId
+pub fn rt_sched_spawn(id SchedId, fn_ptr OsThreadFnPtr, arg int) TaskId
     ensures id == NULL_SCHED => result == NULL_TASK
 {
     if id == NULL_SCHED { return NULL_TASK }

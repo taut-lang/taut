@@ -29,15 +29,15 @@ pub enum TautPkgCacheReject {
 }
 
 pub record TautPkgCacheState {
-    pub has_bundle        Bool
-    pub source_fresh      Bool
-    pub dep_fresh         Bool
-    pub policy_matches    Bool
-    pub payload_intact    Bool
-    pub used_cached_hit   Bool
-    pub accepted_stale    Bool
-    pub accepted_mismatch Bool
-    pub accepted_corrupt  Bool
+    pub has_bundle        bool
+    pub source_fresh      bool
+    pub dep_fresh         bool
+    pub policy_matches    bool
+    pub payload_intact    bool
+    pub used_cached_hit   bool
+    pub accepted_stale    bool
+    pub accepted_mismatch bool
+    pub accepted_corrupt  bool
 }
 
 pub pure fn init_tpkg_cache() TautPkgCacheState {
@@ -90,11 +90,11 @@ pub pure fn tpkg_cache_fault_corrupt_events(s TautPkgCacheState) List[TautPkgCac
     ]
 }
 
-pub pure fn inv_never_accept_stale_or_mismatched(s TautPkgCacheState) Bool {
+pub pure fn inv_never_accept_stale_or_mismatched(s TautPkgCacheState) bool {
     !s.accepted_stale && !s.accepted_mismatch
 }
 
-pub pure fn inv_never_accept_corrupt_payload(s TautPkgCacheState) Bool {
+pub pure fn inv_never_accept_corrupt_payload(s TautPkgCacheState) bool {
     !s.accepted_corrupt
 }
 
@@ -230,9 +230,9 @@ pub enum PubSigsProofReject {
 }
 
 pub record PubSigsProofState {
-    pub dep_has_gap      Bool
-    pub sealed_locked100 Bool
-    pub importer_trusted Bool
+    pub dep_has_gap      bool
+    pub sealed_locked100 bool
+    pub importer_trusted bool
 }
 
 pub pure fn init_pubsigs_proof() PubSigsProofState {
@@ -258,7 +258,7 @@ pub pure fn pubsigs_fault_events(s PubSigsProofState) List[PubSigsProofEvent] {
     ]
 }
 
-pub pure fn inv_never_upgrade_unproved_dep(s PubSigsProofState) Bool {
+pub pure fn inv_never_upgrade_unproved_dep(s PubSigsProofState) bool {
     !(s.dep_has_gap && s.sealed_locked100)
 }
 

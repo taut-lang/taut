@@ -19,7 +19,7 @@ import std.text
 import taut_compiler.syntax
 
 /// Closed core trait classification sealed against user/local/orphan overrides on built-in types.
-@ffi.repr(UInt8)
+@ffi.repr(u8)
 @derive(Eq)
 pub enum SealedCoreTraitKind {
     SctNone         = 0
@@ -44,7 +44,7 @@ pub enum SealedCoreTraitKind {
 }
 
 /// Closed sealed target classification for Default-ON Anti-Hijacking Coherence Guard.
-@ffi.repr(UInt8)
+@ffi.repr(u8)
 @derive(Eq)
 pub enum SealedTargetKind {
     StgNone          = 0
@@ -80,7 +80,7 @@ impl SealedCoreTraitKind {
         SealedCoreTraitKind.SctNone
     }
 
-    pub pure fn is_sealed(self) Bool
+    pub pure fn is_sealed(self) bool
         ensures result == (self.tag() >= 1u8)
     {
         self.tag() >= 1u8
@@ -111,7 +111,7 @@ impl SealedCoreTraitKind {
     }
 
     /// Pure decision kernel mirroring `coherenceAllowsImpl` in `D90PrimitivesCoherenceSoundness.lean`.
-    pub pure fn allows_impl_on(self, tgt SealedTargetKind) Bool
+    pub pure fn allows_impl_on(self, tgt SealedTargetKind) bool
         ensures result == (self.tag() == 0u8 || tgt.tag() == 0u8)
     {
         if self.tag() == 0u8 || tgt.tag() == 0u8 { true } else { false }
@@ -123,7 +123,8 @@ impl SealedTargetKind {
         ensures result.tag() <= 4u8
     {
         let nm = strip_mod_qual_name(raw.trim())
-        if MachineScalarKind.from_name(nm).is_scalar() {
+        if MachineScalarKind.from_name(nm).is_scalar()
+            || LegacyPrimKind.from_name(nm).is_fixed_width_retired() {
             return SealedTargetKind.StgMachineScalar
         }
         if nm == "Text" {
@@ -138,7 +139,7 @@ impl SealedTargetKind {
         SealedTargetKind.StgNone
     }
 
-    pub pure fn is_sealed(self) Bool
+    pub pure fn is_sealed(self) bool
         ensures result == (self.tag() >= 1u8)
     {
         self.tag() >= 1u8
@@ -158,11 +159,11 @@ impl SealedTargetKind {
 pub record CoherenceGuard {}
 
 impl CoherenceGuard {
-    pure fn is_sealed_hook_fn_name(name Text) Bool {
+    pure fn is_sealed_hook_fn_name(name Text) bool {
         name.match("from_int_lit" | "from_float_lit" | "of_nat" | "OfNat")
     }
 
-    pure fn is_sealed_inherent_method_name(name Text) Bool {
+    pure fn is_sealed_inherent_method_name(name Text) bool {
         name.match(
             "from_int_lit" | "from_float_lit" | "of_nat"
             | "eq" | "ne" | "cmp" | "partial_cmp"
@@ -171,7 +172,7 @@ impl CoherenceGuard {
         )
     }
 
-    pure fn is_sealed_math_const_name(name Text) Bool {
+    pure fn is_sealed_math_const_name(name Text) bool {
         name.match(
             "INT8_MIN" | "INT8_MAX" | "INT16_MIN" | "INT16_MAX"
             | "INT32_MIN" | "INT32_MAX" | "INT64_MIN" | "INT64_MAX"
@@ -188,7 +189,7 @@ impl CoherenceGuard {
         arena syntax.AstArena,
         prog syntax.ProgramNode,
         nm Text
-    ) Bool {
+    ) bool {
         if nm.is_empty() {
             return false
         }
@@ -219,7 +220,7 @@ impl CoherenceGuard {
         arena syntax.AstArena,
         prog syntax.ProgramNode,
         raw_name Text,
-        depth Int
+        depth int
     ) SealedTargetKind
         ensures result.tag() <= 4u8
     {
@@ -275,7 +276,7 @@ impl CoherenceGuard {
         prog syntax.ProgramNode,
         d syntax.DeclNode,
         inout diags List[Diag],
-        depth Int
+        depth int
     ) {
         if depth > VERIFY_MAX_DEPTH {
             return
@@ -345,9 +346,9 @@ impl CoherenceGuard {
         arena syntax.AstArena,
         prog syntax.ProgramNode,
         stmts List[syntax.StmtId],
-        in_proof_fn Bool,
+        in_proof_fn bool,
         inout diags List[Diag],
-        depth Int
+        depth int
     ) {
         if depth > VERIFY_MAX_DEPTH {
             return
@@ -407,7 +408,7 @@ impl CoherenceGuard {
         prog syntax.ProgramNode,
         d syntax.DeclNode,
         inout diags List[Diag],
-        depth Int
+        depth int
     ) {
         if depth > VERIFY_MAX_DEPTH {
             return

@@ -17,7 +17,7 @@ impl ComptimeEvaluator {
         raw_bound Text,
         inout env CtEnv,
         sp syntax.Span,
-        depth Int
+        depth int
     ) Result[Text, ComptimeError] {
         if raw_bound.is_empty() || (!raw_bound.contains("unquote_ident(") && !raw_bound.contains("unquote_path(")) {
             return Ok(raw_bound)
@@ -59,7 +59,7 @@ impl ComptimeEvaluator {
         inout self,
         stmts List[syntax.StmtId],
         inout env CtEnv,
-        depth Int
+        depth int
     ) Result[(List[Text], List[Text]), ComptimeError] {
         var out_tps List[Text] = []
         var out_bnds List[Text] = []
@@ -107,7 +107,7 @@ impl ComptimeEvaluator {
         splices List[syntax.ExprId],
         inout env CtEnv,
         sp syntax.Span,
-        depth Int
+        depth int
     ) Result[(List[Text], List[Text]), ComptimeError] {
         if depth > MAX_AST_DEPTH {
             return Err(ComptimeError.budget_exceeded("generic type-parameter splice depth exceeded", sp))
@@ -173,7 +173,7 @@ impl ComptimeEvaluator {
         inout self,
         stmts List[syntax.StmtId],
         inout env CtEnv,
-        depth Int
+        depth int
     ) Result[List[syntax.TypeId], ComptimeError] {
         var out List[syntax.TypeId] = []
         var i = 0
@@ -213,7 +213,7 @@ impl ComptimeEvaluator {
         inout self,
         args List[syntax.TypeId],
         inout env CtEnv,
-        depth Int
+        depth int
     ) Result[List[syntax.TypeId], ComptimeError] {
         if depth > MAX_EVAL_DEPTH {
             return Err(ComptimeError.budget_exceeded("quote type-arg instantiation depth exceeded", syntax.Span.zero()))
@@ -279,7 +279,7 @@ impl ComptimeEvaluator {
         inout self,
         gargs List[syntax.GenericArgNode],
         inout env CtEnv,
-        depth Int
+        depth int
     ) Result[List[syntax.GenericArgNode], ComptimeError] {
         var out List[syntax.GenericArgNode] = []
         var i = 0
@@ -363,7 +363,7 @@ impl ComptimeEvaluator {
         inout self,
         stmts List[syntax.StmtId],
         inout env CtEnv,
-        depth Int
+        depth int
     ) Result[List[syntax.MatchArmNode], ComptimeError] {
         if stmts.len() == 1 {
             match self.ctx.get_stmt(stmts[0]) {
@@ -452,7 +452,7 @@ impl ComptimeEvaluator {
         alias_cand
     }
 
-    pure fn alias_collides_in_target(self, alias_name Text) Bool {
+    pure fn alias_collides_in_target(self, alias_name Text) bool {
         if list_contains_name(self.active_macro_avoid, alias_name) {
             return true
         }
@@ -473,7 +473,7 @@ impl ComptimeEvaluator {
         false
     }
 
-    pure fn target_imports_bare_symbol(self, def_pkg Text, sym Text) Bool {
+    pure fn target_imports_bare_symbol(self, def_pkg Text, sym Text) bool {
         var i = 0
         while i < self.quote_target_imports.len() {
             let imp = self.quote_target_imports[i]
@@ -497,7 +497,7 @@ impl ComptimeEvaluator {
         None
     }
 
-    pure fn is_pub_symbol_of_def_pkg(self, sym Text) Bool {
+    pure fn is_pub_symbol_of_def_pkg(self, sym Text) bool {
         if sym.is_empty() || self.ctx.active_pkg.is_empty() {
             return false
         }
@@ -513,7 +513,7 @@ impl ComptimeEvaluator {
     pure fn rewrite_def_site_imports_in_decl(
         inout self,
         did syntax.DeclId,
-        depth Int
+        depth int
     ) {
         if !did.is_some() || depth > MAX_AST_DEPTH {
             return
@@ -579,7 +579,7 @@ impl ComptimeEvaluator {
         }
     }
 
-    pure fn rewrite_def_site_imports_in_type(inout self, tid syntax.TypeId, depth Int) {
+    pure fn rewrite_def_site_imports_in_type(inout self, tid syntax.TypeId, depth int) {
         if !tid.is_some() || depth > MAX_AST_DEPTH {
             return
         }
@@ -628,7 +628,7 @@ impl ComptimeEvaluator {
         inout self,
         stmts List[syntax.StmtId],
         base_locals List[Text],
-        depth Int
+        depth int
     ) {
         if depth > MAX_AST_DEPTH {
             return
@@ -671,7 +671,7 @@ impl ComptimeEvaluator {
         inout self,
         eid syntax.ExprId,
         locals List[Text],
-        depth Int
+        depth int
     ) {
         if !eid.is_some() || depth > MAX_AST_DEPTH {
             return
@@ -852,7 +852,7 @@ impl ComptimeEvaluator {
         did syntax.DeclId,
         d syntax.DeclNode,
         inout env CtEnv,
-        depth Int
+        depth int
     ) Result[syntax.DeclId, ComptimeError] {
         var nname = self.resolve_unquote_name(d.name, env, d.span, ct_step_inc(depth))?
         var ntgt = self.resolve_unquote_name(d.target_name, env, d.span, ct_step_inc(depth))?

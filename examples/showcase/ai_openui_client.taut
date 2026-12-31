@@ -100,7 +100,7 @@ fn stream_openui_from_llm(base_url Text, model Text, api_key Text, sys_prompt Te
     }
 }
 
-pub fn main() Int {
+pub fn main() int {
     let schemas = openui.openui_default_schemas()
     let sys_prompt = openui.openui_generate_system_prompt(schemas)
     let env_prompt = env.Env.get("TAUT_AI_PROMPT").unwrap_or("")

@@ -20,7 +20,7 @@ pub attr link(...args Any)
 @builtin_attr("ffi.c_src")
 pub attr c_src(...args Any)
 
-comptime fn _ffi_parse_pos_int(s Text) Int {
+comptime fn _ffi_parse_pos_int(s Text) int {
     let n = len(s)
     if n == 0 { return -1 }
     var acc = 0
@@ -40,7 +40,7 @@ comptime fn _ffi_parse_pos_int(s Text) Int {
     acc
 }
 
-comptime fn _ffi_is_pow2(n Int) Bool {
+comptime fn _ffi_is_pow2(n int) bool {
     if n <= 0 { return false }
     (n & (n - 1)) == 0
 }
@@ -117,19 +117,19 @@ pub comptime fn verify_ffi_metadata() {
         }
     }
 
-    // 2. Validate `@ffi.repr(...)` layout mode (`C`, `transparent`, `packed`, or unsigned bitfield backing `UInt8`..`UInt64`)
+    // 2. Validate `@ffi.repr(...)` layout mode (`C`, `transparent`, `packed`, or unsigned bitfield backing `u8`..`u64`)
     let repr_recs = records_with_attr(a_repr)
     for rec in repr_recs {
         for ae in rec.attr_entries {
             if ae.name == a_repr {
                 let mode = if len(ae.args) == 1 { ae.args[0] } else { "" }
-                let ok_mode = mode == "C" || mode == "transparent" || mode == "packed" || mode == "UInt8"
-                    || mode == "UInt16" || mode == "UInt32" || mode == "UInt64"
+                let ok_mode = mode == "C" || mode == "transparent" || mode == "packed" || mode == "u8"
+                    || mode == "u16" || mode == "u32" || mode == "u64"
                 if len(ae.args) != 1 || !ok_mode {
                     compile_error_at(
                         ae.span,
                         "E0806",
-                        "`@ffi.repr(...)` on record `" ++ rec.name ++ "` supports `C`, `transparent`, `packed`, or unsigned bitfield backing `UInt8`/`UInt16`/`UInt32`/`UInt64`"
+                        "`@ffi.repr(...)` on record `" ++ rec.name ++ "` supports `C`, `transparent`, `packed`, or unsigned bitfield backing `u8`/`u16`/`u32`/`u64`"
                     )
                 } else {
                     meta_entries = push(
@@ -171,18 +171,18 @@ pub comptime fn verify_ffi_metadata() {
 // and passes a raw `(ptr, count)` view with zero heap copy on LLVM AOT. The verifier (`E0808`)
 // statically forbids returning or storing raw pointers out of the callback scope.
 
-pub fn with_bytes_slice[R](buf Bytes, f fn(Ptr[UInt8], Int) R) R {
+pub fn with_bytes_slice[R](buf Bytes, f fn(Ptr[u8], int) R) R {
     f(bytes_ptr(buf), len(buf))
 }
 
-pub fn with_text_cstr[R](s Text, f fn(Ptr[UInt8], Int) R) R {
+pub fn with_text_cstr[R](s Text, f fn(Ptr[u8], int) R) R {
     f(text_cstr_ptr(s), len(s))
 }
 
-pub fn with_list_i32_slice[R](xs List[Int32], f fn(Ptr[Int32], Int) R) R {
+pub fn with_list_i32_slice[R](xs List[i32], f fn(Ptr[i32], int) R) R {
     let n = len(xs)
     if n == 0 || list_elem_stride(xs) == 4 {
-        return f(list_data_ptr(xs).as(Ptr[Int32]), n)
+        return f(list_data_ptr(xs).as(Ptr[i32]), n)
     }
     if n > 1073741823 {
         panic("ffi slice length exceeds 4 GiB")
@@ -192,7 +192,7 @@ pub fn with_list_i32_slice[R](xs List[Int32], f fn(Ptr[Int32], Int) R) R {
     while i < n
         invariant 0 <= i && i <= n && n == xs.len() && n <= 1073741823
     {
-        let v = xs[i].as(Int)
+        let v = xs[i].as(int)
         let off = i * 4
         buf = bytes_set(buf, off, v & 255)
         buf = bytes_set(buf, off + 1, (v >> 8) & 255)
@@ -200,13 +200,13 @@ pub fn with_list_i32_slice[R](xs List[Int32], f fn(Ptr[Int32], Int) R) R {
         buf = bytes_set(buf, off + 3, (v >> 24) & 255)
         i += 1
     }
-    f(bytes_ptr(buf).as(Ptr[Int32]), n)
+    f(bytes_ptr(buf).as(Ptr[i32]), n)
 }
 
-pub fn with_list_u32_slice[R](xs List[UInt32], f fn(Ptr[UInt32], Int) R) R {
+pub fn with_list_u32_slice[R](xs List[u32], f fn(Ptr[u32], int) R) R {
     let n = len(xs)
     if n == 0 || list_elem_stride(xs) == 4 {
-        return f(list_data_ptr(xs).as(Ptr[UInt32]), n)
+        return f(list_data_ptr(xs).as(Ptr[u32]), n)
     }
     if n > 1073741823 {
         panic("ffi slice length exceeds 4 GiB")
@@ -216,7 +216,7 @@ pub fn with_list_u32_slice[R](xs List[UInt32], f fn(Ptr[UInt32], Int) R) R {
     while i < n
         invariant 0 <= i && i <= n && n == xs.len() && n <= 1073741823
     {
-        let v = xs[i].as(Int)
+        let v = xs[i].as(int)
         let off = i * 4
         buf = bytes_set(buf, off, v & 255)
         buf = bytes_set(buf, off + 1, (v >> 8) & 255)
@@ -224,13 +224,13 @@ pub fn with_list_u32_slice[R](xs List[UInt32], f fn(Ptr[UInt32], Int) R) R {
         buf = bytes_set(buf, off + 3, (v >> 24) & 255)
         i += 1
     }
-    f(bytes_ptr(buf).as(Ptr[UInt32]), n)
+    f(bytes_ptr(buf).as(Ptr[u32]), n)
 }
 
-pub fn with_list_f32_slice[R](xs List[Float32], f fn(Ptr[Float32], Int) R) R {
+pub fn with_list_f32_slice[R](xs List[f32], f fn(Ptr[f32], int) R) R {
     let n = len(xs)
     if n == 0 || list_elem_stride(xs) == 4 {
-        return f(list_data_ptr(xs).as(Ptr[Float32]), n)
+        return f(list_data_ptr(xs).as(Ptr[f32]), n)
     }
     if n > 1073741823 {
         panic("ffi slice length exceeds 4 GiB")
@@ -248,25 +248,25 @@ pub fn with_list_f32_slice[R](xs List[Float32], f fn(Ptr[Float32], Int) R) R {
         buf = bytes_set(buf, off + 3, (v >> 24) & 255)
         i += 1
     }
-    f(bytes_ptr(buf).as(Ptr[Float32]), n)
+    f(bytes_ptr(buf).as(Ptr[f32]), n)
 }
 
-pub fn with_list_i64_slice[R](xs List[Int64], f fn(Ptr[Int64], Int) R) R {
-    f(list_data_ptr(xs).as(Ptr[Int64]), len(xs))
+pub fn with_list_i64_slice[R](xs List[i64], f fn(Ptr[i64], int) R) R {
+    f(list_data_ptr(xs).as(Ptr[i64]), len(xs))
 }
 
-pub fn with_list_u64_slice[R](xs List[UInt64], f fn(Ptr[UInt64], Int) R) R {
-    f(list_data_ptr(xs).as(Ptr[UInt64]), len(xs))
+pub fn with_list_u64_slice[R](xs List[u64], f fn(Ptr[u64], int) R) R {
+    f(list_data_ptr(xs).as(Ptr[u64]), len(xs))
 }
 
-pub fn with_list_f64_slice[R](xs List[Float64], f fn(Ptr[Float64], Int) R) R {
-    f(list_data_ptr(xs).as(Ptr[Float64]), len(xs))
+pub fn with_list_f64_slice[R](xs List[f64], f fn(Ptr[f64], int) R) R {
+    f(list_data_ptr(xs).as(Ptr[f64]), len(xs))
 }
 
-pub fn with_list_int_slice[R](xs List[Int], f fn(Ptr[Int], Int) R) R {
-    f(list_data_ptr(xs).as(Ptr[Int]), len(xs))
+pub fn with_list_int_slice[R](xs List[int], f fn(Ptr[int], int) R) R {
+    f(list_data_ptr(xs).as(Ptr[int]), len(xs))
 }
 
-pub fn with_list_raw_slice[T, R](xs List[T], f fn(Ptr[UInt8], Int) R) R {
+pub fn with_list_raw_slice[T, R](xs List[T], f fn(Ptr[u8], int) R) R {
     f(list_data_ptr(xs), len(xs))
 }

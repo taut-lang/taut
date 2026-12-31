@@ -18,13 +18,13 @@ pub trait SqlDdl {
 
 comptime fn _sql_col_type(base_ty Text, dialect Text) Text {
     let is_pg = dialect == "postgres" || dialect == "postgresql"
-    if base_ty.match("Int" | "Int64" | "ISize" | "UInt64" | "USize") {
+    if base_ty.match("int" | "i64" | "isize" | "u64" | "usize") {
         if is_pg { "BIGINT" } else { "INTEGER" }
-    } else if base_ty.match("Int8" | "Int16" | "Int32" | "UInt8" | "UInt16" | "UInt32" | "Byte") {
+    } else if base_ty.match("i8" | "i16" | "i32" | "u8" | "u16" | "u32" | "byte") {
         "INTEGER"
-    } else if base_ty.match("Float" | "Float64" | "Float32") {
+    } else if base_ty.match("float" | "f64" | "f32" | "f16" | "bf16") {
         if is_pg { "DOUBLE PRECISION" } else { "REAL" }
-    } else if base_ty == "Bool" {
+    } else if base_ty == "bool" {
         if is_pg { "BOOLEAN" } else { "INTEGER" }
     } else if base_ty == "Text" {
         "TEXT"

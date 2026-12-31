@@ -19,7 +19,7 @@ pub const SKILL_FORMAT Text = "taut-skill-v1"
 pub const SKILL_VERSION Text = "0.8.0"
 pub const SKILL_END_SENTINEL Text = "[tautc:skill] end of guide v0.8.0"
 
-@ffi.repr(UInt8)
+@ffi.repr(u8)
 @derive(Eq, EnumName)
 pub enum SkillAction {
     ActGuide          = 0
@@ -30,9 +30,9 @@ pub enum SkillAction {
 
 pub record SkillCliConfig {
     pub action    SkillAction
-    pub has_topic Bool
+    pub has_topic bool
     pub topic     SkillTopic
-    pub as_json   Bool
+    pub as_json   bool
 }
 
 pub record RetiredSyntaxRule {
@@ -45,24 +45,24 @@ pub record RetiredSyntaxRule {
 
 pub record SkillExample {
     pub topic      Text
-    pub index      Int
-    pub start_line Int
+    pub index      int
+    pub start_line int
     pub code       Text
 }
 
 pub record SkillExampleFailure {
     pub topic      Text
-    pub index      Int
-    pub start_line Int
+    pub index      int
+    pub start_line int
     pub code       Text
     pub reason     Text
 }
 
 pub record SkillVerifyReport {
-    pub ok             Bool
-    pub total_examples Int
-    pub passed         Int
-    pub failed         Int
+    pub ok             bool
+    pub total_examples int
+    pub passed         int
+    pub failed         int
     pub failures       List[SkillExampleFailure]
 }
 
@@ -380,11 +380,11 @@ impl SkillCmd {
         b.push_line("")
         b.push_line("## 3. Idiomatic v0.8.0 Quickstart (CI-Verified)")
         b.push_line("```taut")
-        b.push_line("pub type BucketCap = Int where self >= 1 && self <= 10000")
+        b.push_line("pub type BucketCap = int where self >= 1 && self <= 10000")
         b.push_line("")
         b.push_line("pub record TokenBucket {")
-        b.push_line("    cap    Int")
-        b.push_line("    tokens Int")
+        b.push_line("    cap    int")
+        b.push_line("    tokens int")
         b.push_line("    where cap >= 1 && cap <= 10000 && tokens >= 0 && tokens <= 10000")
         b.push_line("}")
         b.push_line("")
@@ -396,7 +396,7 @@ impl SkillCmd {
         b.push_line("    }")
         b.push_line("")
         b.push_line("    @verify.checkfree")
-        b.push_line("    pub fn take(inout self, n Int) Bool")
+        b.push_line("    pub fn take(inout self, n int) bool")
         b.push_line("        requires n > 0 && n <= 10000")
         b.push_line("    {")
         b.push_line("        if self.tokens >= n {")
@@ -427,7 +427,7 @@ impl SkillCmd {
         b.finish()
     }
 
-    pure fn count_skill_file_examples(topic SkillTopic) Int {
+    pure fn count_skill_file_examples(topic SkillTopic) int {
         SkillCmd.extract_taut_examples(topic.slug(), topic.embedded_markdown()).len()
     }
 
@@ -466,11 +466,11 @@ impl SkillCmd {
 
     /// Extracts all ```` ```taut ```` fenced code blocks from Markdown.
     /// Returns `(examples, unclosed_fence_line)` (`unclosed_fence_line == 0` when clean).
-    pub pure fn extract_taut_examples_checked(topic_name Text, md Text) (List[SkillExample], Int) {
+    pub pure fn extract_taut_examples_checked(topic_name Text, md Text) (List[SkillExample], int) {
         SkillCmd.extract_taut_examples_checked_impl(topic_name, md)
     }
 
-    pure fn extract_taut_examples_checked_impl(topic_name Text, md Text) (List[SkillExample], Int) {
+    pure fn extract_taut_examples_checked_impl(topic_name Text, md Text) (List[SkillExample], int) {
         let ls = md.lines()
         var out List[SkillExample] = []
         var in_taut = false
@@ -522,7 +522,7 @@ impl SkillCmd {
         exs
     }
 
-    pub pure fn count_topic_examples(topic SkillTopic) Int
+    pub pure fn count_topic_examples(topic SkillTopic) int
         ensures result >= 0
     {
         let md = SkillCmd.topic_body(topic)
@@ -811,7 +811,7 @@ impl SkillCmd {
         json.JArr(arr)
     }
 
-    pure fn build_examples_json_arr(has_topic Bool, topic SkillTopic) json.JsonValue {
+    pure fn build_examples_json_arr(has_topic bool, topic SkillTopic) json.JsonValue {
         var arr List[json.JsonValue] = []
         let list_topics = if has_topic { [topic] } else { SkillTopic.all() }
         var ti = 0
@@ -836,11 +836,11 @@ impl SkillCmd {
     }
 
     /// Emits machine-readable `taut-skill-v1` JSON (`--json` and `--topic <name> --json`).
-    pub pure fn render_json(has_topic Bool, topic SkillTopic) Text {
+    pub pure fn render_json(has_topic bool, topic SkillTopic) Text {
         SkillCmd.render_json_impl(has_topic, topic)
     }
 
-    pure fn render_json_impl(has_topic Bool, topic SkillTopic) Text {
+    pure fn render_json_impl(has_topic bool, topic SkillTopic) Text {
         let selected = if has_topic { topic } else { SkillTopic.TopicOverview }
         json.JsonValue.object()
         .set("format", json.JStr(SKILL_FORMAT))
@@ -867,7 +867,7 @@ impl SkillCmd {
 
     /// Executes `tautc skill <tail...>` and returns the CLI exit code.
     @deny(wildcard_match)
-    pub fn run_argv(tail List[Text]) Int
+    pub fn run_argv(tail List[Text]) int
         ensures result >= 0 && result <= 2
     {
         let cfg = match SkillCmd.parse_args(tail) {

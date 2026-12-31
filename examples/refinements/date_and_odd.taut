@@ -2,21 +2,21 @@
 // Demonstrates reusable refined aliases (`Year`, `Month`, `Amount`, `Odd`, `Even`),
 // cross-field `Date` leap-year validation, and Cranelift native JIT execution.
 
-pub alias Amount = Int64 where self > 0
-pub alias Odd    = Int64 where self % 2 != 0
-pub alias Even   = Int64 where self % 2 == 0
-pub alias Year   = Int   where 1 <= self && self <= 9999
-pub alias Month  = Int   where 1 <= self && self <= 12
+pub alias Amount = i64 where self > 0
+pub alias Odd    = i64 where self % 2 != 0
+pub alias Even   = i64 where self % 2 == 0
+pub alias Year   = int   where 1 <= self && self <= 9999
+pub alias Month  = int   where 1 <= self && self <= 12
 
 pub pure fn add_odds(a Odd, b Odd) Even {
     a + b
 }
 
-pub pure fn is_leap_year(y Int) Bool {
+pub pure fn is_leap_year(y int) bool {
     (y % 4 == 0 && y % 100 != 0) || (y % 400 == 0)
 }
 
-pub pure fn days_in_month(y Year, m Month) Int
+pub pure fn days_in_month(y Year, m Month) int
     ensures 28 <= result && result <= 31
 {
     match m {
@@ -29,7 +29,7 @@ pub pure fn days_in_month(y Year, m Month) Int
 pub record Date {
     year  Year
     month Month
-    day   Int where 1 <= self && self <= days_in_month(year, month)
+    day   int where 1 <= self && self <= days_in_month(year, month)
 }
 
 pub fn make_valid_leap_date() Date {
@@ -44,7 +44,7 @@ pub fn transfer_safe(balance Amount, delta Amount) Amount
 }
 
 @test
-pub fn test_calendar_and_parity() Int {
+pub fn test_calendar_and_parity() int {
     assert days_in_month(2024, 2) == 29
     assert days_in_month(2023, 2) == 28
     assert days_in_month(1900, 2) == 28
@@ -54,7 +54,7 @@ pub fn test_calendar_and_parity() Int {
     1
 }
 
-pub fn main() Int {
+pub fn main() int {
     assert days_in_month(2024, 2) == 29
     assert days_in_month(1900, 2) == 28
     let sum = add_odds(11, 13)

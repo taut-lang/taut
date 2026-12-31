@@ -13,9 +13,9 @@ impl EffectAnalyzer {
         self,
         arena syntax.AstArena,
         eid syntax.ExprId,
-        fn_idx Int,
+        fn_idx int,
         env EffectEnv,
-        depth Int
+        depth int
     ) Text {
         if !eid.is_some() || depth > 24 {
             return ""
@@ -258,9 +258,9 @@ impl EffectAnalyzer {
         self,
         arena syntax.AstArena,
         stmts List[syntax.StmtId],
-        fn_idx Int,
+        fn_idx int,
         env EffectEnv,
-        depth Int
+        depth int
     ) Text {
         let n = stmts.len()
         if n == 0 || depth > 24 {
@@ -318,12 +318,12 @@ impl EffectAnalyzer {
         self,
         arena syntax.AstArena,
         args List[syntax.ExprId],
-        fn_idx Int,
-        has_l0 Bool,
-        in_wrapping Bool,
+        fn_idx int,
+        has_l0 bool,
+        in_wrapping bool,
         env EffectEnv,
         inout res ExprEffectRes,
-        depth Int
+        depth int
     ) {
         var ai = 0
         while ai < args.len() {
@@ -360,12 +360,12 @@ impl EffectAnalyzer {
         self,
         arena syntax.AstArena,
         args List[syntax.ExprId],
-        fn_idx Int,
-        has_l0 Bool,
-        in_wrapping Bool,
+        fn_idx int,
+        has_l0 bool,
+        in_wrapping bool,
         inout env EffectEnv,
         inout res ExprEffectRes,
-        depth Int
+        depth int
     ) {
         var ai = 0
         while ai < args.len() {
@@ -403,12 +403,12 @@ impl EffectAnalyzer {
         self,
         arena syntax.AstArena,
         en syntax.ExprNode,
-        fn_idx Int,
-        has_l0 Bool,
-        in_wrapping Bool,
+        fn_idx int,
+        has_l0 bool,
+        in_wrapping bool,
         inout env EffectEnv,
         outer_decls List[Text],
-        depth Int
+        depth int
     ) ExprEffectRes {
         var res = ExprEffectRes.empty()
         let mname = en.text
@@ -934,11 +934,11 @@ impl EffectAnalyzer {
         en syntax.ExprNode,
         recv_ty Text,
         mname Text,
-        fn_idx Int,
-        has_l0 Bool,
-        in_wrapping Bool,
+        fn_idx int,
+        has_l0 bool,
+        in_wrapping bool,
         env EffectEnv,
-        depth Int
+        depth int
     ) ExprEffectRes {
         var res = ExprEffectRes.empty()
         if effect_is_allocating_method(mname) {
@@ -1005,12 +1005,12 @@ impl EffectAnalyzer {
         self,
         arena syntax.AstArena,
         args List[syntax.ExprId],
-        fn_idx Int,
-        has_l0 Bool,
-        in_wrapping Bool,
+        fn_idx int,
+        has_l0 bool,
+        in_wrapping bool,
         inout env EffectEnv,
         outer_decls List[Text],
-        depth Int
+        depth int
     ) ExprEffectRes {
         var res = ExprEffectRes.empty()
         let nd = v_inc(depth)
@@ -1026,12 +1026,12 @@ impl EffectAnalyzer {
         self,
         arena syntax.AstArena,
         en syntax.ExprNode,
-        fn_idx Int,
-        has_l0 Bool,
-        in_wrapping Bool,
+        fn_idx int,
+        has_l0 bool,
+        in_wrapping bool,
         inout env EffectEnv,
         outer_decls List[Text],
-        depth Int
+        depth int
     ) ExprEffectRes {
         var res = ExprEffectRes.empty()
         let cal = match arena_get_expr(arena, en.lhs) {

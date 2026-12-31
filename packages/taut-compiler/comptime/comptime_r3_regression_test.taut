@@ -40,7 +40,7 @@ pure fn r3_assert_err_code(src Text, expected_code Text) {
     }
 }
 
-pure fn r3_build_deep_add(count Int) Text {
+pure fn r3_build_deep_add(count int) Text {
     let b = text.TextBuilder.new()
     b.push("1")
     var i = 0

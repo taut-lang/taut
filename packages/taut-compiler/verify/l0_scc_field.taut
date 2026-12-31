@@ -15,9 +15,9 @@ import std.text
 import taut_compiler.syntax
 
 record FieldCutWrapperMeta {
-    is_cut     Bool
+    is_cut     bool
     field_name Text
-    bound      Int
+    bound      int
 }
 
 /// Checks if `eid` is literally `self.<field>` and returns `Some(field)`.
@@ -38,8 +38,8 @@ pure fn extract_self_field_ge_const(
     a syntax.AstArena,
     cond syntax.ExprId,
     ct L0ConstTable,
-    d Int
-) Option[(Text, Int)] {
+    d int
+) Option[(Text, int)] {
     if d > 8 || !cond.is_some() { return None }
     let en = match arena_get_expr(a, cond) { Some(v) => v, None => { return None } }
     if en.kind.tag() != syntax.ExprKind.ExBinary.tag() { return None }
@@ -91,7 +91,7 @@ pure fn decl_peek_has_field_rec_guard(
     d syntax.DeclNode,
     owner_ty Text,
     ct L0ConstTable
-) Bool {
+) bool {
     if !d.is_pure || d.is_unsafe || attrs_has(d.attrs, "verify.opaque")
         || owner_ty.is_empty() || d.params.len() == 0 || d.params[0].name != "self"
         || !d.params[0].is_inout || d.body.len() < 5 || d.body.len() > 6 {
@@ -109,9 +109,9 @@ pure fn assign_lhs_touches_field_or_self(
     a syntax.AstArena,
     eid syntax.ExprId,
     field Text,
-    check_self Bool,
-    d Int
-) Bool {
+    check_self bool,
+    d int
+) bool {
     if !eid.is_some() { return false }
     if d > 24 { return true }
     let en = match arena_get_expr(a, eid) { Some(v) => v, None => { return true } }
@@ -127,7 +127,7 @@ pure fn assign_lhs_touches_field_or_self(
 }
 
 /// Checks if any statement in `stmts` mutates ANY `.<field>` anywhere in the AST (fail-closed on depth > 32).
-pure fn stmts_may_mutate_any_field(a syntax.AstArena, stmts List[syntax.StmtId], field Text, d Int) Bool {
+pure fn stmts_may_mutate_any_field(a syntax.AstArena, stmts List[syntax.StmtId], field Text, d int) bool {
     if d > 128 { return true }
     let nd = v_inc(d)
     var i = 0
@@ -148,7 +148,7 @@ pure fn stmts_may_mutate_any_field(a syntax.AstArena, stmts List[syntax.StmtId],
     false
 }
 
-pure fn expr_may_mutate_any_field(a syntax.AstArena, eid syntax.ExprId, field Text, d Int) Bool {
+pure fn expr_may_mutate_any_field(a syntax.AstArena, eid syntax.ExprId, field Text, d int) bool {
     if !eid.is_some() { return false }
     if d > 128 { return true }
     let en = match arena_get_expr(a, eid) { Some(v) => v, None => { return true } }
@@ -198,8 +198,8 @@ pure fn prog_has_external_field_mutation(
     a syntax.AstArena,
     prog syntax.ProgramNode,
     field Text,
-    cut_decl_ids List[Int]
-) Bool {
+    cut_decl_ids List[int]
+) bool {
     var di = 0
     while di < prog.decls.len() {
         let did = prog.decls[di]
@@ -240,7 +240,7 @@ pure fn prog_has_external_field_mutation(
 
 /// Returns `true` iff `eid` contains any early exit (`ExTry`, `StReturn`, `StBreak`, `StContinue`, `ExLambda`),
 /// ensuring a wrapper's trailing `self.<f> = saved` restore statement is guaranteed to execute.
-pure fn expr_has_early_exit(a syntax.AstArena, eid syntax.ExprId, d Int) Bool {
+pure fn expr_has_early_exit(a syntax.AstArena, eid syntax.ExprId, d int) bool {
     if !eid.is_some() { return false }
     if d > 24 { return true }
     let en = match arena_get_expr(a, eid) { Some(v) => v, None => { return true } }
@@ -267,7 +267,7 @@ pure fn expr_has_early_exit(a syntax.AstArena, eid syntax.ExprId, d Int) Bool {
     false
 }
 
-pure fn stmts_have_early_exit(a syntax.AstArena, stmts List[syntax.StmtId], d Int) Bool {
+pure fn stmts_have_early_exit(a syntax.AstArena, stmts List[syntax.StmtId], d int) bool {
     if d > 24 { return true }
     let nd = v_inc(d)
     var i = 0
@@ -291,10 +291,10 @@ pure fn expr_calls_any_scc(
     a syntax.AstArena,
     eid syntax.ExprId,
     owner_ty Text,
-    name_map collections.Map[Text, Int],
-    scc List[Int],
-    d Int
-) Bool {
+    name_map collections.Map[Text, int],
+    scc List[int],
+    d int
+) bool {
     if !eid.is_some() { return false }
     if d > 24 { return true }
     let en = match arena_get_expr(a, eid) { Some(v) => v, None => { return true } }
@@ -341,10 +341,10 @@ pure fn stmts_call_any_scc(
     a syntax.AstArena,
     stmts List[syntax.StmtId],
     owner_ty Text,
-    name_map collections.Map[Text, Int],
-    scc List[Int],
-    d Int
-) Bool {
+    name_map collections.Map[Text, int],
+    scc List[int],
+    d int
+) bool {
     if d > 24 { return true }
     let nd = v_inc(d)
     var i = 0
@@ -369,10 +369,10 @@ pure fn expr_scc_field_safe(
     eid syntax.ExprId,
     owner_ty Text,
     field Text,
-    name_map collections.Map[Text, Int],
-    scc List[Int],
-    d Int
-) Bool {
+    name_map collections.Map[Text, int],
+    scc List[int],
+    d int
+) bool {
     if !eid.is_some() { return true }
     if d > 128 { return false }
     let en = match arena_get_expr(a, eid) { Some(v) => v, None => { return false } }
@@ -461,10 +461,10 @@ pure fn stmts_scc_field_safe(
     stmts List[syntax.StmtId],
     owner_ty Text,
     field Text,
-    name_map collections.Map[Text, Int],
-    scc List[Int],
-    d Int
-) Bool {
+    name_map collections.Map[Text, int],
+    scc List[int],
+    d int
+) bool {
     if d > 128 { return false }
     let nd = v_inc(d)
     var i = 0
@@ -500,8 +500,8 @@ pure fn detect_field_depth_cut_wrapper(
     a syntax.AstArena,
     d syntax.DeclNode,
     owner_ty Text,
-    name_map collections.Map[Text, Int],
-    scc List[Int],
+    name_map collections.Map[Text, int],
+    scc List[int],
     uinc List[Text],
     ct L0ConstTable
 ) FieldCutWrapperMeta {
@@ -588,10 +588,10 @@ impl L0Verifier {
         a syntax.AstArena,
         prog syntax.ProgramNode,
         nodes List[RecNodeMeta],
-        name_map collections.Map[Text, Int],
-        adj List[List[Int]],
-        scc List[Int]
-    ) Bool {
+        name_map collections.Map[Text, int],
+        adj List[List[int]],
+        scc List[int]
+    ) bool {
         if scc.len() == 0 { return false }
         let n_scc = scc.len()
         let first_m = scc[0]
@@ -599,8 +599,8 @@ impl L0Verifier {
         let owner_ty = nodes[first_m].owner_ty
         if owner_ty.is_empty() { return false }
 
-        var is_cut_flags List[Bool] = []
-        var cut_decl_ids List[Int] = []
+        var is_cut_flags List[bool] = []
+        var cut_decl_ids List[int] = []
         var field_name = ""
         var k_max = 0
         var si = 0
@@ -636,10 +636,10 @@ impl L0Verifier {
         }
 
         // Verify every non-cut SCC member is field-safe, single-receiver (`self`), and `G \ C` is a DAG!
-        var non_cut_edges List[List[Int]] = []
+        var non_cut_edges List[List[int]] = []
         si = 0
         while si < n_scc && si < is_cut_flags.len() {
-            var outs List[Int] = []
+            var outs List[int] = []
             if !is_cut_flags[si] {
                 let m = scc[si]
                 if m < 0 || m >= nodes.len() || m >= adj.len() { return false }
@@ -698,8 +698,8 @@ impl L0Verifier {
         inout self,
         a syntax.AstArena,
         nodes List[RecNodeMeta],
-        adj List[List[Int]],
-        scc_done List[Bool]
+        adj List[List[int]],
+        scc_done List[bool]
     ) {
         var ni = 0
         while ni < nodes.len() && ni < adj.len() && ni < scc_done.len() {
@@ -718,8 +718,8 @@ impl L0Verifier {
         inout self,
         a syntax.AstArena,
         nodes List[RecNodeMeta],
-        scc List[Int]
-    ) Bool {
+        scc List[int]
+    ) bool {
         if scc.len() != 1 { return false }
         let m = scc[0]
         if m < 0 || m >= nodes.len() { return false }
@@ -764,11 +764,11 @@ impl L0Verifier {
 
 /// Checks whether `eid` is a strict structural subterm of one of `sub_binds`:
 /// `bind`, `bind[idx]`, or `bind[idx].field` (finite inductive enum payload projection).
-pure fn expr_is_struct_subterm_of(a syntax.AstArena, eid syntax.ExprId, sub_binds List[Text]) Bool {
+pure fn expr_is_struct_subterm_of(a syntax.AstArena, eid syntax.ExprId, sub_binds List[Text]) bool {
     expr_is_struct_subterm_of_d(a, eid, sub_binds, 0)
 }
 
-pure fn expr_is_struct_subterm_of_d(a syntax.AstArena, eid syntax.ExprId, sub_binds List[Text], d Int) Bool {
+pure fn expr_is_struct_subterm_of_d(a syntax.AstArena, eid syntax.ExprId, sub_binds List[Text], d int) bool {
     if d > 16 || sub_binds.len() == 0 || !eid.is_some() { return false }
     let en = match arena_get_expr(a, eid) { Some(v) => v, None => { return false } }
     if en.kind.tag() == syntax.ExprKind.ExIdent.tag() {
@@ -787,7 +787,7 @@ pure fn expr_is_struct_subterm_of_d(a syntax.AstArena, eid syntax.ExprId, sub_bi
 }
 
 /// Collects payload variable bindings introduced by an enum variant pattern (`Variant(a, b)`).
-pure fn collect_variant_pat_binds(a syntax.AstArena, pid syntax.PatId, inout out List[Text], d Int) {
+pure fn collect_variant_pat_binds(a syntax.AstArena, pid syntax.PatId, inout out List[Text], d int) {
     if d > 8 || !pid.is_some() { return }
     let idx = pid.raw() - 1
     if idx < 0 || idx >= a.pats.len() { return }
@@ -819,11 +819,11 @@ pure fn stmts_all_rec_calls_struct_subterm(
     stmts List[syntax.StmtId],
     fn_name Text,
     param_name Text,
-    param_slot Int,
+    param_slot int,
     sub_binds List[Text],
-    inout saw_rec Bool,
-    d Int
-) Bool {
+    inout saw_rec bool,
+    d int
+) bool {
     if d > 32 { return false }
     let nd = v_inc(d)
     var i = 0
@@ -899,11 +899,11 @@ pure fn expr_all_rec_calls_struct_subterm(
     eid syntax.ExprId,
     fn_name Text,
     param_name Text,
-    param_slot Int,
+    param_slot int,
     sub_binds List[Text],
-    inout saw_rec Bool,
-    d Int
-) Bool {
+    inout saw_rec bool,
+    d int
+) bool {
     if d > 32 { return false }
     if !eid.is_some() { return true }
     let en = match arena_get_expr(a, eid) { Some(v) => v, None => { return false } }
@@ -977,8 +977,8 @@ pure fn expr_all_rec_calls_struct_subterm(
 pure fn shift_len_local_rel_le(
     pre_lrel List[RelDiffBound],
     arr_key Text,
-    delta Int,
-    non_empty Bool,
+    delta int,
+    non_empty bool,
     inout env L0Env
 ) {
     let lk = "#len:" ++ arr_key
@@ -1019,7 +1019,7 @@ pure fn shift_len_local_rel_le(
 }
 
 /// Zero-allocation check whether `a` and `b` share at least one linear variable name.
-pure fn lin_shares_any_term(a LinExpr, b LinExpr) Bool {
+pure fn lin_shares_any_term(a LinExpr, b LinExpr) bool {
     var i = 0
     while i < a.terms.len() {
         let nm = a.terms[i].name
@@ -1035,7 +1035,7 @@ pure fn lin_shares_any_term(a LinExpr, b LinExpr) Bool {
 
 /// Sound 2-fact Farkas addition (`diff = f_i + f_j + rem2 <= 0`) and 1-step `rel_le -> sym_lin`
 /// substitution (`x <= v + k` where `v` has exact `sym_lin(v)` => `x + rest <= sym_lin(v) + k + rest`).
-pure fn proves_lin_le_via_facts_ext(env L0Env, diff LinExpr) Bool {
+pure fn proves_lin_le_via_facts_ext(env L0Env, diff LinExpr) bool {
     // 1. 2-Fact Farkas combination: `diff - f_i - f_j <= 0`
     //    Skip facts disjoint from `diff` (cannot cancel any term of `diff`; strictly sound & avoids O(M^2) allocs!).
     let nf = env.ext.lin_le_facts.len()
@@ -1098,7 +1098,7 @@ pure fn extract_len_sym_arr(s Text) Text {
     ""
 }
 
-pure fn lin_diff_le_zero_in_env(env L0Env, d2 LinExpr) Bool {
+pure fn lin_diff_le_zero_in_env(env L0Env, d2 LinExpr) bool {
     if (d2.is_const() && d2.const_val <= 0) || d2.proves_scaled_rel_le_in_env(env) {
         return true
     }
@@ -1127,7 +1127,7 @@ pure fn lin_diff_le_zero_in_env(env L0Env, d2 LinExpr) Bool {
     false
 }
 
-pure fn proves_lin_subst_pos_term(env L0Env, diff LinExpr, tname Text, rels List[RelDiffBound]) Bool {
+pure fn proves_lin_subst_pos_term(env L0Env, diff LinExpr, tname Text, rels List[RelDiffBound]) bool {
     var ri = 0
     while ri < rels.len() {
         let r = rels[ri]
@@ -1153,7 +1153,7 @@ pure fn proves_lin_subst_pos_term(env L0Env, diff LinExpr, tname Text, rels List
     false
 }
 
-pure fn proves_lin_subst_neg_term(env L0Env, diff LinExpr, tname Text, rels List[RelDiffBound]) Bool {
+pure fn proves_lin_subst_neg_term(env L0Env, diff LinExpr, tname Text, rels List[RelDiffBound]) bool {
     var ri = 0
     while ri < rels.len() {
         let r = rels[ri]

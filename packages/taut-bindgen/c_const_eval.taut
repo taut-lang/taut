@@ -8,10 +8,10 @@ import std.verify
 @verify.lean("proofs/lean4/Tier2PackagesSoundness.lean#thm_bindgen_c_const_eval_contract")
 pure fn c_const_primary(
     toks List[CToken],
-    pos Int,
-    end Int,
-    consts map.Map[Text, Int],
-    depth Int
+    pos int,
+    end int,
+    consts map.Map[Text, int],
+    depth int
 ) Result[CConstEvalStep, Text]
     requires 0 <= pos && pos <= end && end <= toks.len()
     requires 0 <= depth && depth <= 64
@@ -47,10 +47,10 @@ pure fn c_const_primary(
 @verify.lean("proofs/lean4/Tier2PackagesSoundness.lean#thm_bindgen_c_const_eval_contract")
 pure fn c_const_unary(
     toks List[CToken],
-    pos Int,
-    end Int,
-    consts map.Map[Text, Int],
-    depth Int
+    pos int,
+    end int,
+    consts map.Map[Text, int],
+    depth int
 ) Result[CConstEvalStep, Text]
     requires 0 <= pos && pos <= end && end <= toks.len()
     requires 0 <= depth && depth <= 64
@@ -86,10 +86,10 @@ pure fn c_const_unary(
 @verify.lean("proofs/lean4/Tier2PackagesSoundness.lean#thm_bindgen_c_const_eval_contract")
 pure fn c_const_mul(
     toks List[CToken],
-    pos Int,
-    end Int,
-    consts map.Map[Text, Int],
-    depth Int
+    pos int,
+    end int,
+    consts map.Map[Text, int],
+    depth int
 ) Result[CConstEvalStep, Text]
     requires 0 <= pos && pos <= end && end <= toks.len()
     requires 0 <= depth && depth <= 64
@@ -129,10 +129,10 @@ pure fn c_const_mul(
 @verify.lean("proofs/lean4/Tier2PackagesSoundness.lean#thm_bindgen_c_const_eval_contract")
 pure fn c_const_add(
     toks List[CToken],
-    pos Int,
-    end Int,
-    consts map.Map[Text, Int],
-    depth Int
+    pos int,
+    end int,
+    consts map.Map[Text, int],
+    depth int
 ) Result[CConstEvalStep, Text]
     requires 0 <= pos && pos <= end && end <= toks.len()
     requires 0 <= depth && depth <= 64
@@ -169,10 +169,10 @@ pure fn c_const_add(
 @verify.lean("proofs/lean4/Tier2PackagesSoundness.lean#thm_bindgen_c_const_eval_contract")
 pure fn c_const_shift(
     toks List[CToken],
-    pos Int,
-    end Int,
-    consts map.Map[Text, Int],
-    depth Int
+    pos int,
+    end int,
+    consts map.Map[Text, int],
+    depth int
 ) Result[CConstEvalStep, Text]
     requires 0 <= pos && pos <= end && end <= toks.len()
     requires 0 <= depth && depth <= 64
@@ -209,10 +209,10 @@ pure fn c_const_shift(
 @verify.lean("proofs/lean4/Tier2PackagesSoundness.lean#thm_bindgen_c_const_eval_contract")
 pure fn c_const_bitand(
     toks List[CToken],
-    pos Int,
-    end Int,
-    consts map.Map[Text, Int],
-    depth Int
+    pos int,
+    end int,
+    consts map.Map[Text, int],
+    depth int
 ) Result[CConstEvalStep, Text]
     requires 0 <= pos && pos <= end && end <= toks.len()
     requires 0 <= depth && depth <= 64
@@ -239,10 +239,10 @@ pure fn c_const_bitand(
 @verify.lean("proofs/lean4/Tier2PackagesSoundness.lean#thm_bindgen_c_const_eval_contract")
 pure fn c_const_bitxor(
     toks List[CToken],
-    pos Int,
-    end Int,
-    consts map.Map[Text, Int],
-    depth Int
+    pos int,
+    end int,
+    consts map.Map[Text, int],
+    depth int
 ) Result[CConstEvalStep, Text]
     requires 0 <= pos && pos <= end && end <= toks.len()
     requires 0 <= depth && depth <= 64
@@ -269,10 +269,10 @@ pure fn c_const_bitxor(
 @verify.lean("proofs/lean4/Tier2PackagesSoundness.lean#thm_bindgen_c_const_eval_contract")
 pure fn c_const_bitor(
     toks List[CToken],
-    pos Int,
-    end Int,
-    consts map.Map[Text, Int],
-    depth Int
+    pos int,
+    end int,
+    consts map.Map[Text, int],
+    depth int
 ) Result[CConstEvalStep, Text]
     requires 0 <= pos && pos <= end && end <= toks.len()
     requires 0 <= depth && depth <= 64
@@ -299,10 +299,10 @@ pure fn c_const_bitor(
 /// Evaluates a C integer constant expression spanning `toks[start..end]`.
 pub pure fn eval_c_const_expr(
     toks List[CToken],
-    start Int,
-    end Int,
-    consts map.Map[Text, Int]
-) Result[Int, Text]
+    start int,
+    end int,
+    consts map.Map[Text, int]
+) Result[int, Text]
     requires 0 <= start && start <= end && end <= toks.len()
     ensures match result { Ok(_) => start < end, Err(_) => true }
 {

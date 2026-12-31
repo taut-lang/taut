@@ -28,12 +28,12 @@ pure fn tautc_exe_name() Text { "tautc" }
 pure fn tautc_exe_name() Text { "tautc" }
 
 @target(os = "windows")
-fn is_executable_file(p Text) Bool {
+fn is_executable_file(p Text) bool {
     fs.is_file(p)
 }
 
 @target(os = "macos")
-fn is_executable_file(p Text) Bool {
+fn is_executable_file(p Text) bool {
     if !fs.is_file(p) {
         return false
     }
@@ -44,7 +44,7 @@ fn is_executable_file(p Text) Bool {
 }
 
 @target(os = "linux")
-fn is_executable_file(p Text) Bool {
+fn is_executable_file(p Text) bool {
     if !fs.is_file(p) {
         return false
     }
@@ -55,25 +55,25 @@ fn is_executable_file(p Text) Bool {
 }
 
 pub record FormatUtil {
-    pub unit Int
+    pub unit int
 }
 
 impl FormatUtil {
-    pub pure fn pad_left(s Text, width Int) Text {
+    pub pure fn pad_left(s Text, width int) Text {
         if width <= 0 {
             return s
         }
         s.pad_left(width, 32)
     }
 
-    pub pure fn pad_right(s Text, width Int) Text {
+    pub pure fn pad_right(s Text, width int) Text {
         if width <= 0 {
             return s
         }
         s.pad_right(width, 32)
     }
 
-    pub pure fn format_pct_1(num Int, den Int) Text {
+    pub pure fn format_pct_1(num int, den int) Text {
         if den <= 0 || num <= 0 {
             return "0.0"
         }
@@ -85,7 +85,7 @@ impl FormatUtil {
         whole.to_text() ++ "." ++ f_ok.to_text()
     }
 
-    pub pure fn format_pct_2(num Int, den Int) Text {
+    pub pure fn format_pct_2(num int, den int) Text {
         if den <= 0 || num <= 0 {
             return "0.00"
         }
@@ -122,7 +122,7 @@ impl FormatUtil {
         }
     }
 
-    pure fn push_indent(b text.TextBuilder, depth Int) {
+    pure fn push_indent(b text.TextBuilder, depth int) {
         var i = 0
         while i < depth
             invariant 0 <= i
@@ -132,7 +132,7 @@ impl FormatUtil {
         }
     }
 
-    pure fn write_pretty_json(b text.TextBuilder, v json.JsonValue, depth Int) {
+    pure fn write_pretty_json(b text.TextBuilder, v json.JsonValue, depth int) {
         match v {
             json.JsonValue.JNull => { b.push("null") }
             json.JsonValue.JBool(flag) => {
@@ -274,7 +274,7 @@ impl CoverageAuditor {
         }
     }
 
-    pub fn run_coverage_json(self, target Text, require_full Bool) (Int, CoverageMetrics) {
+    pub fn run_coverage_json(self, target Text, require_full bool) (int, CoverageMetrics) {
         var cmd_args List[Text] = [
             "check",
             "--std",
@@ -309,10 +309,10 @@ impl CoverageAuditor {
     fn run_certified_section(
         self,
         targets List[CoverageTarget],
-        col_width Int,
+        col_width int,
         inout report_list List[CoverageMetrics],
         inout failures List[Text]
-    ) Int {
+    ) int {
         var cert_tot = 0
         var i = 0
         while i < targets.len()
@@ -419,7 +419,7 @@ impl CoverageAuditor {
 
     fn run_allowlist_section(
         self,
-        check_all Bool,
+        check_all bool,
         report_pkgs List[CoverageMetrics],
         inout failures List[Text]
     ) json.JsonValue {
@@ -522,7 +522,7 @@ impl CoverageAuditor {
     }
 
     pure fn build_summary_json(
-        cert_pkg_count Int,
+        cert_pkg_count int,
         report_pkgs List[CoverageMetrics],
         report_mods List[CoverageMetrics],
         agg AggregateCounters,
@@ -567,7 +567,7 @@ impl CoverageAuditor {
         .set("failures", fail_arr)
     }
 
-    pub fn run_gate(self, check_all Bool, json_out Text) Int {
+    pub fn run_gate(self, check_all bool, json_out Text) int {
         var failures List[Text] = []
         var report_pkgs List[CoverageMetrics] = []
         var report_mods List[CoverageMetrics] = []

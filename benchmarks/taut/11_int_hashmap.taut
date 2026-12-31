@@ -5,7 +5,7 @@ import std.core as ops
 import std.collections as map
 import std.random as rngmod
 
-pub fn main() Int {
+pub fn main() int {
     let n = 200000
     var rng = rngmod.Rng.from_seed(123456789)
     var keys = List.filled(n, 0)
@@ -14,7 +14,7 @@ pub fn main() Int {
         keys[i] = rng.next_int() & 2147483647
         i += 1
     }
-    var m = map.Map[Int, Int].new()
+    var m = map.Map[int, int].new()
     i = 0
     while i < n {
         m.set(keys[i], i * 7 + 3)

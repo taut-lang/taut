@@ -11,19 +11,19 @@ import std.verify
 import taut_ai.layers
 
 /// Standard Keller Jordan 5-step quintic Newton-Schulz coefficients.
-pub const MUON_NS_A Float32 = 3.4445f32
-pub const MUON_NS_B Float32 = -4.7750f32
-pub const MUON_NS_C Float32 = 2.0315f32
+pub const MUON_NS_A f32 = 3.4445f32
+pub const MUON_NS_B f32 = -4.7750f32
+pub const MUON_NS_C f32 = 2.0315f32
 
 /// Exact 5th-order quintic Newton-Schulz coefficients for high-precision orthogonalization.
-pub const NS_EXACT_A Float32 = 1.875f32
-pub const NS_EXACT_B Float32 = -1.25f32
-pub const NS_EXACT_C Float32 = 0.375f32
+pub const NS_EXACT_A f32 = 1.875f32
+pub const NS_EXACT_B f32 = -1.25f32
+pub const NS_EXACT_C f32 = 0.375f32
 
-pub const MUON_MAX_MAT_DIM Int = 256
-pub const MUON_MAX_POOL_ELEMS Int = 1048576
+pub const MUON_MAX_MAT_DIM int = 256
+pub const MUON_MAX_POOL_ELEMS int = 1048576
 
-@ffi.repr(UInt8)
+@ffi.repr(u8)
 @derive(Eq, FromRepr, Name)
 pub enum VectorFallback {
     AdamW = 0
@@ -35,18 +35,18 @@ pub enum VectorFallback {
 // =========================================================================
 
 pub record MuonConfig {
-    pub lr              Float32
-    pub momentum        Float32
-    pub nesterov        Bool
-    pub ns_steps        Positive[Int]
-    pub ns_a            Float32
-    pub ns_b            Float32
-    pub ns_c            Float32
-    pub weight_decay    Float32
-    pub eps             Float32
-    pub adam_lr         Float32
-    pub adam_beta1      Float32
-    pub adam_beta2      Float32
+    pub lr              f32
+    pub momentum        f32
+    pub nesterov        bool
+    pub ns_steps        Positive[int]
+    pub ns_a            f32
+    pub ns_b            f32
+    pub ns_c            f32
+    pub weight_decay    f32
+    pub eps             f32
+    pub adam_lr         f32
+    pub adam_beta1      f32
+    pub adam_beta2      f32
     pub vector_fallback VectorFallback
     where lr >= 0.0f32 && lr <= 10.0f32
         && momentum >= 0.0f32 && momentum < 1.0f32
@@ -83,15 +83,15 @@ impl MuonConfig {
 
     /// Fail-closed constructor validating all hyperparameter bounds and finiteness.
     pub pure fn new(
-        lr Float32,
-        momentum Float32 = 0.95f32,
-        nesterov Bool = true,
-        ns_steps Int = 5,
-        weight_decay Float32 = 0.01f32,
-        eps Float32 = 1e-7f32,
-        adam_lr Float32 = 0.02f32,
-        adam_beta1 Float32 = 0.8f32,
-        adam_beta2 Float32 = 0.95f32,
+        lr f32,
+        momentum f32 = 0.95f32,
+        nesterov bool = true,
+        ns_steps int = 5,
+        weight_decay f32 = 0.01f32,
+        eps f32 = 1e-7f32,
+        adam_lr f32 = 0.02f32,
+        adam_beta1 f32 = 0.8f32,
+        adam_beta2 f32 = 0.95f32,
         vector_fallback VectorFallback = VectorFallback.AdamW,
     ) Result[MuonConfig, Text] {
         if !(lr >= 0.0f32 && lr <= 10.0f32) {
@@ -138,10 +138,10 @@ impl MuonConfig {
     /// Returns a copy configured with custom quintic Newton-Schulz polynomial coefficients.
     pub pure fn with_ns_coeffs(
         self,
-        ns_a Float32,
-        ns_b Float32,
-        ns_c Float32,
-        ns_steps Int,
+        ns_a f32,
+        ns_b f32,
+        ns_c f32,
+        ns_steps int,
     ) Result[MuonConfig, Text]
         ensures match result {
         Ok(c) => c.ns_steps == ns_steps
@@ -192,7 +192,7 @@ impl MuonConfig {
     }
 
     /// Returns a copy configured with exact 5th-order Newton-Schulz `(1.875, -1.25, 0.375)`.
-    pub pure fn with_exact_ns(self, steps Int = 12) Result[MuonConfig, Text]
+    pub pure fn with_exact_ns(self, steps int = 12) Result[MuonConfig, Text]
         ensures match result {
         Ok(c) => c.ns_steps == steps
         Err(_) => true
@@ -248,13 +248,13 @@ impl MuonConfig {
 // =========================================================================
 
 @verify.checkfree
-pure fn ns_frob_norm_kernel(src List[Float32], src_off Int, n_elems Int) Float32
+pure fn ns_frob_norm_kernel(src List[f32], src_off int, n_elems int) f32
     requires n_elems >= 1 && n_elems <= 65536
     requires src_off >= 0 && src_off <= MUON_MAX_POOL_ELEMS && src_off + n_elems <= src.len()
     ensures result >= 0.0f32
 {
-    var ss Float32 = 0.0f32
-    var v Float32 = 0.0f32
+    var ss f32 = 0.0f32
+    var v f32 = 0.0f32
     var i = 0
     while i < n_elems
         invariant i >= 0 && i <= n_elems
@@ -267,7 +267,7 @@ pure fn ns_frob_norm_kernel(src List[Float32], src_off Int, n_elems Int) Float32
 }
 
 @verify.checkfree
-pure fn ns_zero_slice_kernel(inout dst List[Float32], dst_off Int, n_elems Int)
+pure fn ns_zero_slice_kernel(inout dst List[f32], dst_off int, n_elems int)
     requires n_elems >= 1 && n_elems <= 65536
     requires dst_off >= 0 && dst_off <= MUON_MAX_POOL_ELEMS && dst_off + n_elems <= dst.len()
     ensures dst.len() == old(dst.len())
@@ -286,15 +286,15 @@ pure fn ns_zero_slice_kernel(inout dst List[Float32], dst_off Int, n_elems Int)
 /// transposing automatically when `rows > cols`.
 @verify.checkfree
 pure fn ns_load_normalized_kernel(
-    src List[Float32],
-    src_off Int,
-    inout x List[Float32],
-    rows Int,
-    cols Int,
-    r Int,
-    c Int,
-    transposed Bool,
-    inv_norm Float32,
+    src List[f32],
+    src_off int,
+    inout x List[f32],
+    rows int,
+    cols int,
+    r int,
+    c int,
+    transposed bool,
+    inv_norm f32,
 )
     requires rows >= 1 && rows <= MUON_MAX_MAT_DIM && cols >= 1 && cols <= MUON_MAX_MAT_DIM
     requires r >= 1 && r <= MUON_MAX_MAT_DIM && c >= 1 && c <= MUON_MAX_MAT_DIM
@@ -326,10 +326,10 @@ pure fn ns_load_normalized_kernel(
 /// Computes symmetric Gram matrix `A = X @ X^T` (`r x r`) exploiting upper-triangle symmetry.
 @verify.checkfree
 pure fn ns_gram_kernel(
-    x List[Float32],
-    inout gram_a List[Float32],
-    r Int,
-    c Int,
+    x List[f32],
+    inout gram_a List[f32],
+    r int,
+    c int,
 )
     requires r >= 1 && r <= MUON_MAX_MAT_DIM && c >= 1 && c <= MUON_MAX_MAT_DIM
     requires r * c <= x.len() && r * r <= gram_a.len()
@@ -346,7 +346,7 @@ pure fn ns_gram_kernel(
             invariant j >= i && j <= r && gram_a.len() == glen
         {
             let row_j = j * c
-            let dot Float32 = layers.dot_slice(x, row_i, x, row_j, c)
+            let dot f32 = layers.dot_slice(x, row_i, x, row_j, c)
             gram_a[i * r + j] = dot
             gram_a[j * r + i] = dot
             j += 1
@@ -358,11 +358,11 @@ pure fn ns_gram_kernel(
 /// Computes quintic polynomial matrix `B = coeff_b * A + coeff_c * (A @ A)` (`r x r`).
 @verify.checkfree
 pure fn ns_poly_kernel(
-    gram_a List[Float32],
-    inout poly_b List[Float32],
-    r Int,
-    coeff_b Float32,
-    coeff_c Float32,
+    gram_a List[f32],
+    inout poly_b List[f32],
+    r int,
+    coeff_b f32,
+    coeff_c f32,
 )
     requires r >= 1 && r <= MUON_MAX_MAT_DIM
     requires r * r <= gram_a.len() && r * r <= poly_b.len()
@@ -378,7 +378,7 @@ pure fn ns_poly_kernel(
         while j < r
             invariant j >= 0 && j <= r && poly_b.len() == plen
         {
-            var s2 Float32 = 0.0f32
+            var s2 f32 = 0.0f32
             var k = 0
             while k < r
                 invariant k >= 0 && k <= r
@@ -396,12 +396,12 @@ pure fn ns_poly_kernel(
 /// Computes `X_next = coeff_a * X + B @ X` (`r x c`) and copies back into `X`.
 @verify.checkfree
 pure fn ns_apply_poly_kernel(
-    poly_b List[Float32],
-    inout x List[Float32],
-    inout x_next List[Float32],
-    r Int,
-    c Int,
-    coeff_a Float32,
+    poly_b List[f32],
+    inout x List[f32],
+    inout x_next List[f32],
+    r int,
+    c int,
+    coeff_a f32,
 )
     requires r >= 1 && r <= MUON_MAX_MAT_DIM && c >= 1 && c <= MUON_MAX_MAT_DIM
     requires r * r <= poly_b.len() && r * c <= x.len() && r * c <= x_next.len()
@@ -419,7 +419,7 @@ pure fn ns_apply_poly_kernel(
         while j < c
             invariant j >= 0 && j <= c && x_next.len() == xnlen
         {
-            var bx Float32 = 0.0f32
+            var bx f32 = 0.0f32
             var k = 0
             while k < r
                 invariant k >= 0 && k <= r
@@ -445,14 +445,14 @@ pure fn ns_apply_poly_kernel(
 /// Un-transposes orthogonalized `X` (`r x c`) back into `dst[dst_off..]`.
 @verify.checkfree
 pure fn ns_store_kernel(
-    x List[Float32],
-    inout dst List[Float32],
-    dst_off Int,
-    rows Int,
-    cols Int,
-    r Int,
-    c Int,
-    transposed Bool,
+    x List[f32],
+    inout dst List[f32],
+    dst_off int,
+    rows int,
+    cols int,
+    r int,
+    c int,
+    transposed bool,
 )
     requires rows >= 1 && rows <= MUON_MAX_MAT_DIM && cols >= 1 && cols <= MUON_MAX_MAT_DIM
     requires r >= 1 && r <= MUON_MAX_MAT_DIM && c >= 1 && c <= MUON_MAX_MAT_DIM
@@ -485,22 +485,22 @@ pure fn ns_store_kernel(
 /// (preserves Taut's Law of Exclusivity when called from `MuonState`).
 @verify.checkfree
 pure fn ns_run_kernel(
-    src List[Float32],
-    src_off Int,
-    inout dst List[Float32],
-    dst_off Int,
-    inout ns_x List[Float32],
-    inout ns_x_next List[Float32],
-    inout ns_gram_a List[Float32],
-    inout ns_poly_b List[Float32],
-    rows Int,
-    cols Int,
-    steps Int,
-    coeff_a Float32,
-    coeff_b Float32,
-    coeff_c Float32,
-    eps Float32,
-) Float32
+    src List[f32],
+    src_off int,
+    inout dst List[f32],
+    dst_off int,
+    inout ns_x List[f32],
+    inout ns_x_next List[f32],
+    inout ns_gram_a List[f32],
+    inout ns_poly_b List[f32],
+    rows int,
+    cols int,
+    steps int,
+    coeff_a f32,
+    coeff_b f32,
+    coeff_c f32,
+    eps f32,
+) f32
     requires rows >= 1 && rows <= MUON_MAX_MAT_DIM && cols >= 1 && cols <= MUON_MAX_MAT_DIM
     requires steps >= 1 && steps <= 32 && eps > 0.0f32
     requires src_off >= 0 && src_off <= MUON_MAX_POOL_ELEMS
@@ -518,7 +518,7 @@ pure fn ns_run_kernel(
     if n_elems < 1 || n_elems > 65536 || src_off + n_elems > src.len() || dst_off + n_elems > dst.len() {
         return 0.0f32
     }
-    let norm Float32 = ns_frob_norm_kernel(src, src_off, n_elems)
+    let norm f32 = ns_frob_norm_kernel(src, src_off, n_elems)
     if !(norm > 1e-12f32) {
         ns_zero_slice_kernel(dst, dst_off, n_elems)
         return 0.0f32
@@ -526,7 +526,7 @@ pure fn ns_run_kernel(
     let transposed = rows > cols
     let r = if transposed { cols } else { rows }
     let c = if transposed { rows } else { cols }
-    let inv_norm Float32 = 1.0f32 / (norm + eps)
+    let inv_norm f32 = 1.0f32 / (norm + eps)
     ns_load_normalized_kernel(src, src_off, ns_x, rows, cols, r, c, transposed, inv_norm)
 
     if r * c > ns_x.len() || r * c > ns_x_next.len()
@@ -554,14 +554,14 @@ pure fn ns_run_kernel(
 /// Updates 2D matrix momentum buffer (`m_buf`) and writes Nesterov or heavy-ball update into `upd`.
 @verify.checkfree
 pure fn muon_momentum_kernel(
-    grads List[Float32],
-    g_off Int,
-    inout m_buf List[Float32],
-    m_off Int,
-    inout upd List[Float32],
-    n Int,
-    beta Float32,
-    nesterov Bool,
+    grads List[f32],
+    g_off int,
+    inout m_buf List[f32],
+    m_off int,
+    inout upd List[f32],
+    n int,
+    beta f32,
+    nesterov bool,
 )
     requires n >= 1 && n <= 65536
     requires g_off >= 0 && g_off <= MUON_MAX_POOL_ELEMS && g_off + n <= grads.len()
@@ -575,8 +575,8 @@ pure fn muon_momentum_kernel(
     while i < n
         invariant i >= 0 && i <= n && m_buf.len() == mlen && upd.len() == ulen
     {
-        let g Float32 = grads[g_off + i]
-        let b_new Float32 = beta * m_buf[m_off + i] + g
+        let g f32 = grads[g_off + i]
+        let b_new f32 = beta * m_buf[m_off + i] + g
         m_buf[m_off + i] = b_new
         upd[i] = if nesterov { g + beta * b_new } else { b_new }
         i += 1
@@ -586,12 +586,12 @@ pure fn muon_momentum_kernel(
 /// Applies decoupled weight decay and aspect-ratio-scaled orthogonal Muon update to `weights`.
 @verify.checkfree
 pure fn muon_apply_weight_kernel(
-    inout weights List[Float32],
-    w_off Int,
-    ortho List[Float32],
-    n Int,
-    decay Float32,
-    eff_lr Float32,
+    inout weights List[f32],
+    w_off int,
+    ortho List[f32],
+    n int,
+    decay f32,
+    eff_lr f32,
 )
     requires n >= 1 && n <= 65536
     requires w_off >= 0 && w_off <= MUON_MAX_POOL_ELEMS && w_off + n <= weights.len()
@@ -611,20 +611,20 @@ pure fn muon_apply_weight_kernel(
 /// Decoupled AdamW kernel for 1D biases, embeddings, and scalar parameters (`@verify.checkfree`).
 @verify.checkfree
 pure fn adamw_vector_kernel(
-    inout weights List[Float32],
-    grads List[Float32],
-    w_off Int,
-    inout vec_m List[Float32],
-    inout vec_v List[Float32],
-    v_off Int,
-    n Int,
-    lr Float32,
-    beta1 Float32,
-    beta2 Float32,
-    inv_bc1 Float32,
-    inv_bc2 Float32,
-    decay Float32,
-    eps Float32,
+    inout weights List[f32],
+    grads List[f32],
+    w_off int,
+    inout vec_m List[f32],
+    inout vec_v List[f32],
+    v_off int,
+    n int,
+    lr f32,
+    beta1 f32,
+    beta2 f32,
+    inv_bc1 f32,
+    inv_bc2 f32,
+    decay f32,
+    eps f32,
 )
     requires n >= 1 && n <= MUON_MAX_POOL_ELEMS
     requires w_off >= 0 && w_off <= MUON_MAX_POOL_ELEMS && w_off + n <= weights.len() && w_off + n <= grads.len()
@@ -634,14 +634,14 @@ pure fn adamw_vector_kernel(
     let wlen = weights.len()
     let mlen = vec_m.len()
     let vlen = vec_v.len()
-    let a1 Float32 = 1.0f32 - beta1
-    let a2 Float32 = 1.0f32 - beta2
-    var g Float32 = 0.0f32
-    var m Float32 = 0.0f32
-    var v Float32 = 0.0f32
-    var m_hat Float32 = 0.0f32
-    var v_hat Float32 = 0.0f32
-    var denom Float32 = 1.0f32
+    let a1 f32 = 1.0f32 - beta1
+    let a2 f32 = 1.0f32 - beta2
+    var g f32 = 0.0f32
+    var m f32 = 0.0f32
+    var v f32 = 0.0f32
+    var m_hat f32 = 0.0f32
+    var v_hat f32 = 0.0f32
+    var denom f32 = 1.0f32
     var i = 0
     while i < n
         invariant i >= 0 && i <= n && weights.len() == wlen && vec_m.len() == mlen && vec_v.len() == vlen
@@ -662,16 +662,16 @@ pure fn adamw_vector_kernel(
 /// Decoupled momentum SGD kernel for 1D biases, embeddings, and scalar parameters (`@verify.checkfree`).
 @verify.checkfree
 pure fn sgd_vector_kernel(
-    inout weights List[Float32],
-    grads List[Float32],
-    w_off Int,
-    inout vec_m List[Float32],
-    v_off Int,
-    n Int,
-    lr Float32,
-    beta Float32,
-    nesterov Bool,
-    decay Float32,
+    inout weights List[f32],
+    grads List[f32],
+    w_off int,
+    inout vec_m List[f32],
+    v_off int,
+    n int,
+    lr f32,
+    beta f32,
+    nesterov bool,
+    decay f32,
 )
     requires n >= 1 && n <= MUON_MAX_POOL_ELEMS
     requires w_off >= 0 && w_off <= MUON_MAX_POOL_ELEMS && w_off + n <= weights.len() && w_off + n <= grads.len()
@@ -684,10 +684,10 @@ pure fn sgd_vector_kernel(
     while i < n
         invariant i >= 0 && i <= n && weights.len() == wlen && vec_m.len() == mlen
     {
-        let g Float32 = grads[w_off + i]
-        let b_new Float32 = beta * vec_m[v_off + i] + g
+        let g f32 = grads[w_off + i]
+        let b_new f32 = beta * vec_m[v_off + i] + g
         vec_m[v_off + i] = b_new
-        let upd Float32 = if nesterov { g + beta * b_new } else { b_new }
+        let upd f32 = if nesterov { g + beta * b_new } else { b_new }
         weights[w_off + i] = weights[w_off + i] * decay - lr * upd
         i += 1
     }
@@ -695,7 +695,7 @@ pure fn sgd_vector_kernel(
 
 /// Checks finiteness of a slice `[off .. off + n)` (`@verify.checkfree`).
 @verify.checkfree
-pure fn slice_all_finite_f32(xs List[Float32], off Int, n Int) Bool
+pure fn slice_all_finite_f32(xs List[f32], off int, n int) bool
     requires n >= 1 && n <= MUON_MAX_POOL_ELEMS
     requires off >= 0 && off <= MUON_MAX_POOL_ELEMS && off + n <= xs.len()
 {
@@ -703,7 +703,7 @@ pure fn slice_all_finite_f32(xs List[Float32], off Int, n Int) Bool
     while i < n
         invariant i >= 0 && i <= n
     {
-        if !xs[off + i].as(Float).is_finite() {
+        if !xs[off + i].as(float).is_finite() {
             return false
         }
         i += 1
@@ -717,23 +717,23 @@ pure fn slice_all_finite_f32(xs List[Float32], off Int, n Int) Bool
 
 pub record MuonState {
     pub cfg             MuonConfig
-    pub max_rows        Positive[Int]
-    pub max_cols        Positive[Int]
-    pub max_elems       Positive[Int]
-    pub max_rank        Positive[Int]
-    pub matrix_pool_len Positive[Int]
-    pub vector_len      NonNegative[Int]
-    pub step_count      NonNegative[Int]
-    gram_elems          Positive[Int]
-    mat_mom             List[Float32]
-    mat_upd             List[Float32]
-    mat_ortho           List[Float32]
-    ns_x                List[Float32]
-    ns_x_next           List[Float32]
-    ns_gram_a           List[Float32]
-    ns_poly_b           List[Float32]
-    vec_m               List[Float32]
-    vec_v               List[Float32]
+    pub max_rows        Positive[int]
+    pub max_cols        Positive[int]
+    pub max_elems       Positive[int]
+    pub max_rank        Positive[int]
+    pub matrix_pool_len Positive[int]
+    pub vector_len      NonNegative[int]
+    pub step_count      NonNegative[int]
+    gram_elems          Positive[int]
+    mat_mom             List[f32]
+    mat_upd             List[f32]
+    mat_ortho           List[f32]
+    ns_x                List[f32]
+    ns_x_next           List[f32]
+    ns_gram_a           List[f32]
+    ns_poly_b           List[f32]
+    vec_m               List[f32]
+    vec_v               List[f32]
     where (max_rows <= MUON_MAX_MAT_DIM
         && max_cols <= MUON_MAX_MAT_DIM
         && max_elems <= 65536
@@ -760,9 +760,9 @@ impl MuonState {
     /// and optional `vector_len` 1D parameters (biases/embeddings).
     pub pure fn new(
         cfg MuonConfig,
-        rows Int,
-        cols Int,
-        vector_len Int = 0,
+        rows int,
+        cols int,
+        vector_len int = 0,
     ) Result[MuonState, Text]
         ensures match result {
         Ok(s) => s.max_rows == rows && s.max_cols == cols && s.vector_len == vector_len && s.step_count == 0
@@ -787,10 +787,10 @@ impl MuonState {
     /// (total `matrix_pool_len` weights, max single matrix `(max_rows x max_cols)`) + `vector_len` 1D weights.
     pub pure fn with_pool(
         cfg MuonConfig,
-        matrix_pool_len Int,
-        max_rows Int,
-        max_cols Int,
-        vector_len Int,
+        matrix_pool_len int,
+        max_rows int,
+        max_cols int,
+        vector_len int,
     ) Result[MuonState, Text]
         ensures match result {
         Ok(s) => s.max_rows == max_rows && s.max_cols == max_cols
@@ -841,7 +841,7 @@ impl MuonState {
         })
     }
 
-    pub pure fn step(self) NonNegative[Int] {
+    pub pure fn step(self) NonNegative[int] {
         self.step_count
     }
 
@@ -858,11 +858,11 @@ impl MuonState {
     /// returning the input Frobenius norm (`>= 0.0f32`, or `0.0f32` for zero matrices with 0 NaNs).
     pub fn newton_schulz5(
         inout self,
-        src List[Float32],
-        inout dst List[Float32],
-        rows Int,
-        cols Int,
-    ) Result[Float32, Text]
+        src List[f32],
+        inout dst List[f32],
+        rows int,
+        cols int,
+    ) Result[f32, Text]
         ensures dst.len() == old(dst.len())
     {
         if rows < 1 || rows > MUON_MAX_MAT_DIM || cols < 1 || cols > MUON_MAX_MAT_DIM {
@@ -896,17 +896,17 @@ impl MuonState {
     /// Slice-addressed quintic Newton-Schulz orthogonalization with explicit step count & coefficients.
     pub fn newton_schulz_at(
         inout self,
-        src List[Float32],
-        src_off Int,
-        inout dst List[Float32],
-        dst_off Int,
-        rows Int,
-        cols Int,
-        steps Int,
-        coeff_a Float32,
-        coeff_b Float32,
-        coeff_c Float32,
-    ) Result[Float32, Text]
+        src List[f32],
+        src_off int,
+        inout dst List[f32],
+        dst_off int,
+        rows int,
+        cols int,
+        steps int,
+        coeff_a f32,
+        coeff_b f32,
+        coeff_c f32,
+    ) Result[f32, Text]
         ensures dst.len() == old(dst.len())
     {
         if rows < 1 || rows > MUON_MAX_MAT_DIM || cols < 1 || cols > MUON_MAX_MAT_DIM {
@@ -966,11 +966,11 @@ impl MuonState {
     /// momentum update -> Newton-Schulz-5 -> aspect-ratio scaling -> decoupled weight decay.
     pub fn step_matrix(
         inout self,
-        inout weights List[Float32],
-        grads List[Float32],
-        rows Int,
-        cols Int,
-    ) Result[Float32, Text]
+        inout weights List[f32],
+        grads List[f32],
+        rows int,
+        cols int,
+    ) Result[f32, Text]
         ensures weights.len() == old(weights.len())
     {
         if rows < 1 || rows > MUON_MAX_MAT_DIM || cols < 1 || cols > MUON_MAX_MAT_DIM {
@@ -1001,8 +1001,8 @@ impl MuonState {
         if !slice_all_finite_f32(self.mat_ortho, 0, n) {
             return Err("MuonState.step_matrix: non-finite orthogonalized update")
         }
-        let ratio = (rows.as(Float)) / (cols.as(Float))
-        let aspect = if ratio > 1.0 { layers.sqrt_f32(ratio.as!(Float32)) } else { 1.0f32 }
+        let ratio = (rows.as(float)) / (cols.as(float))
+        let aspect = if ratio > 1.0 { layers.sqrt_f32(ratio.as!(f32)) } else { 1.0f32 }
         let eff_lr = self.cfg.lr * aspect
         let decay = 1.0f32 - self.cfg.lr * self.cfg.weight_decay
         muon_apply_weight_kernel(weights, 0, self.mat_ortho, n, decay, eff_lr)
@@ -1013,14 +1013,14 @@ impl MuonState {
     /// Executes one Muon step on a sub-matrix slice `weights[w_off..]` using momentum slot `m_off`.
     pub fn step_matrix_at(
         inout self,
-        inout weights List[Float32],
-        grads List[Float32],
-        w_off Int,
-        m_off Int,
-        rows Int,
-        cols Int,
-        lr_scale Float32 = 1.0f32,
-    ) Result[Float32, Text]
+        inout weights List[f32],
+        grads List[f32],
+        w_off int,
+        m_off int,
+        rows int,
+        cols int,
+        lr_scale f32 = 1.0f32,
+    ) Result[f32, Text]
         ensures weights.len() == old(weights.len())
     {
         if rows < 1 || rows > MUON_MAX_MAT_DIM || cols < 1 || cols > MUON_MAX_MAT_DIM {
@@ -1060,8 +1060,8 @@ impl MuonState {
             return Err("MuonState.step_matrix_at: non-finite orthogonalized update")
         }
         // Aspect-ratio RMS scaling: sqrt(max(1.0, rows / cols))
-        let ratio = (rows.as(Float)) / (cols.as(Float))
-        let aspect = if ratio > 1.0 { layers.sqrt_f32(ratio.as!(Float32)) } else { 1.0f32 }
+        let ratio = (rows.as(float)) / (cols.as(float))
+        let aspect = if ratio > 1.0 { layers.sqrt_f32(ratio.as!(f32)) } else { 1.0f32 }
         let base_lr = self.cfg.lr * lr_scale
         let eff_lr = base_lr * aspect
         let decay = 1.0f32 - base_lr * self.cfg.weight_decay
@@ -1072,8 +1072,8 @@ impl MuonState {
     /// Executes one decoupled 1D parameter update (`AdamW` or `Sgd`) on all `self.vector_len` parameters.
     pub fn step_vector(
         inout self,
-        inout weights List[Float32],
-        grads List[Float32],
+        inout weights List[f32],
+        grads List[f32],
     ) Result[Unit, Text]
         ensures weights.len() == old(weights.len())
     {
@@ -1091,11 +1091,11 @@ impl MuonState {
         let decay = 1.0f32 - eff_lr * self.cfg.weight_decay
         match self.cfg.vector_fallback {
             VectorFallback.AdamW => {
-                let done_pos Positive[Int] = self.step_count + 1
-                let bc1_f = 1.0 - layers.pow_pos_f64(self.cfg.adam_beta1.as(Float), done_pos)
-                let bc2_f = 1.0 - layers.pow_pos_f64(self.cfg.adam_beta2.as(Float), done_pos)
-                let inv_bc1 = (1.0 / (if bc1_f > 1e-12 { bc1_f } else { 1e-12 })).as!(Float32)
-                let inv_bc2 = (1.0 / (if bc2_f > 1e-12 { bc2_f } else { 1e-12 })).as!(Float32)
+                let done_pos Positive[int] = self.step_count + 1
+                let bc1_f = 1.0 - layers.pow_pos_f64(self.cfg.adam_beta1.as(float), done_pos)
+                let bc2_f = 1.0 - layers.pow_pos_f64(self.cfg.adam_beta2.as(float), done_pos)
+                let inv_bc1 = (1.0 / (if bc1_f > 1e-12 { bc1_f } else { 1e-12 })).as!(f32)
+                let inv_bc2 = (1.0 / (if bc2_f > 1e-12 { bc2_f } else { 1e-12 })).as!(f32)
                 adamw_vector_kernel(
                     weights,
                     grads,
@@ -1137,13 +1137,13 @@ impl MuonState {
     /// Slice-addressed decoupled 1D vector update (`AdamW` or `Sgd`) with optional LR multiplier & weight decay.
     pub fn step_vector_at(
         inout self,
-        inout weights List[Float32],
-        grads List[Float32],
-        w_off Int,
-        v_off Int,
-        n Int,
-        lr_scale Float32 = 1.0f32,
-        use_wd Bool = true,
+        inout weights List[f32],
+        grads List[f32],
+        w_off int,
+        v_off int,
+        n int,
+        lr_scale f32 = 1.0f32,
+        use_wd bool = true,
     ) Result[Unit, Text]
         ensures weights.len() == old(weights.len())
     {
@@ -1169,11 +1169,11 @@ impl MuonState {
         let decay = 1.0f32 - eff_lr * wd
         match self.cfg.vector_fallback {
             VectorFallback.AdamW => {
-                let done_pos Positive[Int] = self.step_count + 1
-                let bc1_f = 1.0 - layers.pow_pos_f64(self.cfg.adam_beta1.as(Float), done_pos)
-                let bc2_f = 1.0 - layers.pow_pos_f64(self.cfg.adam_beta2.as(Float), done_pos)
-                let inv_bc1 = (1.0 / (if bc1_f > 1e-12 { bc1_f } else { 1e-12 })).as!(Float32)
-                let inv_bc2 = (1.0 / (if bc2_f > 1e-12 { bc2_f } else { 1e-12 })).as!(Float32)
+                let done_pos Positive[int] = self.step_count + 1
+                let bc1_f = 1.0 - layers.pow_pos_f64(self.cfg.adam_beta1.as(float), done_pos)
+                let bc2_f = 1.0 - layers.pow_pos_f64(self.cfg.adam_beta2.as(float), done_pos)
+                let inv_bc1 = (1.0 / (if bc1_f > 1e-12 { bc1_f } else { 1e-12 })).as!(f32)
+                let inv_bc2 = (1.0 / (if bc2_f > 1e-12 { bc2_f } else { 1e-12 })).as!(f32)
                 adamw_vector_kernel(
                     weights,
                     grads,
@@ -1216,15 +1216,15 @@ impl MuonState {
 // =========================================================================
 
 @verify.checkfree
-pure fn ortho_residual_kernel(mat List[Float32], rows Int, cols Int) Float32
+pure fn ortho_residual_kernel(mat List[f32], rows int, cols int) f32
     requires rows >= 1 && rows <= MUON_MAX_MAT_DIM && cols >= 1 && cols <= MUON_MAX_MAT_DIM
     requires mat.len() == rows * cols
     ensures result >= 0.0f32
 {
-    var ss Float32 = 0.0f32
-    var dot Float32 = 0.0f32
-    var target Float32 = 0.0f32
-    var diff Float32 = 0.0f32
+    var ss f32 = 0.0f32
+    var dot f32 = 0.0f32
+    var target f32 = 0.0f32
+    var diff f32 = 0.0f32
     if rows <= cols {
         var i = 0
         while i < rows
@@ -1273,7 +1273,7 @@ pure fn ortho_residual_kernel(mat List[Float32], rows Int, cols Int) Float32
 /// Computes exact Frobenius orthogonality residual (`||W W^T - I_r||_F` for wide/square,
 /// `||W^T W - I_c||_F` for tall matrices).
 @verify.lean("proofs/lean4/TautAiDosaMuonSoundness.lean#thm_ortho_residual_frob_contract")
-pub pure fn ortho_residual_frob(mat List[Float32], rows Int, cols Int) Result[Float32, Text] {
+pub pure fn ortho_residual_frob(mat List[f32], rows int, cols int) Result[f32, Text] {
     if rows < 1 || rows > MUON_MAX_MAT_DIM || cols < 1 || cols > MUON_MAX_MAT_DIM {
         return Err("ortho_residual_frob: rows and cols must be in 1..=256")
     }

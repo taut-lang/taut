@@ -3,7 +3,7 @@
 
 import std.text
 
-pure fn kg_kotlin_type_rec(ty AbiType, mod AbiModule, depth Int) Text {
+pure fn kg_kotlin_type_rec(ty AbiType, mod AbiModule, depth int) Text {
     if depth >= 32 { return "Long" }
     match ty.kind {
         TyVoid => "Unit"

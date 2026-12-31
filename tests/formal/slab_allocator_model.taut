@@ -7,17 +7,17 @@
 
 import std.verify
 
-pub const SLAB_PAGE_SIZE Int = 65536
-pub const SLAB_HDR_SIZE Int = 128
-pub const SLAB_MAX_SMALL Int = 2048
-pub const SLAB_NUM_CLASSES Int = 20
+pub const SLAB_PAGE_SIZE int = 65536
+pub const SLAB_HDR_SIZE int = 128
+pub const SLAB_MAX_SMALL int = 2048
+pub const SLAB_NUM_CLASSES int = 20
 
 // =========================================================================
 // Part 1: `@verify.checkfree` Size-Class, Alignment & Zero-Overlap Geometry
 // =========================================================================
 
 @verify.checkfree
-pub pure fn slab_class_bytes(cls Int) Int
+pub pure fn slab_class_bytes(cls int) int
     requires 0 <= cls && cls < SLAB_NUM_CLASSES
     ensures result >= 16 && result <= SLAB_MAX_SMALL
     ensures result % 8 == 0
@@ -46,7 +46,7 @@ pub pure fn slab_class_bytes(cls Int) Int
 }
 
 @verify.checkfree
-pub pure fn slab_size_to_class(bytes Int) Int
+pub pure fn slab_size_to_class(bytes int) int
     requires 1 <= bytes && bytes <= SLAB_MAX_SMALL
     ensures 0 <= result && result < SLAB_NUM_CLASSES
     ensures bytes <= slab_class_bytes(result)
@@ -75,7 +75,7 @@ pub pure fn slab_size_to_class(bytes Int) Int
 }
 
 @verify.checkfree
-pub pure fn prove_class_bytes_strictly_monotone(c1 Int, c2 Int) Bool
+pub pure fn prove_class_bytes_strictly_monotone(c1 int, c2 int) bool
     requires 0 <= c1 && c1 < c2 && c2 < SLAB_NUM_CLASSES
     ensures result == true
 {
@@ -83,7 +83,7 @@ pub pure fn prove_class_bytes_strictly_monotone(c1 Int, c2 Int) Bool
 }
 
 @verify.checkfree
-pub pure fn prove_size_to_class_monotone(a Int, b Int) Bool
+pub pure fn prove_size_to_class_monotone(a int, b int) bool
     requires 1 <= a && a <= b && b <= SLAB_MAX_SMALL
     ensures result == true
 {
@@ -91,7 +91,7 @@ pub pure fn prove_size_to_class_monotone(a Int, b Int) Bool
 }
 
 @verify.checkfree
-pub pure fn slab_blocks_per_page(cls Int) Int
+pub pure fn slab_blocks_per_page(cls int) int
     requires 0 <= cls && cls < SLAB_NUM_CLASSES
     ensures result >= 31 && result <= 4088
     ensures SLAB_HDR_SIZE + result * slab_class_bytes(cls) <= SLAB_PAGE_SIZE
@@ -101,7 +101,7 @@ pub pure fn slab_blocks_per_page(cls Int) Int
 }
 
 @verify.checkfree
-pub pure fn slab_block_offset(cls Int, idx Int) Int
+pub pure fn slab_block_offset(cls int, idx int) int
     requires 0 <= cls && cls < SLAB_NUM_CLASSES
     requires 0 <= idx && idx < slab_blocks_per_page(cls)
     ensures result >= SLAB_HDR_SIZE
@@ -113,7 +113,7 @@ pub pure fn slab_block_offset(cls Int, idx Int) Int
 }
 
 @verify.checkfree
-pub pure fn prove_slab_blocks_zero_overlap(cls Int, i Int, j Int) Bool
+pub pure fn prove_slab_blocks_zero_overlap(cls int, i int, j int) bool
     requires 0 <= cls && cls < SLAB_NUM_CLASSES
     requires 0 <= i && i < j && j < slab_blocks_per_page(cls)
     ensures result == true
@@ -125,7 +125,7 @@ pub pure fn prove_slab_blocks_zero_overlap(cls Int, i Int, j Int) Bool
 }
 
 @verify.checkfree
-pub pure fn prove_page_base_recovers_header(page_base Int, cls Int, idx Int) Bool
+pub pure fn prove_page_base_recovers_header(page_base int, cls int, idx int) bool
     requires page_base >= 0 && page_base <= 1073741824 && page_base % SLAB_PAGE_SIZE == 0
     requires 0 <= cls && cls < SLAB_NUM_CLASSES
     requires 0 <= idx && idx < slab_blocks_per_page(cls)
@@ -176,15 +176,15 @@ pub enum SlabRej {
 }
 
 pub record SlabPageState {
-    page_state      Int    // 0=ALIVE, 1=ABANDONED, 2=UNMAPPED
-    owner_live      Int    // live blocks owned locally by current owner thread
-    remote_live     Int    // live blocks currently held by remote thread B
-    in_thread_free  Int    // blocks pushed onto atomic `thread_free` not yet drained
-    local_used      Int    // page->local_used (must equal owner_live + remote_live + in_thread_free)
-    remote_pc       Int    // 0=IDLE, 1=CAS_IN_FLIGHT, 2=POST_PUSH_TOUCH, 3=ABANDONED_LOCK_WAIT
-    unmap_count     Int    // number of times munmap/VirtualFree was called (must stay <= 1)
-    uaf_detected    Bool   // true if any thread read/wrote `page` after UNMAPPED
-    allow_fault     Bool
+    page_state      int    // 0=ALIVE, 1=ABANDONED, 2=UNMAPPED
+    owner_live      int    // live blocks owned locally by current owner thread
+    remote_live     int    // live blocks currently held by remote thread B
+    in_thread_free  int    // blocks pushed onto atomic `thread_free` not yet drained
+    local_used      int    // page->local_used (must equal owner_live + remote_live + in_thread_free)
+    remote_pc       int    // 0=IDLE, 1=CAS_IN_FLIGHT, 2=POST_PUSH_TOUCH, 3=ABANDONED_LOCK_WAIT
+    unmap_count     int    // number of times munmap/VirtualFree was called (must stay <= 1)
+    uaf_detected    bool   // true if any thread read/wrote `page` after UNMAPPED
+    allow_fault     bool
 }
 
 pub pure fn init_slab_safe() SlabPageState {
@@ -279,17 +279,17 @@ pub pure fn slab_fault_lost_free_events(s SlabPageState) List[SlabEv] {
 }
 
 // Invariant 1: Exact accounting conservation (`local_used == truly_live + in_thread_free`).
-pub pure fn inv_accounting_conservation(s SlabPageState) Bool {
+pub pure fn inv_accounting_conservation(s SlabPageState) bool {
     s.local_used == s.owner_live + s.remote_live + s.in_thread_free
 }
 
 // Invariant 2: Zero Use-After-Free on unmapped slab page.
-pub pure fn inv_zero_page_uaf(s SlabPageState) Bool {
+pub pure fn inv_zero_page_uaf(s SlabPageState) bool {
     !s.uaf_detected
 }
 
 // Invariant 3: Page is NEVER unmapped while any live block, undrained block, or remote freer exists.
-pub pure fn inv_no_premature_unmap(s SlabPageState) Bool {
+pub pure fn inv_no_premature_unmap(s SlabPageState) bool {
     if s.page_state == 2 {
         s.owner_live == 0 && s.remote_live == 0 && s.in_thread_free == 0 && s.local_used == 0
     } else {
@@ -298,7 +298,7 @@ pub pure fn inv_no_premature_unmap(s SlabPageState) Bool {
 }
 
 // Invariant 4: Page is unmapped at most once (zero double-munmap / zero double-reclaim).
-pub pure fn inv_at_most_once_unmap(s SlabPageState) Bool {
+pub pure fn inv_at_most_once_unmap(s SlabPageState) bool {
     s.unmap_count <= 1 && (s.unmap_count == 1) == (s.page_state == 2)
 }
 
@@ -682,7 +682,7 @@ impl StateMachine for SlabPageState {
     }
 }
 
-pub fn main() Int {
+pub fn main() int {
     assert slab_size_to_class(1) == 0 && slab_class_bytes(0) == 16
     assert slab_size_to_class(24) == 1 && slab_class_bytes(1) == 24
     assert slab_size_to_class(48) == 3 && slab_class_bytes(3) == 48

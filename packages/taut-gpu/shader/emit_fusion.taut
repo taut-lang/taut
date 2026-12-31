@@ -9,8 +9,8 @@ pub record FusedParamSpec {
     pub name     Text
     pub ty       Text
     pub elem_ty  Text
-    pub is_buf   Bool
-    pub is_inout Bool
+    pub is_buf   bool
+    pub is_inout bool
 }
 
 pub record ElemStageExtracted {
@@ -172,7 +172,7 @@ pure fn sh_emit_ast_fused_kernel(
     k1 ShaderKernel,
     k2 ShaderKernel,
     target ShaderTarget,
-    wgsl_group Int,
+    wgsl_group int,
     inout wgsl_globals TextSet,
     b text.TextBuilder
 ) {
@@ -333,7 +333,7 @@ pure fn sh_emit_ast_fused_chain(
     eliminated_bufs List[Text],
     stages List[ShaderKernel],
     target ShaderTarget,
-    wgsl_group Int,
+    wgsl_group int,
     inout wgsl_globals TextSet,
     b text.TextBuilder
 ) {

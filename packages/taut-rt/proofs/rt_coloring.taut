@@ -12,7 +12,7 @@
 import std.collections
 import std.ffi
 
-@ffi.repr(UInt8)
+@ffi.repr(u8)
 @derive(Eq)
 pub enum RtColorTier {
     PureLeaf          = 0
@@ -23,9 +23,9 @@ pub enum RtColorTier {
 }
 
 pub record LockAuditStats {
-    pub total_lock_fns Int
-    pub spin_lock_fns  Int
-    pub mutex_lock_fns Int
+    pub total_lock_fns int
+    pub spin_lock_fns  int
+    pub mutex_lock_fns int
 }
 
 impl LockAuditStats {
@@ -35,15 +35,15 @@ impl LockAuditStats {
 }
 
 pub record RtColorSummary {
-    pub total_roots    Int
-    pub color0         Int
-    pub color1         Int
-    pub color2         Int
-    pub color3         Int
-    pub color4         Int
-    pub total_lock_fns Int
-    pub spin_lock_fns  Int
-    pub mutex_lock_fns Int
+    pub total_roots    int
+    pub color0         int
+    pub color1         int
+    pub color2         int
+    pub color3         int
+    pub color4         int
+    pub total_lock_fns int
+    pub spin_lock_fns  int
+    pub mutex_lock_fns int
 }
 
 impl RtColorSummary {
@@ -93,31 +93,31 @@ impl RtColorSummary {
 
 pub record KirCallGraph {
     fn_names     List[Text]
-    fn_id        collections.Map[Text, Int]
-    adj          List[List[Int]]
+    fn_id        collections.Map[Text, int]
+    adj          List[List[int]]
     all_callees  List[List[Text]]
-    has_indirect List[Bool]
-    has_atomic   List[Bool]
-    has_seq_cst  List[Bool]
-    has_fence    List[Bool]
-    has_volatile List[Bool]
-    inst_counts  List[Int]
+    has_indirect List[bool]
+    has_atomic   List[bool]
+    has_seq_cst  List[bool]
+    has_fence    List[bool]
+    has_volatile List[bool]
+    inst_counts  List[int]
 }
 
 record ReachEffects {
-    reaches_heap_alloc Bool
-    reaches_heap_free  Bool
-    reaches_atomic     Bool
-    reaches_seq_cst    Bool
-    reaches_fence      Bool
-    reaches_volatile   Bool
-    reaches_lock       Bool
-    reaches_spinlock   Bool
-    reaches_blocking   Bool
-    reaches_yield      Bool
-    reaches_spawn      Bool
-    reaches_rc_teardown Bool
-    reaches_indirect   Bool
+    reaches_heap_alloc bool
+    reaches_heap_free  bool
+    reaches_atomic     bool
+    reaches_seq_cst    bool
+    reaches_fence      bool
+    reaches_volatile   bool
+    reaches_lock       bool
+    reaches_spinlock   bool
+    reaches_blocking   bool
+    reaches_yield      bool
+    reaches_spawn      bool
+    reaches_rc_teardown bool
+    reaches_indirect   bool
     heap_chain         Text
     lock_chain         Text
     blocking_chain     Text
@@ -126,19 +126,19 @@ record ReachEffects {
     indirect_chain     Text
 }
 
-pure fn is_kir_ident_byte(b Int) Bool {
+pure fn is_kir_ident_byte(b int) bool {
     (b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b.match(95 | 46 | 36)
 }
 
-pure fn is_spinlock_acquire_sym(nm Text) Bool {
+pure fn is_spinlock_acquire_sym(nm Text) bool {
     nm.match("taut_fn_zc_spin_acquire" | "taut_fn_cov_spin_lock")
 }
 
-pure fn is_spinlock_release_sym(nm Text) Bool {
+pure fn is_spinlock_release_sym(nm Text) bool {
     nm.match("taut_fn_zc_spin_release" | "taut_fn_cov_spin_unlock")
 }
 
-pure fn is_mutex_acquire_sym(nm Text) Bool {
+pure fn is_mutex_acquire_sym(nm Text) bool {
     nm.match(
         "taut_os_mu_lock" | "taut_drops_lock_abi" | "taut_weak_lock_abi"
         | "taut_fn_os_mu_lock" | "taut_fn_pal_mutex_lock" | "taut_fn_pal_os_mu_lock"
@@ -146,7 +146,7 @@ pure fn is_mutex_acquire_sym(nm Text) Bool {
     )
 }
 
-pure fn is_mutex_release_sym(nm Text) Bool {
+pure fn is_mutex_release_sym(nm Text) bool {
     nm.match(
         "taut_os_mu_unlock" | "taut_drops_unlock_abi" | "taut_weak_unlock_abi"
         | "taut_fn_os_mu_unlock" | "taut_fn_pal_mutex_unlock" | "taut_fn_pal_os_mu_unlock"
@@ -155,7 +155,7 @@ pure fn is_mutex_release_sym(nm Text) Bool {
 }
 
 /// Thin OS lock-wrapper primitives whose entire contract is acquiring and returning a lock for the caller.
-pure fn is_lock_wrapper_leaf(fn_name Text) Bool {
+pure fn is_lock_wrapper_leaf(fn_name Text) bool {
     fn_name.match(
         "taut_mutex_lock" | "taut_zc_drops_lock_abi" | "taut_zc_weak_lock_abi"
         | "taut_os_mu_lock" | "taut_fn_pal_os_mu_lock" | "taut_fn_os_mu_lock"
@@ -163,7 +163,7 @@ pure fn is_lock_wrapper_leaf(fn_name Text) Bool {
     )
 }
 
-pure fn is_condvar_wait_sym(nm Text) Bool {
+pure fn is_condvar_wait_sym(nm Text) bool {
     nm.match("taut_fn_os_cv_wait" | "taut_fn_os_cv_timedwait_ms" | "taut_os_cv_wait" | "taut_os_cv_timedwait_ns" |
         "taut_os_cv_timedwait_dl_ms")
 }
@@ -173,7 +173,7 @@ pure fn is_condvar_wait_sym(nm Text) Bool {
 /// waiter's `waiter->mu` (a waiter NEVER acquires `ch->mu` while holding `waiter->mu`).
 /// Note: ONLY the `ch->mu -> waiter->mu` nested mutex acquire is permitted; alloc/free/spawn/RC-dec/
 /// indirect calls/spinlocks are STILL strictly forbidden inside these functions!
-pure fn is_channel_select_notify_hierarchy_fn(fn_name Text) Bool {
+pure fn is_channel_select_notify_hierarchy_fn(fn_name Text) bool {
     fn_name.match(
         "taut_fn_rt_chan_notify_waiters_locked" | "taut_chan_close" | "taut_chan_send"
         | "taut_chan_try_send" | "taut_fn_chan_notify_select_waiters_locked"
@@ -181,7 +181,7 @@ pure fn is_channel_select_notify_hierarchy_fn(fn_name Text) Bool {
     )
 }
 
-pure fn is_heap_alloc_sym(nm Text) Bool {
+pure fn is_heap_alloc_sym(nm Text) bool {
     nm.match(
         "malloc" | "calloc" | "realloc" | "posix_memalign" | "_aligned_malloc"
         | "mmap" | "VirtualAlloc" | "kova_taut_alloc_words"
@@ -195,7 +195,7 @@ pure fn is_heap_alloc_sym(nm Text) Bool {
     )
 }
 
-pure fn is_heap_free_sym(nm Text) Bool {
+pure fn is_heap_free_sym(nm Text) bool {
     nm.match(
         "free" | "_aligned_free" | "munmap" | "VirtualFree"
         | "taut_os_cv_free" | "taut_os_mu_free"
@@ -205,18 +205,18 @@ pure fn is_heap_free_sym(nm Text) Bool {
     )
 }
 
-pure fn is_spawn_or_reactor_create_sym(nm Text) Bool {
+pure fn is_spawn_or_reactor_create_sym(nm Text) bool {
     nm.match(
         "taut_os_spawn_detached_abi" | "taut_os_thread_spawn_joinable_abi"
         | "pthread_create" | "CreateThread" | "taut_reactor_new" | "kqueue" | "epoll_create1"
     )
 }
 
-pure fn is_rc_teardown_sym(nm Text) Bool {
+pure fn is_rc_teardown_sym(nm Text) bool {
     nm.match("taut_rc_dec" | "taut_rc_make_shared" | "taut_rc_mark_shared" | "taut_zc_rc_dec")
 }
 
-pure fn is_blocking_wait_sym(nm Text) Bool {
+pure fn is_blocking_wait_sym(nm Text) bool {
     nm.match(
         "taut_os_cv_wait" | "taut_os_cv_timedwait_ns" | "taut_os_cv_timedwait_dl_ms"
         | "taut_os_sleep_ms_abi" | "taut_thread_sleep_ms" | "taut_reactor_wait_raw_abi"
@@ -230,7 +230,7 @@ pure fn is_blocking_wait_sym(nm Text) Bool {
 
 /// Records SSA constant integer definitions (`%v = const.i64 N`) and Linux syscall-number helpers
 /// so raw `@syscall(nr, ...)` instructions can be classified accurately across x86_64 and AArch64.
-pure fn record_kir_const_i64(ln Text, consts collections.Map[Text, Int]) collections.Map[Text, Int] {
+pure fn record_kir_const_i64(ln Text, consts collections.Map[Text, int]) collections.Map[Text, int] {
     var out = consts
     let eq = find_idx(ln, "=")
     if eq <= 0 { return out }
@@ -257,7 +257,7 @@ pure fn record_kir_const_i64(ln Text, consts collections.Map[Text, Int]) collect
 ///   - `SYS_mmap` (9 on x86_64, 222 on aarch64) -> `"__linux_sys_mmap"` (VM alloc)
 ///   - `SYS_munmap` (11 on x86_64, 215 on aarch64) -> `"__linux_sys_munmap"` (VM free)
 ///   - `SYS_futex` (202 on x86_64, 98 on aarch64) with `FUTEX_WAIT[_PRIVATE]` (0 / 128) -> `"__linux_sys_futex_wait"`
-pure fn classify_linux_syscall_call(ln Text, fn_name Text, consts collections.Map[Text, Int]) Text {
+pure fn classify_linux_syscall_call(ln Text, fn_name Text, consts collections.Map[Text, int]) Text {
     let sc = find_idx(ln, "@syscall(")
     if sc < 0 { return "" }
     let arg_start = sc + 9
@@ -289,7 +289,7 @@ pure fn classify_linux_syscall_call(ln Text, fn_name Text, consts collections.Ma
 }
 
 /// Returns `Some(dst_var)` if `ln` is `%dst = atomic_cas.seq_cst.i64 <ptr>, <old>, <new>` where `<new>` is `const.i64 0`.
-pure fn parse_cas_zero_dst(ln Text, consts collections.Map[Text, Int]) Option[Text] {
+pure fn parse_cas_zero_dst(ln Text, consts collections.Map[Text, int]) Option[Text] {
     if !ln.contains("= atomic_cas.seq_cst.i64 ") { return None }
     let eq = find_idx(ln, "=")
     let kw = find_idx(ln, "atomic_cas.seq_cst.i64 ")
@@ -315,12 +315,12 @@ pure fn annotate_inlined_linux_futex_unlocks(
     b_br_true List[Text],
     b_cas_zero_dst List[Text],
     raw_icmp_eq List[(Text, Text, Text)],
-    consts collections.Map[Text, Int]
+    consts collections.Map[Text, int]
 ) List[List[Text]] {
     let nb = b_labels.len()
     if nb == 0 || b_calls.len() != nb || b_succs.len() != nb || b_br_cond.len() != nb
         || b_br_true.len() != nb || b_cas_zero_dst.len() != nb { return b_calls }
-    var bmap = collections.Map[Text, Int].new()
+    var bmap = collections.Map[Text, int].new()
     var has_fwake = List.filled(nb, false)
     var i = 0
     while i < nb && i < b_calls.len() && i < has_fwake.len()
@@ -393,11 +393,11 @@ pure fn annotate_inlined_linux_futex_unlocks(
     out
 }
 
-pure fn is_yield_sym(nm Text) Bool {
+pure fn is_yield_sym(nm Text) bool {
     nm.match("taut_os_yield_abi" | "taut_fn_os_yield" | "sched_yield" | "SwitchToThread")
 }
 
-pure fn is_atomic_sym(nm Text) Bool {
+pure fn is_atomic_sym(nm Text) bool {
     nm.starts_with("taut_atomic_") || nm.starts_with("taut_os_atomic_sub_")
         || nm.starts_with("taut_zc_os_atomic_sub_") || nm.starts_with("taut_raw_atomic_")
 }
@@ -410,12 +410,12 @@ pure fn extract_kir_call_targets(ln Text) List[Text] {
     while i < n
         invariant i >= 0
     {
-        if ln.byte_at(i).as(Int) == 64 {
+        if ln.byte_at(i).as(int) == 64 {
             var e = i + 1
-            while e < n && is_kir_ident_byte(ln.byte_at(e).as(Int))
+            while e < n && is_kir_ident_byte(ln.byte_at(e).as(int))
                 invariant e >= 0
             { e += 1 }
-            if e > i + 1 && e < n && ln.byte_at(e).as(Int) == 40 {
+            if e > i + 1 && e < n && ln.byte_at(e).as(int) == 40 {
                 out.push(ln[i + 1..e])
             }
             i = e
@@ -436,14 +436,14 @@ pure fn extract_kir_succ_blocks(ln Text) List[Text] {
     while i < n
         invariant i >= 0
     {
-        if i + 2 < n && ln.byte_at(i).as(Int) == 98 && ln.byte_at(i + 1).as(Int) == 98 {
-            let prev_ok = i == 0 || !is_kir_ident_byte(ln.byte_at(i - 1).as(Int))
+        if i + 2 < n && ln.byte_at(i).as(int) == 98 && ln.byte_at(i + 1).as(int) == 98 {
+            let prev_ok = i == 0 || !is_kir_ident_byte(ln.byte_at(i - 1).as(int))
             if prev_ok {
                 var e = i + 2
-                while e < n && ln.byte_at(e).as(Int) >= 48 && ln.byte_at(e).as(Int) <= 57
+                while e < n && ln.byte_at(e).as(int) >= 48 && ln.byte_at(e).as(int) <= 57
                     invariant e >= 0
                 { e += 1 }
-                if e > i + 2 && e < n && ln.byte_at(e).as(Int) == 40 {
+                if e > i + 2 && e < n && ln.byte_at(e).as(int) == 40 {
                     out.push(ln[i..e])
                     i = e
                     continue
@@ -455,7 +455,7 @@ pure fn extract_kir_succ_blocks(ln Text) List[Text] {
     out
 }
 
-pure fn find_idx(s Text, needle Text) Int {
+pure fn find_idx(s Text, needle Text) int {
     s.find(needle) ?? -1
 }
 
@@ -488,8 +488,8 @@ pure fn parse_kir_br_triple(ln Text) Option[(Text, Text, Text)] {
 pure fn record_single_edge_args(
     ln Text,
     edge_args collections.Map[Text, Text],
-    edge_multi collections.Map[Text, Bool]
-) (collections.Map[Text, Text], collections.Map[Text, Bool]) {
+    edge_multi collections.Map[Text, bool]
+) (collections.Map[Text, Text], collections.Map[Text, bool]) {
     var ea = edge_args
     var em = edge_multi
     if !ln.starts_with("jmp ") && !ln.starts_with("br ") { return (ea, em) }
@@ -498,17 +498,17 @@ pure fn record_single_edge_args(
     while i < n
         invariant i >= 0
     {
-        if i + 2 < n && ln.byte_at(i).as(Int) == 98 && ln.byte_at(i + 1).as(Int) == 98 {
-            let prev_ok = i == 0 || !is_kir_ident_byte(ln.byte_at(i - 1).as(Int))
+        if i + 2 < n && ln.byte_at(i).as(int) == 98 && ln.byte_at(i + 1).as(int) == 98 {
+            let prev_ok = i == 0 || !is_kir_ident_byte(ln.byte_at(i - 1).as(int))
             if prev_ok {
                 var e = i + 2
-                while e < n && ln.byte_at(e).as(Int) >= 48 && ln.byte_at(e).as(Int) <= 57
+                while e < n && ln.byte_at(e).as(int) >= 48 && ln.byte_at(e).as(int) <= 57
                     invariant e >= 0
                 { e += 1 }
-                if e > i + 2 && e < n && ln.byte_at(e).as(Int) == 40 {
+                if e > i + 2 && e < n && ln.byte_at(e).as(int) == 40 {
                     let lbl = ln[i..e]
                     var cl = e + 1
-                    while cl < n && ln.byte_at(cl).as(Int) != 41
+                    while cl < n && ln.byte_at(cl).as(int) != 41
                         invariant cl >= 0
                     { cl += 1 }
                     if cl > e + 1 && cl < n {
@@ -550,7 +550,7 @@ pure fn canonical_ssa_var(v Text, copy_of collections.Map[Text, Text]) Text {
     cur
 }
 
-pure fn format_chain(names List[Text], parent List[Int], leaf Int, tail_tag Text) Text {
+pure fn format_chain(names List[Text], parent List[int], leaf int, tail_tag Text) Text {
     var rev List[Text] = []
     var cur = leaf
     var guard = 0
@@ -586,28 +586,28 @@ impl KirCallGraph {
             return Err("E_RT_EMPTY_KIR: no functions found in KIR")
         }
         var fn_names List[Text] = []
-        var fn_id = collections.Map[Text, Int].new()
+        var fn_id = collections.Map[Text, int].new()
         var raw_callees List[List[Text]] = []
-        var has_indirect List[Bool] = []
-        var has_atomic List[Bool] = []
-        var has_seq_cst List[Bool] = []
-        var has_fence List[Bool] = []
-        var has_volatile List[Bool] = []
-        var inst_counts List[Int] = []
+        var has_indirect List[bool] = []
+        var has_atomic List[bool] = []
+        var has_seq_cst List[bool] = []
+        var has_fence List[bool] = []
+        var has_volatile List[bool] = []
+        var inst_counts List[int] = []
 
         var cur_idx = -1
         var cur_name = ""
-        var cur_consts = collections.Map[Text, Int].new()
+        var cur_consts = collections.Map[Text, int].new()
         for _, raw_ln in kir_text.split("\n") {
             if raw_ln.starts_with("fn @") {
                 var e = 4
                 let n = raw_ln.len()
-                while e < n && is_kir_ident_byte(raw_ln.byte_at(e).as(Int)) { e += 1 }
+                while e < n && is_kir_ident_byte(raw_ln.byte_at(e).as(int)) { e += 1 }
                 if e > 4 {
                     let nm = raw_ln[4..e]
                     cur_idx = fn_names.len()
                     cur_name = nm
-                    cur_consts = collections.Map[Text, Int].new()
+                    cur_consts = collections.Map[Text, int].new()
                     fn_names.push(nm)
                     fn_id.set(nm, cur_idx)
                     raw_callees.push([])
@@ -659,13 +659,13 @@ impl KirCallGraph {
         if n == 0 {
             return Err("E_RT_COLOR_EMPTY_KIR: parsed 0 functions from KIR input")
         }
-        var adj List[List[Int]] = []
+        var adj List[List[int]] = []
         var i = 0
         while i < n
             invariant i >= 0
         {
-            var edges List[Int] = []
-            var seen = collections.Map[Int, Bool].new()
+            var edges List[int] = []
+            var seen = collections.Map[int, bool].new()
             for _, c in raw_callees[i] {
                 match fn_id.get(c) {
                     Some(cid) => {
@@ -698,7 +698,7 @@ impl KirCallGraph {
         }
     }
 
-    pub pure fn has_fn(self, name Text) Bool {
+    pub pure fn has_fn(self, name Text) bool {
         self.fn_id.get(name).is_some()
     }
 
@@ -713,7 +713,7 @@ impl KirCallGraph {
         }
         var visited = List.filled(n, false)
         var parent = List.filled(n, -1)
-        var queue List[Int] = [root_id]
+        var queue List[int] = [root_id]
         visited[root_id] = true
         var qh = 0
 
@@ -833,8 +833,8 @@ impl KirCallGraph {
         fn_name Text,
         blk_lbl Text,
         callee Text,
-        is_spin Bool
-    ) Result[Bool, Text] {
+        is_spin bool
+    ) Result[bool, Text] {
         let lock_kind = if is_spin { "spinlock" } else { "mutex" }
         if is_heap_alloc_sym(callee) {
             return Err(f"E_RT_LOCK_HEAP_ALLOC: `{fn_name}` calls `{callee}` in `{blk_lbl}` while holding {lock_kind}")
@@ -885,7 +885,7 @@ impl KirCallGraph {
         Ok(true)
     }
 
-    pure fn audit_color0(self, pkg Text, opt_tag Text, root Text) Result[Bool, Text] {
+    pure fn audit_color0(self, pkg Text, opt_tag Text, root Text) Result[bool, Text] {
         let fx = self.reach_effects(root)?
         if fx.reaches_heap_alloc {
             return Err(f"E_RT_COLOR0_HEAP [{pkg}/{opt_tag}]: PureLeaf `{root}` reaches heap alloc: {fx.heap_chain}")
@@ -914,12 +914,12 @@ impl KirCallGraph {
         pkg Text,
         opt_tag Text,
         root Text,
-        req_atomic Bool,
-        req_seq_cst Bool,
-        req_fence Bool,
-        req_volatile Bool,
-        forbid_lock Bool
-    ) Result[Bool, Text] {
+        req_atomic bool,
+        req_seq_cst bool,
+        req_fence bool,
+        req_volatile bool,
+        forbid_lock bool
+    ) Result[bool, Text] {
         let fx = self.reach_effects(root)?
         if fx.reaches_heap_alloc {
             return Err(f"E_RT_COLOR1_HEAP [{pkg}/{opt_tag}]: LeafAtomicLock `{root}` reaches heap alloc: {fx.heap_chain}")
@@ -957,12 +957,12 @@ impl KirCallGraph {
         pkg Text,
         opt_tag Text,
         root Text,
-        forbid_heap Bool,
-        forbid_blocking Bool,
-        req_indirect Bool,
-        req_atomic Bool,
-        req_yield Bool
-    ) Result[Bool, Text] {
+        forbid_heap bool,
+        forbid_blocking bool,
+        req_indirect bool,
+        req_atomic bool,
+        req_yield bool
+    ) Result[bool, Text] {
         let fx = self.reach_effects(root)?
         if forbid_heap && fx.reaches_heap_alloc {
             return Err(f"E_RT_COLOR2_HEAP [{pkg}/{opt_tag}]: SchedulerDispatch `{root}` reaches heap alloc: {fx.heap_chain}")
@@ -987,9 +987,9 @@ impl KirCallGraph {
         pkg Text,
         opt_tag Text,
         root Text,
-        forbid_heap Bool,
-        req_blocking_or_yield Bool
-    ) Result[Bool, Text] {
+        forbid_heap bool,
+        req_blocking_or_yield bool
+    ) Result[bool, Text] {
         let fx = self.reach_effects(root)?
         if forbid_heap && fx.reaches_heap_alloc {
             return Err(f"E_RT_COLOR3_HEAP [{pkg}/{opt_tag}]: zero-alloc BlockingWait `{root}` reaches heap alloc: {fx.heap_chain}")
@@ -1005,9 +1005,9 @@ impl KirCallGraph {
         pkg Text,
         opt_tag Text,
         root Text,
-        req_alloc_or_free Bool,
-        req_atomic Bool
-    ) Result[Bool, Text] {
+        req_alloc_or_free bool,
+        req_atomic bool
+    ) Result[bool, Text] {
         let fx = self.reach_effects(root)?
         if req_alloc_or_free && !fx.reaches_heap_alloc && !fx.reaches_heap_free {
             return Err(f"E_RT_COLOR4_LB_LIFECYCLE [{pkg}/{opt_tag}]: AllocLifecycle `{root}` lost required alloc/free/VM op under optimization")
@@ -1019,7 +1019,7 @@ impl KirCallGraph {
     }
 }
 
-pure fn widen_guard(cur_held Bool, cur_guard Text, new_guard Text) Text {
+pure fn widen_guard(cur_held bool, cur_guard Text, new_guard Text) Text {
     if !cur_held { return new_guard }
     if cur_guard == new_guard { cur_guard } else { "" }
 }
@@ -1049,11 +1049,11 @@ pure fn audit_single_fn_lock_cfg(
     b_br_true List[Text],
     b_br_false List[Text],
     null_check_of collections.Map[Text, Text]
-) Result[Bool, Text] {
+) Result[bool, Text] {
     let nb = b_labels.len()
     if nb == 0 || b_calls.len() != nb || b_mu_arg.len() != nb || b_succs.len() != nb
         || b_br_cond.len() != nb || b_br_true.len() != nb || b_br_false.len() != nb { return Ok(true) }
-    var bmap = collections.Map[Text, Int].new()
+    var bmap = collections.Map[Text, int].new()
     var bi = 0
     while bi < nb && bi < b_labels.len()
         invariant bi >= 0

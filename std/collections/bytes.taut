@@ -4,15 +4,15 @@ import std.core as types
 import std.mem
 
 impl Bytes {
-    pub pure fn new(cap types.NonNegative[Int]) Bytes {
+    pub pure fn new(cap types.NonNegative[int]) Bytes {
         bytes_new(cap)
     }
 
-    pub pure fn with_capacity(cap types.NonNegative[Int]) Bytes {
+    pub pure fn with_capacity(cap types.NonNegative[int]) Bytes {
         bytes_new(cap)
     }
 
-    pub pure fn zeroed(n types.NonNegative[Int]) Bytes {
+    pub pure fn zeroed(n types.NonNegative[int]) Bytes {
         bytes_filled(n, 0)
     }
 
@@ -21,31 +21,31 @@ impl Bytes {
     }
 
     @mem.no_cow
-    pub pure fn len(self) Int
+    pub pure fn len(self) int
         ensures result >= 0
     {
-        let n Int = bytes_len(self)
+        let n int = bytes_len(self)
         if n < 0 { 0 } else { n }
     }
 
     @mem.no_cow
-    pub pure fn is_empty(self) Bool
+    pub pure fn is_empty(self) bool
         ensures result == (bytes_len(self) == 0)
     {
         bytes_len(self) == 0
     }
 
     @mem.no_cow
-    pub pure fn get(self, idx Int) UInt8
+    pub pure fn get(self, idx int) u8
         ensures idx >= 0 || result == 0u8
     {
         if idx < 0 || idx >= self.len() {
             return 0u8
         }
-        bytes_get(self, idx).wrapping_as(UInt8)
+        bytes_get(self, idx).wrapping_as(u8)
     }
 
-    pub pure fn set(inout self, idx Int, val UInt8)
+    pub pure fn set(inout self, idx int, val u8)
         ensures idx >= 0 || self.len() == old(self.len())
     {
         if idx < 0 || idx >= self.len() {
@@ -54,7 +54,7 @@ impl Bytes {
         self = bytes_set(self, idx, val)
     }
 
-    pub pure fn push(inout self, val UInt8) {
+    pub pure fn push(inout self, val u8) {
         self = bytes_push(self, val)
     }
 
@@ -67,7 +67,7 @@ impl Bytes {
         self = bytes_append(self, other)
     }
 
-    pub pure fn append_range(inout self, src Bytes, start Int, count Int)
+    pub pure fn append_range(inout self, src Bytes, start int, count int)
         ensures (count > 0 && start >= 0 && start < src.len()) || self.len() == old(self.len())
     {
         let slen = src.len()
@@ -99,7 +99,7 @@ impl Bytes {
     }
 
     @mem.no_cow
-    pub pure fn equals(self, other Bytes) Bool
+    pub pure fn equals(self, other Bytes) bool
         ensures !result || self.len() == other.len()
     {
         let n = self.len()
@@ -110,7 +110,7 @@ impl Bytes {
     }
 
     @mem.no_cow
-    pub pure fn find_byte(self, target UInt8) Option[types.NonNegative[Int]]
+    pub pure fn find_byte(self, target u8) Option[types.NonNegative[int]]
         ensures match result { Some(idx) => idx >= 0 && idx < self.len(), None => true }
     {
         let n = self.len()
@@ -161,67 +161,67 @@ impl Bytes {
             let i = k * 2
             let hi = if i < n { _bytes_parse_hex_digit(byte_at(s, i)) } else { 0 }
             let lo = if i + 1 < n { _bytes_parse_hex_digit(byte_at(s, i + 1)) } else { 0 }
-            out.push(((hi * 16 + lo) & 255).wrapping_as(UInt8))
+            out.push(((hi * 16 + lo) & 255).wrapping_as(u8))
             k += 1
         }
         Ok(out)
     }
 
-    pub pure fn read_u16_le(self, off Int) UInt16
+    pub pure fn read_u16_le(self, off int) u16
         ensures off >= 0 || result == 0u16
     {
         if off < 0 || self.len() < 2 || off > self.len() - 2 {
             return 0u16
         }
-        bytes_read_u16_le(self, off).wrapping_as(UInt16)
+        bytes_read_u16_le(self, off).wrapping_as(u16)
     }
 
-    pub pure fn read_u16_be(self, off Int) UInt16
+    pub pure fn read_u16_be(self, off int) u16
         ensures off >= 0 || result == 0u16
     {
         if off < 0 || self.len() < 2 || off > self.len() - 2 {
             return 0u16
         }
-        bytes_read_u16_be(self, off).wrapping_as(UInt16)
+        bytes_read_u16_be(self, off).wrapping_as(u16)
     }
 
-    pub pure fn read_u32_le(self, off Int) UInt32
+    pub pure fn read_u32_le(self, off int) u32
         ensures off >= 0 || result == 0u32
     {
         if off < 0 || self.len() < 4 || off > self.len() - 4 {
             return 0u32
         }
-        bytes_read_u32_le(self, off).wrapping_as(UInt32)
+        bytes_read_u32_le(self, off).wrapping_as(u32)
     }
 
-    pub pure fn read_u32_be(self, off Int) UInt32
+    pub pure fn read_u32_be(self, off int) u32
         ensures off >= 0 || result == 0u32
     {
         if off < 0 || self.len() < 4 || off > self.len() - 4 {
             return 0u32
         }
-        bytes_read_u32_be(self, off).wrapping_as(UInt32)
+        bytes_read_u32_be(self, off).wrapping_as(u32)
     }
 
-    pub pure fn read_u64_le(self, off Int) UInt64
+    pub pure fn read_u64_le(self, off int) u64
         ensures off >= 0 || result == 0u64
     {
         if off < 0 || self.len() < 8 || off > self.len() - 8 {
             return 0u64
         }
-        bytes_read_u64_le(self, off).wrapping_as(UInt64)
+        bytes_read_u64_le(self, off).wrapping_as(u64)
     }
 
-    pub pure fn read_u64_be(self, off Int) UInt64
+    pub pure fn read_u64_be(self, off int) u64
         ensures off >= 0 || result == 0u64
     {
         if off < 0 || self.len() < 8 || off > self.len() - 8 {
             return 0u64
         }
-        bytes_read_u64_be(self, off).wrapping_as(UInt64)
+        bytes_read_u64_be(self, off).wrapping_as(u64)
     }
 
-    pub pure fn write_u16_le(inout self, off Int, val UInt16)
+    pub pure fn write_u16_le(inout self, off int, val u16)
         ensures off >= 0 || self.len() == old(self.len())
     {
         if off < 0 || self.len() < 2 || off > self.len() - 2 {
@@ -230,7 +230,7 @@ impl Bytes {
         self = bytes_write_u16_le(self, off, val)
     }
 
-    pub pure fn write_u16_be(inout self, off Int, val UInt16)
+    pub pure fn write_u16_be(inout self, off int, val u16)
         ensures off >= 0 || self.len() == old(self.len())
     {
         if off < 0 || self.len() < 2 || off > self.len() - 2 {
@@ -239,7 +239,7 @@ impl Bytes {
         self = bytes_write_u16_be(self, off, val)
     }
 
-    pub pure fn write_u32_le(inout self, off Int, val UInt32)
+    pub pure fn write_u32_le(inout self, off int, val u32)
         ensures off >= 0 || self.len() == old(self.len())
     {
         if off < 0 || self.len() < 4 || off > self.len() - 4 {
@@ -248,7 +248,7 @@ impl Bytes {
         self = bytes_write_u32_le(self, off, val)
     }
 
-    pub pure fn write_u32_be(inout self, off Int, val UInt32)
+    pub pure fn write_u32_be(inout self, off int, val u32)
         ensures off >= 0 || self.len() == old(self.len())
     {
         if off < 0 || self.len() < 4 || off > self.len() - 4 {
@@ -257,7 +257,7 @@ impl Bytes {
         self = bytes_write_u32_be(self, off, val)
     }
 
-    pub pure fn write_u64_le(inout self, off Int, val UInt64)
+    pub pure fn write_u64_le(inout self, off int, val u64)
         ensures off >= 0 || self.len() == old(self.len())
     {
         if off < 0 || self.len() < 8 || off > self.len() - 8 {
@@ -266,7 +266,7 @@ impl Bytes {
         self = bytes_write_u64_le(self, off, val)
     }
 
-    pub pure fn write_u64_be(inout self, off Int, val UInt64)
+    pub pure fn write_u64_be(inout self, off int, val u64)
         ensures off >= 0 || self.len() == old(self.len())
     {
         if off < 0 || self.len() < 8 || off > self.len() - 8 {
@@ -275,31 +275,31 @@ impl Bytes {
         self = bytes_write_u64_be(self, off, val)
     }
 
-    pub pure fn push_u16_le(inout self, val Int) {
+    pub pure fn push_u16_le(inout self, val int) {
         self = bytes_push_u16_le(self, val)
     }
 
-    pub pure fn push_u16_be(inout self, val Int) {
+    pub pure fn push_u16_be(inout self, val int) {
         self = bytes_push_u16_be(self, val)
     }
 
-    pub pure fn push_u32_le(inout self, val Int) {
+    pub pure fn push_u32_le(inout self, val int) {
         self = bytes_push_u32_le(self, val)
     }
 
-    pub pure fn push_u32_be(inout self, val Int) {
+    pub pure fn push_u32_be(inout self, val int) {
         self = bytes_push_u32_be(self, val)
     }
 
-    pub pure fn push_u64_le(inout self, val Int) {
+    pub pure fn push_u64_le(inout self, val int) {
         self = bytes_push_u64_le(self, val)
     }
 
-    pub pure fn push_u64_be(inout self, val Int) {
+    pub pure fn push_u64_be(inout self, val int) {
         self = bytes_push_u64_be(self, val)
     }
 
-    pub pure fn slice(self, start Int, end Int) BytesSlice {
+    pub pure fn slice(self, start int, end int) BytesSlice {
         bytes_slice(self, start, end)
     }
 
@@ -307,37 +307,37 @@ impl Bytes {
         bytes_to_text(self)
     }
 
-    pub pure fn as_ptr(self) Ptr[UInt8] {
+    pub pure fn as_ptr(self) Ptr[u8] {
         bytes_ptr(self)
     }
 }
 
 impl BytesSlice {
     @mem.no_cow
-    pub pure fn len(self) Int
+    pub pure fn len(self) int
         ensures result >= 0
     {
-        let n Int = slice_len(self)
+        let n int = slice_len(self)
         if n < 0 { 0 } else { n }
     }
 
     @mem.no_cow
-    pub pure fn is_empty(self) Bool {
+    pub pure fn is_empty(self) bool {
         self.len() == 0
     }
 
     @mem.no_cow
-    pub pure fn get(self, idx Int) UInt8
+    pub pure fn get(self, idx int) u8
         ensures idx >= 0 || result == 0u8
     {
         if idx < 0 || idx >= self.len() {
             return 0u8
         }
-        slice_get(self, idx).wrapping_as(UInt8)
+        slice_get(self, idx).wrapping_as(u8)
     }
 }
 
-pure fn _bytes_parse_hex_digit(b Int) Int
+pure fn _bytes_parse_hex_digit(b int) int
     ensures result >= -1 && result <= 15
 {
     if b >= 48 && b <= 57 {
@@ -358,7 +358,7 @@ pure fn _bytes_to_hex_impl(src Bytes) Text {
     while i < n
         invariant 0 <= i && i <= n
     {
-        let v = bytes_get(src, i).as(Int)
+        let v = bytes_get(src, i).as(int)
         let hi = (v >> 4) & 15
         let lo = v & 15
         buf_push_byte(b, if hi < 10 { 48 + hi } else { 87 + hi })

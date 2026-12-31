@@ -12,12 +12,12 @@ enum HttpTransferEncodingFinal {
 
 enum HttpContentLengthState {
     ClNone
-    ClValid(Int)
+    ClValid(int)
     ClInvalid
 }
 
 @verify.checkfree
-pure fn http_is_bodyless_status(status Int) Bool {
+pure fn http_is_bodyless_status(status int) bool {
     (status >= 100 && status < 200) || status.match(204 | 304)
 }
 
@@ -28,7 +28,7 @@ enum HttpStartLineKind {
 }
 
 @verify.checkfree
-pure fn http_bytes_classify_start_line(b Bytes, line0_end Int) HttpStartLineKind {
+pure fn http_bytes_classify_start_line(b Bytes, line0_end int) HttpStartLineKind {
     let n = b.len()
     let lim = if line0_end > n { n } else { line0_end }
     // HTTP status line: `HTTP/<ver> <3*DIGIT>[ <reason>]`
@@ -57,9 +57,9 @@ pure fn http_bytes_classify_start_line(b Bytes, line0_end Int) HttpStartLineKind
     if lim - sp1 > 4 && sp1 + 4 < b.len() && b[sp1 + 4] != b' ' {
         return StartRequest
     }
-    let d0 = b[i1].as(Int)
-    let d1 = b[i2].as(Int)
-    let d2 = b[i3].as(Int)
+    let d0 = b[i1].as(int)
+    let d1 = b[i2].as(int)
+    let d2 = b[i3].as(int)
     if d0 < b'0' || d0 > b'9' || d1 < b'0' || d1 > b'9' || d2 < b'0' || d2 > b'9' {
         return StartRequest
     }
@@ -68,7 +68,7 @@ pure fn http_bytes_classify_start_line(b Bytes, line0_end Int) HttpStartLineKind
 }
 
 @verify.checkfree
-pure fn http_bytes_find_crlf(b Bytes, start Int, limit Int) Int
+pure fn http_bytes_find_crlf(b Bytes, start int, limit int) int
     ensures result >= 0 && result <= b.len()
 {
     let n = b.len()
@@ -88,7 +88,7 @@ pure fn http_bytes_find_crlf(b Bytes, start Int, limit Int) Int
 }
 
 @verify.checkfree
-pure fn http_bytes_skip_ows_forward(b Bytes, start Int, limit Int) Int
+pure fn http_bytes_skip_ows_forward(b Bytes, start int, limit int) int
     ensures result >= 0 && result <= b.len()
 {
     let n = b.len()
@@ -123,7 +123,7 @@ pure fn http_bytes_skip_ows_forward(b Bytes, start Int, limit Int) Int
 }
 
 @verify.checkfree
-pure fn http_bytes_trim_ows_backward(b Bytes, floor Int, end Int) Int
+pure fn http_bytes_trim_ows_backward(b Bytes, floor int, end int) int
     ensures result >= 0 && result <= b.len()
 {
     let n = b.len()
@@ -155,7 +155,7 @@ pure fn http_bytes_trim_ows_backward(b Bytes, floor Int, end Int) Int
 }
 
 @verify.checkfree
-pure fn http_ascii_lower_byte(c Int) Int
+pure fn http_ascii_lower_byte(c int) int
     requires c >= 0 && c <= 255
     ensures result >= 0 && result <= 255
 {
@@ -163,7 +163,7 @@ pure fn http_ascii_lower_byte(c Int) Int
 }
 
 @verify.checkfree
-pure fn http_bytes_match_prefix_ci(b Bytes, pos Int, end Int, prefix Text) Bool {
+pure fn http_bytes_match_prefix_ci(b Bytes, pos int, end int, prefix Text) bool {
     let n = b.len()
     let lim = if end < 0 { 0 } else if end > n { n } else { end }
     let st = if pos < 0 { 0 } else if pos > lim { lim } else { pos }
@@ -181,8 +181,8 @@ pure fn http_bytes_match_prefix_ci(b Bytes, pos Int, end Int, prefix Text) Bool 
         if idx < 0 || idx >= b.len() {
             return false
         }
-        let actual = b[idx].as(Int)
-        let expect = pb[k].as(Int)
+        let actual = b[idx].as(int)
+        let expect = pb[k].as(int)
         if actual < 0 || actual > 255 {
             return false
         }
@@ -201,8 +201,8 @@ pure fn http_bytes_match_prefix_ci(b Bytes, pos Int, end Int, prefix Text) Bool 
 @verify.checkfree
 pure fn http_bytes_fold_transfer_encoding(
     b Bytes,
-    start Int,
-    end Int,
+    start int,
+    end int,
     prev HttpTransferEncodingFinal
 ) HttpTransferEncodingFinal {
     let n = b.len()
@@ -221,7 +221,7 @@ pure fn http_bytes_fold_transfer_encoding(
             invariant seg_end >= p && seg_end <= lim && lim <= b.len() && seg_end >= 0
             decreases lim - seg_end
         {
-            let ch = b[seg_end].as(Int)
+            let ch = b[seg_end].as(int)
             if in_quote {
                 if escaped {
                     escaped = false
@@ -272,8 +272,8 @@ pure fn http_text_fold_transfer_encoding(
 @verify.checkfree
 pure fn http_bytes_fold_content_length(
     b Bytes,
-    start Int,
-    end Int,
+    start int,
+    end int,
     prev HttpContentLengthState
 ) HttpContentLengthState {
     let n = b.len()
@@ -310,7 +310,7 @@ pure fn http_bytes_fold_content_length(
             invariant val >= 0 && val <= 1073741824
             decreases z - q
         {
-            let c = b[q].as(Int)
+            let c = b[q].as(int)
             if c < b'0' || c > b'9' {
                 return ClInvalid
             }
@@ -360,7 +360,7 @@ pure fn http_text_fold_content_length(
 /// Delegates directly to the single shared validator `http_scan_chunked_bytes_strict`,
 /// guaranteeing 100% parity with `decode_chunked_bytes_strict` and `decode_chunked_body_strict`.
 @verify.checkfree
-pure fn http_chunked_body_ready(b Bytes, body_start Int) Bool {
+pure fn http_chunked_body_ready(b Bytes, body_start int) bool {
     let n = b.len()
     if body_start < 0 || body_start > n || n - body_start < 5 {
         return false
@@ -369,7 +369,7 @@ pure fn http_chunked_body_ready(b Bytes, body_start Int) Bool {
 }
 
 @verify.checkfree
-pure fn http_bytes_has_bare_lf_or_cr(b Bytes, start Int, end Int) Bool {
+pure fn http_bytes_has_bare_lf_or_cr(b Bytes, start int, end int) bool {
     let n = b.len()
     let lim = if end < 0 { 0 } else if end > n { n } else { end }
     let st = if start < 0 { 0 } else if start > lim { lim } else { start }
@@ -378,7 +378,7 @@ pure fn http_bytes_has_bare_lf_or_cr(b Bytes, start Int, end Int) Bool {
         invariant i >= st && i <= lim && lim <= b.len() && st >= 0
         decreases lim - i
     {
-        let ch = b[i].as(Int)
+        let ch = b[i].as(int)
         if ch == b'\n' {
             if i == st || i == 0 || b[i - 1] != b'\r' {
                 return true
@@ -400,7 +400,7 @@ pure fn http_bytes_has_bare_lf_or_cr(b Bytes, start Int, end Int) Bool {
 /// response obs-fold unfolding, final `Transfer-Encoding: chunked` precedence, close-delimited
 /// wait-for-EOF safety, and conflicting `Content-Length` fail-closed).
 @verify.checkfree
-pub pure fn http_message_ready(b Bytes) Bool
+pub pure fn http_message_ready(b Bytes) bool
     ensures !result || b.len() >= 4
 {
     let n = b.len()

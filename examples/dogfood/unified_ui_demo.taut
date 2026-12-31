@@ -17,8 +17,8 @@ import taut_ui.layout
 import taut_ui.scene as scn
 import taut_gpu.metal as gpu
 
-pure fn px_ch(rgba Bytes, width Int, x Int, y Int, ch Int) Int {
-    rgba[(y * width + x) * 4 + ch].as(Int)
+pure fn px_ch(rgba Bytes, width int, x int, y int, ch int) int {
+    rgba[(y * width + x) * 4 + ch].as(int)
 }
 
 fn render_scene_on_metal_gpu(scene scn.SceneGraph) Bytes {
@@ -32,7 +32,7 @@ fn render_scene_on_metal_gpu(scene scn.SceneGraph) Bytes {
     pass.submit_offscreen(scene.width, scene.height)
 }
 
-pub fn main() Int {
+pub fn main() int {
     let openui_src = "root = Card([hdr, kpis, chart, btn])\nhdr = Header(\"Taut Unified UI\", \"1 OpenUI Source -> Web + TUI + Metal GPU\")\nkpis = Row([m1, m2])\nm1 = Metric(\"Frame Rate\", $fps, \"120Hz\")\nm2 = Metric(\"Leaks\", \"0\", \"Perceus\")\nchart = BarChart([\"Web\", \"TUI\", \"GPU\"], [100, 140, 220])\nbtn = Button(\"Deploy\", @deploy)\n"
 
     let doc = openui.openui_parse_stream(openui_src, true)

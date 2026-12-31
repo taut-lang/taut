@@ -13,7 +13,7 @@ import taut_compiler.syntax
 /// Exact scalar 16-lane byte comparison mask on `Text` (`mode`: 0=eq, 1=lt, 2=gt).
 /// Requires a full 16-byte window (`off >= 0 && off + 16 <= s.len()`), returning `0` when
 /// fewer than 16 bytes remain (matching runtime NEON/AVX2 & C11 SIMD semantics 100%, P0-2).
-pub pure fn scalar_text_cmp_mask16(s Text, off Int, target Int, mode Int) Int
+pub pure fn scalar_text_cmp_mask16(s Text, off int, target int, mode int) int
     ensures mask16_in_range(result)
 {
     let n = s.len()
@@ -53,7 +53,7 @@ pub pure fn scalar_text_cmp_mask16(s Text, off Int, target Int, mode Int) Int
 
 /// Exact scalar 16-lane byte comparison mask on `Bytes` (`mode`: 0=eq, 1=lt, 2=gt).
 /// Requires a full 16-byte window (`off >= 0 && off + 16 <= len(bs)`), returning `0` otherwise (P0-2).
-pub pure fn scalar_bytes_cmp_mask16(bs List[Int], off Int, target Int, mode Int) Int
+pub pure fn scalar_bytes_cmp_mask16(bs List[int], off int, target int, mode int) int
     ensures mask16_in_range(result)
 {
     let n = len(bs)
@@ -92,7 +92,7 @@ pub pure fn scalar_bytes_cmp_mask16(bs List[Int], off Int, target Int, mode Int)
 }
 
 /// Deterministic scalar popcount across all 64 bits.
-pub pure fn scalar_popcnt64(x Int) Int
+pub pure fn scalar_popcnt64(x int) int
     ensures result >= 0 && result <= 64
 {
     var count = 0
@@ -112,7 +112,7 @@ pub pure fn scalar_popcnt64(x Int) Int
 }
 
 /// Deterministic scalar leading-zero count across 64 bits.
-pub pure fn scalar_clz64(x Int) Int
+pub pure fn scalar_clz64(x int) int
     ensures result >= 0 && result <= 64
 {
     if x == 0 {
@@ -134,7 +134,7 @@ pub pure fn scalar_clz64(x Int) Int
     count
 }
 
-pub pure fn scalar_bswap16(x Int) Int
+pub pure fn scalar_bswap16(x int) int
     ensures result >= 0 && result <= 65535
 {
     let b0 = x & 255
@@ -142,7 +142,7 @@ pub pure fn scalar_bswap16(x Int) Int
     (b0 << 8) | b1
 }
 
-pub pure fn scalar_bswap32(x Int) Int
+pub pure fn scalar_bswap32(x int) int
     ensures result >= 0 && result <= 4294967295
 {
     let b0 = x & 255
@@ -152,7 +152,7 @@ pub pure fn scalar_bswap32(x Int) Int
     (b0 << 24) | (b1 << 16) | (b2 << 8) | b3
 }
 
-pub pure fn scalar_bswap64(x Int) Int
+pub pure fn scalar_bswap64(x int) int
     ensures x == 0 => result == 0
 {
     if x == 0 {
@@ -171,32 +171,32 @@ pub pure fn scalar_bswap64(x Int) Int
     }
 }
 
-pure fn scalar_rotl64(x Int, n Int) Int {
+pure fn scalar_rotl64(x int, n int) int {
     let s = n & 63
     if s == 0 {
         return x
     }
-    let ux = x.wrapping_as(UInt64)
-    let sh = s.wrapping_as(UInt64)
-    let rsh = (64 - s).wrapping_as(UInt64)
+    let ux = x.wrapping_as(u64)
+    let sh = s.wrapping_as(u64)
+    let rsh = (64 - s).wrapping_as(u64)
     let res = wrapping { (ux << sh) | (ux >> rsh) }
-    res.wrapping_as(Int)
+    res.wrapping_as(int)
 }
 
-pure fn scalar_rotr64(x Int, n Int) Int {
+pure fn scalar_rotr64(x int, n int) int {
     let s = n & 63
     if s == 0 {
         return x
     }
-    let ux = x.wrapping_as(UInt64)
-    let sh = s.wrapping_as(UInt64)
-    let lsh = (64 - s).wrapping_as(UInt64)
+    let ux = x.wrapping_as(u64)
+    let sh = s.wrapping_as(u64)
+    let lsh = (64 - s).wrapping_as(u64)
     let res = wrapping { (ux >> sh) | (ux << lsh) }
-    res.wrapping_as(Int)
+    res.wrapping_as(int)
 }
 
 /// Parses an integer literal (decimal, `0x`, `0b`, `0o`, `_`, optional integer type suffix).
-pub pure fn parse_int_lit_text(raw Text) Int
+pub pure fn parse_int_lit_text(raw Text) int
     ensures raw.len() == 0 => result == 0
 {
     if raw.len() == 0 {
@@ -261,7 +261,7 @@ pub pure fn parse_int_lit_text(raw Text) Int
 }
 
 /// Parses a float literal (stripping optional `f32`/`f64` suffix and underscores).
-pure fn parse_float_lit_text(raw Text) Float {
+pure fn parse_float_lit_text(raw Text) float {
     let s = raw.trim()
     let tb = text.TextBuilder.new()
     var i = 0
@@ -280,7 +280,7 @@ pure fn parse_float_lit_text(raw Text) Float {
         i = ct_step_inc(i)
     }
     let clean = tb.finish()
-    Float.parse_lossy(clean)
+    float.parse_lossy(clean)
 }
 
 pure fn json_escape_scalar(s Text) Text {
@@ -314,10 +314,10 @@ pure fn json_escape_scalar(s Text) Text {
     tb.finish()
 }
 
-pub pure fn text_to_byte_list(s Text) List[Int]
+pub pure fn text_to_byte_list(s Text) List[int]
     ensures len(result) == s.len()
 {
-    var out List[Int] = []
+    var out List[int] = []
     var i = 0
     while i < s.len()
         invariant i >= 0 && i <= s.len() && len(out) == i
@@ -328,7 +328,7 @@ pub pure fn text_to_byte_list(s Text) List[Int]
     out
 }
 
-pure fn byte_list_to_text(bs List[Int], start Int, end Int) Text {
+pure fn byte_list_to_text(bs List[int], start int, end int) Text {
     let n = len(bs)
     let lo = if start < 0 { 0 } else if start > n { n } else { start }
     let hi = if end < lo { lo } else if end > n { n } else { end }
@@ -345,12 +345,12 @@ pure fn byte_list_to_text(bs List[Int], start Int, end Int) Text {
 }
 
 /// Exact IEEE-754 `Float32` rounding for `Float32x4` / `Float32x8` scalar SIMD parity (P0-2).
-pure fn scalar_f32_round(v Float) Float {
-    v.as!(Float32).as(Float)
+pure fn scalar_f32_round(v float) float {
+    v.as!(f32).as(float)
 }
 
 /// Exact signed 32-bit two's-complement wrap for `Int32x4` scalar SIMD parity (P0-2).
-pub pure fn scalar_wrap_i32(x Int) Int
+pub pure fn scalar_wrap_i32(x int) int
     ensures result >= -2147483648 && result <= 2147483647
 {
     let u = x & 4294967295
@@ -358,7 +358,7 @@ pub pure fn scalar_wrap_i32(x Int) Int
 }
 
 /// Returns true iff an integer literal token carries an unsigned suffix (`u8`..`u64`, `usize`).
-pure fn int_lit_is_unsigned(raw Text) Bool {
+pure fn int_lit_is_unsigned(raw Text) bool {
     let s = raw.trim()
     s.ends_with("u8") || s.ends_with("u16") || s.ends_with("u32") || s.ends_with("u64")
         || s.ends_with("usize") || s.ends_with("U8") || s.ends_with("U16") || s.ends_with("U32")
@@ -366,13 +366,13 @@ pure fn int_lit_is_unsigned(raw Text) Bool {
 }
 
 /// Returns true iff an integer literal token carries a pointer-width suffix (`usize`/`isize`, R5-2).
-pure fn int_lit_is_ptr_width(raw Text) Bool {
+pure fn int_lit_is_ptr_width(raw Text) bool {
     let s = raw.trim()
     s.ends_with("usize") || s.ends_with("USize") || s.ends_with("isize") || s.ends_with("ISize")
 }
 
 /// Returns the bit width of a suffixed integer literal (`8`/`16`/`32`/`64`).
-pub pure fn int_lit_bit_width(raw Text) Int
+pub pure fn int_lit_bit_width(raw Text) int
     ensures result == 8 || result == 16 || result == 32 || result == 64
 {
     let s = raw.trim()
@@ -388,7 +388,7 @@ pub pure fn int_lit_bit_width(raw Text) Int
 }
 
 /// Returns true iff an integer literal token is the exact magnitude `9223372036854775808`.
-pub pure fn is_min_i64_literal_text(raw Text) Bool
+pub pure fn is_min_i64_literal_text(raw Text) bool
     ensures raw.len() == 0 => !result
 {
     if raw.len() == 0 {
@@ -415,7 +415,7 @@ pub pure fn is_min_i64_literal_text(raw Text) Bool
 }
 
 /// Deterministic comptime primality check (`D-86`).
-pub pure fn comptime_is_prime(n Int) Bool
+pub pure fn comptime_is_prime(n int) bool
     ensures n < 2 => !result
 {
     if n < 2 {
@@ -425,7 +425,7 @@ pub pure fn comptime_is_prime(n Int) Bool
     }
 }
 
-pure fn comptime_is_prime_ge2(n Int) Bool
+pure fn comptime_is_prime_ge2(n int) bool
     requires n >= 2
 {
     if n == 2 || n == 3 {
@@ -450,13 +450,13 @@ pure fn comptime_is_prime_ge2(n Int) Bool
 }
 
 /// Scalar lane-wise float SIMD binary op (`op`: 0=add, 1=sub, 2=mul, 3=div, 4=min, 5=max).
-pure fn scalar_float_binop_lanes(a List[Float], b List[Float], op Int, is_f32 Bool) List[Float] {
-    var out List[Float] = []
+pure fn scalar_float_binop_lanes(a List[float], b List[float], op int, is_f32 bool) List[float] {
+    var out List[float] = []
     var i = 0
     while i < len(a) && i < len(b) {
         if is_f32 {
-            let x32 = a[i].as!(Float32)
-            let y32 = b[i].as!(Float32)
+            let x32 = a[i].as!(f32)
+            let y32 = b[i].as!(f32)
             let r32 = if op == 0 {
                 x32 + y32
             } else if op == 1 {
@@ -470,7 +470,7 @@ pure fn scalar_float_binop_lanes(a List[Float], b List[Float], op Int, is_f32 Bo
             } else {
                 if x32 > y32 { x32 } else { y32 }
             }
-            out.push(r32.as(Float))
+            out.push(r32.as(float))
         } else {
             let x = a[i]
             let y = b[i]
@@ -494,8 +494,8 @@ pure fn scalar_float_binop_lanes(a List[Float], b List[Float], op Int, is_f32 Bo
     out
 }
 
-pure fn scalar_int_binop_lanes(a List[Int], b List[Int], op Int, is_i32 Bool) List[Int] {
-    var out List[Int] = []
+pure fn scalar_int_binop_lanes(a List[int], b List[int], op int, is_i32 bool) List[int] {
+    var out List[int] = []
     var i = 0
     while i < len(a) && i < len(b) {
         let x = if is_i32 { scalar_wrap_i32(a[i]) } else { a[i] }
@@ -744,7 +744,7 @@ impl CtHeap {
         if fname == "bytes_filled" && argc == 2 {
             let n = self.get(args[0]).int_val
             let fill = self.get(args[1]).int_val & 255
-            var bs List[Int] = []
+            var bs List[int] = []
             var i = 0
             while i < n && i < 65536 {
                 bs.push(fill)
@@ -978,7 +978,7 @@ impl CtHeap {
         }
         if fname == "simd_u8x16_splat" && argc == 1 {
             let b = self.get(args[0]).int_val & 255
-            var lanes List[Int] = []
+            var lanes List[int] = []
             var li = 0
             while li < 16 {
                 lanes.push(b)

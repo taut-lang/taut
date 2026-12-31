@@ -10,33 +10,33 @@ import taut_compiler.syntax
 pub record DepP3InductiveRecord {
     pub name        Text
     pub sort_text   Text
-    pub ctor_count  Int
-    pub verified_ok Bool
+    pub ctor_count  int
+    pub verified_ok bool
 }
 
 pub record DepP3OmittedWitnessRecord {
     pub fn_name      Text
     pub scrutinee_ty Text
     pub cert_name    Text
-    pub replayed_ok  Bool
+    pub replayed_ok  bool
 }
 
 pub record DepP3AxiomDep {
     pub fn_name    Text
     pub axiom_name Text
-    pub transitive Bool
+    pub transitive bool
     pub chain      List[Text]
 }
 
 pub record DepP3WfCheck {
     pub fn_name        Text
-    pub valid_decrease Bool
+    pub valid_decrease bool
     pub reason         Text
     pub span           syntax.Span
 }
 
 pub record DepP3Report {
-    pub ok                Bool
+    pub ok                bool
     pub inductives        List[DepP3InductiveRecord]
     pub omitted_witnesses List[DepP3OmittedWitnessRecord]
     pub wf_certs          List[Text]
@@ -46,7 +46,7 @@ pub record DepP3Report {
     pub axiom_deps        List[DepP3AxiomDep]
     pub bundle_json       Text
     pub bundle_sha256     Text
-    pub decl_count        Int
+    pub decl_count        int
 }
 
 impl DepP3Report {
@@ -66,7 +66,7 @@ impl DepP3Report {
         }
     }
 
-    pub pure fn has_axioms(self) Bool {
+    pub pure fn has_axioms(self) bool {
         self.transitive_axioms.len() > 0 || self.declared_axioms.len() > 0
     }
 
@@ -180,7 +180,7 @@ impl KernelStepSpec {
 }
 
 /// Bounds-clamped safe `Text.slice` helper for verified P3 string parsing.
-pure fn p3_v_slice(s Text, start Int, end Int) Text {
+pure fn p3_v_slice(s Text, start int, end int) Text {
     let n = s.len()
     let lo = if start < 0 { 0 } else if start > n { n } else { start }
     let hi = if end < lo { lo } else if end > n { n } else { end }
@@ -188,7 +188,7 @@ pure fn p3_v_slice(s Text, start Int, end Int) Text {
 }
 
 /// Converts a UTF-8 byte offset in `src` to 1-based `(line, col)`.
-pure fn p3_offset_to_line_col(src Text, off Int) (Int, Int) {
+pure fn p3_offset_to_line_col(src Text, off int) (int, int) {
     let n = src.len()
     let limit = if off < 0 { 0 } else if off > n { n } else { off }
     var line = 1
@@ -274,17 +274,17 @@ pure fn p3_upgrade_verified_nat_clauses(
 /// Pure helper consolidating P3 verified items & errors into `DepP3Report` + `Diag`s.
 pure fn p3_apply_exec_summary(
     src Text,
-    ok Bool,
+    ok bool,
     item_kinds List[Text],
     item_fns List[Text],
     item_certs List[Text],
     err_codes List[Text],
     err_msgs List[Text],
-    err_starts List[Int],
+    err_starts List[int],
     ex_axioms List[Text],
     bundle_json Text,
     bundle_sha256 Text,
-    decl_count Int,
+    decl_count int,
     decl_ax List[Text],
     trans_ax List[Text],
     ax_deps List[DepP3AxiomDep],
@@ -293,7 +293,7 @@ pure fn p3_apply_exec_summary(
     sorry_taint SorryTaintReport,
     inout l0 L0Verifier,
     inout diags List[Diag]
-) (DepP3Report, Bool) {
+) (DepP3Report, bool) {
     var inds = mut_inds
     var omits = mut_omits
     var wf_certs List[Text] = []

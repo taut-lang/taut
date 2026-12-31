@@ -18,10 +18,10 @@ pub enum HsRej {
 // 2-slot open-addressing table storing keys {0=empty, 1=K1, 2=K2}.
 // T0 inserts K1=1, T1 inserts K1=1 (concurrent duplicate key!) starting at slot 0.
 pub record HsState {
-    s0 Int
-    s1 Int
-    done0 Bool
-    done1 Bool
+    s0 int
+    s1 int
+    done0 bool
+    done1 bool
     where 0 <= s0 && s0 <= 2 && 0 <= s1 && s1 <= 2
 }
 
@@ -34,7 +34,7 @@ pub pure fn hs_evs(_s HsState) List[HsEv] {
 }
 
 // Key uniqueness invariant: key 1 NEVER appears twice in the table, and once done, key 1 IS present!
-pub pure fn inv_hs_unique(s HsState) Bool {
+pub pure fn inv_hs_unique(s HsState) bool {
     !(s.s0 == 1 && s.s1 == 1)
         && (!(s.done0 || s.done1) || s.s0 == 1 || s.s1 == 1)
 }
@@ -76,4 +76,4 @@ impl StateMachine for HsState {
     }
 }
 
-pub fn main() Int { 0 }
+pub fn main() int { 0 }

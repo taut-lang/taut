@@ -5,7 +5,7 @@
 import std.verify
 
 @verify.checkfree
-pub pure fn oob_shift_u32(val UInt32, sh UInt32) UInt32
+pub pure fn oob_shift_u32(val u32, sh u32) u32
     requires sh <= 32
 {
     // BUG: `sh == 32` equals target bit-width -> UB / E0412!

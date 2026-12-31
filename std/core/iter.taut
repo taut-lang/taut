@@ -24,23 +24,23 @@ pub trait AsyncIterator {
 
 /// Lazy half-open integer range iterator `[cur, end)` with positive or negative `step`.
 pub record RangeIter {
-    cur  Int
-    end  Int
-    step Int
+    cur  int
+    end  int
+    step int
 }
 
-pub pure fn range_iter(start Int, end Int) RangeIter {
+pub pure fn range_iter(start int, end int) RangeIter {
     RangeIter { cur = start, end, step = 1 }
 }
 
-pub pure fn range_step_iter(start Int, end Int, step NonZero[Int]) RangeIter {
+pub pure fn range_step_iter(start int, end int, step NonZero[int]) RangeIter {
     RangeIter { cur = start, end, step }
 }
 
 impl Iterator for RangeIter {
-    type Item = Int
+    type Item = int
 
-    pub pure fn next(inout self) Option[Int]
+    pub pure fn next(inout self) Option[int]
         ensures self.end == old(self.end) && self.step == old(self.step)
     {
         let v = self.cur
@@ -70,7 +70,7 @@ impl Iterator for RangeIter {
 /// Zero-copy index-cursor iterator over a `List[T]` (borrows via COW handle; zero element copies).
 pub record ListIter[T] {
     data List[T]
-    idx  NonNegative[Int]
+    idx  NonNegative[int]
 }
 
 pub pure fn list_iter[T](xs List[T]) ListIter[T]
@@ -105,7 +105,7 @@ impl[T] Iterator for ListIter[T] {
 /// Zero-copy byte iterator over a `Bytes` buffer yielding `0..=255` without allocating a `List[Int]`.
 pub record BytesIter {
     data Bytes
-    idx  NonNegative[Int]
+    idx  NonNegative[int]
 }
 
 pub pure fn bytes_iter(data Bytes) BytesIter {
@@ -113,9 +113,9 @@ pub pure fn bytes_iter(data Bytes) BytesIter {
 }
 
 impl Iterator for BytesIter {
-    type Item = Int
+    type Item = int
 
-    pub pure fn next(inout self) Option[Int]
+    pub pure fn next(inout self) Option[int]
         ensures self.idx >= old(self.idx) && self.idx <= old(self.idx) + 1
         ensures match result {
         Some(b) => b >= 0 && b <= 255
@@ -125,7 +125,7 @@ impl Iterator for BytesIter {
         if self.idx >= self.data.len() {
             return None
         }
-        let b = (bytes_get(self.data, self.idx).as(Int)) & 255
+        let b = (bytes_get(self.data, self.idx).as(int)) & 255
         self.idx = self.idx + 1
         Some(b)
     }
@@ -138,10 +138,10 @@ impl Iterator for BytesIter {
 /// Yields at most `remaining` items from `inner`.
 pub record TakeIter[I Iterator] {
     inner     I
-    remaining NonNegative[Int]
+    remaining NonNegative[int]
 }
 
-pub pure fn take_iter[I Iterator](inner I, n NonNegative[Int]) TakeIter[I] {
+pub pure fn take_iter[I Iterator](inner I, n NonNegative[int]) TakeIter[I] {
     TakeIter { inner, remaining = n }
 }
 
@@ -170,10 +170,10 @@ impl[I Iterator] Iterator for TakeIter[I] {
 /// Skips the first `to_skip` items from `inner`, then yields all subsequent items.
 pub record SkipIter[I Iterator] {
     inner   I
-    to_skip NonNegative[Int]
+    to_skip NonNegative[int]
 }
 
-pub pure fn skip_iter[I Iterator](inner I, n NonNegative[Int]) SkipIter[I] {
+pub pure fn skip_iter[I Iterator](inner I, n NonNegative[int]) SkipIter[I] {
     SkipIter { inner, to_skip = n }
 }
 
@@ -227,10 +227,10 @@ impl[I Iterator, U] Iterator for MapIter[I, U] {
 /// Lazily yields only items of `inner` satisfying `pred`.
 pub record FilterIter[I Iterator] {
     inner I
-    pred  fn(I.Item) Bool
+    pred  fn(I.Item) bool
 }
 
-pub pure fn filter_iter[I Iterator](inner I, pred fn(I.Item) Bool) FilterIter[I] {
+pub pure fn filter_iter[I Iterator](inner I, pred fn(I.Item) bool) FilterIter[I] {
     FilterIter { inner, pred }
 }
 
@@ -291,7 +291,7 @@ impl[A Iterator, B Iterator] Iterator for ZipIter[A, B] {
 /// Lazily pairs each item with its 0-based index `(index, item)`.
 pub record EnumerateIter[I Iterator] {
     inner I
-    idx   NonNegative[Int]
+    idx   NonNegative[int]
 }
 
 pub pure fn enumerate_iter[I Iterator](inner I) EnumerateIter[I] {
@@ -299,9 +299,9 @@ pub pure fn enumerate_iter[I Iterator](inner I) EnumerateIter[I] {
 }
 
 impl[I Iterator] Iterator for EnumerateIter[I] {
-    type Item = (Int, I.Item)
+    type Item = (int, I.Item)
 
-    pub pure fn next(inout self) Option[(Int, I.Item)]
+    pub pure fn next(inout self) Option[(int, I.Item)]
         ensures match result {
         Some(p) => p.0 >= 0
         None => true
@@ -366,7 +366,7 @@ pub pure fn iter_collect[I Iterator](inout it I) List[I.Item] {
 }
 
 /// Counts remaining items in `it` without allocating.
-pub pure fn iter_count[I Iterator](inout it I) NonNegative[Int]
+pub pure fn iter_count[I Iterator](inout it I) NonNegative[int]
     ensures result >= 0
 {
     var n = 0
@@ -387,7 +387,7 @@ pub pure fn iter_count[I Iterator](inout it I) NonNegative[Int]
 
 /// Short-circuiting existential predicate over `it`.
 @verify.lean("proofs/lean4/StdWave2Soundness.lean#iter_any_contract")
-pub pure fn iter_any[I Iterator](inout it I, pred fn(I.Item) Bool) Bool {
+pub pure fn iter_any[I Iterator](inout it I, pred fn(I.Item) bool) bool {
     var steps = 0
     while true
         invariant steps >= 0
@@ -409,7 +409,7 @@ pub pure fn iter_any[I Iterator](inout it I, pred fn(I.Item) Bool) Bool {
 
 /// Short-circuiting universal predicate over `it`.
 @verify.lean("proofs/lean4/StdWave2Soundness.lean#iter_all_contract")
-pub pure fn iter_all[I Iterator](inout it I, pred fn(I.Item) Bool) Bool {
+pub pure fn iter_all[I Iterator](inout it I, pred fn(I.Item) bool) bool {
     var steps = 0
     while true
         invariant steps >= 0
@@ -431,7 +431,7 @@ pub pure fn iter_all[I Iterator](inout it I, pred fn(I.Item) Bool) Bool {
 
 /// Returns the first item satisfying `pred`, or `None`.
 @verify.lean("proofs/lean4/StdWave2Soundness.lean#iter_find_contract")
-pub pure fn iter_find[I Iterator](inout it I, pred fn(I.Item) Bool) Option[I.Item] {
+pub pure fn iter_find[I Iterator](inout it I, pred fn(I.Item) bool) Option[I.Item] {
     var steps = 0
     while true
         invariant steps >= 0
@@ -453,7 +453,7 @@ pub pure fn iter_find[I Iterator](inout it I, pred fn(I.Item) Bool) Option[I.Ite
 
 /// Advances `it` and returns the 0-based `n`-th item, or `None`.
 @verify.lean("proofs/lean4/StdWave2Soundness.lean#iter_nth_contract")
-pub pure fn iter_nth[I Iterator](inout it I, n NonNegative[Int]) Option[I.Item] {
+pub pure fn iter_nth[I Iterator](inout it I, n NonNegative[int]) Option[I.Item] {
     var i = 0
     while true
         invariant 0 <= i && i <= n

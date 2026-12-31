@@ -21,38 +21,38 @@ import std.ffi
 @ffi.link(os = "windows", "user32")
 @ffi.link(os = "windows", "gdi32")
 extern "C" {
-    fn tn_win_open(title_cstr Ptr[UInt8], width Int, height Int, headless Int) Int
-    fn tn_win_device_name() Ptr[UInt8]
-    fn tn_win_width() Int
-    fn tn_win_height() Int
-    fn tn_win_set_scissor(x Int, y Int, w Int, h Int) Int
-    fn tn_win_clear_scissor() Int
-    fn tn_win_clipboard_get() Ptr[UInt8]
-    fn tn_win_begin_text() Int
+    fn tn_win_open(title_cstr Ptr[u8], width int, height int, headless int) int
+    fn tn_win_device_name() Ptr[u8]
+    fn tn_win_width() int
+    fn tn_win_height() int
+    fn tn_win_set_scissor(x int, y int, w int, h int) int
+    fn tn_win_clear_scissor() int
+    fn tn_win_clipboard_get() Ptr[u8]
+    fn tn_win_begin_text() int
     fn tn_win_draw_text(
-        text_cstr Ptr[UInt8],
-        x Int,
-        y Int,
-        font_px Int,
-        bold Int,
-        r255 Int,
-        g255 Int,
-        b255 Int,
-    ) Int
-    fn tn_win_present(quads_ptr Ptr[UInt8], quad_count Int, bg_r Int, bg_g Int, bg_b Int) Int
-    fn tn_win_save_png(quads_ptr Ptr[UInt8], quad_count Int, bg_r Int, bg_g Int, bg_b Int, path_cstr Ptr[UInt8]) Int
-    fn tn_win_poll_event(timeout_ms Int) Int
-    fn tn_win_event_a() Int
-    fn tn_win_event_b() Int
+        text_cstr Ptr[u8],
+        x int,
+        y int,
+        font_px int,
+        bold int,
+        r255 int,
+        g255 int,
+        b255 int,
+    ) int
+    fn tn_win_present(quads_ptr Ptr[u8], quad_count int, bg_r int, bg_g int, bg_b int) int
+    fn tn_win_save_png(quads_ptr Ptr[u8], quad_count int, bg_r int, bg_g int, bg_b int, path_cstr Ptr[u8]) int
+    fn tn_win_poll_event(timeout_ms int) int
+    fn tn_win_event_a() int
+    fn tn_win_event_b() int
 }
 
 pub record WinEvent {
-    pub kind Int // 0=none, 1=key, 2=mouse_down, 3=quit, 4=resize(w,h), 5=scroll(dx,dy), 6=hover(x,y)
-    pub a    Int
-    pub b    Int
+    pub kind int // 0=none, 1=key, 2=mouse_down, 3=quit, 4=resize(w,h), 5=scroll(dx,dy), 6=hover(x,y)
+    pub a    int
+    pub b    int
 }
 
-pub fn win_open(title Text, width Int, height Int, headless Bool) Bool {
+pub fn win_open(title Text, width int, height int, headless bool) bool {
     let h = if headless { 1 } else { 0 }
     unsafe { tn_win_open(text_cstr_ptr(title), width, height, h) != 0 }
 }
@@ -61,10 +61,10 @@ pub fn win_gpu_name() Text {
     unsafe { cstr_to_text(tn_win_device_name()) }
 }
 
-pub fn win_width() Int { unsafe { tn_win_width() } }
-pub fn win_height() Int { unsafe { tn_win_height() } }
+pub fn win_width() int { unsafe { tn_win_width() } }
+pub fn win_height() int { unsafe { tn_win_height() } }
 
-pub fn win_set_scissor(x Int, y Int, w Int, h Int) {
+pub fn win_set_scissor(x int, y int, w int, h int) {
     unsafe { tn_win_set_scissor(x, y, w, h) }
 }
 
@@ -80,20 +80,20 @@ pub fn win_begin_text() {
     unsafe { tn_win_begin_text() }
 }
 
-pub fn win_draw_text(s Text, x Int, y Int, font_px Int, bold Bool, r Int, g Int, b Int) {
+pub fn win_draw_text(s Text, x int, y int, font_px int, bold bool, r int, g int, b int) {
     let bf = if bold { 1 } else { 0 }
     unsafe { tn_win_draw_text(text_cstr_ptr(s), x, y, font_px, bf, r, g, b) }
 }
 
-pub fn win_present(quad_floats List[Float32], quad_count Int, bg_r Int, bg_g Int, bg_b Int) Bool {
+pub fn win_present(quad_floats List[f32], quad_count int, bg_r int, bg_g int, bg_b int) bool {
     unsafe { tn_win_present(list_data_ptr(quad_floats), quad_count, bg_r, bg_g, bg_b) != 0 }
 }
 
-pub fn win_save_png(quad_floats List[Float32], quad_count Int, bg_r Int, bg_g Int, bg_b Int, path Text) Bool {
+pub fn win_save_png(quad_floats List[f32], quad_count int, bg_r int, bg_g int, bg_b int, path Text) bool {
     unsafe { tn_win_save_png(list_data_ptr(quad_floats), quad_count, bg_r, bg_g, bg_b, text_cstr_ptr(path)) != 0 }
 }
 
-pub fn win_poll_event(timeout_ms Int) WinEvent {
+pub fn win_poll_event(timeout_ms int) WinEvent {
     let k = unsafe { tn_win_poll_event(timeout_ms) }
     let a = unsafe { tn_win_event_a() }
     let b = unsafe { tn_win_event_b() }

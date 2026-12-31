@@ -7,12 +7,12 @@ import std.text
 
 impl MirType {
     /// True iff `self` uses the negative-offset (`ptr - 16`) `MtText` Perceus RC protocol.
-    pure fn is_text_rc(self) Bool {
+    pure fn is_text_rc(self) bool {
         self.kind.tag() == MirTypeKind.MtText.tag()
     }
 
     /// Returns `true` iff `self` is a 128-bit hardware SIMD vector value (`K_TY_V128`, 16 bytes).
-    pub pure fn is_v128(self) Bool
+    pub pure fn is_v128(self) bool
         ensures result => self.kind.tag() == MirTypeKind.MtPtr.tag()
     {
         let ok = self.name.match("V128" | "Float32x4" | "Float64x2" | "Int32x4" | "Int64x2" | "UInt8x16")
@@ -20,7 +20,7 @@ impl MirType {
     }
 
     /// Returns `true` iff `self` is a concrete `List[Float32]` stored with contiguous 4-byte elements.
-    pub pure fn is_packed_f32_list(self) Bool
+    pub pure fn is_packed_f32_list(self) bool
         ensures result => self.kind.tag() == MirTypeKind.MtList.tag()
     {
         let ok = self.elem_name.match("Float32" | "Float16" | "BFloat16")
@@ -52,7 +52,7 @@ impl MirType {
     }
 
     /// Returns `true` iff `self` is a machine-register scalar (`Unit`, integer, `Bool`, float, or raw `Ptr`; excludes 16B `V128`).
-    pure fn is_flat_scalar(self) Bool {
+    pure fn is_flat_scalar(self) bool {
         match self.kind {
             MirTypeKind.MtUnit | MirTypeKind.MtInt | MirTypeKind.MtInt8 | MirTypeKind.MtUInt8 | MirTypeKind.MtInt16
                 | MirTypeKind.MtUInt16 | MirTypeKind.MtInt32 | MirTypeKind.MtUInt32 | MirTypeKind.MtUInt64
@@ -66,7 +66,7 @@ impl MirType {
 
 /// Explicit, typed intrinsic identifier carried on `MirOpKind.OpIntrin` (`ins.imm_int = kind.tag()`).
 /// Validated fail-closed (arity, operand types, result type, CoW guard) by `MirModule.validate_inst_intrin`.
-@ffi.repr(UInt8)
+@ffi.repr(u8)
 @derive(EnumName)
 pub enum MirIntrinKind {
     MiSimdBytesCmpeqMask16 = 1
@@ -165,7 +165,7 @@ pub enum MirIntrinKind {
 }
 
 impl MirIntrinKind {
-    pub pure fn from_code(code Int) Option[MirIntrinKind] {
+    pub pure fn from_code(code int) Option[MirIntrinKind] {
         match code {
             1 => Some(MirIntrinKind.MiSimdBytesCmpeqMask16)
             2 => Some(MirIntrinKind.MiSimdBytesCmpltMask16)
@@ -264,7 +264,7 @@ impl MirIntrinKind {
         }
     }
 
-    pub pure fn expected_arity(self) Int
+    pub pure fn expected_arity(self) int
         ensures result >= 1 && result <= 4
     {
         match self {
@@ -308,7 +308,7 @@ impl MirIntrinKind {
         }
     }
 
-    pub pure fn is_void(self) Bool {
+    pub pure fn is_void(self) bool {
         match self {
             MirIntrinKind.MiV128StorePtr | MirIntrinKind.MiSimdU8x16StoreBytes
                 | MirIntrinKind.MiSimdF32x4Store => true
@@ -350,7 +350,7 @@ impl MirIntrinKind {
     }
 
     /// True iff this intrinsic never touches hosted `List`/`Bytes`/`Text` heap containers (`--no-runtime` safe).
-    pub pure fn is_freestanding_zero_heap(self) Bool {
+    pub pure fn is_freestanding_zero_heap(self) bool {
         match self {
             MirIntrinKind.MiSimdBytesCmpeqMask16 | MirIntrinKind.MiSimdBytesCmpltMask16
                 | MirIntrinKind.MiSimdBytesCmpgtMask16 | MirIntrinKind.MiSimdF32x4Load
@@ -392,7 +392,7 @@ impl MirIntrinKind {
     }
 
     /// True iff this intrinsic requires 64-bit / SIMD128 / crypto hardware (rejected fail-closed on 32-bit MCUs).
-    pub pure fn requires_simd_or_crypto_hw(self) Bool {
+    pub pure fn requires_simd_or_crypto_hw(self) bool {
         match self {
             MirIntrinKind.MiBitClz | MirIntrinKind.MiBitCtz | MirIntrinKind.MiBitPopcnt | MirIntrinKind.MiBitRev
                 | MirIntrinKind.MiBitBswap | MirIntrinKind.MiBitRotl | MirIntrinKind.MiBitRotr
@@ -434,7 +434,7 @@ impl MirIntrinKind {
     }
 }
 
-pure fn mir_intrin_arg_ty(def_tys List[MirType], args List[MirValId], idx Int) MirType {
+pure fn mir_intrin_arg_ty(def_tys List[MirType], args List[MirValId], idx int) MirType {
     if idx >= 0 && idx < args.len() {
         let vr = args[idx].raw()
         if vr >= 0 && vr < def_tys.len() {
@@ -444,27 +444,27 @@ pure fn mir_intrin_arg_ty(def_tys List[MirType], args List[MirValId], idx Int) M
     MirType.unit()
 }
 
-pure fn mir_intrin_is_i64(ty MirType) Bool {
+pure fn mir_intrin_is_i64(ty MirType) bool {
     ty.kind.tag() == MirTypeKind.MtInt.tag() || ty.kind.tag() == MirTypeKind.MtUInt64.tag()
 }
 
-pure fn mir_intrin_is_i32(ty MirType) Bool {
+pure fn mir_intrin_is_i32(ty MirType) bool {
     ty.kind.tag() == MirTypeKind.MtInt32.tag() || ty.kind.tag() == MirTypeKind.MtUInt32.tag()
 }
 
-pure fn mir_intrin_is_f64(ty MirType) Bool {
+pure fn mir_intrin_is_f64(ty MirType) bool {
     ty.is_float() && !ty.is_float32()
 }
 
-pure fn mir_intrin_is_raw_ptr(ty MirType) Bool {
+pure fn mir_intrin_is_raw_ptr(ty MirType) bool {
     ty.kind.tag() == MirTypeKind.MtPtr.tag() && !ty.is_v128()
 }
 
-pure fn mir_intrin_is_buf(ty MirType) Bool {
+pure fn mir_intrin_is_buf(ty MirType) bool {
     ty.kind.tag() == MirTypeKind.MtBytes.tag() || ty.kind.tag() == MirTypeKind.MtText.tag()
 }
 
-pure fn mir_intrin_v128_matches(ty MirType, expected Text) Bool {
+pure fn mir_intrin_v128_matches(ty MirType, expected Text) bool {
     ty.is_v128() && (ty.name == expected || ty.name == "V128")
 }
 
@@ -473,14 +473,14 @@ impl MirModule {
     pure fn validate_inst_intrin(
         self,
         f MirFunc,
-        use_bi Int,
+        use_bi int,
         ins MirInst,
         def_tys List[MirType],
         def_ops List[MirOpKind],
-        def_block List[Int],
-        idom List[Int],
-        reachable List[Bool]
-    ) Result[Bool, Text] {
+        def_block List[int],
+        idom List[int],
+        reachable List[bool]
+    ) Result[bool, Text] {
         let fn_name = f.name
         if ins.a0.is_some() || ins.a1.is_some() {
             return Err("SSA error in `" ++ fn_name ++ "`: OpIntrin must carry all operands in args")
@@ -716,7 +716,7 @@ impl MirModule {
         ins MirInst,
         a0_ty MirType,
         a1_ty MirType
-    ) Result[Bool, Text] {
+    ) Result[bool, Text] {
         match ins.op {
             MirOpKind.OpAdd | MirOpKind.OpSub | MirOpKind.OpMul | MirOpKind.OpDiv
                 | MirOpKind.OpAddOvf | MirOpKind.OpSubOvf | MirOpKind.OpMulOvf => {
@@ -775,7 +775,7 @@ impl MirModule {
 }
 
 /// Formats any signed 64-bit integer (including `i64::MIN`) to a negative-offset RC-managed `Text` string.
-pure fn build_text_from_int_helper(malloc_idx Int, memcpy_idx Int, rc_stat_alloc_idx Int) KbcFnBuf {
+pure fn build_text_from_int_helper(malloc_idx int, memcpy_idx int, rc_stat_alloc_idx int) KbcFnBuf {
     var fb = KbcFnBuf.new_defined("__mir_text_from_int", [K_TY_I64], [K_TY_PTR])
     let v_n = 0
     let bb_zero = fb.alloc_bb()
@@ -857,7 +857,7 @@ pure fn build_text_from_int_helper(malloc_idx Int, memcpy_idx Int, rc_stat_alloc
 }
 
 /// Returns a fresh negative-offset RC-managed substring `s[lo..hi]` clamped to `0 <= lo <= hi`.
-pure fn build_text_slice_helper(malloc_idx Int, memcpy_idx Int, rc_stat_alloc_idx Int) KbcFnBuf {
+pure fn build_text_slice_helper(malloc_idx int, memcpy_idx int, rc_stat_alloc_idx int) KbcFnBuf {
     var fb = KbcFnBuf.new_defined("__mir_text_slice", [K_TY_PTR, K_TY_I64, K_TY_I64], [K_TY_PTR])
     let v_str = 0
     let v_lo = 1
@@ -887,7 +887,7 @@ pure fn build_text_slice_helper(malloc_idx Int, memcpy_idx Int, rc_stat_alloc_id
 }
 
 /// Materializes a negative-offset RC-managed `Text` copy from a `TextBuilder`.
-pure fn build_tb_finish_helper(malloc_idx Int, memcpy_idx Int, rc_stat_alloc_idx Int) KbcFnBuf {
+pure fn build_tb_finish_helper(malloc_idx int, memcpy_idx int, rc_stat_alloc_idx int) KbcFnBuf {
     var fb = KbcFnBuf.new_defined("__mir_tb_finish", [K_TY_PTR], [K_TY_PTR])
     let v_tb = 0
     let bb_copy = fb.alloc_bb()
@@ -917,11 +917,11 @@ pure fn build_tb_finish_helper(malloc_idx Int, memcpy_idx Int, rc_stat_alloc_idx
 
 /// CoW uniqueness guard for `Record`/`Tuple` retaining both 0-offset RC & `-16`-offset `MtText` child fields.
 pure fn build_rec_cow_unique_helper(
-    malloc_idx Int,
-    memcpy_idx Int,
-    rc_inc_idx Int,
-    text_rc_inc_idx Int,
-    rc_stat_cow_idx Int
+    malloc_idx int,
+    memcpy_idx int,
+    rc_inc_idx int,
+    text_rc_inc_idx int,
+    rc_stat_cow_idx int
 ) KbcFnBuf {
     var fb = KbcFnBuf.new_defined("__mir_rec_cow_unique", [K_TY_PTR], [K_TY_PTR])
     let v_p = 0
@@ -1070,7 +1070,7 @@ pure fn build_rec_cow_unique_helper(
     fb
 }
 
-pure fn build_os_argv_at(cli_args_blob Int, empty_blob Int, rt KbcRtSyms) KbcFnBuf {
+pure fn build_os_argv_at(cli_args_blob int, empty_blob int, rt KbcRtSyms) KbcFnBuf {
     var fb = KbcFnBuf.new_defined("__mir_os_argv_at", [K_TY_I64], [K_TY_PTR])
     let bb_chk_hi = fb.alloc_bb()
     let bb_ok = fb.alloc_bb()
@@ -1100,7 +1100,7 @@ pure fn build_os_argv_at(cli_args_blob Int, empty_blob Int, rt KbcRtSyms) KbcFnB
     fb
 }
 
-pure fn build_os_getenv_val(getenv_idx Int, empty_blob Int, rt KbcRtSyms) KbcFnBuf {
+pure fn build_os_getenv_val(getenv_idx int, empty_blob int, rt KbcRtSyms) KbcFnBuf {
     var fb = KbcFnBuf.new_defined("__mir_os_getenv_val", [K_TY_PTR], [K_TY_PTR])
     let bb_ok = fb.alloc_bb()
     let bb_nil = fb.alloc_bb()
@@ -1120,7 +1120,7 @@ pure fn build_os_getenv_val(getenv_idx Int, empty_blob Int, rt KbcRtSyms) KbcFnB
     fb
 }
 
-pure fn build_os_getcwd(malloc_idx Int, getcwd_idx Int, rc_stat_alloc_idx Int) KbcFnBuf {
+pure fn build_os_getcwd(malloc_idx int, getcwd_idx int, rc_stat_alloc_idx int) KbcFnBuf {
     var fb = KbcFnBuf.new_defined("__mir_os_getcwd", [], [K_TY_PTR])
     let bb_nil = fb.alloc_bb()
     let bb_ret = fb.alloc_bb()
@@ -1143,7 +1143,7 @@ pure fn build_os_getcwd(malloc_idx Int, getcwd_idx Int, rc_stat_alloc_idx Int) K
 /// Identifies MIR SSA values provably pointing to immortal `.rodata` string literals (`rc = -1`):
 /// `OpConstStr`, copies thereof, and block parameters whose every incoming edge carries an immortal string.
 /// Enables Perceus RC to elide no-op `OpRcInc`/`OpRcDec` calls and `__rc_bp` stack slots on string literals.
-pure fn mir_collect_immortal_str_vals(f MirFunc, cap Int) List[Bool] {
+pure fn mir_collect_immortal_str_vals(f MirFunc, cap int) List[bool] {
     var imm = List.filled(cap, false)
     var bi = 0
     while bi < f.blocks.len() {

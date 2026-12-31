@@ -10,27 +10,27 @@ import std.encoding.json
 import std.verify
 
 // Linear memory i32-aligned state slots in page 0:
-pub const CLIENT_OFF_ACTIVE_BRANCH      Int = 0
-pub const CLIENT_OFF_EXEC_EPOCH         Int = 4
-pub const CLIENT_OFF_ACTIVE_RUN_HASH    Int = 8
-pub const CLIENT_OFF_LIVE_LEN           Int = 12
-pub const CLIENT_OFF_LAST_FLUSH_MS      Int = 16
-pub const CLIENT_OFF_PENDING_DIRTY      Int = 20
-pub const CLIENT_OFF_TOTAL_DELTAS       Int = 24
-pub const CLIENT_OFF_TOTAL_RENDERS      Int = 28
-pub const CLIENT_OFF_ANTI_JOIN_HANDOFFS Int = 32
-pub const CLIENT_OFF_DROPPED_STALE      Int = 36
-pub const CLIENT_OFF_SUBSCRIBERS        Int = 40
-pub const CLIENT_USER_SLOTS_BASE        Int = 64
-pub const CLIENT_USER_SLOTS_MAX         Int = 64
+pub const CLIENT_OFF_ACTIVE_BRANCH      int = 0
+pub const CLIENT_OFF_EXEC_EPOCH         int = 4
+pub const CLIENT_OFF_ACTIVE_RUN_HASH    int = 8
+pub const CLIENT_OFF_LIVE_LEN           int = 12
+pub const CLIENT_OFF_LAST_FLUSH_MS      int = 16
+pub const CLIENT_OFF_PENDING_DIRTY      int = 20
+pub const CLIENT_OFF_TOTAL_DELTAS       int = 24
+pub const CLIENT_OFF_TOTAL_RENDERS      int = 28
+pub const CLIENT_OFF_ANTI_JOIN_HANDOFFS int = 32
+pub const CLIENT_OFF_DROPPED_STALE      int = 36
+pub const CLIENT_OFF_SUBSCRIBERS        int = 40
+pub const CLIENT_USER_SLOTS_BASE        int = 64
+pub const CLIENT_USER_SLOTS_MAX         int = 64
 
 pub record WasmClientConfig {
-    pub coalesce_ms       Int
-    pub anti_join         Bool
-    pub debounce_cards_ms Int
+    pub coalesce_ms       int
+    pub anti_join         bool
+    pub debounce_cards_ms int
 }
 
-pure fn wasm_client_is_obj(v json.JsonValue) Bool {
+pure fn wasm_client_is_obj(v json.JsonValue) bool {
     match v {
         json.JObj(_) => true
         _ => false
@@ -46,7 +46,7 @@ impl WasmClientConfig {
         }
     }
 
-    pub pure fn new(coalesce_ms Int, anti_join Bool, debounce_cards_ms Int) WasmClientConfig {
+    pub pure fn new(coalesce_ms int, anti_join bool, debounce_cards_ms int) WasmClientConfig {
         WasmClientConfig { coalesce_ms, anti_join, debounce_cards_ms }
     }
 
@@ -92,24 +92,24 @@ impl WasmClientConfig {
     }
 }
 
-pure fn cs_load_i32(inout b WasmBuf, off Int) {
+pure fn cs_load_i32(inout b WasmBuf, off int) {
     let clamped = if off < 0 { 0 } else { off }
     b.emit_i32_const(0)
     b.emit_mem_op(OpI32Load, 2, WasmMemOffset.from(clamped))
 }
 
-pure fn cs_store_i32(inout b WasmBuf, off Int) {
+pure fn cs_store_i32(inout b WasmBuf, off int) {
     let clamped = if off < 0 { 0 } else { off }
     b.emit_mem_op(OpI32Store, 2, WasmMemOffset.from(clamped))
 }
 
-pure fn cs_store_const(inout b WasmBuf, off Int, val Int) {
+pure fn cs_store_const(inout b WasmBuf, off int, val int) {
     b.emit_i32_const(0)
     b.emit_i32_const(val)
     cs_store_i32(b, off)
 }
 
-pure fn cs_inc_slot(inout b WasmBuf, off Int) {
+pure fn cs_inc_slot(inout b WasmBuf, off int) {
     b.emit_i32_const(0)
     cs_load_i32(b, off)
     b.emit_i32_const(1)
@@ -117,14 +117,14 @@ pure fn cs_inc_slot(inout b WasmBuf, off Int) {
     cs_store_i32(b, off)
 }
 
-pure fn cs_emit_const_fn(val Int) Bytes {
+pure fn cs_emit_const_fn(val int) Bytes {
     var b = WasmBuf.new()
     b.emit_i32_const(val)
     b.push_op(OpEnd)
     b.finish()
 }
 
-pure fn cs_emit_load_slot_fn(off Int) Bytes {
+pure fn cs_emit_load_slot_fn(off int) Bytes {
     var b = WasmBuf.new()
     cs_load_i32(b, off)
     b.push_op(OpEnd)
@@ -133,7 +133,7 @@ pure fn cs_emit_load_slot_fn(off Int) Bytes {
 
 /// on_snapshot(local 0: branch_id, 1: exec_epoch, 2: committed_run_hash) -> i32 (1 = render now)
 /// Uses extra i32 local 3: `prev_branch`.
-pure fn cs_emit_on_snapshot(anti_join Bool) Bytes {
+pure fn cs_emit_on_snapshot(anti_join bool) Bytes {
     var b = WasmBuf.new()
     let l0 = WasmLocalIdx.from(0)
     let l1 = WasmLocalIdx.from(1)
@@ -191,7 +191,7 @@ pure fn cs_emit_on_snapshot(anti_join Bool) Bytes {
 }
 
 /// on_delta(0: branch_id, 1: run_hash, 2: seq, 3: byte_len, 4: now_ms) -> i32 (1=render, 0=coalesced)
-pure fn cs_emit_on_delta(coalesce_ms Int) Bytes {
+pure fn cs_emit_on_delta(coalesce_ms int) Bytes {
     var b = WasmBuf.new()
     let l0 = WasmLocalIdx.from(0)
     let l1 = WasmLocalIdx.from(1)
@@ -272,7 +272,7 @@ pure fn cs_emit_on_delta(coalesce_ms Int) Bytes {
 }
 
 /// flush_due(0: now_ms) -> i32 (1=flushed, 0=no-op)
-pure fn cs_emit_flush_due(coalesce_ms Int) Bytes {
+pure fn cs_emit_flush_due(coalesce_ms int) Bytes {
     var b = WasmBuf.new()
     let l0 = WasmLocalIdx.from(0)
     cs_load_i32(b, CLIENT_OFF_PENDING_DIRTY)
@@ -367,7 +367,7 @@ pure fn cs_emit_subscribe() Bytes {
 }
 
 pub record WasmClientCompiler {
-    pub version Int
+    pub version int
 }
 
 impl WasmClientCompiler {

@@ -49,7 +49,7 @@ impl DepP3PlanBuilder {
         DepP3PlanBuilder.render_type_for_kernel_d(arena, tid, 0)
     }
 
-    pure fn render_type_for_kernel_d(arena syntax.AstArena, tid syntax.TypeId, depth Int) Text {
+    pure fn render_type_for_kernel_d(arena syntax.AstArena, tid syntax.TypeId, depth int) Text {
         if depth > 32 || !tid.is_some() { return "" }
         let idx = tid.raw() - 1
         if idx < 0 || idx >= arena.types.len() { return "" }
@@ -332,7 +332,7 @@ impl DepP3PlanBuilder {
         en syntax.ExprNode,
         univ_names List[Text],
         inout out List[json.JsonValue],
-        depth Int
+        depth int
     ) {
         if depth > 16 || en.kind.tag() != syntax.ExprKind.ExBinary.tag() { return }
         if en.bin_op.tag() == syntax.BinOpKind.BinAnd.tag() {
@@ -376,9 +376,9 @@ impl DepP3PlanBuilder {
     pure fn collect_eq_hyps_from_expr(
         arena syntax.AstArena,
         eid syntax.ExprId,
-        negated Bool,
+        negated bool,
         inout hyps List[Text],
-        depth Int
+        depth int
     ) {
         if !eid.is_some() || depth > 24 { return }
         let en = match arena_get_expr(arena, eid) {
@@ -416,7 +416,7 @@ impl DepP3PlanBuilder {
         nat_params List[Text],
         inout subst_from List[Text],
         inout subst_to List[Text],
-        depth Int
+        depth int
     ) {
         if !eid.is_some() || depth > 24 { return }
         let ce = match arena_get_expr(arena, eid) {
@@ -452,7 +452,7 @@ impl DepP3PlanBuilder {
         ind_names List[Text],
         inout out List[json.JsonValue],
         inout recs List[DepP3OmittedWitnessRecord],
-        depth Int
+        depth int
     ) {
         if !eid.is_some() || depth > 40 { return }
         let en = match arena_get_expr(arena, eid) {
@@ -579,7 +579,7 @@ impl DepP3PlanBuilder {
         ind_names List[Text],
         inout out List[json.JsonValue],
         inout recs List[DepP3OmittedWitnessRecord],
-        depth Int
+        depth int
     ) {
         if depth > 40 { return }
         var p_names = param_names
@@ -614,7 +614,7 @@ impl DepP3PlanBuilder {
     pure fn collect_nat_theorems_in_fn(
         arena syntax.AstArena,
         d syntax.DeclNode,
-        user_nat Bool,
+        user_nat bool,
         inout out List[json.JsonValue]
     ) {
         if user_nat || attrs_has(d.attrs, "proof.axiom") { return }
@@ -688,7 +688,7 @@ impl DepP3PlanBuilder {
         prog syntax.ProgramNode,
         wf_checks List[DepP3WfCheck],
         sorry_taint SorryTaintReport
-    ) (Text, Bool, List[DepP3InductiveRecord], List[DepP3OmittedWitnessRecord]) {
+    ) (Text, bool, List[DepP3InductiveRecord], List[DepP3OmittedWitnessRecord]) {
         DepP3PlanBuilder.build_plan_json_impl(arena, prog, wf_checks, sorry_taint)
     }
 
@@ -697,7 +697,7 @@ impl DepP3PlanBuilder {
         prog syntax.ProgramNode,
         wf_checks List[DepP3WfCheck],
         sorry_taint SorryTaintReport
-    ) (Text, Bool, List[DepP3InductiveRecord], List[DepP3OmittedWitnessRecord]) {
+    ) (Text, bool, List[DepP3InductiveRecord], List[DepP3OmittedWitnessRecord]) {
         if prog.decls.len() == 0 {
             return ("", false, [], [])
         }

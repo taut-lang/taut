@@ -24,7 +24,7 @@ pub pure fn ext_extract_source_entries(
     }
     let arena = parser.arena
     let aliases = ext_collect_import_aliases(arena, prog.decls)
-    var private_types collections.Map[Text, Bool] = collections.Map.new()
+    var private_types collections.Map[Text, bool] = collections.Map.new()
     let dn = prog.decls.len()
     var i = 0
     while i < dn {
@@ -410,7 +410,7 @@ pub pure fn ext_extract_source_entries(
     Ok(entries)
 }
 
-pure fn ext_is_prod_source(fname Text) Bool {
+pure fn ext_is_prod_source(fname Text) bool {
     if fname.ends_with(".taut") {
         !fname.ends_with("_test.taut")
     } else {
@@ -541,7 +541,7 @@ pub fn api_extract_std(std_root Text, pkg_filter Text) Result[ApiSpec, Text] {
     var pkg_paths List[Text] = []
     ext_collect_pkg_dirs(std_root, "", pkg_names, pkg_paths)
 
-    var all_seen collections.Map[Text, Bool] = collections.Map.new()
+    var all_seen collections.Map[Text, bool] = collections.Map.new()
     var all_entries List[ApiEntry] = []
     var rx_dst List[Text] = []
     var rx_src List[Text] = []

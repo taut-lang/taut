@@ -25,16 +25,16 @@ import taut_compiler.syntax
 fn test_prc_highmir_pcc_dual_kernel_and_l0_spoof_control() {
     let valid_src = """
 pub record Stock {
-    pub avail    Int
-    pub reserved Int
+    pub avail    int
+    pub reserved int
 }
 
-fn take(inout s Stock, n Int) {
+fn take(inout s Stock, n int) {
     s.avail = s.avail - n
     s.reserved = s.reserved + n
 }
 
-pub fn reserve(inout s Stock, n Int)
+pub fn reserve(inout s Stock, n int)
     requires s.avail >= n && n >= 0 && s.reserved >= 0
     ensures s.avail == old(s.avail) - n
     ensures s.reserved == old(s.reserved) + n
@@ -43,7 +43,7 @@ pub fn reserve(inout s Stock, n Int)
     take(s, n)
 }
 
-pub pure fn clamp_non_negative(x Int) Int
+pub pure fn clamp_non_negative(x int) int
     ensures result >= 0
     ensures x < 0 => result == 0
     ensures x >= 0 => result == x
@@ -51,27 +51,27 @@ pub pure fn clamp_non_negative(x Int) Int
     if x < 0 { 0 } else { x }
 }
 
-pub pure fn safe_div_bound(a Int, b Int) Int
+pub pure fn safe_div_bound(a int, b int) int
     requires a >= 0 && b > 0
     ensures result >= 0 && result <= a
 {
     a / b
 }
 
-pub pure fn signed_div(a Int, b Int) Int
+pub pure fn signed_div(a int, b int) int
     requires b != 0
     ensures result == a / b
 {
     a / b
 }
 
-pub pure fn wrap_add_u8(a UInt8, b UInt8) UInt8
+pub pure fn wrap_add_u8(a u8, b u8) u8
     ensures result >= 0 && result <= 255
 {
     wrapping { a + b }
 }
 
-pub pure fn binary_search(xs List[Int], target Int) Int
+pub pure fn binary_search(xs List[int], target int) int
     ensures result == -1 || (result >= 0 && result < len(xs))
 {
     var lo = 0
@@ -121,7 +121,7 @@ pub pure fn binary_search(xs List[Int], target Int) Int
 
     // L0-Spoof Negative Control #1: compromised L0 stamps a buggy function's arithmetic `AmProvedNsw`!
     let spoof_src = """
-pub pure fn spoof_bad_clamp(x Int) Int
+pub pure fn spoof_bad_clamp(x int) int
     ensures result >= 0
 {
     x - 1
@@ -172,7 +172,7 @@ pub pure fn spoof_bad_clamp(x Int) Int
 
     // L0-Spoof Negative Control #2: narrow checked `UInt8` overflow stamped `AmProvedNuw` STILL rejected!
     let u8_bad_src = """
-pub pure fn bad_u8_add(a UInt8, b UInt8) UInt8
+pub pure fn bad_u8_add(a u8, b u8) u8
     ensures result >= 0
 {
     a + b
@@ -192,7 +192,7 @@ pub pure fn bad_u8_add(a UInt8, b UInt8) UInt8
 fn test_prc_4table_source_feedback_and_case1_to_case2_loop_fallback() {
     // 1. Case 1 -> Case 2: loop WITHOUT `invariant` fails closed with actionable `VcInvariantInit` + line number
     let no_inv_loop = """
-pub pure fn bsearch_no_inv(xs List[Int], target Int) Int
+pub pure fn bsearch_no_inv(xs List[int], target int) int
     ensures result == -1 || (result >= 0 && result < len(xs))
 {
     var lo = 0
@@ -222,7 +222,7 @@ pub pure fn bsearch_no_inv(xs List[Int], target Int) Int
 
     // 2. 4-Table Human-First Diagnostics on a branched division-by-zero bug (`BranchOrigin` + `VcDivZero` + `MirVar -> SrcVar`)
     let div_bug_src = """
-pub pure fn branch_div_buggy(x Int, d Int) Int
+pub pure fn branch_div_buggy(x int, d int) int
     ensures result >= -1000000
 {
     if x > 0 {
@@ -271,7 +271,7 @@ fn test_prc_mutation_audit_with_omega_equivalent_mutant_filter() {
     // 1. Complete spec (`clamp_non_negative`): `x < 0` -> `x <= 0` MUST be classified `MutEquivalent` by Lean `omega`,
     //    and all non-equivalent mutants MUST be `MutKilled` (100% effective kill rate, 0 weak-spec survivors)!
     let strong_src = """
-pub pure fn clamp_non_negative(x Int) Int
+pub pure fn clamp_non_negative(x int) int
     ensures result >= 0
     ensures x < 0 => result == 0
     ensures x >= 0 => result == x
@@ -304,7 +304,7 @@ pub pure fn clamp_non_negative(x Int) Int
 
     // 2. Weak spec (`clamp_weak` with only `ensures result >= 0`): `const_0` MUST surface as `MutSurvivedWeakSpec`!
     let weak_src = """
-pub pure fn clamp_weak(x Int) Int
+pub pure fn clamp_weak(x int) int
     ensures result >= 0
 {
     if x < 0 { 0 } else { x }
@@ -335,16 +335,16 @@ pub pure fn clamp_weak(x Int) Int
 fn test_prc_5way_differential_oracle_tdiv_parity_and_p0_negative_control() {
     let core_src = """
 pub record Stock {
-    pub avail    Int
-    pub reserved Int
+    pub avail    int
+    pub reserved int
 }
 
-fn take(inout s Stock, n Int) {
+fn take(inout s Stock, n int) {
     s.avail = s.avail - n
     s.reserved = s.reserved + n
 }
 
-pub fn reserve(inout s Stock, n Int)
+pub fn reserve(inout s Stock, n int)
     requires s.avail >= n && n >= 0 && s.reserved >= 0
     ensures s.avail == old(s.avail) - n
     ensures s.reserved == old(s.reserved) + n
@@ -352,7 +352,7 @@ pub fn reserve(inout s Stock, n Int)
     take(s, n)
 }
 
-pub pure fn clamp_non_negative(x Int) Int
+pub pure fn clamp_non_negative(x int) int
     ensures result >= 0
     ensures x < 0 => result == 0
     ensures x >= 0 => result == x
@@ -360,27 +360,27 @@ pub pure fn clamp_non_negative(x Int) Int
     if x < 0 { 0 } else { x }
 }
 
-pub pure fn signed_div(a Int, b Int) Int
+pub pure fn signed_div(a int, b int) int
     requires b != 0
     ensures result == a / b
 {
     a / b
 }
 
-pub pure fn signed_rem(a Int, b Int) Int
+pub pure fn signed_rem(a int, b int) int
     requires b != 0
     ensures result == a % b
 {
     a % b
 }
 
-pub pure fn wrap_add_u8(a UInt8, b UInt8) UInt8
+pub pure fn wrap_add_u8(a u8, b u8) u8
     ensures result >= 0 && result <= 255
 {
     wrapping { a + b }
 }
 
-pub pure fn binary_search(xs List[Int], target Int) Int
+pub pure fn binary_search(xs List[int], target int) int
     ensures result == -1 || (result >= 0 && result < len(xs))
 {
     var lo = 0
@@ -421,7 +421,7 @@ pub pure fn binary_search(xs List[Int], target Int) Int
     .replace_all("    ensures s.avail == old(s.avail) - n\n", "")
     .replace_all("    ensures s.reserved == old(s.reserved) + n\n", "")
     let taut_harness = "import std.os.io\nimport std.text\n" ++ stage0_src ++ """
-pub fn main() Int {
+pub fn main() int {
     // 1. Exact negative-dividend Int.tdiv / Int.tmod boundary parity (`-7 / 2 == -3`, NOT `-4`!)
     let d1 = signed_div(-7, 2)
     let d2 = signed_div(7, -2)
@@ -436,7 +436,7 @@ pub fn main() Int {
     let c1 = clamp_non_negative(-5)
     let c2 = clamp_non_negative(0)
     let c3 = clamp_non_negative(42)
-    let w1 = wrap_add_u8(250u8, 10u8).as(Int)
+    let w1 = wrap_add_u8(250u8, 10u8).as(int)
     assert c1 == 0 && c2 == 0 && c3 == 42 && w1 == 4
     io.println("OUT:" ++ text.from_int(c1))
     io.println("OUT:" ++ text.from_int(c2))
@@ -510,12 +510,12 @@ pub fn main() Int {
 @test
 fn test_prc_counterexample_to_test_synthesis_buggy_fails_fixed_passes() {
     let buggy_src = """
-pub pure fn clamp_non_negative(x Int) Int {
+pub pure fn clamp_non_negative(x int) int {
     x - 1
 }
 """
     let fixed_src = """
-pub pure fn clamp_non_negative(x Int) Int {
+pub pure fn clamp_non_negative(x int) int {
     if x < 0 { 0 } else { x }
 }
 """
@@ -580,7 +580,7 @@ fn test_prd_cli_positive_verify_pcc_spec_mutate_diff_oracle_and_json() {
     }
     let ok_path = loader.PathUtil.join(tmp_dir, "prd_contracted.taut")
     let ok_src = """
-pub pure fn clamp(x Int, lo Int, hi Int) Int
+pub pure fn clamp(x int, lo int, hi int) int
     requires lo <= hi
     ensures result >= lo && result <= hi
     ensures x < lo => result == lo
@@ -590,7 +590,7 @@ pub pure fn clamp(x Int, lo Int, hi Int) Int
     if x < lo { lo } else if x > hi { hi } else { x }
 }
 
-pub pure fn abs_i64(x Int) Int
+pub pure fn abs_i64(x int) int
     requires x >= -1000000 && x <= 1000000
     ensures result >= 0
     ensures x < 0 => result == -x
@@ -599,14 +599,14 @@ pub pure fn abs_i64(x Int) Int
     if x < 0 { -x } else { x }
 }
 
-pub pure fn safe_div(a Int, b Int) Int
+pub pure fn safe_div(a int, b int) int
     requires a >= -1000000 && a <= 1000000 && b != 0
     ensures result == a / b
 {
     a / b
 }
 
-pub pure fn max_u8(a UInt8, b UInt8) UInt8
+pub pure fn max_u8(a u8, b u8) u8
     ensures result >= a && result >= b && (result == a || result == b)
 {
     if a >= b { a } else { b }
@@ -710,7 +710,7 @@ fn test_prd_neg1_source_diag_and_branch_trace() {
     // 1a. Broken `ensures` / arithmetic bug -> 4-table source diagnostic + original user var `val`
     let bug_ens_path = loader.PathUtil.join(tmp_dir, "bug_ensures.taut")
     let bug_ens_src = """
-pub pure fn clamp_buggy(val Int) Int
+pub pure fn clamp_buggy(val int) int
     ensures result >= 0
     ensures val < 0 => result == 0
 {
@@ -749,7 +749,7 @@ pub pure fn clamp_buggy(val Int) Int
     // 1b. Branched div-by-zero -> `branch path:` + original vars `amount`, `denom`
     let bug_div_path = loader.PathUtil.join(tmp_dir, "bug_div.taut")
     let bug_div_src = """
-pub pure fn split_ratio(amount Int, denom Int) Int
+pub pure fn split_ratio(amount int, denom int) int
     ensures result >= -1000000
 {
     if amount > 0 {
@@ -784,7 +784,7 @@ fn test_prd_neg2_spec_mutate_weak_and_vacuous() {
     }
     let weak_path = loader.PathUtil.join(tmp_dir, "weak_spec.taut")
     let weak_src = """
-pub pure fn clamp_weak(x Int) Int
+pub pure fn clamp_weak(x int) int
     ensures result >= 0
 {
     if x < 0 { 0 } else { x }
@@ -810,7 +810,7 @@ pub pure fn clamp_weak(x Int) Int
     assert TautcDriver.run_argv(["check", "--spec-mutate", weak_path]) != 0
 
     let vacuous_path = loader.PathUtil.join(tmp_dir, "vacuous.taut")
-    assert fs.write(vacuous_path, "pub pure fn bare(x Int) Int { x + 1 }\n").is_ok()
+    assert fs.write(vacuous_path, "pub pure fn bare(x int) int { x + 1 }\n").is_ok()
     assert TautcDriver.run_argv(["check", "--spec-mutate", vacuous_path]) != 0
     remove_temp_dir_best_effort(tmp_dir)
 }
@@ -831,7 +831,7 @@ fn test_prd_neg3_emit_cex_test_file_and_stdout() {
     assert fs.mkdir_all(bug_dir) && fs.mkdir_all(cex_dir) && fs.mkdir_all(impl_dir) && fs.mkdir_all(fix_dir)
     let bug_ens_path = loader.PathUtil.join(bug_dir, "bug_ensures.taut")
     let bug_ens_src = """
-pub pure fn clamp_buggy(val Int) Int
+pub pure fn clamp_buggy(val int) int
     ensures result >= 0
     ensures val < 0 => result == 0
 {
@@ -864,7 +864,7 @@ pub pure fn clamp_buggy(val Int) Int
     let impl_bug_path = loader.PathUtil.join(bug_dir, "impl_bug.taut")
     assert fs.write(
         impl_bug_path,
-        "pub pure fn zero_neg(val Int) Int\n    ensures val < 0 => result == 0\n{\n    val + 10\n}\n"
+        "pub pure fn zero_neg(val int) int\n    ensures val < 0 => result == 0\n{\n    val + 10\n}\n"
     ).is_ok()
     let impl_cex_out = loader.PathUtil.join(impl_dir, "impl_cex_test.taut")
     assert TautcDriver.run_argv(["check", "--verify-pcc", "--emit-cex-test", impl_cex_out, impl_bug_path]) != 0
@@ -915,7 +915,7 @@ fn test_prd_neg4_invalid_solver_and_unsupported_construct() {
         }
     }
     let sample_path = loader.PathUtil.join(tmp_dir, "sample.taut")
-    assert fs.write(sample_path, "pub pure fn id_x(x Int) Int\n    ensures result == x\n{\n    x\n}\n").is_ok()
+    assert fs.write(sample_path, "pub pure fn id_x(x int) int\n    ensures result == x\n{\n    x\n}\n").is_ok()
 
     assert TautcDriver.run_argv(["check", "--verify-pcc", "--pcc-solver", "bogus", sample_path]) == 2
     assert TautcDriver.run_argv(["check", "--verify-pcc", "--pcc-solver", "z3", sample_path]) == 2
@@ -923,7 +923,7 @@ fn test_prd_neg4_invalid_solver_and_unsupported_construct() {
     let unsup_path = loader.PathUtil.join(tmp_dir, "unsup_loop.taut")
     assert fs.write(
         unsup_path,
-        "pub pure fn no_inv(n Int) Int\n    requires n >= 0\n    ensures result >= 0\n{\n    var i = 0\n    while i < n { i = i + 1 }\n    i\n}\n"
+        "pub pure fn no_inv(n int) int\n    requires n >= 0\n    ensures result >= 0\n{\n    var i = 0\n    while i < n { i = i + 1 }\n    i\n}\n"
     ).is_ok()
     var v_opts = CompileOptions.default()
     v_opts.verify_pcc = true
@@ -937,7 +937,7 @@ fn test_prd_neg4_invalid_solver_and_unsupported_construct() {
     let lin_path = loader.PathUtil.join(tmp_dir, "bad_linear.taut")
     assert fs.write(
         lin_path,
-        "@linear\npub record Tok { pub v Int }\n@mem.consume\npub fn drop_tok(t Tok) Int { t.v }\npub fn bad_lin(t Tok) Int { let a = drop_tok(t); let b = drop_tok(t); a + b }\n"
+        "@linear\npub record Tok { pub v int }\n@mem.consume\npub fn drop_tok(t Tok) int { t.v }\npub fn bad_lin(t Tok) int { let a = drop_tok(t); let b = drop_tok(t); a + b }\n"
     ).is_ok()
     assert TautcDriver.run_argv(["check", "--verify-pcc", lin_path]) != 0
     remove_temp_dir_best_effort(tmp_dir)

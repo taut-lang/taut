@@ -15,10 +15,10 @@ import std.mem
 import std.verify
 
 // --- 1. Reusable Refined Domain Types ---
-pub alias Epoch    = Int64 where self >= 0
-pub alias BranchId = Int64 where self >= 1
-pub alias Year     = Int   where 1 <= self && self <= 9999
-pub alias Month    = Int   where 1 <= self && self <= 12
+pub alias Epoch    = i64 where self >= 0
+pub alias BranchId = i64 where self >= 1
+pub alias Year     = int   where 1 <= self && self <= 9999
+pub alias Month    = int   where 1 <= self && self <= 12
 
 // --- 2. Deadlock-Free Lock Ordering Lattice ---
 @lock.lattice
@@ -31,7 +31,7 @@ pub enum DastKernelLocks {
 
 // --- 3. Hot-Path `@mem.no_heap` Fencing & Pure Kernel Predicates ---
 @mem.no_heap
-pub pure fn is_epoch_fenced(worker_epoch Epoch, auth_epoch Epoch) Bool {
+pub pure fn is_epoch_fenced(worker_epoch Epoch, auth_epoch Epoch) bool {
     worker_epoch == auth_epoch
 }
 
@@ -55,7 +55,7 @@ pub pure fn next_branch(cur BranchId) BranchId
     DastKernelLocks.EffectProxyLock,
     DastKernelLocks.ReceiptAuditLock
 )
-pub fn fenced_dispatch_score(worker_epoch Epoch, auth_epoch Epoch, tokens Int) Int {
+pub fn fenced_dispatch_score(worker_epoch Epoch, auth_epoch Epoch, tokens int) int {
     if is_epoch_fenced(worker_epoch, auth_epoch) {
         tokens
     } else {
@@ -68,13 +68,13 @@ pub fn fenced_dispatch_score(worker_epoch Epoch, auth_epoch Epoch, tokens Int) I
 @evolve.requires_cap("reconcile", "fenced_epoch_v1")
 @evolve.requires_cap("reconcile", "branch_turn_dag")
 pub record AttemptBudget {
-    @evolve.field(1) amount     Int64 where self > 0
+    @evolve.field(1) amount     i64 where self > 0
     @evolve.field(2) audit_note Option[Text] = None
 }
 
 @evolve.archive
 pub record LegacyZeroBudget {
-    original_amount Int64 where self == 0
+    original_amount i64 where self == 0
 }
 
 @evolve.migration(entity = "AttemptBudget", from = "v1", to = "v2", down = downgrade_budget)
@@ -125,12 +125,12 @@ pub enum TurnDagReject {
 }
 
 pub record DastFencedTurnDAG {
-    auth_epoch      Int
-    active_branch   Int
-    w1_epoch        Int
-    w1_branch       Int
-    stale_proxy_hit Bool
-    branch_polluted Bool
+    auth_epoch      int
+    active_branch   int
+    w1_epoch        int
+    w1_branch       int
+    stale_proxy_hit bool
+    branch_polluted bool
 }
 
 pub pure fn init_turn_dag() DastFencedTurnDAG {
@@ -152,8 +152,8 @@ pub pure fn turn_dag_cross_branch_events(s DastFencedTurnDAG) List[TurnDagEvent]
     [Worker2Takeover, UserInterrupt, ValidWorker1Proxy, CrossBranchWrite]
 }
 
-pub pure fn no_stale_proxy_call(s DastFencedTurnDAG) Bool { !s.stale_proxy_hit }
-pub pure fn no_cross_branch_pollution(s DastFencedTurnDAG) Bool { !s.branch_polluted }
+pub pure fn no_stale_proxy_call(s DastFencedTurnDAG) bool { !s.stale_proxy_hit }
+pub pure fn no_cross_branch_pollution(s DastFencedTurnDAG) bool { !s.branch_polluted }
 
 @verify.model_check(
     name = "safe_turn_dag",
@@ -222,11 +222,11 @@ pub enum DualFenceReject {
 }
 
 pub record DastAttemptDualFence {
-    cancelled      Bool
-    hold_active    Bool
-    outcome        Int
-    external_calls Int
-    revived_cancel Bool
+    cancelled      bool
+    hold_active    bool
+    outcome        int
+    external_calls int
+    revived_cancel bool
 }
 
 pub pure fn init_dual_fence() DastAttemptDualFence {
@@ -248,9 +248,9 @@ pub pure fn dual_fence_revive_events(s DastAttemptDualFence) List[DualFenceEvent
     [AdmitAttempt, UserCancel, CrashToUnknown, SettleLateReceipt, SettleNormal, ReviveOnLateReceipt]
 }
 
-pub pure fn no_duplicate_external_effect(s DastAttemptDualFence) Bool { s.external_calls <= 1 }
-pub pure fn no_revive_cancelled(s DastAttemptDualFence) Bool { !s.revived_cancel }
-pub pure fn hold_kept_while_unknown(s DastAttemptDualFence) Bool { s.outcome != 2 || s.hold_active }
+pub pure fn no_duplicate_external_effect(s DastAttemptDualFence) bool { s.external_calls <= 1 }
+pub pure fn no_revive_cancelled(s DastAttemptDualFence) bool { !s.revived_cancel }
+pub pure fn hold_kept_while_unknown(s DastAttemptDualFence) bool { s.outcome != 2 || s.hold_active }
 
 @verify.model_check(
     name = "safe_dual_fence",
@@ -367,13 +367,13 @@ pub record OutboundChannelSink {
 }
 
 // --- 8. Executable Stackless Async Kernel Pipeline (Cranelift JIT + LLVM AOT) ---
-pub async fn run_fenced_turn(worker_epoch Epoch, auth_epoch Epoch, tokens Int) Int {
+pub async fn run_fenced_turn(worker_epoch Epoch, auth_epoch Epoch, tokens int) int {
     let admitted = yield_val(fenced_dispatch_score(worker_epoch, auth_epoch, tokens)).await
     let settled = yield_val(admitted * 2).await
     settled
 }
 
-pub fn main() Int {
+pub fn main() int {
     // 1. Atomic `mutate` on LeaseState (Interrupt: branch 1->2, epoch 1->2) with Perceus unique reuse
     var lease LeaseState = LeaseState { branch_id = 1, exec_epoch = 1 }
     let snapshot_before LeaseState = lease

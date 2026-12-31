@@ -2,31 +2,31 @@
 // Provenance: Clean-room MIT Taut port of CWE-404 (resource leak) & CWE-415 (double-free) prevention via linear types.
 // License: MIT
 
-pub alias TxnErrCode = Int where self == 1 || self == 2
+pub alias TxnErrCode = int where self == 1 || self == 2
 
 pub const ERR_WRITE_FAILED TxnErrCode = 1
 pub const ERR_VALIDATION_FAILED TxnErrCode = 2
 
 @linear pub record FileTxn {
-    fd Int
-    written Int
+    fd int
+    written int
 }
 
 impl FileTxn {
-    pub pure fn begin(fd Int, written Int) FileTxn
+    pub pure fn begin(fd int, written int) FileTxn
         ensures result.fd == fd && result.written == written
     {
         FileTxn { fd = fd, written = written }
     }
 
-    pub fn commit(self) Result[Int, TxnErrCode]
+    pub fn commit(self) Result[int, TxnErrCode]
         requires self.fd >= 0 && 0 <= self.written && self.written <= 1048576
         ensures match result { Ok(n) => n == self.written, Err(_) => false }
     {
         Ok(self.written)
     }
 
-    pub fn rollback(self, err TxnErrCode) Result[Int, TxnErrCode]
+    pub fn rollback(self, err TxnErrCode) Result[int, TxnErrCode]
         ensures match result { Ok(_) => false, Err(e) => e == err }
     {
         Err(err)
@@ -34,7 +34,7 @@ impl FileTxn {
 }
 
 // Every branch MUST consume `tx` exactly once (no leak on early error, no double-close).
-pub fn execute_file_txn(fd Int, bytes Int, disk_ok Bool, valid Bool) Result[Int, TxnErrCode]
+pub fn execute_file_txn(fd int, bytes int, disk_ok bool, valid bool) Result[int, TxnErrCode]
     requires fd >= 0 && 0 <= bytes && bytes <= 1048576
     ensures (disk_ok && valid) => match result { Ok(n) => n == bytes, Err(_) => false }
     ensures (!disk_ok || !valid) => match result { Ok(_) => false, Err(_) => true }
@@ -49,7 +49,7 @@ pub fn execute_file_txn(fd Int, bytes Int, disk_ok Bool, valid Bool) Result[Int,
     tx.commit()
 }
 
-pub fn main() Int {
+pub fn main() int {
     assert match execute_file_txn(3, 512, true, true) { Ok(n) => n == 512, Err(_) => false }
     assert match execute_file_txn(3, 512, false, true) { Err(e) => e == ERR_WRITE_FAILED, _ => false }
     assert match execute_file_txn(3, 512, true, false) { Err(e) => e == ERR_VALIDATION_FAILED, _ => false }

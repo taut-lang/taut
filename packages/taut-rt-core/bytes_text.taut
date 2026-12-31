@@ -12,7 +12,7 @@ import std.ffi
 @verify.checkfree
 @verify.unique_result
 @ffi.export
-pub pure fn taut_rt_core_bytes_words(n_bytes Int, extra Int) Int
+pub pure fn taut_rt_core_bytes_words(n_bytes int, extra int) int
     requires 0 <= n_bytes && n_bytes <= 1073741824
     requires 0 <= extra && extra <= 8
     ensures (n_bytes + extra == 0) => result == 1
@@ -27,7 +27,7 @@ pub pure fn taut_rt_core_bytes_words(n_bytes Int, extra Int) Int
 @verify.checkfree
 @verify.unique_result
 @ffi.export
-pub pure fn taut_rt_core_next_bytes_cap(cur_cap Int, min_needed Int) Int
+pub pure fn taut_rt_core_next_bytes_cap(cur_cap int, min_needed int) int
     requires 0 <= cur_cap && cur_cap <= 1073741824
     requires 1 <= min_needed && min_needed <= 1073741824
     ensures (cur_cap >= 536870912) => result == 1073741824
@@ -51,7 +51,7 @@ pub pure fn taut_rt_core_next_bytes_cap(cur_cap Int, min_needed Int) Int
 @verify.checkfree
 @verify.unique_result
 @ffi.export
-pub pure fn taut_rt_core_utf8_char_len(lead Int) Int
+pub pure fn taut_rt_core_utf8_char_len(lead int) int
     requires 0 <= lead && lead <= 255
     ensures result == (if lead < 128 {
         1
@@ -83,7 +83,7 @@ pub pure fn taut_rt_core_utf8_char_len(lead Int) Int
 @verify.checkfree
 @verify.unique_result
 @ffi.export
-pub pure fn taut_rt_core_raw_alloc_size(req Int) Int
+pub pure fn taut_rt_core_raw_alloc_size(req int) int
     requires req <= 68719476736
     ensures (req < 1) => result == 1
     ensures (req >= 1) => result == req

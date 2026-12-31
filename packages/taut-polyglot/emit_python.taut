@@ -13,7 +13,7 @@ pure fn py_emit_rc_predecls(b text.TextBuilder, params List[AbiParam]) {
     }
 }
 
-pure fn py_emit_arg_unpack(b text.TextBuilder, p AbiParam, idx Int) {
+pure fn py_emit_arg_unpack(b text.TextBuilder, p AbiParam, idx int) {
     let pname = sanitize_ident(p.name)
     let arg_expr = "args[" ++ idx.to_text() ++ "]"
     match p.ty.kind {
@@ -208,7 +208,7 @@ pure fn py_emit_ret_box(b text.TextBuilder, ret AbiType, res_var Text) {
     }
 }
 
-pure fn py_param_needs_cleanup(kind AbiTypeKind) Bool {
+pure fn py_param_needs_cleanup(kind AbiTypeKind) bool {
     match kind {
         TyText => true
         TyBytes => true

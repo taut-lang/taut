@@ -16,8 +16,8 @@ pub record FreezeRuleViolation {
     pub symbol_name Text
     pub message     Text
     pub hint        Text
-    pub line        Int
-    pub col         Int
+    pub line        int
+    pub col         int
 }
 
 impl FreezeRuleViolation {
@@ -46,15 +46,15 @@ impl FreezeRuleViolation {
 }
 
 pub record ParallelFreezeReport {
-    pub parallel_safe         Bool
-    pub decls_checked         Int
-    pub fns_checked           Int
+    pub parallel_safe         bool
+    pub decls_checked         int
+    pub fns_checked           int
     pub violations            List[FreezeRuleViolation]
-    pub rule_violation_counts List[Int]
+    pub rule_violation_counts List[int]
 }
 
 impl ParallelFreezeReport {
-    pub pure fn count_for_rule(self, rule FreezeRuleKind) Int
+    pub pure fn count_for_rule(self, rule FreezeRuleKind) int
         ensures result >= 0
     {
         let idx = rule.rule_id().raw() - 1
@@ -95,7 +95,7 @@ impl ParallelFreezeReport {
 
 pub record ParallelFreezeChecker {}
 
-pure fn freeze_type_is_inferred_or_missing(arena syntax.AstArena, tid syntax.TypeId) Bool {
+pure fn freeze_type_is_inferred_or_missing(arena syntax.AstArena, tid syntax.TypeId) bool {
     if !tid.is_some() {
         return true
     }
@@ -112,7 +112,7 @@ pure fn freeze_type_is_inferred_or_missing(arena syntax.AstArena, tid syntax.Typ
     }
 }
 
-pure fn freeze_type_contains_inferred(arena syntax.AstArena, tid syntax.TypeId, depth Int) Bool {
+pure fn freeze_type_contains_inferred(arena syntax.AstArena, tid syntax.TypeId, depth int) bool {
     if depth > 12 || !tid.is_some() {
         return false
     }
@@ -151,7 +151,7 @@ pure fn freeze_add_violation(
     hint Text,
     sp syntax.Span,
     inout violations List[FreezeRuleViolation],
-    inout counts List[Int]
+    inout counts List[int]
 ) {
     violations.push(FreezeRuleViolation {
             rule = rule, severity = sev, symbol_name = sym, message = msg
@@ -168,7 +168,7 @@ pure fn freeze_check_generics_closed(
     sym Text,
     sev FreezeSeverity,
     inout violations List[FreezeRuleViolation],
-    inout counts List[Int]
+    inout counts List[int]
 ) {
     var si = 0
     while si < d.type_param_splices.len() {
@@ -214,8 +214,8 @@ pure fn freeze_scan_expr(
     fn_sym Text,
     sev FreezeSeverity,
     inout violations List[FreezeRuleViolation],
-    inout counts List[Int],
-    depth Int
+    inout counts List[int],
+    depth int
 ) {
     if !eid.is_some() || depth > 40 {
         return
@@ -284,8 +284,8 @@ pure fn freeze_scan_stmts(
     fn_sym Text,
     sev FreezeSeverity,
     inout violations List[FreezeRuleViolation],
-    inout counts List[Int],
-    depth Int
+    inout counts List[int],
+    depth int
 ) {
     if depth > 40 {
         return
@@ -325,10 +325,10 @@ pure fn freeze_check_fn_sig_and_body(
     arena syntax.AstArena,
     d syntax.DeclNode,
     qual_name Text,
-    is_method Bool,
+    is_method bool,
     sev FreezeSeverity,
     inout violations List[FreezeRuleViolation],
-    inout counts List[Int]
+    inout counts List[int]
 ) {
     // Rule 1: Explicit parameter & return types (no inferred signatures)
     var pi = 0
@@ -366,7 +366,7 @@ impl ParallelFreezeChecker {
     pub pure fn check_parallel_freeze_rules(
         arena syntax.AstArena,
         prog syntax.ProgramNode,
-        strict Bool
+        strict bool
     ) ParallelFreezeReport
         ensures result.rule_violation_counts.len() == 8
     {

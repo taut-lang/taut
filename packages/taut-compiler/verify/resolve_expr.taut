@@ -46,7 +46,7 @@ pure fn bitfield_record_repr_name(arena syntax.AstArena, rec_name Text) Text {
     ""
 }
 
-pure fn l0_expr_is_embed_const(arena syntax.AstArena, eid syntax.ExprId, lens List[EmbedLenEntry]) Bool {
+pure fn l0_expr_is_embed_const(arena syntax.AstArena, eid syntax.ExprId, lens List[EmbedLenEntry]) bool {
     match arena_get_expr(arena, eid) {
         Some(ln) => if ln.kind.tag() == syntax.ExprKind.ExIdent.tag() {
             var i = 0
@@ -95,7 +95,7 @@ pure fn int_lit_suffix_type_head(raw Text) Text {
 }
 
 impl Resolver {
-    pure fn check_expr(inout self, arena syntax.AstArena, owner Text, eid syntax.ExprId, depth Int) SemTypeId {
+    pure fn check_expr(inout self, arena syntax.AstArena, owner Text, eid syntax.ExprId, depth int) SemTypeId {
         if depth > VERIFY_MAX_DEPTH {
             return self.types.ty_unknown()
         }
@@ -296,61 +296,68 @@ impl Resolver {
                 }
                 if !is_dot_type_prop {
                     var is_scalar_const = false
-                    match resolve_scalar_assoc_const_lhs(self.types, self.syms, arena, en.lhs, en.text) {
-                        Some(sct) => {
-                            is_scalar_const = true
-                            res = sct
+                    match arena_get_expr(arena, en.lhs) {
+                        Some(ln) => {
+                            if ln.kind.tag() == syntax.ExprKind.ExIdent.tag() && self.syms.lookup(ln.text).is_none() {
+                                match resolve_scalar_assoc_const_type(self.types, ln.text, en.text) {
+                                    Some(sct) => {
+                                        is_scalar_const = true
+                                        res = sct
+                                    }
+                                    None => {}
+                                }
+                            }
                         }
                         None => {}
                     }
                     if !is_scalar_const {
-                        let rty_id = self.check_expr(arena, owner, en.lhs, v_inc(depth))
-                        let rty = self.types.get(rty_id)
-                        if rty.kind.tag() == TyKind.TyRecord.tag() {
-                            match self.types.find_record(strip_generic_inst_args(rty.name)) {
-                                Some(rec) => {
-                                    var found = false
-                                    var fi = 0
-                                    while fi < rec.fields.len() {
-                                        let fld = rec.fields[fi]
-                                        if fld.name == en.text {
-                                            found = true
-                                            res = fld.ty
-                                            // D-63 E0235: enforce package-private field visibility when external record accessed outside impl
-                                            if rec.is_external && fld.vis.tag() != syntax.VisKind.VisPub.tag()
-                                                && owner != rec.name {
-                                                self.add_diag(
-                                                    DiagCode.E0235,
-                                                    "field `" ++ en.text ++ "` of record `" ++ rec.name ++ "` is package-private",
-                                                    "mark the field `pub` or expose a public accessor method",
-                                                    en.span
-                                                )
-                                            }
-                                            break
+                    let rty_id = self.check_expr(arena, owner, en.lhs, v_inc(depth))
+                    let rty = self.types.get(rty_id)
+                    if rty.kind.tag() == TyKind.TyRecord.tag() {
+                        match self.types.find_record(strip_generic_inst_args(rty.name)) {
+                            Some(rec) => {
+                                var found = false
+                                var fi = 0
+                                while fi < rec.fields.len() {
+                                    let fld = rec.fields[fi]
+                                    if fld.name == en.text {
+                                        found = true
+                                        res = fld.ty
+                                        // D-63 E0235: enforce package-private field visibility when external record accessed outside impl
+                                        if rec.is_external && fld.vis.tag() != syntax.VisKind.VisPub.tag()
+                                            && owner != rec.name {
+                                            self.add_diag(
+                                                DiagCode.E0235,
+                                                "field `" ++ en.text ++ "` of record `" ++ rec.name ++ "` is package-private",
+                                                "mark the field `pub` or expose a public accessor method",
+                                                en.span
+                                            )
                                         }
-                                        fi = v_inc(fi)
+                                        break
                                     }
-                                    if !found {
-                                        self.add_diag(
-                                            DiagCode.E0206,
-                                            "unknown field `" ++ en.text ++ "` on record `" ++ rec.name ++ "`",
-                                            "",
-                                            en.span
-                                        )
-                                        res = self.types.ty_error()
-                                    }
+                                    fi = v_inc(fi)
                                 }
-                                None => {}
+                                if !found {
+                                    self.add_diag(
+                                        DiagCode.E0206,
+                                        "unknown field `" ++ en.text ++ "` on record `" ++ rec.name ++ "`",
+                                        "",
+                                        en.span
+                                    )
+                                    res = self.types.ty_error()
+                                }
                             }
-                        } else if rty.kind.tag() == TyKind.TyEnum.tag() {
-                            if self.has_std_proof && rty.name == "Fin" && en.text == "val" {
-                                res = self.types.lookup_named_type("Nat")
-                            } else if self.has_std_proof && rty.name == "Fin" && en.text == "is_lt" {
-                                res = self.types.ty_bool()
-                            } else {
-                                res = rty_id
-                            }
+                            None => {}
                         }
+                    } else if rty.kind.tag() == TyKind.TyEnum.tag() {
+                        if self.has_std_proof && rty.name == "Fin" && en.text == "val" {
+                            res = self.types.lookup_named_type("Nat")
+                        } else if self.has_std_proof && rty.name == "Fin" && en.text == "is_lt" {
+                            res = self.types.ty_bool()
+                        } else {
+                            res = rty_id
+                        }
+                    }
                     }
                 }
             }
@@ -549,7 +556,7 @@ impl Resolver {
         res
     }
 
-    pure fn stmt_list_diverges_resolved(self, arena syntax.AstArena, stmts List[syntax.StmtId], depth Int) Bool {
+    pure fn stmt_list_diverges_resolved(self, arena syntax.AstArena, stmts List[syntax.StmtId], depth int) bool {
         if depth > 64 { return false }
         var i = 0
         while i < stmts.len() {
@@ -574,7 +581,7 @@ impl Resolver {
         false
     }
 
-    pure fn expr_diverges_resolved(self, arena syntax.AstArena, eid syntax.ExprId, depth Int) Bool {
+    pure fn expr_diverges_resolved(self, arena syntax.AstArena, eid syntax.ExprId, depth int) bool {
         if depth > 64 || !eid.is_some() { return false }
         let en = match arena_get_expr(arena, eid) {
             Some(n) => n
@@ -620,7 +627,7 @@ impl Resolver {
         eid syntax.ExprId,
         en syntax.ExprNode,
         expected_ret_ty SemTypeId,
-        depth Int
+        depth int
     ) SemTypeId {
         match self.check_alg_method_call(arena, owner, eid, en, expected_ret_ty, depth) { Some(at) => { return at } None => {} }
         if en.text == "offset_of" {
@@ -893,7 +900,7 @@ impl Resolver {
         eid syntax.ExprId,
         en syntax.ExprNode,
         expected_ret_ty SemTypeId,
-        depth Int
+        depth int
     ) SemTypeId {
         let arg_tys = self.check_alg_call_args(arena, owner, en, depth)
         match arena_get_expr(arena, en.lhs) {
@@ -955,7 +962,7 @@ impl Resolver {
         self.types.ty_unknown()
     }
 
-    pure fn check_match_expr(inout self, arena syntax.AstArena, owner Text, en syntax.ExprNode, depth Int) SemTypeId {
+    pure fn check_match_expr(inout self, arena syntax.AstArena, owner Text, en syntax.ExprNode, depth int) SemTypeId {
         let scrut_id = self.check_expr(arena, owner, en.lhs, v_inc(depth))
         let scrut_t = self.types.get(scrut_id)
         var has_wild = false
@@ -1083,8 +1090,8 @@ impl Resolver {
         scrut_t Ty,
         sp syntax.Span,
         inout covered List[Text],
-        inout has_wild Bool,
-        depth Int
+        inout has_wild bool,
+        depth int
     ) {
         if depth > 24 || !pid.is_some() {
             return
@@ -1191,7 +1198,7 @@ impl Resolver {
         sc ScopeId,
         pid syntax.PatId,
         expected_ty SemTypeId,
-        depth Int
+        depth int
     ) {
         if depth > 24 || !pid.is_some() {
             return

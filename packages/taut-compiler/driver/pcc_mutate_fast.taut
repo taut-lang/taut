@@ -15,11 +15,11 @@ import taut_compiler.mir
 import taut_compiler.syntax
 import taut_verify_pure as tv
 
-const PROBE_SCALAR_SEEDS [Int; 12] = [0, 1, -1, 2, -2, 7, -7, 10, -10, 42, 100, -100]
-const PROBE_U8_SEEDS [Int; 9] = [0, 1, 2, 10, 127, 128, 200, 250, 255]
-const PROBE_REC_VALS [Int; 6] = [0, 1, 2, -1, 5, 10]
+const PROBE_SCALAR_SEEDS [int; 12] = [0, 1, -1, 2, -2, 7, -7, 10, -10, 42, 100, -100]
+const PROBE_U8_SEEDS [int; 9] = [0, 1, 2, 10, 127, 128, 200, 250, 255]
+const PROBE_REC_VALS [int; 6] = [0, 1, 2, -1, 5, 10]
 
-@ffi.repr(UInt8)
+@ffi.repr(u8)
 @derive(Eq, EnumName)
 pub enum SpecStrength {
     SpecStrong  = 0
@@ -52,9 +52,9 @@ impl MutWitness {
 
 record ExtEvalState {
     status    MirEvalStatus
-    ret_val   Int
-    rec_out   List[Int]
-    list_out  List[Int]
+    ret_val   int
+    rec_out   List[int]
+    list_out  List[int]
 }
 
 impl ExtEvalState {
@@ -62,7 +62,7 @@ impl ExtEvalState {
         ExtEvalState { status = st, ret_val = 0, rec_out = [], list_out = [] }
     }
 
-    pure fn ok(ret_val Int, rec_out List[Int], list_out List[Int]) ExtEvalState {
+    pure fn ok(ret_val int, rec_out List[int], list_out List[int]) ExtEvalState {
         ExtEvalState { status = MirEvalStatus.EvOk, ret_val, rec_out, list_out }
     }
 }
@@ -79,8 +79,8 @@ impl PccMutateFast {
         SpecAstSlicer.extract_scoped_source(src, fn_name)
     }
 
-    pure fn clone_ints(xs List[Int]) List[Int] {
-        var out List[Int] = []
+    pure fn clone_ints(xs List[int]) List[int] {
+        var out List[int] = []
         var i = 0
         while i < len(xs) {
             out.push(xs[i])
@@ -89,7 +89,7 @@ impl PccMutateFast {
         out
     }
 
-    pure fn ints_equal(a List[Int], b List[Int]) Bool {
+    pure fn ints_equal(a List[int], b List[int]) bool {
         if len(a) != len(b) { return false }
         var i = 0
         while i < len(a) {
@@ -99,7 +99,7 @@ impl PccMutateFast {
         true
     }
 
-    pure fn format_int_list(xs List[Int]) Text {
+    pure fn format_int_list(xs List[int]) Text {
         let b = text.TextBuilder.new()
         b.push("[")
         var i = 0
@@ -112,7 +112,7 @@ impl PccMutateFast {
         b.finish()
     }
 
-    pure fn format_record_vals(rec mir.MirRecordDef, vals List[Int]) Text {
+    pure fn format_record_vals(rec mir.MirRecordDef, vals List[int]) Text {
         let b = text.TextBuilder.new()
         b.push(rec.name)
         b.push("{")
@@ -128,14 +128,14 @@ impl PccMutateFast {
         b.finish()
     }
 
-    pure fn set_val(inout vals List[Int], vid mir.MirValId, v Int) {
+    pure fn set_val(inout vals List[int], vid mir.MirValId, v int) {
         let idx = vid.raw()
         if idx < 0 { return }
         while len(vals) <= idx { vals.push(0) }
         if idx < len(vals) { vals[idx] = v }
     }
 
-    pure fn get_val(vals List[Int], vid mir.MirValId) Int {
+    pure fn get_val(vals List[int], vid mir.MirValId) int {
         let idx = vid.raw()
         if idx >= 0 && idx < len(vals) { vals[idx] } else { 0 }
     }
@@ -145,20 +145,20 @@ impl PccMutateFast {
     pure fn eval_mir_ext(
         m mir.MirModule,
         f mir.MirFunc,
-        scalar_args List[Int],
-        rec_init List[Int],
-        list_init List[Int],
-        call_depth Int
+        scalar_args List[int],
+        rec_init List[int],
+        list_init List[int],
+        call_depth int
     ) ExtEvalState {
         if call_depth > 6 || len(f.blocks) == 0 || len(scalar_args) != len(f.params) {
             return ExtEvalState.trap(MirEvalStatus.EvUnsupported)
         }
-        var vals List[Int] = []
-        var locals List[Int] = []
-        var local_ptr List[Int] = []
-        var cow_local List[Int] = []
+        var vals List[int] = []
+        var locals List[int] = []
+        var local_ptr List[int] = []
+        var cow_local List[int] = []
         var rec_fields = PccMutateFast.clone_ints(rec_init)
-        var list_pool List[List[Int]] = [PccMutateFast.clone_ints(list_init)]
+        var list_pool List[List[int]] = [PccMutateFast.clone_ints(list_init)]
         var inout_rec_lid = -1
         var list_lid = -1
         var li = 0
@@ -255,7 +255,7 @@ impl PccMutateFast {
                         }
                     }
                     mir.MirOpKind.OpListNew => {
-                        var nl List[Int] = []
+                        var nl List[int] = []
                         var ai = 0
                         while ai < len(ins.args) {
                             nl.push(PccMutateFast.get_val(vals, ins.args[ai]))
@@ -321,7 +321,7 @@ impl PccMutateFast {
                             return ExtEvalState.trap(MirEvalStatus.EvUnsupported)
                         }
                         let cf = m.funcs[cidx]
-                        var cargs List[Int] = []
+                        var cargs List[int] = []
                         var ai = 0
                         while ai < len(ins.args) {
                             cargs.push(PccMutateFast.get_val(vals, ins.args[ai]))
@@ -455,12 +455,12 @@ impl PccMutateFast {
     pure fn select_list_for_expr(
         a syntax.AstArena,
         eid syntax.ExprId,
-        list_now List[Int],
-        list_old List[Int],
-        in_old Bool,
-        list_binds List[(Text, Bool)],
-        val_ret_list Bool
-    ) List[Int] {
+        list_now List[int],
+        list_old List[int],
+        in_old bool,
+        list_binds List[(Text, bool)],
+        val_ret_list bool
+    ) List[int] {
         if in_old { return list_old }
         match tv.arena_get_expr(a, eid) {
             Some(en) => {
@@ -489,7 +489,7 @@ impl PccMutateFast {
             if d.kind.tag() == syntax.DeclKind.DkFn.tag() && d.name == fn_name
                 && d.is_pure && len(d.body) == 1 && d.ret_ty.is_some() {
                 let rti = d.ret_ty.raw() - 1
-                if rti >= 0 && rti < a.types.len() && tv.canonical_prim_type_name(a.types[rti].name) == "Bool" {
+                if rti >= 0 && rti < len(a.types) && tv.canonical_prim_type_name(a.types[rti].name) == "Bool" {
                     return Some(d)
                 }
             }
@@ -501,28 +501,28 @@ impl PccMutateFast {
     pure fn eval_contract_int_ext(
         a syntax.AstArena,
         eid syntax.ExprId,
-        vals List[(Text, Int)],
-        old_vals List[(Text, Int)],
-        list_now List[Int],
-        list_old List[Int],
-        in_old Bool,
-        d Int
-    ) Option[Int] {
+        vals List[(Text, int)],
+        old_vals List[(Text, int)],
+        list_now List[int],
+        list_old List[int],
+        in_old bool,
+        d int
+    ) Option[int] {
         PccMutateFast.eval_contract_int_bound(a, eid, vals, old_vals, list_now, list_old, in_old, [], false, d)
     }
 
     pure fn eval_contract_int_bound(
         a syntax.AstArena,
         eid syntax.ExprId,
-        vals List[(Text, Int)],
-        old_vals List[(Text, Int)],
-        list_now List[Int],
-        list_old List[Int],
-        in_old Bool,
-        list_binds List[(Text, Bool)],
-        val_ret_list Bool,
-        d Int
-    ) Option[Int] {
+        vals List[(Text, int)],
+        old_vals List[(Text, int)],
+        list_now List[int],
+        list_old List[int],
+        in_old bool,
+        list_binds List[(Text, bool)],
+        val_ret_list bool,
+        d int
+    ) Option[int] {
         if d > 28 || !eid.is_some() { return None }
         let en = tv.arena_get_expr(a, eid) ?? return None
         let nd = d_inc(d)
@@ -634,28 +634,28 @@ impl PccMutateFast {
     pure fn eval_contract_bool_ext(
         a syntax.AstArena,
         eid syntax.ExprId,
-        vals List[(Text, Int)],
-        old_vals List[(Text, Int)],
-        list_now List[Int],
-        list_old List[Int],
-        in_old Bool,
-        d Int
-    ) Option[Bool] {
+        vals List[(Text, int)],
+        old_vals List[(Text, int)],
+        list_now List[int],
+        list_old List[int],
+        in_old bool,
+        d int
+    ) Option[bool] {
         PccMutateFast.eval_contract_bool_bound(a, eid, vals, old_vals, list_now, list_old, in_old, [], false, d)
     }
 
     pure fn eval_contract_bool_bound(
         a syntax.AstArena,
         eid syntax.ExprId,
-        vals List[(Text, Int)],
-        old_vals List[(Text, Int)],
-        list_now List[Int],
-        list_old List[Int],
-        in_old Bool,
-        list_binds List[(Text, Bool)],
-        val_ret_list Bool,
-        d Int
-    ) Option[Bool] {
+        vals List[(Text, int)],
+        old_vals List[(Text, int)],
+        list_now List[int],
+        list_old List[int],
+        in_old bool,
+        list_binds List[(Text, bool)],
+        val_ret_list bool,
+        d int
+    ) Option[bool] {
         if d > 28 || !eid.is_some() { return None }
         let en = tv.arena_get_expr(a, eid) ?? return None
         let nd = d_inc(d)
@@ -668,7 +668,7 @@ impl PccMutateFast {
                     if len(pd.params) == len(en.args) && len(pd.body) == 1 {
                         let st0 = tv.arena_get_stmt(a, pd.body[0]) ?? return None
                         if st0.kind.tag() == syntax.StmtKind.StExpr.tag() && st0.expr.is_some() {
-                            var nb List[(Text, Bool)] = []
+                            var nb List[(Text, bool)] = []
                             var pi = 0
                             while pi < len(pd.params) && pi < len(en.args) {
                                 var is_now = !in_old
@@ -747,12 +747,12 @@ impl PccMutateFast {
     pure fn check_clauses_all_true_mode(
         a syntax.AstArena,
         clauses List[syntax.ExprId],
-        vals List[(Text, Int)],
-        old_vals List[(Text, Int)],
-        list_now List[Int],
-        list_old List[Int],
-        val_ret_list Bool
-    ) Bool {
+        vals List[(Text, int)],
+        old_vals List[(Text, int)],
+        list_now List[int],
+        list_old List[int],
+        val_ret_list bool
+    ) bool {
         var i = 0
         while i < len(clauses) {
             if PccMutateFast.eval_contract_bool_bound(a, clauses[i], vals, old_vals, list_now, list_old, false, [], val_ret_list, 0) != Some(true) {
@@ -766,12 +766,12 @@ impl PccMutateFast {
     pure fn any_clause_false_mode(
         a syntax.AstArena,
         clauses List[syntax.ExprId],
-        vals List[(Text, Int)],
-        old_vals List[(Text, Int)],
-        list_now List[Int],
-        list_old List[Int],
-        val_ret_list Bool
-    ) Bool {
+        vals List[(Text, int)],
+        old_vals List[(Text, int)],
+        list_now List[int],
+        list_old List[int],
+        val_ret_list bool
+    ) bool {
         var i = 0
         while i < len(clauses) {
             if PccMutateFast.eval_contract_bool_bound(a, clauses[i], vals, old_vals, list_now, list_old, false, [], val_ret_list, 0) == Some(false) {
@@ -785,11 +785,11 @@ impl PccMutateFast {
     pure fn check_clauses_all_true(
         a syntax.AstArena,
         clauses List[syntax.ExprId],
-        vals List[(Text, Int)],
-        old_vals List[(Text, Int)],
-        list_now List[Int],
-        list_old List[Int]
-    ) Bool {
+        vals List[(Text, int)],
+        old_vals List[(Text, int)],
+        list_now List[int],
+        list_old List[int]
+    ) bool {
         var i = 0
         while i < len(clauses) {
             if PccMutateFast.eval_contract_bool_ext(a, clauses[i], vals, old_vals, list_now, list_old, false, 0) != Some(true) {
@@ -803,11 +803,11 @@ impl PccMutateFast {
     pure fn any_clause_false(
         a syntax.AstArena,
         clauses List[syntax.ExprId],
-        vals List[(Text, Int)],
-        old_vals List[(Text, Int)],
-        list_now List[Int],
-        list_old List[Int]
-    ) Bool {
+        vals List[(Text, int)],
+        old_vals List[(Text, int)],
+        list_now List[int],
+        list_old List[int]
+    ) bool {
         var i = 0
         while i < len(clauses) {
             if PccMutateFast.eval_contract_bool_ext(a, clauses[i], vals, old_vals, list_now, list_old, false, 0) == Some(false) {
@@ -818,8 +818,8 @@ impl PccMutateFast {
         false
     }
 
-    pure fn build_rec_probes(n_fields Int) List[List[Int]] {
-        var out List[List[Int]] = []
+    pure fn build_rec_probes(n_fields int) List[List[int]] {
+        var out List[List[int]] = []
         if n_fields == 2 {
             out.push([2, 1]); out.push([1, 2]); out.push([0, 5]); out.push([5, 0])
             out.push([10, 2]); out.push([7, 7]); out.push([-2, 5]); out.push([5, -2])
@@ -834,7 +834,7 @@ impl PccMutateFast {
         out
     }
 
-    pure fn build_list_probes() List[List[Int]] {
+    pure fn build_list_probes() List[List[int]] {
         [[3, 1, 2], [2, 1], [1, 2], [5, 2, 1], [1, 3, 2], [5, 2], [0, 3], [7, 0], [10, 1, 4], [-2, 5]]
     }
 
@@ -877,7 +877,7 @@ impl PccMutateFast {
                     while k < len(c2) && evals < 256 {
                         evals = d_inc(evals)
                         let pvals = if len(f.params) == 1 { [c0[i]] } else if len(f.params) == 2 { [c0[i], c1[j]] } else { [c0[i], c1[j], c2[k]] }
-                        var bds List[(Text, Int)] = []
+                        var bds List[(Text, int)] = []
                         var bi = 0
                         while bi < len(f.params) && bi < len(pvals) {
                             bds.push((f.params[bi].name, pvals[bi]))
@@ -920,7 +920,7 @@ impl PccMutateFast {
                 let rv = rprobes[ri]
                 var si = 0
                 while si < len(sp) {
-                    var old_bds List[(Text, Int)] = []
+                    var old_bds List[(Text, int)] = []
                     var fi = 0
                     while fi < len(rec.field_names) && fi < len(rv) {
                         old_bds.push((f.params[0].name ++ "." ++ rec.field_names[fi], rv[fi]))
@@ -937,7 +937,7 @@ impl PccMutateFast {
                             return Some("concrete trap on " ++ PccMutateFast.format_record_vals(rec, rv))
                         }
                         if ev.status.tag() == MirEvalStatus.EvOk.tag() {
-                            var post_bds List[(Text, Int)] = []
+                            var post_bds List[(Text, int)] = []
                             fi = 0
                             while fi < len(rec.field_names) && fi < len(ev.rec_out) {
                                 post_bds.push((f.params[0].name ++ "." ++ rec.field_names[fi], ev.rec_out[fi]))
@@ -971,7 +971,7 @@ impl PccMutateFast {
                 let lv = lprobes[li]
                 var ti = 0
                 while ti < len(tprobes) {
-                    var old_bds List[(Text, Int)] = []
+                    var old_bds List[(Text, int)] = []
                     let sargs = if len(f.params) == 2 {
                         old_bds.push((f.params[1].name, tprobes[ti]))
                         [1, tprobes[ti]]
@@ -1043,7 +1043,7 @@ impl PccMutateFast {
                     while k < len(c2) && evals < 256 {
                         evals = d_inc(evals)
                         let pvals = if len(ofn.params) == 1 { [c0[i]] } else if len(ofn.params) == 2 { [c0[i], c1[j]] } else { [c0[i], c1[j], c2[k]] }
-                        var bds List[(Text, Int)] = []
+                        var bds List[(Text, int)] = []
                         let ib = text.TextBuilder.new()
                         var bi = 0
                         while bi < len(ofn.params) && bi < len(pvals) {
@@ -1087,7 +1087,7 @@ impl PccMutateFast {
                 let rv = rprobes[ri]
                 var si = 0
                 while si < len(sp) {
-                    var old_bds List[(Text, Int)] = []
+                    var old_bds List[(Text, int)] = []
                     var fi = 0
                     while fi < len(rec.field_names) && fi < len(rv) {
                         old_bds.push((ofn.params[0].name ++ "." ++ rec.field_names[fi], rv[fi]))
@@ -1129,7 +1129,7 @@ impl PccMutateFast {
                 let lv = lprobes[li]
                 var ti = 0
                 while ti < len(tprobes) {
-                    var old_bds List[(Text, Int)] = []
+                    var old_bds List[(Text, int)] = []
                     let sargs = if len(ofn.params) == 2 {
                         old_bds.push((ofn.params[1].name, tprobes[ti]))
                         [1, tprobes[ti]]

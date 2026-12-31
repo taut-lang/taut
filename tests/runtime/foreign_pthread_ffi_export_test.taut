@@ -13,33 +13,33 @@ import std.testing
 @target(os = "macos")
 extern "C" {
     fn pthread_create(
-        out_tid MutPtr[UInt64],
+        out_tid MutPtr[u64],
         attr Ptr[CVoid],
         start Ptr[CVoid],
         arg MutPtr[CVoid],
     ) CInt
-    fn pthread_join(tid UInt64, out_ret MutPtr[MutPtr[CVoid]]) CInt
-    fn taut_rt_live_objects() Int
+    fn pthread_join(tid u64, out_ret MutPtr[MutPtr[CVoid]]) CInt
+    fn taut_rt_live_objects() int
     fn taut_rc_dec(ptr MutPtr[CVoid])
 }
 
 @target(os = "linux")
 extern "C" {
     fn pthread_create(
-        out_tid MutPtr[UInt64],
+        out_tid MutPtr[u64],
         attr Ptr[CVoid],
         start Ptr[CVoid],
         arg MutPtr[CVoid],
     ) CInt
-    fn pthread_join(tid UInt64, out_ret MutPtr[MutPtr[CVoid]]) CInt
-    fn taut_rt_live_objects() Int
+    fn pthread_join(tid u64, out_ret MutPtr[MutPtr[CVoid]]) CInt
+    fn taut_rt_live_objects() int
     fn taut_rc_dec(ptr MutPtr[CVoid])
 }
 
 pub record ForeignWorkItem {
-    pub id     Int
+    pub id     int
     pub label  Text
-    pub nums   List[Int]
+    pub nums   List[int]
     pub tags   List[Text]
     pub raw    Bytes
 }
@@ -47,7 +47,7 @@ pub record ForeignWorkItem {
 /// Real `@ffi.export` Taut entrypoint called directly by foreign C `pthread`s (not M:N tasks!).
 /// Allocates, mutates, CoW-clones, and drops hundreds of RC objects per invocation.
 @ffi.export("taut_e2e_foreign_pthread_workload")
-pub fn e2e_foreign_pthread_workload(seed Int, rounds Int) Int
+pub fn e2e_foreign_pthread_workload(seed int, rounds int) int
     requires rounds >= 0
 {
     var checksum = 0
@@ -56,7 +56,7 @@ pub fn e2e_foreign_pthread_workload(seed Int, rounds Int) Int
         invariant 0 <= r && r <= rounds
     {
         let label = "ft_" ++ seed.to_text() ++ "_r" ++ r.to_text()
-        var nums List[Int] = [seed, r, seed + r, label.len()]
+        var nums List[int] = [seed, r, seed + r, label.len()]
         // Trigger Perceus CoW clone on shared List[Int]
         let shared_nums = nums
         nums.push(seed * 3 + r)
@@ -67,7 +67,7 @@ pub fn e2e_foreign_pthread_workload(seed Int, rounds Int) Int
         while bi < 16
             invariant 0 <= bi && bi <= 16
         {
-            raw.push(((seed + r + bi) & 255).as(UInt8))
+            raw.push(((seed + r + bi) & 255).as(u8))
             bi += 1
         }
         let item = ForeignWorkItem {
@@ -84,33 +84,33 @@ pub fn e2e_foreign_pthread_workload(seed Int, rounds Int) Int
 }
 
 fn foreign_pthread_trampoline(arg MutPtr[CVoid]) MutPtr[CVoid] {
-    let seed = arg.as(USize).wrapping_as(Int)
+    let seed = arg.as(usize).wrapping_as(int)
     // Two back-to-back `@ffi.export` calls on the same foreign pthread (lazy init + steady-state reuse)
     let c1 = e2e_foreign_pthread_workload(seed, 80)
     let c2 = e2e_foreign_pthread_workload(seed + 1000, 40)
     let total = c1 + c2
-    total.wrapping_as(USize).as(MutPtr[CVoid])
+    total.wrapping_as(usize).as(MutPtr[CVoid])
 }
 
-fn run_foreign_wave(wave Int, n_threads Int) Int
+fn run_foreign_wave(wave int, n_threads int) int
     requires n_threads >= 0
 {
-    var tids List[UInt64] = []
+    var tids List[u64] = []
     var k = 0
     while k < n_threads
         invariant 0 <= k && k <= n_threads
     {
-        var tid UInt64 = 0u64
+        var tid u64 = 0u64
         let seed = wave * 100 + k + 1
         let rc = unsafe {
             pthread_create(
                 MutPtr.of(tid),
                 0usize.as(Ptr[CVoid]),
                 c_fn_ptr(foreign_pthread_trampoline),
-                seed.wrapping_as(USize).as(MutPtr[CVoid]),
+                seed.wrapping_as(usize).as(MutPtr[CVoid]),
             )
         }
-        testing.assert_eq_int(rc.as(Int), 0, "foreign pthread_create succeeded")
+        testing.assert_eq_int(rc.as(int), 0, "foreign pthread_create succeeded")
         tids.push(tid)
         k += 1
     }
@@ -121,8 +121,8 @@ fn run_foreign_wave(wave Int, n_threads Int) Int
     {
         var ret = 0usize.as(MutPtr[CVoid])
         let rc_j = unsafe { pthread_join(tids[j], MutPtr.of(ret)) }
-        testing.assert_eq_int(rc_j.as(Int), 0, "foreign pthread_join succeeded")
-        let v = ret.as(USize).wrapping_as(Int)
+        testing.assert_eq_int(rc_j.as(int), 0, "foreign pthread_join succeeded")
+        let v = ret.as(usize).wrapping_as(int)
         testing.assert_true(v > 0, "foreign pthread returned positive checksum")
         sum += v
         j += 1

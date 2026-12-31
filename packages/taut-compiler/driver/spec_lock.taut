@@ -22,7 +22,7 @@ import taut_verify_pure as tv
 pub const SPEC_LOCK_FORMAT Text = "taut-spec-lock-v1"
 pub const SPEC_LOCK_ERR_CODE Text = "E0795"
 
-@ffi.repr(UInt8)
+@ffi.repr(u8)
 @derive(Eq, EnumName)
 pub enum SpecLockViolationKind {
     ViolContractModified = 0
@@ -60,10 +60,10 @@ pub record SpecLockEntry {
     pub invariants_c List[Text]
     pub decreases_c  List[Text]
     pub where_c      List[Text]
-    pub allow_count  Int
-    pub assume_count Int
-    pub unsafe_count Int
-    pub line         Int
+    pub allow_count  int
+    pub assume_count int
+    pub unsafe_count int
+    pub line         int
     pub spec_sha256  Text
 }
 
@@ -192,8 +192,8 @@ impl SpecLockEntry {
 pub record SpecLockViolation {
     pub fn_name      Text
     pub kind         SpecLockViolationKind
-    pub line         Int
-    pub col          Int
+    pub line         int
+    pub col          int
     pub expected_sha Text
     pub actual_sha   Text
     pub detail       Text
@@ -201,9 +201,9 @@ pub record SpecLockViolation {
 }
 
 pub record SpecLockCheckResult {
-    pub ok            Bool
-    pub locked_count  Int
-    pub checked_count Int
+    pub ok            bool
+    pub locked_count  int
+    pub checked_count int
     pub violations    List[SpecLockViolation]
 }
 
@@ -307,7 +307,7 @@ pub record SpecLockFile {
 }
 
 impl SpecLockFile {
-    pure fn text_lt(a Text, b Text) Bool {
+    pure fn text_lt(a Text, b Text) bool {
         let na = a.len()
         let nb = b.len()
         let m = if na < nb { na } else { nb }
@@ -406,10 +406,10 @@ impl SpecLockFile {
     pure fn scan_expr_escapes(
         arena syntax.AstArena,
         eid syntax.ExprId,
-        inout assume_c Int,
-        inout unsafe_c Int,
+        inout assume_c int,
+        inout unsafe_c int,
         inout invs List[Text],
-        depth Int
+        depth int
     ) {
         if !eid.is_some() || depth > 40 {
             return
@@ -482,10 +482,10 @@ impl SpecLockFile {
     pure fn scan_stmts_escapes(
         arena syntax.AstArena,
         stmts List[syntax.StmtId],
-        inout assume_c Int,
-        inout unsafe_c Int,
+        inout assume_c int,
+        inout unsafe_c int,
         inout invs List[Text],
-        depth Int
+        depth int
     ) {
         if depth > 40 { return }
         let nd = d_inc(depth)

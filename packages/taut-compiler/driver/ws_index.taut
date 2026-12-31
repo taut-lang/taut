@@ -11,12 +11,12 @@ record WsSymTable {
     renames             List[PrivRename]
     mod_sym_idx         taut_verify_pure.StrPairIndex
     sym_name_idx        taut_verify_pure.StrIndex
-    sym_buckets         List[List[Int]]
+    sym_buckets         List[List[int]]
     rename_idx          taut_verify_pure.StrPairIndex
     rename_mod_idx      taut_verify_pure.StrIndex
-    has_any_private     Bool
+    has_any_private     bool
     first_priv_mod      Text
-    has_multi_priv_mods Bool
+    has_multi_priv_mods bool
 }
 
 impl WsSymTable {
@@ -35,11 +35,11 @@ impl WsSymTable {
         }
     }
 
-    pure fn find_sym_in_mod(self, mod_key Text, sym_name Text) Int {
+    pure fn find_sym_in_mod(self, mod_key Text, sym_name Text) int {
         self.mod_sym_idx.get(mod_key, sym_name)
     }
 
-    pure fn find_sym_other_mod_idx(self, cur_mod Text, sym_name Text) Int {
+    pure fn find_sym_other_mod_idx(self, cur_mod Text, sym_name Text) int {
         let bidx = self.sym_name_idx.get(sym_name)
         if bidx < 0 || bidx >= self.sym_buckets.len() {
             return -1
@@ -76,7 +76,7 @@ impl WsSymTable {
         ""
     }
 
-    pure fn has_foreign_private_candidates(self, cur_mod Text) Bool {
+    pure fn has_foreign_private_candidates(self, cur_mod Text) bool {
         self.has_any_private && (self.has_multi_priv_mods || self.first_priv_mod != cur_mod)
     }
 
@@ -88,7 +88,7 @@ impl WsSymTable {
         ""
     }
 
-    pure fn has_rename_for_mod(self, mod_key Text) Bool {
+    pure fn has_rename_for_mod(self, mod_key Text) bool {
         self.rename_mod_idx.get(mod_key) >= 0
     }
 
@@ -111,8 +111,8 @@ impl WsSymTable {
         entry_mod_key Text,
         mod_key Text,
         sym_name Text,
-        is_pub Bool
-    ) Result[Bool, Text] {
+        is_pub bool
+    ) Result[bool, Text] {
         if sym_name.is_empty() || sym_name == "main" {
             return Ok(true)
         }
@@ -166,7 +166,7 @@ impl WsSymTable {
         mod_key Text,
         arena syntax.AstArena,
         prog syntax.ProgramNode
-    ) Result[Bool, Text] {
+    ) Result[bool, Text] {
         var i = 0
         while i < prog.decls.len() {
             let did = prog.decls[i].raw()
@@ -204,11 +204,11 @@ impl WsSymTable {
 
 /// Pre-indexed O(1) per-declaration local-binding lookup built lazily in ONE arena pass per file.
 record WsDeclLocalsIndex {
-    built     Bool
-    starts    List[Int]
-    ends      List[Int]
+    built     bool
+    starts    List[int]
+    ends      List[int]
     locals    List[taut_verify_pure.StrIndex]
-    last_slot Int
+    last_slot int
 }
 
 impl WsDeclLocalsIndex {
@@ -216,7 +216,7 @@ impl WsDeclLocalsIndex {
         WsDeclLocalsIndex { built = false, starts = [], ends = [], locals = [], last_slot = 0 }
     }
 
-    pure fn find_slot(starts List[Int], ends List[Int], pos Int) Int
+    pure fn find_slot(starts List[int], ends List[int], pos int) int
         ensures result >= -1
     {
         var lo = 0
@@ -255,8 +255,8 @@ impl WsDeclLocalsIndex {
             return
         }
         self.built = true
-        var starts List[Int] = []
-        var ends List[Int] = []
+        var starts List[int] = []
+        var ends List[int] = []
         var locals List[taut_verify_pure.StrIndex] = []
         var pi = 0
         while pi < prog.decls.len() {
@@ -352,7 +352,7 @@ impl WsDeclLocalsIndex {
         self.last_slot = 0
     }
 
-    pure fn find_enclosing_slot(inout self, pos Int) Int {
+    pure fn find_enclosing_slot(inout self, pos int) int {
         let n = self.starts.len()
         if n == 0 {
             return -1
@@ -374,7 +374,7 @@ impl WsDeclLocalsIndex {
         slot
     }
 
-    pure fn has_local_at(inout self, arena syntax.AstArena, prog syntax.ProgramNode, pos Int, name Text) Bool {
+    pure fn has_local_at(inout self, arena syntax.AstArena, prog syntax.ProgramNode, pos int, name Text) bool {
         self.ensure_built(arena, prog)
         let slot = self.find_enclosing_slot(pos)
         if slot >= 0 && slot < self.locals.len() {

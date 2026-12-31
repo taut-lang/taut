@@ -8,19 +8,19 @@ import std.text
 
 /// Complete hosted-mode stack promotion plan for `KbcEmitter`.
 pub record MirStackPromoPlan {
-    pub promo_val      List[Bool]
-    pub list_const_len List[Int]
-    pub skip_cow_vals  List[Bool]
+    pub promo_val      List[bool]
+    pub list_const_len List[int]
+    pub skip_cow_vals  List[bool]
 }
 
-const MIR_STACK_LIST_MAX_LEN Int = 128
+const MIR_STACK_LIST_MAX_LEN int = 128
 
-pure fn mir_is_stack_promo_float_list_ty(ty MirType) Bool {
+pure fn mir_is_stack_promo_float_list_ty(ty MirType) bool {
     ty.kind.tag() == MirTypeKind.MtList.tag()
         && mir_canonical_prim_name(ty.elem_name).match("Float32" | "Float" | "Float64")
 }
 
-pure fn mir_term_mentions_val(tm MirTerm, vr Int) Bool {
+pure fn mir_term_mentions_val(tm MirTerm, vr int) bool {
     if tm.cond.is_some() && tm.cond.raw() == vr { return true }
     if tm.ret_val.is_some() && tm.ret_val.raw() == vr { return true }
     var i = 0
@@ -41,9 +41,9 @@ pure fn mir_term_mentions_val(tm MirTerm, vr Int) Bool {
 pure fn mir_audit_stack_list_direct_uses(
     m MirModule,
     mf MirFunc,
-    vr Int,
-    def_b Int
-) (Bool, Int, Bool) {
+    vr int,
+    def_b int
+) (bool, int, bool) {
     var store_lid = -1
     var store_cnt = 0
     var has_direct_read = false
@@ -99,13 +99,13 @@ pure fn mir_audit_stack_list_direct_uses(
 pure fn mir_audit_stack_float_list_val(
     m MirModule,
     mf MirFunc,
-    vr Int,
-    def_b Int,
-    idom List[Int],
-    cap Int
-) (Bool, Int) {
+    vr int,
+    def_b int,
+    idom List[int],
+    cap int
+) (bool, int) {
     let (ok_dir, store_lid_raw, has_direct_read) = mir_audit_stack_list_direct_uses(m, mf, vr, def_b)
-    let store_lid Int = store_lid_raw
+    let store_lid int = store_lid_raw
     if !ok_dir {
         return (false, -1)
     }
@@ -203,14 +203,14 @@ pure fn mir_audit_stack_float_list_val(
 pure fn mir_audit_stack_list_cow_and_load_uses(
     m MirModule,
     mf MirFunc,
-    is_addr_v List[Bool],
-    is_cow_v List[Bool],
-    is_load_v List[Bool],
-    load_bb List[Int],
-    load_ii List[Int],
-    has_cow Bool,
-    cap Int
-) Bool {
+    is_addr_v List[bool],
+    is_cow_v List[bool],
+    is_load_v List[bool],
+    load_bb List[int],
+    load_ii List[int],
+    has_cow bool,
+    cap int
+) bool {
     var bi = 0
     while bi < mf.blocks.len() {
         let blk = mf.blocks[bi]
@@ -276,7 +276,7 @@ pure fn mir_audit_stack_list_cow_and_load_uses(
 /// MVS alias-freedom check: proves `ld_v` loaded at `(l_bb, l_ii)` is consumed in the same block
 /// with ZERO intervening `OpCowEnsureUnique` or `OpListSet` mutations (so `let snap = buf; buf[0] = x; snap[0]`
 /// ALWAYS fails closed to heap!).
-pure fn mir_load_unmutated_until(blk MirBlock, l_bb Int, l_ii Int, use_bb Int, use_ii Int) Bool {
+pure fn mir_load_unmutated_until(blk MirBlock, l_bb int, l_ii int, use_bb int, use_ii int) bool {
     if l_bb != use_bb || l_ii < 0 || use_ii <= l_ii {
         return false
     }
@@ -294,10 +294,10 @@ pure fn mir_load_unmutated_until(blk MirBlock, l_bb Int, l_ii Int, use_bb Int, u
 pure fn mir_analyze_stack_float_lists(
     m MirModule,
     mf MirFunc,
-    cap Int,
-    inout promo List[Bool],
-    inout list_const_len List[Int],
-    inout skip_cow List[Bool]
+    cap int,
+    inout promo List[bool],
+    inout list_const_len List[int],
+    inout skip_cow List[bool]
 ) {
     let (const_has, const_vals) = mir_collect_const_ints(mf)
     let (idom, _) = compute_cfg_dominators(mf)
@@ -388,17 +388,17 @@ impl KbcEmitter {
         inout fb KbcFnBuf,
         ins MirInst,
         rt KbcRtSyms,
-        a0 Int,
-        a0_ty Int,
+        a0 int,
+        a0_ty int,
         a0_mty MirType,
-        a1 Int,
-        a1_ty Int,
+        a1 int,
+        a1_ty int,
         a1_mty MirType,
-        s_pred Int,
-        u_pred Int,
+        s_pred int,
+        u_pred int,
         f_pred KbcFcmpPred,
         ctx Text
-    ) Result[Int, Text] {
+    ) Result[int, Text] {
         if a0_mty.kind.tag() == MirTypeKind.MtText.tag() || a1_mty.kind.tag() == MirTypeKind.MtText.tag() {
             let t0 = KbcEmitter.coerce_val_mir(fb, a0, a0_ty, a0_mty, K_TY_PTR)
             let t1 = KbcEmitter.coerce_val_mir(fb, a1, a1_ty, a1_mty, K_TY_PTR)
@@ -469,7 +469,7 @@ pure fn build_os_random_bytes(rt KbcRtSyms, os_rt KbcOsSyms) KbcFnBuf {
 }
 
 /// Returns wall-clock milliseconds via POSIX `gettimeofday(tv, NULL)`.
-pure fn build_os_now_ms(gettimeofday_idx Int) KbcFnBuf {
+pure fn build_os_now_ms(gettimeofday_idx int) KbcFnBuf {
     var fb = KbcFnBuf.new_defined("__mir_os_now_ms", [], [K_TY_I64])
     let tv = fb.emit(K_OP_STACK_SLOT, K_FLAG_NONE, K_TY_PTR, 0, 16, 8, MK_RAW)
     let zero = fb.const_int(K_TY_I64, 0)
@@ -489,7 +489,7 @@ pure fn build_os_now_ms(gettimeofday_idx Int) KbcFnBuf {
 }
 
 /// Returns wall-clock nanoseconds (microsecond precision) via POSIX `gettimeofday(tv, NULL)`.
-pure fn build_os_now_ns(gettimeofday_idx Int) KbcFnBuf {
+pure fn build_os_now_ns(gettimeofday_idx int) KbcFnBuf {
     var fb = KbcFnBuf.new_defined("__mir_os_now_ns", [], [K_TY_I64])
     let tv = fb.emit(K_OP_STACK_SLOT, K_FLAG_NONE, K_TY_PTR, 0, 16, 8, MK_RAW)
     let zero = fb.const_int(K_TY_I64, 0)
@@ -513,7 +513,7 @@ pure fn build_os_now_ns(gettimeofday_idx Int) KbcFnBuf {
 // Wave 2: Interprocedural Callee-Unique (`__uniq`) Verification & Specialization
 // ============================================================================
 
-pure fn mir_val_single_use_in_fn(f MirFunc, vr Int) Bool {
+pure fn mir_val_single_use_in_fn(f MirFunc, vr int) bool {
     var uses = 0
     var bi = 0
     while bi < f.blocks.len() {
@@ -543,16 +543,16 @@ pure fn mir_val_single_use_in_fn(f MirFunc, vr Int) Bool {
 /// within blocks dominated by `def_b`, plus whether `call_bi` lies on a cycle avoiding `def_b`.
 pure fn mir_compute_reaching_region(
     f MirFunc,
-    def_b Int,
-    call_bi Int,
-    idom List[Int],
-    reachable List[Bool]
-) (List[Bool], Bool) {
+    def_b int,
+    call_bi int,
+    idom List[int],
+    reachable List[bool]
+) (List[bool], bool) {
     let nb = f.blocks.len()
     let preds = mir_build_reachable_preds(f, reachable)
     var in_reg = List.filled(if nb > 0 { nb } else { 1 }, false)
     var call_cyc = false
-    var wl List[Int] = []
+    var wl List[int] = []
     if call_bi >= 0 && call_bi < nb && call_bi < in_reg.len() {
         in_reg[call_bi] = true
         if call_bi != def_b { wl.push(call_bi) }
@@ -581,7 +581,7 @@ pure fn mir_compute_reaching_region(
 
 /// True iff `vr` is used strictly within block `def_bi` after `def_ii` and BEFORE any `OpCall`,
 /// strictly by readonly element/len/scalar-field ops (never stored, passed to calls, or escaping).
-pure fn mir_val_readonly_before_calls_in_blk(f MirFunc, def_bi Int, vr Int, def_ii Int) Bool {
+pure fn mir_val_readonly_before_calls_in_blk(f MirFunc, def_bi int, vr int, def_ii int) bool {
     var bi = 0
     while bi < f.blocks.len() {
         let blk = f.blocks[bi]
@@ -630,7 +630,7 @@ pure fn mir_val_readonly_before_calls_in_blk(f MirFunc, def_bi Int, vr Int, def_
 }
 
 /// Checks that an address value `av` used in `ins` is either `OpCowEnsureUnique` or a `StaysUnique` `OpCall` arg.
-pure fn mir_addr_use_stays_unique(m MirModule, f MirFunc, ins MirInst, ar Int) Bool {
+pure fn mir_addr_use_stays_unique(m MirModule, f MirFunc, ins MirInst, ar int) bool {
     if ins.a1.is_some() && ins.a1.raw() == ar { return false }
     if ins.a0.is_some() && ins.a0.raw() == ar && ins.op.tag() != MirOpKind.OpCowEnsureUnique.tag() { return false }
     var match_cnt = 0
@@ -655,14 +655,14 @@ pure fn mir_addr_use_stays_unique(m MirModule, f MirFunc, ins MirInst, ar Int) B
 pure fn mir_prove_call_arg_unique(
     m MirModule,
     caller MirFunc,
-    call_bi Int,
-    call_ii Int,
+    call_bi int,
+    call_ii int,
     slot_v MirValId,
-    def_b List[Int],
-    def_i List[Int],
-    idom List[Int],
-    reachable List[Bool]
-) (Bool, Int, Int, Int) {
+    def_b List[int],
+    def_i List[int],
+    idom List[int],
+    reachable List[bool]
+) (bool, int, int, int) {
     if !slot_v.is_some() || slot_v.raw() >= def_b.len() || slot_v.raw() >= def_i.len() {
         return (false, 0, -1, -1)
     }
@@ -785,15 +785,15 @@ pure fn mir_prove_call_arg_unique(
 pure fn mir_local_clean_from_cow_to_call(
     m MirModule,
     f MirFunc,
-    lid Int,
-    cow_v Int,
-    def_b Int,
-    def_i Int,
-    call_bi Int,
-    call_ii Int,
-    idom List[Int],
-    reachable List[Bool]
-) Bool {
+    lid int,
+    cow_v int,
+    def_b int,
+    def_i int,
+    call_bi int,
+    call_ii int,
+    idom List[int],
+    reachable List[bool]
+) bool {
     if !block_dominates(idom, def_b, call_bi) || lid < 0 || lid >= f.locals.len() { return false }
     let (in_reg, call_cyc) = mir_compute_reaching_region(f, def_b, call_bi, idom, reachable)
     let cap = if f.next_val >= 0 { mir_inc(f.next_val) } else { 1 }
@@ -880,17 +880,17 @@ pure fn mir_local_clean_from_cow_to_call(
 pure fn mir_field_clean_from_cow_to_call(
     m MirModule,
     f MirFunc,
-    rec_lid Int,
-    ur Int,
-    foff Int,
-    uf Int,
-    def_b Int,
-    def_i Int,
-    call_bi Int,
-    call_ii Int,
-    idom List[Int],
-    reachable List[Bool]
-) Bool {
+    rec_lid int,
+    ur int,
+    foff int,
+    uf int,
+    def_b int,
+    def_i int,
+    call_bi int,
+    call_ii int,
+    idom List[int],
+    reachable List[bool]
+) bool {
     if !block_dominates(idom, def_b, call_bi) || rec_lid < 0 || rec_lid >= f.locals.len() { return false }
     let (in_reg, call_cyc) = mir_compute_reaching_region(f, def_b, call_bi, idom, reachable)
     let cap = if f.next_val >= 0 { mir_inc(f.next_val) } else { 1 }
@@ -980,7 +980,7 @@ pure fn mir_field_clean_from_cow_to_call(
     true
 }
 
-pure fn mir_u_rec_source_lid(caller MirFunc, ur Int, def_b List[Int], def_i List[Int]) Int {
+pure fn mir_u_rec_source_lid(caller MirFunc, ur int, def_b List[int], def_i List[int]) int {
     if ur < 0 || ur >= def_b.len() || ur >= def_i.len() { return -1 }
     let rb = def_b[ur]
     let ri = def_i[ur]
@@ -1002,12 +1002,12 @@ pure fn mir_unique_call_args_disjoint(
     caller MirFunc,
     callee MirFunc,
     call_ins MirInst,
-    u_kinds List[Int],
-    u_ids List[Int],
-    u_foffs List[Int],
-    def_b List[Int],
-    def_i List[Int]
-) Bool {
+    u_kinds List[int],
+    u_ids List[int],
+    u_foffs List[int],
+    def_b List[int],
+    def_i List[int]
+) bool {
     var i = 0
     while i < callee.params.len() && i < call_ins.args.len() {
         if i < u_kinds.len() && i < u_ids.len() && i < u_foffs.len() && u_kinds[i] > 0 {
@@ -1080,7 +1080,7 @@ pure fn mir_unique_call_args_disjoint(
 impl MirModule {
     /// Fail-closed whole-module verifier for `MirFunc.unique_inout_params`: rejects indirect `OpFnAddr`,
     /// exported/`main` unique params, StaysUnique violations, and un-detached or aliased call sites.
-    pure fn verify_all_unique_inout_calls(self) Result[Bool, Text] {
+    pure fn verify_all_unique_inout_calls(self) Result[bool, Text] {
         var any_u = false
         var fi = 0
         while fi < self.funcs.len() {
@@ -1169,7 +1169,7 @@ impl MirModule {
     }
 }
 
-pure fn mir_find_int_slot(xs List[Int], v Int) Int {
+pure fn mir_find_int_slot(xs List[int], v int) int {
     var i = 0
     while i < xs.len() {
         if xs[i] == v { return i }
@@ -1178,16 +1178,16 @@ pure fn mir_find_int_slot(xs List[Int], v Int) Int {
     -1
 }
 
-pure fn mir_map_int(xs List[Int], idx Int) Int {
+pure fn mir_map_int(xs List[int], idx int) int {
     if idx >= 0 && idx < xs.len() { xs[idx] } else { -1 }
 }
 
-pure fn mir_val_in_flag(v MirValId, flags List[Bool]) Bool {
+pure fn mir_val_in_flag(v MirValId, flags List[bool]) bool {
     let vr = v.raw()
     v.is_some() && vr >= 0 && vr < flags.len() && flags[vr]
 }
 
-pure fn mir_val_list_any_in_flag(vs List[MirValId], flags List[Bool]) Bool {
+pure fn mir_val_list_any_in_flag(vs List[MirValId], flags List[bool]) bool {
     var i = 0
     while i < vs.len() {
         if mir_val_in_flag(vs[i], flags) { return true }
@@ -1196,7 +1196,7 @@ pure fn mir_val_list_any_in_flag(vs List[MirValId], flags List[Bool]) Bool {
     false
 }
 
-pure fn mir_term_uses_flag(tm MirTerm, flags List[Bool]) Bool {
+pure fn mir_term_uses_flag(tm MirTerm, flags List[bool]) bool {
     mir_val_in_flag(tm.cond, flags)
         || mir_val_in_flag(tm.ret_val, flags)
         || mir_val_list_any_in_flag(tm.args, flags)
@@ -1204,7 +1204,7 @@ pure fn mir_term_uses_flag(tm MirTerm, flags List[Bool]) Bool {
 }
 
 /// True iff `ins` is a read-only SIMD container load/scan intrinsic reading `ins.args[0]` only.
-pure fn mir_intrin_is_readonly_container_arg0(ins MirInst) Bool {
+pure fn mir_intrin_is_readonly_container_arg0(ins MirInst) bool {
     if ins.op.tag() != MirOpKind.OpIntrin.tag() || ins.args.len() == 0 { return false }
     match MirIntrinKind.from_code(ins.imm_int) {
         Some(ik) => !ik.is_freestanding_zero_heap() && !ik.is_void()
@@ -1213,7 +1213,7 @@ pure fn mir_intrin_is_readonly_container_arg0(ins MirInst) Bool {
 }
 
 /// True iff `ins` is a non-growing SIMD container load/scan OR fixed-width in-place store (`MiSimdF32x4Store`).
-pure fn mir_intrin_is_non_growing_container_arg0(ins MirInst) Bool {
+pure fn mir_intrin_is_non_growing_container_arg0(ins MirInst) bool {
     if ins.op.tag() != MirOpKind.OpIntrin.tag() || ins.args.len() == 0 { return false }
     match MirIntrinKind.from_code(ins.imm_int) {
         Some(ik) => (!ik.is_freestanding_zero_heap() && !ik.is_void())
@@ -1223,7 +1223,7 @@ pure fn mir_intrin_is_non_growing_container_arg0(ins MirInst) Bool {
 }
 
 /// Checks if `vs[1..]` contains any value marked in `flags` (excluding `args[0]`).
-pure fn mir_val_list_tail_in_flag(vs List[MirValId], flags List[Bool]) Bool {
+pure fn mir_val_list_tail_in_flag(vs List[MirValId], flags List[bool]) bool {
     var i = 1
     while i < vs.len() {
         if mir_val_in_flag(vs[i], flags) { return true }
@@ -1233,13 +1233,13 @@ pure fn mir_val_list_tail_in_flag(vs List[MirValId], flags List[Bool]) Bool {
 }
 
 record MirUniqCallerCtx {
-    def_b     List[Int]
-    def_i     List[Int]
-    idom      List[Int]
-    reachable List[Bool]
+    def_b     List[int]
+    def_i     List[int]
+    idom      List[int]
+    reachable List[bool]
 }
 
-pure fn mir_fn_has_cow_on_inout_local(f MirFunc, clid Int) Bool {
+pure fn mir_fn_has_cow_on_inout_local(f MirFunc, clid int) bool {
     let cap = if f.next_val >= 0 { mir_inc(f.next_val) } else { 1 }
     var is_addr = List.filled(cap, false)
     var bi = 0

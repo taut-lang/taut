@@ -15,14 +15,14 @@ impl StdlibRendered {
 }
 
 pub record AiDemoMeta {
-    pub wasm_bytes   Int
-    pub wgsl_bytes   Int
-    pub kernel_count Int
-    pub total_proofs Int
+    pub wasm_bytes   int
+    pub wgsl_bytes   int
+    pub kernel_count int
+    pub total_proofs int
 }
 
 impl AiDemoMeta {
-    pub pure fn new(wasm_bytes Int, wgsl_bytes Int, kernel_count Int, total_proofs Int) AiDemoMeta {
+    pub pure fn new(wasm_bytes int, wgsl_bytes int, kernel_count int, total_proofs int) AiDemoMeta {
         AiDemoMeta { wasm_bytes, wgsl_bytes, kernel_count, total_proofs }
     }
 }
@@ -37,11 +37,11 @@ pub record AiDemoBlocks {
 }
 
 pub record DocsRenderer {
-    pub unit Int
+    pub unit int
 }
 
 impl DocsRenderer {
-    pub pure fn total_std_modules(std_ns List[StdNamespaceEntry]) Int {
+    pub pure fn total_std_modules(std_ns List[StdNamespaceEntry]) int {
         var total = 0
         var i = 0
         while i < std_ns.len()
@@ -109,7 +109,7 @@ impl DocsRenderer {
         let total_mods = DocsRenderer.total_std_modules(std_ns)
         let counts_inline = total_ns.to_text() ++ " namespaces &middot; " ++ total_mods.to_text() ++ " modules"
 
-        var cat_counts = collections.Map[Text, Int].new()
+        var cat_counts = collections.Map[Text, int].new()
         var ci = 0
         while ci < total_ns
             invariant 0 <= ci && ci <= total_ns
@@ -181,8 +181,8 @@ impl DocsRenderer {
                 b.push_line("              <summary>Public API symbols (" ++ all_syms.len().to_text() ++ ")</summary>")
                 b.push_line("              <div class=\"sym-list\">")
                 var si = 0
-                while si < shown_cap
-                    invariant 0 <= si && si <= shown_cap
+                while si < shown_cap && si < all_syms.len()
+                    invariant 0 <= si && si <= shown_cap && si <= all_syms.len()
                 {
                     b.push_line("                <code>" ++ SiteFmt.esc(all_syms[si]) ++ "</code>")
                     si += 1
@@ -212,7 +212,7 @@ impl DocsRenderer {
         StdlibRendered.new(counts_inline, b.finish())
     }
 
-    pure fn push_chip(b text.TextBuilder, key Text, label Text, pressed Bool) {
+    pure fn push_chip(b text.TextBuilder, key Text, label Text, pressed bool) {
         let pstr = if pressed { "true" } else { "false" }
         b.push_line(
             "            <button type=\"button\" class=\"chip\" aria-pressed=\""
@@ -334,7 +334,7 @@ impl DocsRenderer {
         b.finish()
     }
 
-    pure fn fmt_js_set(b text.TextBuilder, name Text, items List[Text], per_line Int, trailing_nl Bool)
+    pure fn fmt_js_set(b text.TextBuilder, name Text, items List[Text], per_line int, trailing_nl bool)
         requires per_line > 0
     {
         b.push_line("  const " ++ name ++ " = new Set([")
@@ -431,7 +431,7 @@ impl DocsRenderer {
         b.finish()
     }
 
-    pub pure fn count_error_codes(grouped collections.Map[Text, List[Text]]) Int {
+    pub pure fn count_error_codes(grouped collections.Map[Text, List[Text]]) int {
         let keys = grouped.keys()
         var total = 0
         var i = 0
@@ -565,8 +565,8 @@ impl DocsRenderer {
     pub pure fn render_ai_demo_blocks(ai_meta AiDemoMeta, std_ns List[StdNamespaceEntry]) AiDemoBlocks {
         let wasm_kb_int = SiteFmt.round_div_1024(ai_meta.wasm_bytes)
         let wgsl_kb_int = SiteFmt.round_div_1024(ai_meta.wgsl_bytes)
-        let wasm_kb_1d = SiteFmt.fixed_1(ai_meta.wasm_bytes.as(Float) / 1024.0)
-        let wgsl_kb_1d = SiteFmt.fixed_1(ai_meta.wgsl_bytes.as(Float) / 1024.0)
+        let wasm_kb_1d = SiteFmt.fixed_1(ai_meta.wasm_bytes.as(float) / 1024.0)
+        let wgsl_kb_1d = SiteFmt.fixed_1(ai_meta.wgsl_bytes.as(float) / 1024.0)
         let kernels = ai_meta.kernel_count.to_text()
         let proofs = ai_meta.total_proofs.to_text()
         let total_mods = DocsRenderer.total_std_modules(std_ns).to_text()

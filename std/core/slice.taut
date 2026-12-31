@@ -9,8 +9,8 @@
 /// Zero-copy borrowed window `[start, start + count)` into a `List[T]`.
 pub record Slice[T] {
     owner List[T]
-    start Int
-    count Int
+    start int
+    count int
     where start >= 0 && count >= 0 && start + count <= len(owner)
 }
 
@@ -23,7 +23,7 @@ impl[T] Slice[T] {
     }
 
     /// Creates a clamped zero-copy view `[start, end)` into `xs` (O(1), zero element copy).
-    pub pure fn from_list(xs List[T], start Int, end Int) Slice[T]
+    pub pure fn from_list(xs List[T], start int, end int) Slice[T]
         ensures result.start >= 0 && result.count >= 0
     {
         let n = len(xs)
@@ -33,7 +33,7 @@ impl[T] Slice[T] {
     }
 
     /// Creates an exact zero-copy view `[start, start + count)` with statically checked bounds.
-    pub pure fn from_range(xs List[T], start Int, count Int) Slice[T]
+    pub pure fn from_range(xs List[T], start int, count int) Slice[T]
         requires start >= 0 && count >= 0 && start + count <= len(xs)
         ensures result.start == start && result.count == count
     {
@@ -41,28 +41,28 @@ impl[T] Slice[T] {
     }
 
     /// Number of elements visible in this slice.
-    pub pure fn len(self) Int
+    pub pure fn len(self) int
         ensures result == self.count && result >= 0
     {
         self.count
     }
 
     /// Returns `true` when the slice contains zero elements.
-    pub pure fn is_empty(self) Bool
+    pub pure fn is_empty(self) bool
         ensures result == (self.count == 0)
     {
         self.count == 0
     }
 
     /// Reads the element at relative index `idx` with statically verified in-bounds access.
-    pub pure fn get(self, idx Int) T
+    pub pure fn get(self, idx int) T
         requires idx >= 0 && idx < self.count
     {
         self.owner[self.start + idx]
     }
 
     /// Bounds-checked element lookup returning `None` if `idx` is outside `0..self.count`.
-    pub pure fn get_opt(self, idx Int) Option[T]
+    pub pure fn get_opt(self, idx int) Option[T]
         ensures match result {
         Some(_) => idx >= 0 && idx < self.count
         None => idx < 0 || idx >= self.count
@@ -101,7 +101,7 @@ impl[T] Slice[T] {
     }
 
     /// Creates a clamped zero-copy sub-slice `[start, end)` relative to `self`.
-    pub pure fn subslice(self, start Int, end Int) Slice[T]
+    pub pure fn subslice(self, start int, end int) Slice[T]
         ensures result.count >= 0 && result.count <= self.count
     {
         let st = if start < 0 { 0 } else if start > self.count { self.count } else { start }
@@ -110,7 +110,7 @@ impl[T] Slice[T] {
     }
 
     /// Creates an exact zero-copy sub-slice `[start, start + count)` with statically checked bounds.
-    pub pure fn subrange(self, start Int, count Int) Slice[T]
+    pub pure fn subrange(self, start int, count int) Slice[T]
         requires start >= 0 && count >= 0 && start + count <= self.count
         ensures result.start == self.start + start && result.count == count
     {
@@ -118,21 +118,21 @@ impl[T] Slice[T] {
     }
 
     /// Returns a zero-copy prefix of at most `n` elements.
-    pub pure fn take(self, n Int) Slice[T]
+    pub pure fn take(self, n int) Slice[T]
         ensures result.count >= 0 && result.count <= self.count
     {
         self.subslice(0, n)
     }
 
     /// Returns a zero-copy suffix skipping the first `n` elements.
-    pub pure fn skip(self, n Int) Slice[T]
+    pub pure fn skip(self, n int) Slice[T]
         ensures result.count >= 0 && result.count <= self.count
     {
         self.subslice(n, self.count)
     }
 
     /// Splits the slice at `mid` (clamped to `0..=self.count`) into two zero-copy views.
-    pub pure fn split_at(self, mid Int) (Slice[T], Slice[T]) {
+    pub pure fn split_at(self, mid int) (Slice[T], Slice[T]) {
         let m = if mid < 0 { 0 } else if mid > self.count { self.count } else { mid }
         let left = Slice { owner = self.owner, start = self.start, count = m }
         let right = Slice { owner = self.owner, start = self.start + m, count = self.count - m }
@@ -156,10 +156,10 @@ impl[T] Slice[T] {
 }
 
 impl[T] Index for Slice[T] {
-    type Key = Int
+    type Key = int
     type Output = T
 
-    pub pure fn index(self, key Int) T
+    pub pure fn index(self, key int) T
         ensures key >= 0 && key < self.count
     {
         if key < 0 || key >= self.count {
@@ -170,7 +170,7 @@ impl[T] Index for Slice[T] {
 }
 
 /// Creates a clamped zero-copy view `[start, end)` into `xs` (mirrors `bytes_view`).
-pub pure fn slice_view[T](xs List[T], start Int, end Int) Slice[T]
+pub pure fn slice_view[T](xs List[T], start int, end int) Slice[T]
     ensures result.start >= 0 && result.count >= 0
 {
     Slice.from_list(xs, start, end)

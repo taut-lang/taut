@@ -14,7 +14,7 @@ import std.text
 import taut_compiler.syntax
 
 /// Closed hardware execution backend enum for batch verification & model checking (`0` `_ =>` wildcards).
-@ffi.repr(UInt8)
+@ffi.repr(u8)
 @derive(EnumName)
 pub enum McBatchBackend {
     CpuScalar = 0
@@ -25,7 +25,7 @@ pub enum McBatchBackend {
 
 impl McBatchBackend {
     @deny(wildcard_match)
-    pub pure fn is_gpu(self) Bool {
+    pub pure fn is_gpu(self) bool {
         match self {
             GpuMetal | GpuVulkan => true
             CpuScalar | CpuSimdSwar => false
@@ -33,7 +33,7 @@ impl McBatchBackend {
     }
 
     @deny(wildcard_match)
-    pub pure fn is_accelerated(self) Bool {
+    pub pure fn is_accelerated(self) bool {
         match self {
             CpuSimdSwar | GpuMetal | GpuVulkan => true
             CpuScalar => false
@@ -53,11 +53,11 @@ impl McBatchBackend {
 
 /// Configuration for automatic hardware selection and Bloom prefilter sizing.
 pub record McBatchConfig {
-    pub simd_threshold Int
-    pub gpu_threshold  Int
-    pub bloom_bits     Int
-    pub gpu_available  Bool
-    pub prefer_vulkan  Bool
+    pub simd_threshold int
+    pub gpu_threshold  int
+    pub bloom_bits     int
+    pub gpu_available  bool
+    pub prefer_vulkan  bool
 }
 
 impl McBatchConfig {
@@ -73,7 +73,7 @@ impl McBatchConfig {
         }
     }
 
-    pub pure fn with_gpu(prefer_vulkan Bool) McBatchConfig
+    pub pure fn with_gpu(prefer_vulkan bool) McBatchConfig
         ensures result.gpu_available && result.simd_threshold >= 1 && result.gpu_threshold >= 1
     {
         McBatchConfig {
@@ -85,7 +85,7 @@ impl McBatchConfig {
         }
     }
 
-    pure fn select_backend_impl(self, batch_len Int) McBatchBackend {
+    pure fn select_backend_impl(self, batch_len int) McBatchBackend {
         let gt = if self.gpu_threshold > 0 { self.gpu_threshold } else { 2048 }
         let st = if self.simd_threshold > 0 { self.simd_threshold } else { 8 }
         if self.gpu_available && batch_len >= gt {
@@ -103,19 +103,19 @@ impl McBatchConfig {
 
     /// Selects the optimal verification backend with guaranteed fail-safe CPU fallback.
     /// Lean 4 proof: `proofs/lean4/ExtremeVelocitySimdGpuSoundness.lean#thm_batch_backend_fallback_sound`.
-    pub pure fn select_backend(self, batch_len Int) McBatchBackend {
+    pub pure fn select_backend(self, batch_len int) McBatchBackend {
         self.select_backend_impl(batch_len)
     }
 }
 
 /// Telemetry counters recorded during batch frontier exploration.
 pub record McBatchStats {
-    pub frontier_levels    Int
-    pub max_frontier_width Int
-    pub bloom_fast_misses  Int
-    pub bloom_hits         Int
-    pub states_hashed      Int
-    pub batch_inv_checks   Int
+    pub frontier_levels    int
+    pub max_frontier_width int
+    pub bloom_fast_misses  int
+    pub bloom_hits         int
+    pub states_hashed      int
+    pub batch_inv_checks   int
     pub backend_used       McBatchBackend
 }
 
@@ -142,13 +142,13 @@ impl McBatchStats {
 pub record McFrontierDeduper {
     pub bloom             syntax.BitSet64
     pub visited           collections.Map[Text, StateId]
-    pub bloom_fast_misses Int
-    pub bloom_hits        Int
-    pub states_hashed     Int
+    pub bloom_fast_misses int
+    pub bloom_hits        int
+    pub states_hashed     int
 }
 
 impl McFrontierDeduper {
-    pub pure fn new(bloom_bits Int) McFrontierDeduper
+    pub pure fn new(bloom_bits int) McFrontierDeduper
         ensures result.bloom_fast_misses == 0 && result.bloom_hits == 0 && result.states_hashed == 0
     {
         let bits = if bloom_bits >= 64 { bloom_bits } else { 65536 }
@@ -162,10 +162,10 @@ impl McFrontierDeduper {
     }
 
     /// Computes 128-bit fast state fingerprints for a batch of canonical state keys.
-    pub pure fn hash_keys_batch(keys List[Text]) List[(Int, Int)]
+    pub pure fn hash_keys_batch(keys List[Text]) List[(int, int)]
         ensures result.len() == keys.len()
     {
-        var out List[(Int, Int)] = []
+        var out List[(int, int)] = []
         let n = keys.len()
         var i = 0
         while i < n
@@ -178,7 +178,7 @@ impl McFrontierDeduper {
     }
 
     /// Probes `key` using precomputed `(h1, h2)` Bloom bits before touching canonical `visited`.
-    pub pure fn lookup_hashed(inout self, key Text, h1 Int, h2 Int) Option[StateId] {
+    pub pure fn lookup_hashed(inout self, key Text, h1 int, h2 int) Option[StateId] {
         self.states_hashed = mc_step_inc(self.states_hashed)
         if !self.bloom.bloom_may_contain_pair(h1, h2) {
             self.bloom_fast_misses = mc_step_inc(self.bloom_fast_misses)
@@ -189,7 +189,7 @@ impl McFrontierDeduper {
     }
 
     /// Registers a newly admitted canonical state key in both the Bloom filter and exact `visited` map.
-    pub pure fn insert_hashed(inout self, key Text, h1 Int, h2 Int, id StateId) {
+    pub pure fn insert_hashed(inout self, key Text, h1 int, h2 int, id StateId) {
         self.bloom.bloom_insert_pair(h1, h2)
         self.visited.set(key, id)
     }
@@ -197,11 +197,11 @@ impl McFrontierDeduper {
     /// Batch-deduplicates a list of candidate keys against `self`, admitting unseen keys in exact order
     /// and returning the indices of newly discovered unique keys.
     /// Lean 4 proofs: `thm_frontier_dedup_no_prior_visited`, `thm_frontier_dedup_pairwise_distinct`.
-    pub pure fn dedup_frontier_keys(inout self, keys List[Text], next_state_base Int) List[Int]
+    pub pure fn dedup_frontier_keys(inout self, keys List[Text], next_state_base int) List[int]
         ensures result.len() <= keys.len()
     {
         let hashes = McFrontierDeduper.hash_keys_batch(keys)
-        var unique_indices List[Int] = []
+        var unique_indices List[int] = []
         var cur_id = if next_state_base >= 0 { next_state_base } else { 0 }
         let n = keys.len()
         var i = 0
@@ -228,7 +228,7 @@ impl McFrontierDeduper {
 pub record McBatchExploreResult {
     pub output         McExploreOutput
     pub stats          McBatchStats
-    pub states_checked Int
+    pub states_checked int
 }
 
 impl McBatchExploreResult {

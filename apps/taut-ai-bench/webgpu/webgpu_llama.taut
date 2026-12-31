@@ -17,50 +17,50 @@ import std.encoding.json
 import formats as pure_gguf
 
 extern "C" {
-    fn tn_wgpu_buf_alloc(byte_len Int) Int
-    fn tn_wgpu_tensor_register(file_off Int, byte_len Int) Int
-    fn tn_wgpu_pipe_get(name_ptr Ptr[UInt8], name_len Int) Int
-    fn tn_wgpu_cmd_begin() Int
+    fn tn_wgpu_buf_alloc(byte_len int) int
+    fn tn_wgpu_tensor_register(file_off int, byte_len int) int
+    fn tn_wgpu_pipe_get(name_ptr Ptr[u8], name_len int) int
+    fn tn_wgpu_cmd_begin() int
     fn tn_wgpu_dispatch(
-        pipe Int,
-        b0 Int, b1 Int, b2 Int, b3 Int, b4 Int, b5 Int,
-        n_bufs Int,
-        p0 Int, p1 Int, p2 Int, p3 Int, p4 Int,
-        f0 Float,
-        gx Int, gy Int, gz Int,
-    ) Int
+        pipe int,
+        b0 int, b1 int, b2 int, b3 int, b4 int, b5 int,
+        n_bufs int,
+        p0 int, p1 int, p2 int, p3 int, p4 int,
+        f0 float,
+        gx int, gy int, gz int,
+    ) int
 }
 
-pure fn wgpu_ceil_div(a Int, b Int) Int {
+pure fn wgpu_ceil_div(a int, b int) int {
     if b <= 0 { 1 } else { (a + b - 1) / b }
 }
 
-fn wgpu_pipe(name Text) Int {
+fn wgpu_pipe(name Text) int {
     unsafe { tn_wgpu_pipe_get(name.as_cstr_ptr(), len(name)) }
 }
 
-fn wgpu_buf_alloc(byte_len Int) Int {
+fn wgpu_buf_alloc(byte_len int) int {
     unsafe { tn_wgpu_buf_alloc(byte_len) }
 }
 
-fn wgpu_cmd_begin() Int {
+fn wgpu_cmd_begin() int {
     unsafe { tn_wgpu_cmd_begin() }
 }
 
 fn wgpu_dispatch(
-    pipe Int,
-    b0 Int = 0, b1 Int = 0, b2 Int = 0, b3 Int = 0, b4 Int = 0, b5 Int = 0,
-    n_bufs Int = 0,
-    p0 Int = 0, p1 Int = 0, p2 Int = 0, p3 Int = 0, p4 Int = 0,
-    f0 Float = 0.0,
-    gx Int = 1, gy Int = 1, gz Int = 1,
-) Int {
+    pipe int,
+    b0 int = 0, b1 int = 0, b2 int = 0, b3 int = 0, b4 int = 0, b5 int = 0,
+    n_bufs int = 0,
+    p0 int = 0, p1 int = 0, p2 int = 0, p3 int = 0, p4 int = 0,
+    f0 float = 0.0,
+    gx int = 1, gy int = 1, gz int = 1,
+) int {
     unsafe {
         tn_wgpu_dispatch(pipe, b0, b1, b2, b3, b4, b5, n_bufs, p0, p1, p2, p3, p4, f0, gx, gy, gz)
     }
 }
 
-fn wgpu_reg_tensor(meta pure_gguf.GgufModelMeta, name Text) (Int, Int) {
+fn wgpu_reg_tensor(meta pure_gguf.GgufModelMeta, name Text) (int, int) {
     match pure_gguf.gguf_find_tensor_info(meta, name) {
         Some(info) => {
             let blen = pure_gguf.gguf_tensor_byte_len(info)
@@ -72,68 +72,68 @@ fn wgpu_reg_tensor(meta pure_gguf.GgufModelMeta, name Text) (Int, Int) {
 }
 
 pub record WgpuPipelines {
-    embed_q8_0 Int
-    embed_q4_0 Int
-    embed_q6_k Int
-    rmsnorm    Int
-    q8_0_gemv  Int
-    q4_0_gemv  Int
-    q4_1_gemv  Int
-    q6_k_gemv  Int
-    rope_kv    Int
-    gqa_attn   Int
-    swiglu_mul Int
-    argmax_s1  Int
-    argmax_s2  Int
+    embed_q8_0 int
+    embed_q4_0 int
+    embed_q6_k int
+    rmsnorm    int
+    q8_0_gemv  int
+    q4_0_gemv  int
+    q4_1_gemv  int
+    q6_k_gemv  int
+    rope_kv    int
+    gqa_attn   int
+    swiglu_mul int
+    argmax_s1  int
+    argmax_s2  int
 }
 
 pub record WgpuLayer {
-    attn_norm Int
-    wq        Int
-    wq_ty     Int
-    wk        Int
-    wk_ty     Int
-    wv        Int
-    wv_ty     Int
-    wo        Int
-    wo_ty     Int
-    ffn_norm  Int
-    wgate     Int
-    wgate_ty  Int
-    wup       Int
-    wup_ty    Int
-    wdown     Int
-    wdown_ty  Int
-    kcache    Int
-    vcache    Int
+    attn_norm int
+    wq        int
+    wq_ty     int
+    wk        int
+    wk_ty     int
+    wv        int
+    wv_ty     int
+    wo        int
+    wo_ty     int
+    ffn_norm  int
+    wgate     int
+    wgate_ty  int
+    wup       int
+    wup_ty    int
+    wdown     int
+    wdown_ty  int
+    kcache    int
+    vcache    int
 }
 
 pub record WgpuLlamaModel {
-    valid      Bool
+    valid      bool
     meta       pure_gguf.GgufModelMeta
     pipes      WgpuPipelines
-    embd       Int
-    embd_ty    Int
-    lm         Int
-    lm_ty      Int
-    out_norm   Int
-    rope_freqs Int
-    has_freqs  Int
+    embd       int
+    embd_ty    int
+    lm         int
+    lm_ty      int
+    out_norm   int
+    rope_freqs int
+    has_freqs  int
     layers     List[WgpuLayer]
-    b_x        Int
-    b_xn       Int
-    b_q        Int
-    b_k        Int
-    b_v        Int
-    b_attn     Int
-    b_gate     Int
-    b_up       Int
-    b_swi      Int
-    b_logits   Int
-    b_pv       Int
-    b_pi       Int
-    b_tok      Int
-    max_ctx    Int
+    b_x        int
+    b_xn       int
+    b_q        int
+    b_k        int
+    b_v        int
+    b_attn     int
+    b_gate     int
+    b_up       int
+    b_swi      int
+    b_logits   int
+    b_pv       int
+    b_pi       int
+    b_tok      int
+    max_ctx    int
 }
 
 fn empty_wgpu_model() WgpuLlamaModel {
@@ -157,7 +157,7 @@ fn empty_wgpu_model() WgpuLlamaModel {
 }
 
 /// Initializes a WebGPU Llama model directly from the GGUF header `Bytes` in Pure-Taut WASM!
-pub fn wgpu_llama_init(hdr_bytes Bytes, max_ctx Int) WgpuLlamaModel {
+pub fn wgpu_llama_init(hdr_bytes Bytes, max_ctx int) WgpuLlamaModel {
     let meta = match pure_gguf.parse_gguf_full(hdr_bytes) {
         Ok(m) => m
         Err(_) => { return empty_wgpu_model() }
@@ -240,7 +240,7 @@ pub fn wgpu_llama_init(hdr_bytes Bytes, max_ctx Int) WgpuLlamaModel {
     }
 }
 
-fn wgpu_dispatch_gemv(p WgpuPipelines, w_h Int, w_ty Int, x_h Int, out_h Int, n_rows Int, k_dim Int, add_out Int) {
+fn wgpu_dispatch_gemv(p WgpuPipelines, w_h int, w_ty int, x_h int, out_h int, n_rows int, k_dim int, add_out int) {
     if w_ty == 2 {
         wgpu_dispatch(p.q4_0_gemv, b0 = w_h, b1 = x_h, b2 = out_h, n_bufs = 3, p0 = n_rows, p1 = k_dim, p2 = add_out, gx = wgpu_ceil_div(n_rows, 8))
     } else if w_ty == 3 {
@@ -253,7 +253,7 @@ fn wgpu_dispatch_gemv(p WgpuPipelines, w_h Int, w_ty Int, x_h Int, out_h Int, n_
 }
 
 /// Encodes one full 16-layer Transformer forward step via thin WebGPU HAL and returns `b_tok` buffer handle!
-pub fn wgpu_llama_encode_step(m WgpuLlamaModel, tok_id Int, pos Int, compute_logits Int) Int {
+pub fn wgpu_llama_encode_step(m WgpuLlamaModel, tok_id int, pos int, compute_logits int) int {
     if !m.valid { return 0 }
     let p = m.pipes
     let d = m.meta.d_model
@@ -329,20 +329,20 @@ pub pure fn wgpu_llama_encode_chat(m WgpuLlamaModel, sys_msg Text, user_msg Text
 }
 
 /// Decodes a token ID back to clean UTF-8 text in Pure-Taut WASM!
-pub pure fn wgpu_llama_decode_token(m WgpuLlamaModel, tok_id Int) Text {
+pub pure fn wgpu_llama_decode_token(m WgpuLlamaModel, tok_id int) Text {
     pure_gguf.gguf_decode_token(m.meta, tok_id)
 }
 
 @derive(Serialize)
 record WgpuMetaJson {
-    valid     Bool
+    valid     bool
     arch      Text
-    nLayers   Int
-    d         Int
-    vocabSize Int
-    bos       Int
-    eos       Int
-    embdTy    Int
+    nLayers   int
+    d         int
+    vocabSize int
+    bos       int
+    eos       int
+    embdTy    int
 }
 
 /// Returns compact JSON model metadata extracted by Pure-Taut GGUF parser!

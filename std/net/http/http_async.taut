@@ -15,15 +15,15 @@ pub enum HttpAction {
     RespondNow(HttpResponse)
     /// Defer replying by at least `delay_ms` milliseconds on the worker's non-blocking
     /// monotonic timer wheel without blocking any OS thread.
-    RespondAfterMs(Int, HttpResponse)
+    RespondAfterMs(int, HttpResponse)
 }
 
 record HttpTimerHeap {
-    due_ns List[Int]
-    fds    List[Int]
-    gens   List[Int]
+    due_ns List[int]
+    fds    List[int]
+    gens   List[int]
     wires  List[Bytes]
-    closes List[Bool]
+    closes List[bool]
 }
 
 impl HttpTimerHeap {
@@ -37,15 +37,15 @@ impl HttpTimerHeap {
         }
     }
 
-    pure fn size(self) Int {
+    pure fn size(self) int {
         len(self.due_ns)
     }
 
-    pure fn peek_due_ns(self) Int {
+    pure fn peek_due_ns(self) int {
         if len(self.due_ns) > 0 { self.due_ns[0] } else { -1 }
     }
 
-    pure fn swap_nodes(inout self, a Int, b Int) {
+    pure fn swap_nodes(inout self, a int, b int) {
         if a < 0 || b < 0 || a >= self.due_ns.len() || b >= self.due_ns.len()
             || a >= self.fds.len() || b >= self.fds.len()
             || a >= self.gens.len() || b >= self.gens.len()
@@ -70,7 +70,7 @@ impl HttpTimerHeap {
         self.closes[b] = c
     }
 
-    pure fn push_timer(inout self, due Int, fd Int, gen Int, wire Bytes, close_after Bool) {
+    pure fn push_timer(inout self, due int, fd int, gen int, wire Bytes, close_after bool) {
         self.due_ns = push(self.due_ns, due)
         self.fds = push(self.fds, fd)
         self.gens = push(self.gens, gen)
@@ -90,7 +90,7 @@ impl HttpTimerHeap {
         }
     }
 
-    pure fn pop_min(inout self) (Int, Int, Bytes, Bool) {
+    pure fn pop_min(inout self) (int, int, Bytes, bool) {
         if self.due_ns.len() == 0 || self.fds.len() == 0 || self.gens.len() == 0
             || self.wires.len() == 0 || self.closes.len() == 0 {
             return (-1, 0, bytes_new(0), false)
@@ -144,7 +144,7 @@ impl HttpTimerHeap {
 /// Rounds down to the whole-millisecond floor (min 1 ms while strictly in the future, 0 ms when due)
 /// while actual firing still checks `time_now_ns() >= due_ns`, guaranteeing zero early responses.
 @verify.checkfree
-pure fn http_async_wait_timeout_ms(next_due_ns Int, now_ns Int) Int
+pure fn http_async_wait_timeout_ms(next_due_ns int, now_ns int) int
     requires now_ns >= 0
     ensures result >= 0 && result <= 15
 {
@@ -166,17 +166,17 @@ pure fn http_async_wait_timeout_ms(next_due_ns Int, now_ns Int) Int
 }
 
 fn http_async_close_slot(
-    wrfd Int,
-    fd Int,
-    slot Int,
-    need_staged_close Bool,
-    inout conn_fds List[Int],
+    wrfd int,
+    fd int,
+    slot int,
+    need_staged_close bool,
+    inout conn_fds List[int],
     inout conn_bufs List[Bytes],
     inout conn_wbufs List[Bytes],
-    inout conn_woffs List[Int],
-    inout conn_wclose List[Bool],
-    inout conn_gens List[Int],
-    inout fd_slot List[Int]
+    inout conn_woffs List[int],
+    inout conn_wclose List[bool],
+    inout conn_gens List[int],
+    inout fd_slot List[int]
 )
     ensures fd_slot.len() == old(fd_slot.len())
 {
@@ -217,15 +217,15 @@ fn http_async_close_slot(
 /// Attempts an immediate non-blocking write of `wire` (or appends to any existing pending write
 /// buffer). Returns `1` if connection stays open, `0` if finished and ready to staged-close, `-1` on hard error.
 fn http_async_enqueue_or_write(
-    wrfd Int,
-    fd Int,
-    slot Int,
+    wrfd int,
+    fd int,
+    slot int,
     wire Bytes,
-    close_after Bool,
+    close_after bool,
     inout conn_wbufs List[Bytes],
-    inout conn_woffs List[Int],
-    inout conn_wclose List[Bool]
-) Int
+    inout conn_woffs List[int],
+    inout conn_wclose List[bool]
+) int
     ensures result >= -1 && result <= 1
 {
     let wlen = wire.len()
@@ -252,7 +252,7 @@ fn http_async_enqueue_or_write(
         } else {
             bytes_append_range(bytes_new(wlen - sent), wire, sent, wlen - sent)
         }
-        let n Int = net_write(fd, slice)
+        let n int = net_write(fd, slice)
         if n > 0 {
             if n > wlen - sent {
                 sent = wlen
@@ -277,24 +277,24 @@ fn http_async_enqueue_or_write(
 }
 
 fn http_async_worker_loop(
-    wrfd Int,
-    my_lfd Int,
+    wrfd int,
+    my_lfd int,
     stop AtomicInt,
     total_served AtomicInt,
     handler fn(HttpRequest) HttpAction
-) Int
+) int
     ensures result >= 0
 {
     if my_lfd >= 0 {
         reactor_add(wrfd, my_lfd, reactor.EVENT_READ, -1)
     }
-    var conn_fds List[Int] = []
+    var conn_fds List[int] = []
     var conn_bufs List[Bytes] = []
     var conn_wbufs List[Bytes] = []
-    var conn_woffs List[Int] = []
-    var conn_wclose List[Bool] = []
-    var conn_gens List[Int] = []
-    var fd_slot List[Int] = List.filled(256, -1)
+    var conn_woffs List[int] = []
+    var conn_wclose List[bool] = []
+    var conn_gens List[int] = []
+    var fd_slot List[int] = List.filled(256, -1)
     var timers = HttpTimerHeap.new()
     var next_gen = 1
     var local_served = 0
@@ -305,7 +305,7 @@ fn http_async_worker_loop(
         let wait_ms = if timers.size() == 0 {
             15
         } else {
-            let now_wait Int = time_now_ns()
+            let now_wait int = time_now_ns()
             if now_wait >= 0 {
                 http_async_wait_timeout_ms(timers.peek_due_ns(), now_wait)
             } else {
@@ -319,13 +319,13 @@ fn http_async_worker_loop(
             invariant 0 <= ei && ei <= nev && nev == evs.len() && local_served >= 0
         {
             let packed = evs[ei]
-            let tok Int = reactor.event_token(packed)
+            let tok int = reactor.event_token(packed)
             if tok < 0 && my_lfd >= 0 {
                 var accepting = true
                 while accepting
                     invariant local_served >= 0
                 {
-                    let cfd Int = net_tcp_accept(my_lfd)
+                    let cfd int = net_tcp_accept(my_lfd)
                     if cfd >= 0 {
                         net_set_nonblocking(cfd, true)
                         net_set_nodelay(cfd, true)
@@ -391,7 +391,7 @@ fn http_async_worker_loop(
                             } else {
                                 bytes_append_range(bytes_new(wlen - woff), wb, woff, wlen - woff)
                             }
-                            let wn Int = net_write(tok, sl)
+                            let wn int = net_write(tok, sl)
                             if wn > 0 {
                                 if wn > wlen - woff {
                                     woff = wlen
@@ -550,7 +550,7 @@ fn http_async_worker_loop(
                 invariant local_served >= 0
             {
                 let (tfd, tgen, twire, tclose) = timers.pop_min()
-                let tfd_i Int = tfd
+                let tfd_i int = tfd
                 var tslot = -1
                 if tfd_i >= 0 && tfd_i < fd_slot.len() {
                     tslot = fd_slot[tfd_i]
@@ -608,11 +608,11 @@ fn http_async_worker_loop(
 /// Uses `SO_REUSEPORT` kernel load-balancing on Linux and round-robin `kqueue` workers on macOS/Windows.
 pub fn http_serve_sharded_async(
     addr Text,
-    workers Int,
+    workers int,
     port_out AtomicInt,
     stop AtomicInt,
     handler fn(HttpRequest) HttpAction
-) Int
+) int
     ensures result >= -1
 {
     let lfd = net_tcp_listen(addr)
@@ -628,7 +628,7 @@ pub fn http_serve_sharded_async(
     if nw > 1 && net_has_reuseport_lb() {
         let host = http_addr_host_part(addr)
         let bind_addr = f"{host}:{port}"
-        var reuse_lfds List[Int] = [lfd]
+        var reuse_lfds List[int] = [lfd]
         var ok = true
         var li = 1
         while li < nw
@@ -667,7 +667,7 @@ pub fn http_serve_sharded_async(
                 threads[ti].join()
                 ti += 1
             }
-            let raw_srv Int = total_served.load(sync.ORDER_SEQ_CST)
+            let raw_srv int = total_served.load(sync.ORDER_SEQ_CST)
             if raw_srv >= 0 {
                 return raw_srv
             }
@@ -684,7 +684,7 @@ pub fn http_serve_sharded_async(
         }
     }
 
-    var worker_rfds List[Int] = []
+    var worker_rfds List[int] = []
     var threads List[sync.Thread] = []
     let total_served = atomic_new(0)
     var wi = 0
@@ -740,7 +740,7 @@ pub fn http_serve_sharded_async(
     reactor_del(arfd, lfd)
     reactor_close(arfd)
     net_close(lfd)
-    let raw_srv Int = total_served.load(sync.ORDER_SEQ_CST)
+    let raw_srv int = total_served.load(sync.ORDER_SEQ_CST)
     if raw_srv >= 0 {
         return raw_srv
     }

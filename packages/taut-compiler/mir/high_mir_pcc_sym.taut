@@ -129,7 +129,7 @@ impl HighMirPccExporter {
         None
     }
 
-    pure fn record_field_name(self, rec_name Text, foff Int) Text {
+    pure fn record_field_name(self, rec_name Text, foff int) Text {
         let ridx = self.module.find_record(rec_name)
         if ridx >= 0 && ridx < self.module.records.len() {
             let rec = self.module.records[ridx]
@@ -224,7 +224,7 @@ impl HighMirPccExporter {
         branch_trace List[BranchOrigin],
         inout vcs List[PccSymVc],
         inout tdivs List[PccTdivSite]
-    ) Result[Bool, PccExportError] {
+    ) Result[bool, PccExportError] {
         let bi = bb_id.raw()
         if bi < 0 || bi >= f.blocks.len() {
             return Err(PccExportError {
@@ -732,13 +732,13 @@ impl HighMirPccExporter {
         f MirFunc,
         bb_id MirBlockId,
         env_in SymMirEnv,
-        inout_local Int,
-        returns_unit Bool,
+        inout_local int,
+        returns_unit bool,
         path_cond Text,
         branch_trace List[BranchOrigin],
         inout vcs List[PccSymVc],
         inout tdivs List[PccTdivSite],
-        depth Int
+        depth int
     ) Result[Text, PccExportError] {
         if depth > 48 {
             return Err(PccExportError {
@@ -898,8 +898,8 @@ impl HighMirPccExporter {
         inout paths List[LoopStepPath],
         inout vcs List[PccSymVc],
         inout tdivs List[PccTdivSite],
-        depth Int
-    ) Result[Bool, PccExportError] {
+        depth int
+    ) Result[bool, PccExportError] {
         if depth > 32 {
             return Err(PccExportError {
                     fn_name = f.name

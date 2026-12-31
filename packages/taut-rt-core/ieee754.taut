@@ -12,7 +12,7 @@ import std.ffi
 @mem.no_heap
 @verify.checkfree
 @ffi.export
-pub pure fn taut_rt_core_f32_bits_to_f16(bits Int) Int
+pub pure fn taut_rt_core_f32_bits_to_f16(bits int) int
     requires 0 <= bits && bits <= 4294967295
     ensures 0 <= result && result <= 65535
 {
@@ -72,7 +72,7 @@ pub pure fn taut_rt_core_f32_bits_to_f16(bits Int) Int
 @mem.no_heap
 @verify.checkfree
 @ffi.export
-pub pure fn taut_rt_core_f16_bits_to_f32(h Int) Int
+pub pure fn taut_rt_core_f16_bits_to_f32(h int) int
     requires 0 <= h && h <= 65535
     ensures 0 <= result && result <= 4294967295
 {
@@ -125,7 +125,7 @@ pub pure fn taut_rt_core_f16_bits_to_f32(h Int) Int
 @mem.no_heap
 @verify.checkfree
 @ffi.export
-pub pure fn taut_rt_core_f32_bits_to_bf16(bits Int) Int
+pub pure fn taut_rt_core_f32_bits_to_bf16(bits int) int
     requires 0 <= bits && bits <= 4294967295
     ensures 0 <= result && result <= 65535
 {
@@ -143,7 +143,7 @@ pub pure fn taut_rt_core_f32_bits_to_bf16(bits Int) Int
 @verify.checkfree
 @verify.unique_result
 @ffi.export
-pub pure fn taut_rt_core_bf16_bits_to_f32(h Int) Int
+pub pure fn taut_rt_core_bf16_bits_to_f32(h int) int
     requires 0 <= h && h <= 65535
     ensures result == h * 65536
 {
@@ -155,7 +155,7 @@ pub pure fn taut_rt_core_bf16_bits_to_f32(h Int) Int
 @verify.checkfree
 @verify.unique_result
 @ffi.export
-pub pure fn taut_rt_core_f64_is_finite(bits Int) Int
+pub pure fn taut_rt_core_f64_is_finite(bits int) int
     ensures result == (if ((bits >> 52) & 2047) != 2047 { 1 } else { 0 })
 {
     if ((bits >> 52) & 2047) != 2047 { 1 } else { 0 }
@@ -166,7 +166,7 @@ pub pure fn taut_rt_core_f64_is_finite(bits Int) Int
 @verify.checkfree
 @verify.unique_result
 @ffi.export
-pub pure fn taut_rt_core_f64_is_nan(bits Int) Int
+pub pure fn taut_rt_core_f64_is_nan(bits int) int
     ensures result == (if ((bits >> 52) & 2047) == 2047 && (bits & 4503599627370495) != 0 { 1 } else { 0 })
 {
     if ((bits >> 52) & 2047) == 2047 && (bits & 4503599627370495) != 0 { 1 } else { 0 }

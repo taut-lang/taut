@@ -25,19 +25,19 @@ import std.ffi
 import std.net.http
 import std.verify
 
-@ffi.repr(UInt8)
+@ffi.repr(u8)
 pub enum ServerCloseMode {
     StagedClose    = 0
     ImmediateClose = 1
 }
 
-@ffi.repr(UInt8)
+@ffi.repr(u8)
 pub enum ClientWriteErrMode {
     DrainOnWriteErr = 0
     StopOnWriteErr  = 1
 }
 
-@ffi.repr(UInt8)
+@ffi.repr(u8)
 pub enum ServerPhase {
     SrvReading     = 0
     SrvReplyQueued = 1
@@ -45,7 +45,7 @@ pub enum ServerPhase {
     SrvClosed      = 3
 }
 
-@ffi.repr(UInt8)
+@ffi.repr(u8)
 pub enum ClientPhase {
     CliUploading = 0
     CliReading   = 1
@@ -74,20 +74,20 @@ pub enum HttpEarlyReplyReject {
 pub record HttpEarlyReplyState {
     server_mode             ServerCloseMode
     client_mode             ClientWriteErrMode
-    rst_discards_unread     Bool
-    c2s_sent                Int
-    c2s_read                Int
-    c2s_fin                 Bool
-    s2c_sent                Int
-    s2c_read                Int
-    s2c_fin                 Bool
-    rst_sent                Bool
-    rst_delivered           Bool
+    rst_discards_unread     bool
+    c2s_sent                int
+    c2s_read                int
+    c2s_fin                 bool
+    s2c_sent                int
+    s2c_read                int
+    s2c_fin                 bool
+    rst_sent                bool
+    rst_delivered           bool
     server_phase            ServerPhase
     client_phase            ClientPhase
-    server_wrote_full_reply Bool
-    client_got_reply        Bool
-    reply_status            Int
+    server_wrote_full_reply bool
+    client_got_reply        bool
+    reply_status            int
     where self.c2s_sent >= 0 && self.c2s_sent <= 2
     where self.c2s_read >= 0 && self.c2s_read <= self.c2s_sent
     where self.s2c_sent >= 0 && self.s2c_sent <= 1
@@ -96,7 +96,7 @@ pub record HttpEarlyReplyState {
 
 // --- Production `std.net.http` Wire Drivers ---
 
-pub pure fn malformed_upload_prefix(chunks Int) Bytes
+pub pure fn malformed_upload_prefix(chunks int) Bytes
     requires chunks >= 0 && chunks <= 2
 {
     if chunks == 0 {
@@ -136,7 +136,7 @@ pub pure fn canonical_early_reject_wire() Bytes {
 
 // --- Pure Phase Helpers ---
 
-pub pure fn is_client_terminal(p ClientPhase) Bool {
+pub pure fn is_client_terminal(p ClientPhase) bool {
     match p {
         CliDoneReply => true
         CliDoneErr => true
@@ -145,7 +145,7 @@ pub pure fn is_client_terminal(p ClientPhase) Bool {
     }
 }
 
-pub pure fn is_server_closed(p ServerPhase) Bool {
+pub pure fn is_server_closed(p ServerPhase) bool {
     match p {
         SrvClosed => true
         SrvReading => false
@@ -159,7 +159,7 @@ pub pure fn is_server_closed(p ServerPhase) Bool {
 pub pure fn make_early_reply_state(
     server_mode ServerCloseMode,
     client_mode ClientWriteErrMode,
-    rst_discards_unread Bool
+    rst_discards_unread bool
 ) HttpEarlyReplyState {
     HttpEarlyReplyState {
         server_mode,
@@ -239,18 +239,18 @@ pub pure fn fault_stop_on_write_err_events(s HttpEarlyReplyState) List[HttpEarly
 
 /// Core RFC 9112 §9.6 safety property: once the server wrote a complete early error response,
 /// the client MUST NOT terminate without having parsed and delivered that response.
-pub pure fn inv_no_lost_early_reply(s HttpEarlyReplyState) Bool {
+pub pure fn inv_no_lost_early_reply(s HttpEarlyReplyState) bool {
     !(s.server_wrote_full_reply && is_client_terminal(s.client_phase) && !s.client_got_reply)
 }
 
 /// Whenever the client receives an early reply, production `parse_http_response_bytes_ex`
 /// MUST decode status `400 Bad Request`.
-pub pure fn inv_valid_reply_status(s HttpEarlyReplyState) Bool {
+pub pure fn inv_valid_reply_status(s HttpEarlyReplyState) bool {
     !s.client_got_reply || s.reply_status == 400
 }
 
 /// Under `StagedClose`, the server NEVER triggers kernel TCP `RST`.
-pub pure fn inv_staged_close_no_rst(s HttpEarlyReplyState) Bool {
+pub pure fn inv_staged_close_no_rst(s HttpEarlyReplyState) bool {
     match s.server_mode {
         StagedClose => !s.rst_sent
         ImmediateClose => true
@@ -259,7 +259,7 @@ pub pure fn inv_staged_close_no_rst(s HttpEarlyReplyState) Bool {
 
 /// Liveness property: under fair scheduling, the client eventually receives the real `400`
 /// reply AND both endpoints close cleanly.
-pub pure fn ev_reply_delivered_and_closed(s HttpEarlyReplyState) Bool {
+pub pure fn ev_reply_delivered_and_closed(s HttpEarlyReplyState) bool {
     s.client_got_reply
         && s.reply_status == 400
         && is_client_terminal(s.client_phase)
@@ -267,7 +267,7 @@ pub pure fn ev_reply_delivered_and_closed(s HttpEarlyReplyState) Bool {
 }
 
 /// Non-vacuous reachability witness: early reply delivered after full 2-chunk upload + staged drain.
-pub pure fn witness_full_staged_delivery(s HttpEarlyReplyState) Bool {
+pub pure fn witness_full_staged_delivery(s HttpEarlyReplyState) bool {
     ev_reply_delivered_and_closed(s) && s.c2s_sent == 2 && s.c2s_read == 2 && s.s2c_fin && !s.rst_sent
 }
 
@@ -586,7 +586,7 @@ impl ops.StateMachine for HttpEarlyReplyState {
     }
 }
 
-pub fn main() Int {
+pub fn main() int {
     // Sanity-check real production HTTP wire path directly via `ops.replay`:
     let safe_trace = [
         ClientSendChunk,

@@ -11,18 +11,18 @@ import std.text
 // ============================================================================
 
 pub record McChunkStackPlan {
-    pub sp_in      List[Int]
-    pub is_leader  List[Bool]
-    pub max_sp     Int
-    pub local_cnt  Int
+    pub sp_in      List[int]
+    pub is_leader  List[bool]
+    pub max_sp     int
+    pub local_cnt  int
 }
 
 pub record McSpecJitEmitter {
-    pub version Int
+    pub version int
 }
 
 impl McSpecJitEmitter {
-    pure fn slot_at(slots List[Int], idx Int) Result[Int, Text] {
+    pure fn slot_at(slots List[int], idx int) Result[int, Text] {
         if idx < 0 || idx >= slots.len() {
             return Err("JIT emitter slot index out of range")
         }
@@ -30,13 +30,13 @@ impl McSpecJitEmitter {
     }
 
     pure fn record_target(
-        inout sp_in List[Int],
-        inout is_leader List[Bool],
-        target Int,
-        sp_val Int,
-        cur_pc Int,
-        n_ops Int
-    ) Result[Bool, Text] {
+        inout sp_in List[int],
+        inout is_leader List[bool],
+        target int,
+        sp_val int,
+        cur_pc int,
+        n_ops int
+    ) Result[bool, Text] {
         if target <= 0 || target <= cur_pc || target >= n_ops || target >= sp_in.len() || target >= is_leader.len() {
             return Err("non-forward or out-of-bounds bytecode jump target")
         }
@@ -55,7 +55,7 @@ impl McSpecJitEmitter {
     /// Statically verifies forward-only DAG structure, slot/local bounds, and exact stack depth
     /// at every reachable bytecode `pc`. Fails closed on any unsupported shape.
     @deny(wildcard_match)
-    pub pure fn analyze_chunk(chunk McBytecodeChunk, stride Int) Result[McChunkStackPlan, Text]
+    pub pure fn analyze_chunk(chunk McBytecodeChunk, stride int) Result[McChunkStackPlan, Text]
         ensures match result {
         Ok(p) => p.max_sp >= 0 && p.local_cnt >= 0
         Err(_) => true
@@ -173,7 +173,7 @@ impl McSpecJitEmitter {
         })
     }
 
-    pure fn emit_checked_add(inout f JitKbcFn, a Int, b Int, c_zero Int, c_max Int, c_min Int, bb_trap Int) Int {
+    pure fn emit_checked_add(inout f JitKbcFn, a int, b int, c_zero int, c_max int, c_min int, bb_trap int) int {
         let bb_pos = f.new_block()
         let bb_chk_neg = f.new_block()
         let bb_neg = f.new_block()
@@ -199,7 +199,7 @@ impl McSpecJitEmitter {
         f.binop(JIT_K_OP_ADD, a, b)
     }
 
-    pure fn emit_checked_sub(inout f JitKbcFn, a Int, b Int, c_zero Int, c_max Int, c_min Int, bb_trap Int) Int {
+    pure fn emit_checked_sub(inout f JitKbcFn, a int, b int, c_zero int, c_max int, c_min int, bb_trap int) int {
         let bb_neg = f.new_block()
         let bb_chk_pos = f.new_block()
         let bb_pos = f.new_block()
@@ -227,14 +227,14 @@ impl McSpecJitEmitter {
 
     pure fn emit_checked_mul(
         inout f JitKbcFn,
-        a Int,
-        b Int,
-        res_slot Int,
-        c_zero Int,
-        c_neg1 Int,
-        c_min Int,
-        bb_trap Int
-    ) Int {
+        a int,
+        b int,
+        res_slot int,
+        c_zero int,
+        c_neg1 int,
+        c_min int,
+        bb_trap int
+    ) int {
         let bb_zero = f.new_block()
         let bb_nz_a = f.new_block()
         let bb_nz_both = f.new_block()
@@ -284,14 +284,14 @@ impl McSpecJitEmitter {
 
     pure fn emit_checked_div_rem(
         inout f JitKbcFn,
-        is_rem Bool,
-        a Int,
-        b Int,
-        c_zero Int,
-        c_neg1 Int,
-        c_min Int,
-        bb_trap Int
-    ) Int {
+        is_rem bool,
+        a int,
+        b int,
+        c_zero int,
+        c_neg1 int,
+        c_min int,
+        bb_trap int
+    ) int {
         let bb_nz = f.new_block()
         let bb_chk_m1 = f.new_block()
         let bb_ok = f.new_block()
@@ -319,8 +319,8 @@ impl McSpecJitEmitter {
     pub pure fn emit_chunk_fn(
         fn_name Text,
         chunk McBytecodeChunk,
-        stride Int,
-        sym_flags Int
+        stride int,
+        sym_flags int
     ) Result[JitKbcFn, Text]
         ensures match result {
         Ok(_) => stride >= 1 && chunk.ops.len() >= 1
@@ -355,7 +355,7 @@ impl McSpecJitEmitter {
             return Err("invalid chunk stack plan or stride")
         }
         // Allocate scalar NOESCAPE stack slots in bb0 (promoted to registers by Kova -O2 mem2reg!).
-        var stk_slots List[Int] = []
+        var stk_slots List[int] = []
         var si = 0
         while si < plan.max_sp
             invariant 0 <= si && si <= plan.max_sp
@@ -363,7 +363,7 @@ impl McSpecJitEmitter {
             stk_slots.push(f.stack_slot8())
             si = si + 1
         }
-        var loc_slots List[Int] = []
+        var loc_slots List[int] = []
         var li = 0
         while li < plan.local_cnt
             invariant 0 <= li && li <= plan.local_cnt
@@ -730,7 +730,7 @@ impl McSpecJitEmitter {
 
     /// Emits `mc_jit_hash_row(buf: ptr, base: i64) -> i64` implementing exact SplitMix64
     /// matching `FlatStateTable.hash_row_words` & Lean 4 `thm_jit_hash_eq_flat_row_hash`.
-    pub pure fn emit_hash_fn(stride Int) JitKbcFn
+    pub pure fn emit_hash_fn(stride int) JitKbcFn
         ensures result.blk_insts.len() >= 1
     {
         var f = JitKbcFn.new("mc_jit_hash_row", [JIT_K_TY_PTR, JIT_K_TY_I64], [JIT_K_TY_I64], JIT_K_SYM_ALWAYS_INLINE)
@@ -747,7 +747,7 @@ impl McSpecJitEmitter {
         let c_zero = f.const_i64(0)
         let c_stride = f.const_i64(stride)
 
-        let init_h = f.const_u64(FLAT_HASH_SEED.wrapping_add(stride.wrapping_as(UInt64).wrapping_mul(FLAT_HASH_STEP)))
+        let init_h = f.const_u64(FLAT_HASH_SEED.wrapping_add(stride.wrapping_as(u64).wrapping_mul(FLAT_HASH_STEP)))
         let s_h = f.stack_slot8()
         let s_k = f.stack_slot8()
         f.store_i64(s_h, init_h)

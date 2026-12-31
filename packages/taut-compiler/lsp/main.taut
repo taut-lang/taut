@@ -36,7 +36,7 @@ impl LspCli {
         b.finish()
     }
 
-    pure fn build_request(id Int, method Text, params json.JsonValue) Text {
+    pure fn build_request(id int, method Text, params json.JsonValue) Text {
         let obj = json.JsonValue.object()
         .set("jsonrpc", json.JStr("2.0"))
         .set("id", json.JInt(id))
@@ -193,7 +193,7 @@ impl LspCli {
         LspCli.run_self_test_impl()
     }
 
-    pub fn run_argv(argv List[Text]) Int
+    pub fn run_argv(argv List[Text]) int
         ensures result == 0 || result == 1
     {
         if argv.len() == 0 {
@@ -264,7 +264,7 @@ impl LspCli {
     }
 }
 
-pub fn main() Int {
+pub fn main() int {
     let cli_args = args.program_args()
     LspCli.run_argv(cli_args)
 }

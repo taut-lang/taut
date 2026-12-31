@@ -3,8 +3,8 @@
 
 import std.text
 
-pure fn cfg_block_succs(f MirFunc, bi Int) List[Int] {
-    var out List[Int] = []
+pure fn cfg_block_succs(f MirFunc, bi int) List[int] {
+    var out List[int] = []
     if bi < 0 || bi >= f.blocks.len() {
         return out
     }
@@ -28,7 +28,7 @@ pure fn cfg_block_succs(f MirFunc, bi Int) List[Int] {
     out
 }
 
-pure fn intersect_idom(idom List[Int], rpo_num List[Int], b1 Int, b2 Int) Int {
+pure fn intersect_idom(idom List[int], rpo_num List[int], b1 int, b2 int) int {
     var f1 = b1
     var f2 = b2
     var steps = 0
@@ -60,13 +60,13 @@ pure fn intersect_idom(idom List[Int], rpo_num List[Int], b1 Int, b2 Int) Int {
 }
 
 /// Computes `(idom, reachable)` for `f` via iterative DFS RPO + Cooper-Harvey-Kennedy dominators.
-pure fn compute_cfg_dominators(f MirFunc) (List[Int], List[Bool]) {
+pure fn compute_cfg_dominators(f MirFunc) (List[int], List[bool]) {
     let nb = f.blocks.len()
     if nb == 0 { return ([], []) }
     var reachable = List.filled(nb, false)
-    var post List[Int] = []
-    var stk_b List[Int] = [0]
-    var stk_si List[Int] = [0]
+    var post List[int] = []
+    var stk_b List[int] = [0]
+    var stk_si List[int] = [0]
     if reachable.len() > 0 { reachable[0] = true }
     var total_edges = 0
     var ebi = 0
@@ -93,7 +93,7 @@ pure fn compute_cfg_dominators(f MirFunc) (List[Int], List[Bool]) {
             discard stk_b.pop(); discard stk_si.pop(); post.push(b)
         }
     }
-    var rpo_order List[Int] = []
+    var rpo_order List[int] = []
     var rpo_num = List.filled(nb, -1)
     var pi = post.len() - 1
     while pi >= 0 && pi < post.len() {
@@ -103,7 +103,7 @@ pure fn compute_cfg_dominators(f MirFunc) (List[Int], List[Bool]) {
         if blk_id >= 0 && blk_id < rpo_num.len() { rpo_num[blk_id] = r_idx }
         pi = pi - 1
     }
-    var preds List[List[Int]] = []
+    var preds List[List[int]] = []
     var bi = 0
     while bi < nb {
         preds.push([])
@@ -161,7 +161,7 @@ pure fn compute_cfg_dominators(f MirFunc) (List[Int], List[Bool]) {
     (idom, reachable)
 }
 
-pure fn block_dominates(idom List[Int], dom Int, node Int) Bool {
+pure fn block_dominates(idom List[int], dom int, node int) bool {
     if dom == node {
         return true
     }
@@ -188,7 +188,7 @@ pure fn block_dominates(idom List[Int], dom Int, node Int) Bool {
 impl MirModule {
     /// Canonical exact range check for a `TermSwitch` case key against its scrutinee `MirType`.
     /// Shared by BOTH `MirModule.validate_ssa` and `KbcEmitter.emit_switch_term` (zero `_ =>`).
-    pure fn switch_key_in_range(ty MirType, key Int) Bool {
+    pure fn switch_key_in_range(ty MirType, key int) bool {
         match ty.kind {
             MirTypeKind.MtBool => key == 0 || key == 1
             MirTypeKind.MtInt | MirTypeKind.MtUInt64 => true
@@ -205,7 +205,7 @@ impl MirModule {
     }
 
     /// Strict CFG edge-argument & return-value type compatibility predicate.
-    pure fn edge_types_compatible(actual MirType, expected MirType) Bool {
+    pure fn edge_types_compatible(actual MirType, expected MirType) bool {
         if actual.kind.tag() == expected.kind.tag() {
             if actual.kind.tag() == MirTypeKind.MtFloat.tag() {
                 return actual.name == expected.name
@@ -233,16 +233,16 @@ impl MirModule {
     pure fn check_val_dominated(
         fn_name Text,
         blk_label Text,
-        bi Int,
-        use_p Int,
-        is_term Bool,
+        bi int,
+        use_p int,
+        is_term bool,
         v MirValId,
-        def_pos List[Int],
-        def_block List[Int],
-        idom List[Int],
-        reachable List[Bool],
+        def_pos List[int],
+        def_block List[int],
+        idom List[int],
+        reachable List[bool],
         ctx Text
-    ) Result[Bool, Text] {
+    ) Result[bool, Text] {
         if !v.is_some() {
             return Err("SSA error in `" ++ fn_name ++ "`: undefined " ++ ctx)
         }
@@ -287,16 +287,16 @@ impl MirModule {
     pure fn check_edge_args(
         f MirFunc,
         blk_label Text,
-        bi Int,
-        tgt Int,
+        bi int,
+        tgt int,
         args List[MirValId],
-        def_pos List[Int],
-        def_block List[Int],
+        def_pos List[int],
+        def_block List[int],
         def_tys List[MirType],
-        idom List[Int],
-        reachable List[Bool],
+        idom List[int],
+        reachable List[bool],
         edge_ctx Text
-    ) Result[Bool, Text] {
+    ) Result[bool, Text] {
         if tgt < 0 || tgt >= f.blocks.len() || !ssa_target_valid(tgt, f.blocks.len()) {
             return Err("SSA error in `" ++ f.name ++ "`: " ++ edge_ctx ++ " target out of range")
         }
@@ -335,7 +335,7 @@ impl MirModule {
     ///   3. Exact block-parameter arity AND strict edge-argument types on every jump/branch/switch edge
     ///   4. Full CFG dominator-tree dominance + intra-block def-before-use for EVERY operand
     ///   5. Valid local slot indices, unique value definitions, explicit `MirIntMeta` & `MirCowGuard`
-    pub pure fn validate_ssa(self) Result[Bool, Text]
+    pub pure fn validate_ssa(self) Result[bool, Text]
         ensures match result {
         Ok(_) => true
         Err(_) => self.funcs.len() > 0
@@ -646,7 +646,7 @@ impl MirModule {
         fn_name Text,
         ins MirInst,
         expected_mode MirArithMode
-    ) Result[Bool, Text] {
+    ) Result[bool, Text] {
         if !ins.ty.kind.is_int() {
             return Err("SSA error in `" ++ fn_name ++ "`: integer op `" ++ ins.op.name() ++ "` has non-int result type `" ++ ins.ty.name ++ "`")
         }
@@ -664,7 +664,7 @@ impl MirModule {
         Ok(true)
     }
 
-    pure fn check_checked_or_proved_int_meta(fn_name Text, ins MirInst) Result[Bool, Text] {
+    pure fn check_checked_or_proved_int_meta(fn_name Text, ins MirInst) Result[bool, Text] {
         if !ins.ty.kind.is_int() {
             return Err("SSA error in `" ++ fn_name ++ "`: integer op `" ++ ins.op.name() ++ "` has non-int result type `" ++ ins.ty.name ++ "`")
         }
@@ -701,7 +701,7 @@ impl MirModule {
         ins MirInst,
         a0_ty MirType,
         a1_ty MirType
-    ) Result[Bool, Text] {
+    ) Result[bool, Text] {
         match ins.op {
             MirOpKind.OpConstInt | MirOpKind.OpBitAnd | MirOpKind.OpBitOr | MirOpKind.OpBitXor
                 | MirOpKind.OpShl | MirOpKind.OpShr | MirOpKind.OpBitNot => {
@@ -773,15 +773,15 @@ impl MirModule {
     pure fn validate_inst_cow_guard(
         self,
         f MirFunc,
-        use_bi Int,
+        use_bi int,
         ins MirInst,
         a0_ty MirType,
         a1_ty MirType,
         a0_op MirOpKind,
-        def_block List[Int],
-        idom List[Int],
-        reachable List[Bool]
-    ) Result[Bool, Text] {
+        def_block List[int],
+        idom List[int],
+        reachable List[bool]
+    ) Result[bool, Text] {
         let fn_name = f.name
         if ins.op.tag() == MirOpKind.OpCowEnsureUnique.tag() {
             let cow_ok = match ins.ty.kind {
@@ -987,7 +987,7 @@ impl MirModule {
 impl MirModule {
     /// Fail-closed static freestanding & `@mem.no_heap` verifier (`0` closed-enum `_ =>` wildcards).
     /// Delegates to `verify_mir_freestanding_for_target("")` for target-neutral 64-bit freestanding verification.
-    pub pure fn verify_mir_freestanding(self) Result[Int, Text]
+    pub pure fn verify_mir_freestanding(self) Result[int, Text]
         ensures match result {
         Ok(n) => n >= 0
         Err(_) => true
@@ -1004,7 +1004,7 @@ impl MirModule {
     /// Verifies zero dynamic heap ops, zero hosted/libc/runtime calls, valid static data blob alignments &
     /// W^X-safe custom section names, resolved blob references, and target FP capability constraints (e.g.
     /// rejecting `f64` on RV32/Cortex-M4/Xtensa and `f32` on soft-float 32-bit MCUs).
-    pub pure fn verify_mir_freestanding_for_target(self, target_triple Text) Result[Int, Text]
+    pub pure fn verify_mir_freestanding_for_target(self, target_triple Text) Result[int, Text]
         ensures match result {
         Ok(n) => n >= 0
         Err(_) => true

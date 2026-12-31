@@ -1013,7 +1013,7 @@ impl Parser {
         Ok(self.arena.alloc_expr(node))
     }
 
-    pure fn is_quote_start(self) Bool {
+    pure fn is_quote_start(self) bool {
         let n1 = self.peek_offset(1)
         if n1.is_kind(TokKind.LBrace) {
             return !self.no_struct_lit
@@ -1097,7 +1097,7 @@ impl Parser {
         Ok(self.arena.alloc_expr(node))
     }
 
-    pure fn is_quantifier_start(self) Bool {
+    pure fn is_quantifier_start(self) bool {
         let n1 = self.peek_offset(1)
         if !n1.is_kind(TokKind.Ident) {
             return false

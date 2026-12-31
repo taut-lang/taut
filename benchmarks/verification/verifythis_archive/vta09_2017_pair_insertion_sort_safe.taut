@@ -2,7 +2,7 @@
 // Provenance: Clean-room MIT Taut port of VerifyThis 2017 Challenge 1 (`pair_insertion_sort`).
 // License: MIT
 
-pub alias Elem = Int where -100000 <= self && self <= 100000
+pub alias Elem = int where -100000 <= self && self <= 100000
 
 pub pure fn pair_insertion_sort(xs List[Elem]) List[Elem]
     requires len(xs) <= 2000
@@ -60,7 +60,7 @@ pub pure fn pair_insertion_sort(xs List[Elem]) List[Elem]
     a
 }
 
-pub fn main() Int {
+pub fn main() int {
     let xs List[Elem] = [9, 3, 7, 1, 5, 2, 8]
     let s = pair_insertion_sort(xs)
     assert len(s) == 7 && s[0] == 1 && s[1] == 2 && s[6] == 9

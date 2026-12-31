@@ -11,7 +11,7 @@ import taut_compiler.mir
 import taut_compiler.syntax
 import taut_verify_pure
 
-pure fn cov_count_newlines(s Text) Int {
+pure fn cov_count_newlines(s Text) int {
     var cnt = 0
     var i = 0
     while i < s.len() {
@@ -75,7 +75,7 @@ pure fn cov_strip_imports_preserve_lines(
 
 record CovImportFiles {
     files  List[Text]
-    is_ext Bool
+    is_ext bool
 }
 
 record CovDepStripped {
@@ -91,7 +91,7 @@ pub record CovPkgDepImports {
 
 pub record CovSingleFileComb {
     pub comb_src   Text
-    pub line_off   Int
+    pub line_off   int
     pub embed_lens List[taut_verify_pure.EmbedLenEntry]
 }
 
@@ -345,7 +345,7 @@ pub fn cov_collect_pkg_dep_imports(
     var dep_paths List[Text] = []
     var dep_srcs List[Text] = []
     var dep_imps List[List[loader.ImportRef]] = []
-    var dep_is_ext List[Bool] = []
+    var dep_is_ext List[bool] = []
     var dep_quals List[List[Text]] = []
     var dep_bytes = 0
     var per_file_quals List[List[Text]] = []
@@ -530,7 +530,7 @@ pub fn cov_collect_pkg_dep_imports(
 
 /// Checks if a nested `.taut` file (no sibling `taut.toml`) sits inside an enclosing package
 /// (`taut.toml` with `[package]` and no `[workspace]` members) AND imports package/dep modules.
-pub fn ws_entry_uses_enclosing_package(norm_p Text, pdir Text) Result[Bool, Text]
+pub fn ws_entry_uses_enclosing_package(norm_p Text, pdir Text) Result[bool, Text]
     ensures match result { Ok(_) => true, Err(_) => norm_p.len() > 0 && pdir.len() > 0 }
 {
     if norm_p.len() == 0 || pdir.len() == 0 {
@@ -561,7 +561,7 @@ pub fn ws_entry_uses_enclosing_package(norm_p Text, pdir Text) Result[Bool, Text
 
 /// Checks if a standalone `.taut` file (no sibling `taut.toml`, not inside a non-workspace `[package]`)
 /// sits inside an enclosing `[workspace]` (`taut.toml` with `members`) AND imports workspace/dep modules.
-pub fn ws_entry_uses_enclosing_workspace(norm_p Text, pdir Text) Result[Bool, Text]
+pub fn ws_entry_uses_enclosing_workspace(norm_p Text, pdir Text) Result[bool, Text]
     ensures match result { Ok(_) => true, Err(_) => norm_p.len() > 0 && pdir.len() > 0 }
 {
     if norm_p.len() == 0 || pdir.len() == 0 {
@@ -754,7 +754,7 @@ pure fn ws_validate_selective_import(
     cur_mod Text,
     raw_path Text,
     all_syms List[ModSymEntry]
-) Result[Bool, Text] {
+) Result[bool, Text] {
     let names = ws_extract_selective_names(raw_path)
     if names.len() == 0 {
         return Err(
@@ -788,7 +788,7 @@ pub fn cov_build_single_file_comb(
     path Text,
     src Text,
     parsed syntax.ParseOutput,
-    need_siblings Bool
+    need_siblings bool
 ) CovSingleFileComb
     ensures result.line_off >= 0
 {
@@ -992,7 +992,7 @@ pure fn cov_render_markdown_impl(rep ProofCoverageReport) Text {
     b.finish()
 }
 
-pure fn cov_range_has_collision_diag(rep taut_verify_pure.VerifyReport, start_ln Int, end_ln Int) Bool {
+pure fn cov_range_has_collision_diag(rep taut_verify_pure.VerifyReport, start_ln int, end_ln int) bool {
     var i = 0
     while i < rep.diagnostics.len() {
         let d = rep.diagnostics[i]
@@ -1011,8 +1011,8 @@ pure fn cov_range_has_collision_diag(rep taut_verify_pure.VerifyReport, start_ln
     false
 }
 
-pure fn cov_slice_auto_loops_abs(all_loops List[Int], off Int, line_cnt Int) List[Int] {
-    var out List[Int] = []
+pure fn cov_slice_auto_loops_abs(all_loops List[int], off int, line_cnt int) List[int] {
+    var out List[int] = []
     let hi = d_add(off, line_cnt)
     var i = 0
     while i < all_loops.len() {
@@ -1053,7 +1053,7 @@ fn cov_try_analyze_pkg_unit_bundled(
         Err(_) => { return None }
     }
     if bp.file_spans.len() == 0 { return None }
-    var span_for_pfile List[Int] = []
+    var span_for_pfile List[int] = []
     var pi = 0
     while pi < pfiles.len() {
         let base_pf = loader.PathUtil.file_name(pfiles[pi])

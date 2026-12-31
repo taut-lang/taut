@@ -21,7 +21,7 @@ pub record ResolvedAliasChain {
 
 impl ComptimeContext {
     /// Substitutes generic alias type parameters (`Positive[Int]` -> `T` becomes `Int`) in a resolved type string.
-    pure fn subst_alias_type_params(raw Text, tparams List[Text], targs List[Text], depth Int) Text {
+    pure fn subst_alias_type_params(raw Text, tparams List[Text], targs List[Text], depth int) Text {
         if len(tparams) == 0 || len(targs) == 0 || depth > 16 {
             return raw
         }
@@ -59,7 +59,7 @@ impl ComptimeContext {
         start_pkg Text,
         start_file Text,
         raw_name Text,
-        unwrap_distinct Bool,
+        unwrap_distinct bool,
         sp syntax.Span
     ) Result[ResolvedAliasChain, ComptimeError] {
         var cur_name = raw_name
@@ -197,7 +197,7 @@ impl ComptimeContext {
     pure fn resolve_alias_chain_checked(
         self,
         raw_name Text,
-        unwrap_distinct Bool,
+        unwrap_distinct bool,
         sp syntax.Span
     ) Result[ResolvedAliasChain, ComptimeError] {
         self.resolve_alias_chain_in_file_checked(self.active_pkg, self.active_file, raw_name, unwrap_distinct, sp)
@@ -288,7 +288,7 @@ impl ComptimeContext {
         }
     }
 
-    pure fn split_fixed_array_type(raw Text) Option[(Text, Int)] {
+    pure fn split_fixed_array_type(raw Text) Option[(Text, int)] {
         let s = raw.trim()
         if !s.starts_with("[") || !s.ends_with("]") || s.len() < 4 {
             return None
@@ -330,8 +330,8 @@ impl ComptimeContext {
         owner_file Text,
         raw_ty Text,
         sp syntax.Span,
-        depth Int
-    ) Result[(Int, Int), ComptimeError] {
+        depth int
+    ) Result[(int, int), ComptimeError] {
         if depth > 32 {
             return Err(ComptimeError.eval_err("cyclic or too-deep record layout for `" ++ raw_ty ++ "`", sp))
         }
@@ -431,7 +431,7 @@ impl ComptimeContext {
         owner_pkg Text,
         owner_file Text,
         sp syntax.Span,
-        depth Int
+        depth int
     ) Result[List[FieldInfo], ComptimeError] {
         if depth > 32 {
             return Err(ComptimeError.eval_err("cyclic or too-deep field layout", sp))
@@ -514,7 +514,7 @@ impl ComptimeContext {
         inout self,
         re IndexedDecl,
         sp syntax.Span,
-        depth Int
+        depth int
     ) Result[Option[TypeInfo], ComptimeError] {
         if depth > 32 {
             return Err(ComptimeError.eval_err("cyclic record layout for `" ++ re.name ++ "`", sp))
@@ -585,7 +585,7 @@ impl ComptimeContext {
         inout self,
         ee IndexedDecl,
         sp syntax.Span,
-        depth Int
+        depth int
     ) Result[Option[TypeInfo], ComptimeError] {
         if depth > 32 {
             return Err(ComptimeError.eval_err("cyclic enum layout for `" ++ ee.name ++ "`", sp))

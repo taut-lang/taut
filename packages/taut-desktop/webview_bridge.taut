@@ -11,15 +11,15 @@ import std.verify
 import std.text as builder
 
 /// Comptime IPC payload safety limit (1 MiB) enforced on every WebView <-> Native message.
-pub const MAX_IPC_PAYLOAD_BYTES types.Positive[Int] = comptime { 1048576 }
+pub const MAX_IPC_PAYLOAD_BYTES types.Positive[int] = comptime { 1048576 }
 
 /// GPU/OS-ready native window descriptor with statically verified positive dimensions.
 @ffi.repr(C)
 pub record NativeWindowRect {
-    x      Int32
-    y      Int32
-    width  Int32 where self > 0
-    height Int32 where self > 0
+    x      i32
+    y      i32
+    width  i32 where self > 0
+    height i32 where self > 0
 }
 
 comptime {
@@ -33,16 +33,16 @@ pub attr ipc_cmd(name Text)
 /// Verified WebView shell configuration.
 pub record WebViewConfig {
     pub title     Text
-    pub width     types.Positive[Int]
-    pub height    types.Positive[Int]
-    pub resizable Bool
-    pub devtools  Bool
+    pub width     types.Positive[int]
+    pub height    types.Positive[int]
+    pub resizable bool
+    pub devtools  bool
 }
 
 /// Typed JSON-RPC request envelope sent from WebView JS -> Taut Native Backend.
 @derive(Serialize, Deserialize, JsonSchema)
 pub record IpcRequest {
-    id      types.Positive[Int]
+    id      types.Positive[int]
     cmd     Text
     payload Text
 }
@@ -50,21 +50,21 @@ pub record IpcRequest {
 /// Typed JSON-RPC response envelope sent from Taut Native Backend -> WebView JS.
 @derive(Serialize, Deserialize, JsonSchema)
 pub record IpcResponse {
-    id     types.Positive[Int]
-    ok     Bool
+    id     types.Positive[int]
+    ok     bool
     result Text
     error  Text
 }
 
 /// Deterministic Hybrid Desktop App State (verified via `StateMachine` interface!).
 pub record DesktopState {
-    counter     Int
+    counter     int
     active_view Text
-    theme_dark  Bool
+    theme_dark  bool
 }
 
 pub enum DesktopAction {
-    Increment(Int)
+    Increment(int)
     SwitchView(Text)
     ToggleTheme
     Reset
@@ -105,7 +105,7 @@ impl ops.StateMachine for DesktopState {
     }
 }
 
-pure fn desktop_theme_mode(dark Bool) Text {
+pure fn desktop_theme_mode(dark bool) Text {
     if dark { "dark" } else { "light" }
 }
 
@@ -235,7 +235,7 @@ pub record VirtualAsset {
     body Text
 }
 
-pub pure fn is_safe_asset_path(p Text) Bool
+pub pure fn is_safe_asset_path(p Text) bool
     ensures p.len() == 0 => !result
 {
     if p.len() == 0 {

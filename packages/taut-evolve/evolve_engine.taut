@@ -39,8 +39,8 @@ pub record EntityVerdictReport {
     pub entity_id             Text
     pub record_name           Text
     pub verdict               CompatVerdictKind
-    pub upgrade_safe          Bool
-    pub downgrade_safe        Bool
+    pub upgrade_safe          bool
+    pub downgrade_safe        bool
     pub counterexamples       List[CounterexampleEntry]
     pub added_optional_fields List[Text]
     pub lens_verified         Option[LensDeclMeta]
@@ -88,8 +88,8 @@ impl EntityVerdictReport {
 pub record EnumVerdictReport {
     pub enum_name      Text
     pub verdict        CompatVerdictKind
-    pub upgrade_safe   Bool
-    pub downgrade_safe Bool
+    pub upgrade_safe   bool
+    pub downgrade_safe bool
     pub issues         List[EvolutionIssue]
 }
 
@@ -113,7 +113,7 @@ pub record CapabilityVerdictReport {
     pub operation  Text
     pub required   List[Text]
     pub supported  List[Text]
-    pub compatible Bool
+    pub compatible bool
     pub missing    List[Text]
 }
 
@@ -145,7 +145,7 @@ pub record ProgramEvolutionReport {
     pub v1_receipt_sha256 Text
     pub v2_receipt_sha256 Text
     pub mode              CompatMode
-    pub safe_to_release   Bool
+    pub safe_to_release   bool
     pub entities          List[EntityVerdictReport]
     pub enums             List[EnumVerdictReport]
     pub capability_checks List[CapabilityVerdictReport]
@@ -169,7 +169,7 @@ pure fn ev_canonical_type(raw Text) Text {
     s
 }
 
-pure fn ev_signed_width(ty Text) Int {
+pure fn ev_signed_width(ty Text) int {
     let c = ev_canonical_type(ty)
     if c == "Int8" {
         return 8
@@ -186,7 +186,7 @@ pure fn ev_signed_width(ty Text) Int {
     0
 }
 
-pure fn ev_unsigned_width(ty Text) Int {
+pure fn ev_unsigned_width(ty Text) int {
     let c = ev_canonical_type(ty)
     if c == "UInt8" {
         return 8
@@ -203,7 +203,7 @@ pure fn ev_unsigned_width(ty Text) Int {
     0
 }
 
-pure fn ev_float_width(ty Text) Int {
+pure fn ev_float_width(ty Text) int {
     let c = ev_canonical_type(ty)
     if c == "Float32" {
         return 32
@@ -215,7 +215,7 @@ pure fn ev_float_width(ty Text) Int {
 }
 
 /// Returns `true` iff `old_ty` widens losslessly into `new_ty` (strictly wider or equal).
-pub pure fn ev_type_can_widen(old_ty Text, new_ty Text) Bool {
+pub pure fn ev_type_can_widen(old_ty Text, new_ty Text) bool {
     let a = ev_canonical_type(old_ty)
     let b = ev_canonical_type(new_ty)
     if a == b {
@@ -240,7 +240,7 @@ pub pure fn ev_type_can_widen(old_ty Text, new_ty Text) Bool {
 }
 
 /// Returns `true` iff `old_ty -> new_ty` is an illegal numeric narrowing.
-pub pure fn ev_type_is_narrowing(old_ty Text, new_ty Text) Bool {
+pub pure fn ev_type_is_narrowing(old_ty Text, new_ty Text) bool {
     let a = ev_canonical_type(old_ty)
     let b = ev_canonical_type(new_ty)
     if a == b {
@@ -249,7 +249,7 @@ pub pure fn ev_type_is_narrowing(old_ty Text, new_ty Text) Bool {
     ev_type_can_widen(b, a)
 }
 
-pure fn ev_text_list_contains(xs List[Text], target Text) Bool {
+pure fn ev_text_list_contains(xs List[Text], target Text) bool {
     for x in xs {
         if x == target {
             return true
@@ -258,7 +258,7 @@ pure fn ev_text_list_contains(xs List[Text], target Text) Bool {
     false
 }
 
-pure fn ev_str_lists_equal(a List[Text], b List[Text]) Bool {
+pure fn ev_str_lists_equal(a List[Text], b List[Text]) bool {
     let na = a.len()
     if na != b.len() {
         return false
@@ -833,7 +833,7 @@ impl ProgramSchema {
 }
 
 impl ProgramEvolutionReport {
-    pub pure fn total_issue_count(self) Int
+    pub pure fn total_issue_count(self) int
         ensures result >= 0
     {
         var total = 0

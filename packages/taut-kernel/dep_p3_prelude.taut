@@ -19,7 +19,7 @@ import std.text
 pub record UnivEdge {
     pub from_var Text
     pub to_var   Text
-    pub min_diff Int
+    pub min_diff int
 }
 
 /// Directed weighted universe constraint graph (`from_var + min_diff <= to_var`).
@@ -35,7 +35,7 @@ impl DepUniverseGraph {
         DepUniverseGraph { vars = [], edges = [] }
     }
 
-    pure fn intern_var(inout self, name Text) Int
+    pure fn intern_var(inout self, name Text) int
         ensures result >= 0
     {
         var i = 0
@@ -52,7 +52,7 @@ impl DepUniverseGraph {
         idx
     }
 
-    pure fn find_var(self, name Text) Int {
+    pure fn find_var(self, name Text) int {
         var i = 0
         while i < self.vars.len() {
             if self.vars[i] == name {
@@ -64,7 +64,7 @@ impl DepUniverseGraph {
     }
 
     /// Adds constraint `lhs + min_diff <= rhs` (`min_diff = 1` encodes strict `lhs < rhs`).
-    pub pure fn add_constraint(inout self, lhs Text, rhs Text, min_diff Int)
+    pub pure fn add_constraint(inout self, lhs Text, rhs Text, min_diff int)
         ensures self.edges.len() >= 1
     {
         discard self.intern_var(lhs)
@@ -87,7 +87,7 @@ impl DepUniverseGraph {
     }
 
     /// Verifies there is NO positive-weight cycle (Bellman-Ford relaxation on longest path).
-    pub pure fn check_acyclic(self) Result[Bool, KernelErr]
+    pub pure fn check_acyclic(self) Result[bool, KernelErr]
         ensures match result {
         Ok(_) => true
         Err(_) => self.vars.len() > 0 && self.edges.len() > 0
@@ -156,7 +156,7 @@ impl DepUniverseGraph {
 // =========================================================================
 
 pub record DepP3Prelude {
-    pub strict Bool
+    pub strict bool
 }
 
 impl DepP3Prelude {
@@ -198,7 +198,7 @@ impl DepP3Prelude {
         inout kernel DepKernel,
         inout decls List[json.JsonValue],
         decl DepIndInput
-    ) Result[Bool, KernelErr] {
+    ) Result[bool, KernelErr] {
         discard DepIndVerifier.add_inductive(kernel, decl)?
         decls.push(DepBundleCodec.encode_inductive(kernel.levels, kernel.terms, decl))
         Ok(true)
@@ -208,7 +208,7 @@ impl DepP3Prelude {
         inout kernel DepKernel,
         inout decls List[json.JsonValue],
         decl DepDefInput
-    ) Result[Bool, KernelErr] {
+    ) Result[bool, KernelErr] {
         discard kernel.add_def(decl)?
         decls.push(DepBundleCodec.encode_def(kernel.levels, kernel.terms, decl))
         Ok(true)
@@ -220,14 +220,14 @@ impl DepP3Prelude {
         name Text,
         level_params List[Text],
         ty TermId
-    ) Result[Bool, KernelErr] {
+    ) Result[bool, KernelErr] {
         discard kernel.add_axiom(name, level_params, ty)?
         decls.push(DepBundleCodec.encode_axiom(kernel.levels, kernel.terms, name, level_params, ty))
         Ok(true)
     }
 
     /// Encodes a non-negative integer literal `k` as `Nat.succ^k(Nat.zero)`.
-    pub pure fn mk_nat_lit(inout kernel DepKernel, k Int) TermId
+    pub pure fn mk_nat_lit(inout kernel DepKernel, k int) TermId
         requires k >= 0
         ensures result.raw() >= 0
     {
@@ -246,7 +246,7 @@ impl DepP3Prelude {
     pub pure fn init(
         inout kernel DepKernel,
         inout decls List[json.JsonValue]
-    ) Result[Bool, KernelErr]
+    ) Result[bool, KernelErr]
         ensures match result {
         Ok(_) => decls.len() >= 1
         Err(_) => true
@@ -265,7 +265,7 @@ impl DepP3Prelude {
     pure fn init_core_types(
         inout kernel DepKernel,
         inout decls List[json.JsonValue]
-    ) Result[Bool, KernelErr] {
+    ) Result[bool, KernelErr] {
         let no_lp List[Text] = []
         let prop = kernel.terms.mk_prop()
         let type0 = kernel.mk_type0()
@@ -436,7 +436,7 @@ impl DepP3Prelude {
     pure fn init_nat_arith_and_eq_lemmas(
         inout kernel DepKernel,
         inout decls List[json.JsonValue]
-    ) Result[Bool, KernelErr] {
+    ) Result[bool, KernelErr] {
         let no_lp List[Text] = []
         let lv0 = kernel.levels.zero()
         let lv1 = kernel.levels.one()
@@ -564,7 +564,7 @@ impl DepP3Prelude {
     pure fn init_nat_order_and_fin(
         inout kernel DepKernel,
         inout decls List[json.JsonValue]
-    ) Result[Bool, KernelErr] {
+    ) Result[bool, KernelErr] {
         let no_lp List[Text] = []
         let lv0 = kernel.levels.zero()
         let lv1 = kernel.levels.one()
@@ -855,7 +855,7 @@ impl DepP3Prelude {
     pure fn init_acc_wf(
         inout kernel DepKernel,
         inout decls List[json.JsonValue]
-    ) Result[Bool, KernelErr] {
+    ) Result[bool, KernelErr] {
         let no_lp List[Text] = []
         let lv0 = kernel.levels.zero()
         let prop = kernel.terms.mk_prop()

@@ -22,13 +22,13 @@ pub const SPEC_MUTATE_FORMAT Text = "taut-spec-mutate-v1"
 
 /// Deterministic 1-based mutant identifier (`>= 1`).
 @derive(Eq, Ord, Hash, Display)
-pub type MutantId = Int where self >= 1
+pub type MutantId = int where self >= 1
 
 /// 1-based source line number (`>= 1`).
 @derive(Eq, Ord, Hash, Display)
-pub type LineNo = Int where self >= 1
+pub type LineNo = int where self >= 1
 
-@ffi.repr(UInt8)
+@ffi.repr(u8)
 @derive(Eq)
 pub enum MutationOpKind {
     BoundaryFlip     = 0
@@ -75,7 +75,7 @@ impl MutationOpKind {
     }
 }
 
-@ffi.repr(UInt8)
+@ffi.repr(u8)
 @derive(Eq)
 pub enum MutantVerdict {
     Killed            = 0
@@ -114,7 +114,7 @@ impl MutantVerdict {
     }
 }
 
-@ffi.repr(UInt8)
+@ffi.repr(u8)
 @derive(Eq)
 pub enum SpecMutateStrength {
     Strong   = 0
@@ -141,7 +141,7 @@ impl SpecMutateStrength {
         }
     }
 
-    pub pure fn is_strong(self) Bool {
+    pub pure fn is_strong(self) bool {
         self == SpecMutateStrength.Strong
     }
 
@@ -149,7 +149,7 @@ impl SpecMutateStrength {
     ///   - Any surviving non-equivalent mutant -> `WeakSpec`
     ///   - Else empty or any unknown/error/skipped mutant -> `Partial`
     ///   - Else (all mutants killed or formally equivalent) -> `Strong`
-    pub pure fn classify(total Int, killed Int, equiv Int, survived Int, unknown Int) SpecMutateStrength
+    pub pure fn classify(total int, killed int, equiv int, survived int, unknown int) SpecMutateStrength
         requires total >= 0 && killed >= 0 && equiv >= 0 && survived >= 0 && unknown >= 0
         ensures survived > 0 => result == SpecMutateStrength.WeakSpec
         ensures (survived == 0 && (total == 0 || unknown > 0)) => result == SpecMutateStrength.Partial
@@ -165,7 +165,7 @@ impl SpecMutateStrength {
     }
 }
 
-@ffi.repr(UInt8)
+@ffi.repr(u8)
 @derive(Eq)
 pub enum ContractStrength {
     Strong   = 0
@@ -198,13 +198,13 @@ impl ContractStrength {
 // 2. Safe Byte/Slice Scanning Helpers (0 Bounds / 0 Overflow Traps)
 // =========================================================================
 
-pure fn next_pos_id(i Int) Int
+pure fn next_pos_id(i int) int
     ensures result >= 1
 {
     if i < 1 { 1 } else if i < KERNEL_I64_MAX { i + 1 } else { i }
 }
 
-pure fn safe_slice(s Text, start Int, end Int) Text {
+pure fn safe_slice(s Text, start int, end int) Text {
     let n = s.len()
     if start < 0 || end < start || end > n {
         ""
@@ -213,7 +213,7 @@ pure fn safe_slice(s Text, start Int, end Int) Text {
     }
 }
 
-pure fn safe_byte(s Text, pos Int) Int {
+pure fn safe_byte(s Text, pos int) int {
     let n = s.len()
     if pos < 0 || pos >= n {
         -1
@@ -222,29 +222,29 @@ pure fn safe_byte(s Text, pos Int) Int {
     }
 }
 
-pure fn is_ident_start(b Int) Bool {
+pure fn is_ident_start(b int) bool {
     (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 95
 }
 
-pure fn is_digit(b Int) Bool {
+pure fn is_digit(b int) bool {
     b >= 48 && b <= 57
 }
 
-pure fn is_ident_char(b Int) Bool {
+pure fn is_ident_char(b int) bool {
     is_ident_start(b) || is_digit(b)
 }
 
-pure fn is_ws(b Int) Bool {
+pure fn is_ws(b int) bool {
     b == 32 || b == 9 || b == 10 || b == 13
 }
 
-pure fn is_int_type_word(w Text) Bool {
-    w == "Int" || w == "Int64" || w == "Int32" || w == "Int16" || w == "Int8"
-        || w == "ISize" || w == "UInt64" || w == "UInt32" || w == "UInt16"
-        || w == "UInt8" || w == "USize" || w == "Byte"
+pure fn is_int_type_word(w Text) bool {
+    w == "int" || w == "i64" || w == "i32" || w == "i16" || w == "i8"
+        || w == "isize" || w == "u64" || w == "u32" || w == "u16"
+        || w == "u8" || w == "usize" || w == "byte"
 }
 
-pure fn count_newlines_range(s Text, start Int, end Int) Int
+pure fn count_newlines_range(s Text, start int, end int) int
     ensures result >= 0
 {
     let n = s.len()
@@ -264,7 +264,7 @@ pure fn count_newlines_range(s Text, start Int, end Int) Int
 
 /// Advances past `// ...`, `/* ... */`, `"..."`, or `'...'` starting at `pos`.
 /// Returns `(next_pos, newlines_crossed)`. If `pos` is not a comment/string, returns `(pos, 0)`.
-pure fn skip_comment_or_string(s Text, pos Int) (Int, Int) {
+pure fn skip_comment_or_string(s Text, pos int) (int, int) {
     let n = s.len()
     if pos < 0 || pos >= n {
         return (pos, 0)
@@ -329,7 +329,7 @@ pure fn skip_comment_or_string(s Text, pos Int) (Int, Int) {
 
 /// Skips balanced delimiter pair (`(`..`)`, `[`..`]`, `{`..`}`) starting at `pos` (opening byte).
 /// Returns `(pos_after_close, newlines_crossed)`.
-pure fn skip_balanced(s Text, pos Int, open_b Int, close_b Int) (Int, Int) {
+pure fn skip_balanced(s Text, pos int, open_b int, close_b int) (int, int) {
     let n = s.len()
     if pos < 0 || pos >= n || s.byte_at(pos) != open_b {
         return (pos, 0)
@@ -359,7 +359,7 @@ pure fn skip_balanced(s Text, pos Int, open_b Int, close_b Int) (Int, Int) {
     (p, nls)
 }
 
-pure fn read_word_end(s Text, pos Int) Int
+pure fn read_word_end(s Text, pos int) int
     ensures result >= 0
 {
     let n = s.len()
@@ -372,7 +372,7 @@ pure fn read_word_end(s Text, pos Int) Int
     p
 }
 
-pure fn skip_ws_and_comments(s Text, pos Int) (Int, Int) {
+pure fn skip_ws_and_comments(s Text, pos int) (int, int) {
     let n = s.len()
     var p = if pos >= 0 { pos } else { 0 }
     var nls = 0
@@ -398,7 +398,7 @@ pure fn skip_ws_and_comments(s Text, pos Int) (Int, Int) {
     (p, nls)
 }
 
-pure fn trim_ascii_slice(s Text, start Int, end Int) (Int, Int) {
+pure fn trim_ascii_slice(s Text, start int, end int) (int, int) {
     let n = s.len()
     let a0 = if start < 0 { 0 } else if start > n { n } else { start }
     let b0 = if end < a0 { a0 } else if end > n { n } else { end }
@@ -417,7 +417,7 @@ pure fn trim_ascii_slice(s Text, start Int, end Int) (Int, Int) {
     (a, b)
 }
 
-pure fn splice_source(src Text, start Int, end Int, repl Text) Text {
+pure fn splice_source(src Text, start int, end int, repl Text) Text {
     let n = src.len()
     var tb = text.TextBuilder.new()
     tb.push(safe_slice(src, 0, start))
@@ -426,7 +426,7 @@ pure fn splice_source(src Text, start Int, end Int, repl Text) Text {
     tb.finish()
 }
 
-pure fn parse_small_uint(s Text) Option[Int] {
+pure fn parse_small_uint(s Text) Option[int] {
     let n = s.len()
     if n == 0 || n > 9 {
         return None
@@ -454,13 +454,13 @@ pure fn parse_small_uint(s Text) Option[Int] {
 
 record FnBodySpan {
     pub fn_name         Text
-    pub decl_start      Int
-    pub contract_start  Int
-    pub body_start      Int
-    pub body_end        Int
-    pub body_start_line Int
-    pub ret_is_int      Bool
-    pub ret_is_bool     Bool
+    pub decl_start      int
+    pub contract_start  int
+    pub body_start      int
+    pub body_end        int
+    pub body_start_line int
+    pub ret_is_int      bool
+    pub ret_is_bool     bool
     where decl_start >= 0 && contract_start >= decl_start && body_start >= contract_start
         && body_end >= body_start && body_start_line >= 1
 }
@@ -468,7 +468,7 @@ record FnBodySpan {
 /// Returns `true` if the token immediately following a balanced `{ ... }` block inside a
 /// function header continues a contract clause (e.g., `else`, `requires`, `ensures`, infix op,
 /// or another `{` opening the actual function body).
-pure fn is_contract_brace_continuation(src Text, after_blk Int) Bool {
+pure fn is_contract_brace_continuation(src Text, after_blk int) bool {
     let n = src.len()
     let (q, _) = skip_ws_and_comments(src, after_blk)
     if q < 0 || q >= n {
@@ -642,7 +642,7 @@ pure fn find_ensures_fn_bodies(src Text) List[FnBodySpan] {
                             saw_ret_word = true
                             if is_int_type_word(hw) {
                                 ret_is_int = true
-                            } else if hw == "Bool" {
+                            } else if hw == "bool" {
                                 ret_is_bool = true
                             }
                         }
@@ -723,11 +723,11 @@ impl SpecMutant {
 }
 
 pub record SpecMutator {
-    pub max_mutants_per_fn Int
+    pub max_mutants_per_fn int
     where max_mutants_per_fn >= 1
 }
 
-pure fn expr_can_precede_binary_op(prev_sig Int, prev_word Text) Bool {
+pure fn expr_can_precede_binary_op(prev_sig int, prev_word Text) bool {
     if prev_word == "return" || prev_word == "else" || prev_word == "if" || prev_word == "while" || prev_word == "in"
         || prev_word == "match" {
         return false
@@ -735,7 +735,7 @@ pure fn expr_can_precede_binary_op(prev_sig Int, prev_word Text) Bool {
     is_ident_char(prev_sig) || prev_sig == 41 || prev_sig == 93
 }
 
-pure fn find_line_end(s Text, pos Int, limit Int) Int
+pure fn find_line_end(s Text, pos int, limit int) int
     ensures result >= 0
 {
     let n = s.len()
@@ -755,7 +755,7 @@ pure fn find_line_end(s Text, pos Int, limit Int) Int
     p
 }
 
-pure fn text_contains_word(s Text, target Text) Bool {
+pure fn text_contains_word(s Text, target Text) bool {
     let n = s.len()
     var p = 0
     while p < n
@@ -784,7 +784,7 @@ impl SpecMutator {
         SpecMutator { max_mutants_per_fn = 24 }
     }
 
-    pub pure fn with_cap(cap Int) SpecMutator
+    pub pure fn with_cap(cap int) SpecMutator
         requires cap >= 1
     {
         SpecMutator { max_mutants_per_fn = cap }
@@ -795,7 +795,7 @@ impl SpecMutator {
         file Text,
         src Text,
         span FnBodySpan,
-        start_id Int
+        start_id int
     ) List[SpecMutant]
         requires start_id >= 1
     {

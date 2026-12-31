@@ -14,10 +14,10 @@ import std.text
 import taut_compiler.syntax
 
 pub record MirSrcSpan {
-    pub line  Int
-    pub col   Int
-    pub start Int
-    pub end   Int
+    pub line  int
+    pub col   int
+    pub start int
+    pub end   int
 }
 
 impl MirSrcSpan {
@@ -44,7 +44,7 @@ pub record MirInstOrigin {
 }
 
 /// Table 2 kind: Typed provenance classification for every proof obligation / VC.
-@ffi.repr(UInt8)
+@ffi.repr(u8)
 @derive(EnumName)
 pub enum VcOriginKind {
     VcBounds = 0
@@ -75,9 +75,9 @@ impl VcOriginKind {
 /// Table 2: Typed source provenance for an individual Verification Condition (VC).
 pub record VcOrigin {
     pub kind    VcOriginKind
-    pub index   Int
-    pub line    Int
-    pub col     Int
+    pub index   int
+    pub line    int
+    pub col     int
     pub node_id syntax.NodeId
     pub label   Text
 }
@@ -85,9 +85,9 @@ pub record VcOrigin {
 impl VcOrigin {
     pub pure fn make(
         kind VcOriginKind,
-        index Int,
-        line Int,
-        col Int,
+        index int,
+        line int,
+        col int,
         node_id syntax.NodeId,
         label Text
     ) VcOrigin
@@ -128,7 +128,7 @@ impl VcOrigin {
 }
 
 /// Table 3 role: Source-level role of a MIR SSA value for counterexample projection.
-@ffi.repr(UInt8)
+@ffi.repr(u8)
 @derive(EnumName)
 pub enum SrcVarRole {
     SvParam = 0
@@ -143,7 +143,7 @@ pub record MirVarMapping {
     pub mir_val  MirValId
     pub src_name Text
     pub role     SrcVarRole
-    pub line     Int
+    pub line     int
 }
 
 impl MirVarMapping {
@@ -157,7 +157,7 @@ impl MirVarMapping {
 }
 
 /// Table 4 polarity: Source branch polarity of a MIR conditional CFG edge.
-@ffi.repr(UInt8)
+@ffi.repr(u8)
 @derive(EnumName)
 pub enum BranchPolarity {
     BpThen = 0
@@ -186,7 +186,7 @@ pub record BranchOrigin {
     pub cond_val   MirValId
     pub polarity   BranchPolarity
     pub cond_label Text
-    pub line       Int
+    pub line       int
     pub node_id    syntax.NodeId
 }
 
@@ -211,8 +211,8 @@ pub record MirLoopSpec {
     pub cond_bb       MirBlockId
     pub body_bb       MirBlockId
     pub exit_bb       MirBlockId
-    pub line          Int
-    pub col           Int
+    pub line          int
+    pub col           int
     pub node_id       syntax.NodeId
     pub cond_expr     syntax.ExprId
     pub invariant_ids List[syntax.ExprId]
@@ -228,7 +228,7 @@ pub record MirHighProvenance {
     pub var_map        List[MirVarMapping]
     pub branch_origins List[BranchOrigin]
     pub loop_specs     List[MirLoopSpec]
-    pub is_pre_rc      Bool
+    pub is_pre_rc      bool
 }
 
 impl MirHighProvenance {
@@ -295,7 +295,7 @@ impl MirHighProvenance {
         None
     }
 
-    pure fn find_vc_origin(self, kind VcOriginKind, index Int) Option[VcOrigin] {
+    pure fn find_vc_origin(self, kind VcOriginKind, index int) Option[VcOrigin] {
         var i = 0
         while i < len(self.vc_origins) {
             let vc = self.vc_origins[i]
@@ -315,7 +315,7 @@ impl MirHighProvenance {
         vc VcOrigin,
         branch_trace List[BranchOrigin],
         model_pairs List[(Text, Text)],
-        verbose Bool,
+        verbose bool,
         raw_kernel_msg Text
     ) Text {
         let b = text.TextBuilder.new()
@@ -329,7 +329,7 @@ impl MirHighProvenance {
         vc VcOrigin,
         branch_trace List[BranchOrigin],
         model_pairs List[(Text, Text)],
-        verbose Bool,
+        verbose bool,
         raw_kernel_msg Text,
         b text.TextBuilder
     ) {
@@ -376,7 +376,7 @@ impl MirHighProvenance {
 
 impl MirFunc {
     /// Checks fail-closed that `self` is genuinely Pre-RC `High-MIR` (zero `OpRcInc`/`OpRcDec`/`OpRcDropLocal`).
-    pub pure fn is_strict_pre_rc(self) Bool
+    pub pure fn is_strict_pre_rc(self) bool
         ensures result => self.prov.is_pre_rc
     {
         if !self.prov.is_pre_rc {
@@ -463,7 +463,7 @@ impl AstLowerer {
         }
     }
 
-    pure fn prov_short_atom(self, eid syntax.ExprId, depth Int) Text {
+    pure fn prov_short_atom(self, eid syntax.ExprId, depth int) Text {
         if depth > 32 {
             return "..."
         }
@@ -526,7 +526,7 @@ impl AstLowerer {
         })
     }
 
-    pure fn record_var_binding(inout self, val MirValId, src_name Text, role SrcVarRole, line Int) {
+    pure fn record_var_binding(inout self, val MirValId, src_name Text, role SrcVarRole, line int) {
         if !self.record_prov || !val.is_some() || src_name.is_empty() {
             return
         }
@@ -547,7 +547,7 @@ impl AstLowerer {
         cond_eid syntax.ExprId,
         sp syntax.Span,
         nid syntax.NodeId,
-        is_loop Bool
+        is_loop bool
     ) {
         if !self.record_prov { return }
         let lbl = self.prov_short_expr_label(cond_eid)
@@ -636,12 +636,12 @@ impl AstLowerer {
 }
 
 /// Deterministic FNV-1a 64-bit hash for Pure-Taut MIR symbol & string interning tables.
-pure fn mir_fnv1a_text(s Text) Int {
+pure fn mir_fnv1a_text(s Text) int {
     var h = -3750763034362895579
     let n = s.len()
     var i = 0
     while i < n {
-        let b = s.byte_at(i).as(Int)
+        let b = s.byte_at(i).as(int)
         h = wrapping { (h ^ b) * 1099511628211 }
         i = mir_inc(i)
     }
@@ -651,10 +651,10 @@ pure fn mir_fnv1a_text(s Text) Int {
 /// Deterministic open-addressing `Text -> Int` hash index (`-1` = empty slot) for O(1) MIR lookup.
 pub record MirStrIndex {
     pub keys        List[Text]
-    pub vals        List[Int]
-    pub cap         Int
-    pub count       Int
-    pub indexed_len Int
+    pub vals        List[int]
+    pub cap         int
+    pub count       int
+    pub indexed_len int
 }
 
 impl MirStrIndex {
@@ -662,7 +662,7 @@ impl MirStrIndex {
         MirStrIndex { keys = [], vals = [], cap = 0, count = 0, indexed_len = 0 }
     }
 
-    pub pure fn with_capacity(min_entries Int) MirStrIndex
+    pub pure fn with_capacity(min_entries int) MirStrIndex
         ensures result.cap >= 16 && result.count == 0
     {
         var c = 16
@@ -719,7 +719,7 @@ impl MirStrIndex {
         }
     }
 
-    pure fn get(self, key Text) Int
+    pure fn get(self, key Text) int
         ensures result >= -1
     {
         if self.cap <= 0 || self.count <= 0 {
@@ -743,7 +743,7 @@ impl MirStrIndex {
         -1
     }
 
-    pure fn insert_if_absent(inout self, key Text, val Int) {
+    pure fn insert_if_absent(inout self, key Text, val int) {
         if val < 0 {
             return
         }
@@ -828,7 +828,7 @@ impl MirModule {
         }
     }
 
-    pub pure fn find_distinct(self, name Text) Int
+    pub pure fn find_distinct(self, name Text) int
         ensures result >= -1
     {
         if self.distinct_idx.indexed_len == len(self.distincts) {
@@ -846,7 +846,7 @@ impl MirModule {
         -1
     }
 
-    pure fn intern_string(inout self, s Text) Int {
+    pure fn intern_string(inout self, s Text) int {
         if self.str_idx.indexed_len == len(self.strings) {
             let hit = self.str_idx.get(s)
             if hit >= 0 { return hit }
@@ -865,7 +865,7 @@ impl MirModule {
         idx
     }
 
-    pub pure fn find_record(self, name Text) Int
+    pub pure fn find_record(self, name Text) int
         ensures result >= -1
     {
         if self.record_idx.indexed_len == len(self.records) {
@@ -883,7 +883,7 @@ impl MirModule {
         -1
     }
 
-    pub pure fn find_enum(self, name Text) Int
+    pub pure fn find_enum(self, name Text) int
         ensures result >= -1
     {
         if self.enum_idx.indexed_len == len(self.enums) {
@@ -901,7 +901,7 @@ impl MirModule {
         -1
     }
 
-    pub pure fn find_func(self, name Text) Int
+    pub pure fn find_func(self, name Text) int
         ensures result >= -1
     {
         if self.func_idx.indexed_len == len(self.funcs) {
@@ -921,7 +921,7 @@ impl MirModule {
 }
 
 /// Zero-allocation successor count for CFG dominator computation (zero `_ =>`).
-pure fn cfg_block_succ_count(f MirFunc, bi Int) Int {
+pure fn cfg_block_succ_count(f MirFunc, bi int) int {
     if bi < 0 || bi >= f.blocks.len() { return 0 }
     let tm = f.blocks[bi].term
     match tm.kind {
@@ -933,7 +933,7 @@ pure fn cfg_block_succ_count(f MirFunc, bi Int) Int {
 }
 
 /// Zero-allocation `si`-th successor block index for CFG dominator computation (zero `_ =>`).
-pure fn cfg_block_succ_at(f MirFunc, bi Int, si Int) Int {
+pure fn cfg_block_succ_at(f MirFunc, bi int, si int) int {
     if bi < 0 || bi >= f.blocks.len() || si < 0 { return -1 }
     let tm = f.blocks[bi].term
     match tm.kind {
@@ -953,18 +953,18 @@ pure fn cfg_block_succ_at(f MirFunc, bi Int, si Int) Int {
 /// Computes exact CFG/call-graph cycle membership (`in_cycle[u] == true` iff `u` has a self-edge
 /// or lies in an SCC of size `>= 2`) in O(V + E) time via iterative Tarjan SCC (proven equivalent
 /// to all-pairs reachability in `Stage3VerifierVelocitySoundness.thm_tarjan_scc_cycle_iff`).
-pure fn mir_tarjan_cycle_nodes(n Int, adj List[List[Int]]) List[Bool]
+pure fn mir_tarjan_cycle_nodes(n int, adj List[List[int]]) List[bool]
     ensures n <= 0 => result.len() == 0
 {
     if n <= 0 { return [] }
     var idx = List.filled(n, -1)
     var low = List.filled(n, 0)
     var on_stk = List.filled(n, false)
-    var t_stk List[Int] = []
+    var t_stk List[int] = []
     var in_cycle = List.filled(n, false)
     var cur_idx = 0
-    var dfs_v List[Int] = []
-    var dfs_ei List[Int] = []
+    var dfs_v List[int] = []
+    var dfs_ei List[int] = []
     var start = 0
     while start < n
         invariant start >= 0
@@ -1011,7 +1011,7 @@ pure fn mir_tarjan_cycle_nodes(n Int, adj List[List[Int]]) List[Bool]
                         }
                     }
                     if v >= 0 && v < low.len() && v < idx.len() && low[v] == idx[v] {
-                        var comp List[Int] = []
+                        var comp List[int] = []
                         while t_stk.len() > 0
                             invariant t_stk.len() >= 0
                         {
@@ -1042,15 +1042,15 @@ pure fn mir_tarjan_cycle_nodes(n Int, adj List[List[Int]]) List[Bool]
 
 /// Precomputed per-function inline eligibility table for O(1) call-site lookups per pass.
 record MirInlineEligTable {
-    inst_cnt  List[Int]
-    cold_elig List[Bool]
-    hot_elig  List[Bool]
+    inst_cnt  List[int]
+    cold_elig List[bool]
+    hot_elig  List[bool]
 }
 
 pure fn mir_build_inline_elig_table(
     m MirModule,
-    is_rec List[Bool],
-    site_counts List[Int]
+    is_rec List[bool],
+    site_counts List[int]
 ) MirInlineEligTable {
     let nf = m.funcs.len()
     var inst_cnt = List.filled(if nf > 0 { nf } else { 1 }, 0)
@@ -1071,7 +1071,7 @@ pure fn mir_build_inline_elig_table(
     MirInlineEligTable { inst_cnt = inst_cnt, cold_elig = cold_elig, hot_elig = hot_elig }
 }
 
-pure fn mir_caller_has_cand_inout_call(m MirModule, fi Int, caller MirFunc, cand_callees List[Bool]) Bool {
+pure fn mir_caller_has_cand_inout_call(m MirModule, fi int, caller MirFunc, cand_callees List[bool]) bool {
     var sbi = 0
     while sbi < caller.blocks.len() {
         var sii = 0
@@ -1089,7 +1089,7 @@ pure fn mir_caller_has_cand_inout_call(m MirModule, fi Int, caller MirFunc, cand
     false
 }
 
-pure fn mir_collect_unique_inout_candidates(m MirModule) List[Bool] {
+pure fn mir_collect_unique_inout_candidates(m MirModule) List[bool] {
     let init_nf = m.funcs.len()
     var cand_callees = List.filled(if init_nf > 0 { init_nf } else { 1 }, false)
     var cfi = 0
