@@ -8,13 +8,13 @@
 | Metric | Result | Gate |
 |---|---:|---|
 | **Total Tasks (`SAFE` / `UNSAFE`)** | **150** (103 SAFE / 47 UNSAFE) | 100% evaluated |
-| **SV-COMP Score** | **119 / 253** (47.0%) | Zero regression |
+| **SV-COMP Score** | **121 / 253** (47.8%) | Zero regression |
 | **`Wrong True` (Soundness Escapes, -32 each)** | **0** | **MUST == 0** |
 | **`Wrong False` (Unexpected Rejections, -16 each)** | **0** | **MUST == 0** |
-| **`Correct True` / `Correct False` / `Unknown` / `Tracked Gap`** | **37** / **45** / **66** / **2** | Transparent Stage-3 coverage |
-| **`L0Fast` Deterministic Offload Rate** | **100.0%** (446 L0 vs 0 L1-Z3) | Deterministic fast path |
-| **Sealed Receipt Audit (`tautc verify-receipt`)** | **37/37 PASS** (497 Farkas+BV certs) | 100% independent replay |
-| **Kova Native Execution Parity (`main()`, `live_objects=0`)** | **35/35 PASS** | 100% runtime oracle match |
+| **`Correct True` / `Correct False` / `Unknown` / `Tracked Gap`** | **38** / **45** / **65** / **2** | Transparent Stage-3 coverage |
+| **`L0Fast` Deterministic Offload Rate** | **100.0%** (471 L0 vs 0 L1-Z3) | Deterministic fast path |
+| **Sealed Receipt Audit (`tautc verify-receipt`)** | **38/38 PASS** (520 Farkas+BV certs) | 100% independent replay |
+| **Kova Native Execution Parity (`main()`, `live_objects=0`)** | **36/36 PASS** | 100% runtime oracle match |
 | **Median Proof-to-Code Annotation Ratio (`SAFE`)** | **0.48:1** (mean 0.47:1) | Low-overhead ergonomics |
 
 ### Tracked Stage-3 PureVerifier Gaps (Explicit, Never Hidden)
@@ -31,7 +31,7 @@
 | `systems` | 10 (6/4) | 12 / 16 | 0 | 100.0% | 0.47:1 |
 | `advanced` | 18 (12/6) | 15 / 30 | 0 | 100.0% | 0.51:1 |
 | `standards` | 32 (21/11) | 23 / 53 | 0 | 100.0% | 0.44:1 |
-| `verifythis_archive` | 38 (32/6) | 20 / 70 | 0 | 100.0% | 0.47:1 |
+| `verifythis_archive` | 38 (32/6) | 22 / 70 | 0 | 100.0% | 0.47:1 |
 | `svcomp_heap_wmm` | 20 (12/8) | 24 / 32 | 0 | 100.0% | 0.18:1 |
 
 ## Per-Task Matrix
@@ -151,7 +151,7 @@
 | `vta19` | `verifythis_archive` | VT-2021 | `SAFE` | `UNKNOWN` | +0 | 0 / 0 | 0.48:1 | - | - |
 | `vta20` | `verifythis_archive` | VT-2021 | `SAFE` | `UNKNOWN` | +0 | 0 / 0 | 0.42:1 | - | - |
 | `vta21` | `verifythis_archive` | VT-2021 | `SAFE` | `UNKNOWN` | +0 | 0 / 0 | 0.48:1 | - | - |
-| `vta22` | `verifythis_archive` | VT-2022 | `SAFE` | `UNKNOWN` | +0 | 0 / 0 | 0.79:1 | - | - |
+| `vta22` | `verifythis_archive` | VT-2022 | `SAFE` | `CORRECT_TRUE` | +2 | 25 / 0 | 0.79:1 | PASS | PASS |
 | `vta23` | `verifythis_archive` | VT-2022 | `SAFE` | `UNKNOWN` | +0 | 0 / 0 | 0.67:1 | - | - |
 | `vta24` | `verifythis_archive` | VT-2022 | `SAFE` | `CORRECT_TRUE` | +2 | 9 / 0 | 0.02:1 | PASS | PASS |
 | `vta25` | `verifythis_archive` | VT-2023 | `SAFE` | `UNKNOWN` | +0 | 0 / 0 | 0.88:1 | - | - |

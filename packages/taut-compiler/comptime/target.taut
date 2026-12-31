@@ -422,6 +422,24 @@ pure fn target_scalar_size_align(ty_name Text, ptr_bytes int) (int, int)
     }
 }
 
+/// Strips already-satisfied `@target(...)` / `@cfg(...)` attributes so target-filtered ASTs are
+/// idempotent (`!arena_needs_comptime_expansion`) and re-expanding on another host cannot drop kept items.
+pure fn strip_target_attrs(attrs List[syntax.AttrNode]) List[syntax.AttrNode]
+    ensures result.len() <= attrs.len()
+{
+    var out List[syntax.AttrNode] = []
+    var i = 0
+    while i < attrs.len()
+        invariant i >= 0 && i <= attrs.len() && out.len() <= i
+    {
+        if !attrs[i].path.match("target" | "cfg") {
+            out.push(attrs[i])
+        }
+        i = ct_step_inc(i)
+    }
+    out
+}
+
 pure fn filter_module_target_decls_depth(
     inout arena syntax.AstArena,
     decls List[syntax.DeclId],
@@ -440,6 +458,7 @@ pure fn filter_module_target_decls_depth(
             let d = arena.decls[idx]
             if target.matches_attrs(arena, d.attrs)? {
                 var nd = d
+                nd.attrs = strip_target_attrs(d.attrs)
                 if len(d.methods) > 0 {
                     nd.methods = filter_module_target_decls_depth(arena, d.methods, target, ct_step_inc(depth))?
                 }
@@ -448,7 +467,9 @@ pure fn filter_module_target_decls_depth(
                     var fi = 0
                     while fi < len(d.fields) {
                         if target.matches_attrs(arena, d.fields[fi].attrs)? {
-                            nf.push(d.fields[fi])
+                            var f = d.fields[fi]
+                            f.attrs = strip_target_attrs(f.attrs)
+                            nf.push(f)
                         }
                         fi = ct_step_inc(fi)
                     }
@@ -459,7 +480,9 @@ pure fn filter_module_target_decls_depth(
                     var vi = 0
                     while vi < len(d.variants) {
                         if target.matches_attrs(arena, d.variants[vi].attrs)? {
-                            nv.push(d.variants[vi])
+                            var v = d.variants[vi]
+                            v.attrs = strip_target_attrs(v.attrs)
+                            nv.push(v)
                         }
                         vi = ct_step_inc(vi)
                     }

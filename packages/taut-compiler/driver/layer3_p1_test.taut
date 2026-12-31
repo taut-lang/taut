@@ -718,6 +718,15 @@ fn test_p0_cutover_item3_defining_std_proof_path_identity_fail_closed() {
     assert LeanDepDiskLoader.is_defining_std_proof_path_pure("std/proof/proof.taut", "/repo", "/repo/std")
     assert LeanDepDiskLoader.is_defining_std_proof_path_pure("/repo/std/proof/nat.taut", "/repo", "/repo/std")
     assert LeanDepDiskLoader.is_defining_std_proof_path_pure("std/proof", "/repo", "std")
+    assert LeanDepDiskLoader.is_defining_std_proof_path_pure(
+        "std/proof/proof.taut", "D:\\a\\taut\\taut", "D:\\a\\taut\\taut\\std"
+    )
+    assert LeanDepDiskLoader.is_defining_std_proof_path_pure(
+        "D:\\a\\taut\\taut\\std\\proof\\nat.taut", "D:\\a\\taut\\taut", "D:\\a\\taut\\taut\\std"
+    )
+    assert !LeanDepDiskLoader.is_defining_std_proof_path_pure(
+        "C:\\evil\\std\\proof\\proof.taut", "D:\\a\\taut\\taut", "D:\\a\\taut\\taut\\std"
+    )
 
     // Negative controls (fail-closed): substring spoof, sibling prefix dir, nested subdir, `..` traversal, non-`.taut`, empty
     assert !LeanDepDiskLoader.is_defining_std_proof_path_pure("/tmp/evil/std/proof/proof.taut", "/repo", "/repo/std")

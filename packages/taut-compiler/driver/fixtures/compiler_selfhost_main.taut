@@ -378,10 +378,10 @@ pub fn main() int {
     }
     // 1b. Exercise Stage-2 Pure-Taut `comptime/` (`ComptimeExpander` + `ExpandFmt`) LIVE
     //     and PIPE its ACTUAL expanded output directly into Stage-2 `verify -> MIR -> KBC`!
-    let ct_src = "import std.text\npub comptime fn make_const(nm Text, val Int) {\n    quote items {\n        pub const unquote_ident(nm) Int = unquote(val)\n    }\n}\nmacro double_it(x) {\n    quote expr { unquote(x) + unquote(x) }\n}\nmake_const!(\"STAGE2_MAGIC\", 40 + 2)\npub pure fn fib(n Int) Int {\n    if n <= 1 { n } else { fib(n - 1) + fib(n - 2) }\n}\npub pure fn doubled(n Int) Int { double_it!(n) }\npub fn main() Int {\n    println(\"FIB=\" ++ text.from_int(fib(10) + doubled(STAGE2_MAGIC)))\n    0\n}\n"
+    let ct_src = "import std.text\npub comptime fn make_const(nm Text, val int) {\n    quote items {\n        pub const unquote_ident(nm) int = unquote(val)\n    }\n}\nmacro double_it(x) {\n    quote expr { unquote(x) + unquote(x) }\n}\nmake_const!(\"STAGE2_MAGIC\", 40 + 2)\npub pure fn fib(n int) int {\n    if n <= 1 { n } else { fib(n - 1) + fib(n - 2) }\n}\npub pure fn doubled(n int) int { double_it!(n) }\npub fn main() int {\n    println(\"FIB=\" ++ text.from_int(fib(10) + doubled(STAGE2_MAGIC)))\n    0\n}\n"
     let sample = match expand_program_to_source_with_opts(ct_src, ExpandFormatOptions.clean()) {
         Ok(ct_exp) => {
-            if !ct_exp.contains("pub const STAGE2_MAGIC Int = 42") || !ct_exp.contains("n + n") {
+            if !ct_exp.contains("pub const STAGE2_MAGIC int = 42") || !ct_exp.contains("n + n") {
                 println("SELFHOST_COMPILER_FAIL: comptime_expand_content")
                 return 15
             }
@@ -453,7 +453,7 @@ pub fn main() int {
         return 10
     }
     // 2c. Exercise Stage-2 D-82 Slice 4b/4c (`FnSummaryAnalyzer` + `LeanExporter`) LIVE on `stock.taut`!
-    let stock_src = "pub record Stock {\n    sku Int\n    available Int\n}\nfn take(inout s Stock, qty Positive[Int]) {\n    s.available = s.available - qty\n}\npub fn reserve(inout s Stock, qty Positive[Int])\n    requires s.available >= qty\n    ensures s.available == old(s.available) - qty\n    ensures s.sku == old(s.sku)\n{\n    take(s, qty)\n}\n"
+    let stock_src = "pub record Stock {\n    sku int\n    available int\n}\nfn take(inout s Stock, qty Positive[int]) {\n    s.available = s.available - qty\n}\npub fn reserve(inout s Stock, qty Positive[int])\n    requires s.available >= qty\n    ensures s.available == old(s.available) - qty\n    ensures s.sku == old(s.sku)\n{\n    take(s, qty)\n}\n"
     match Parser.parse_source(stock_src) {
         Ok(sp) => {
             var sres = Resolver.new()

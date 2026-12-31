@@ -1094,7 +1094,8 @@ impl PkgKbcCache {
         }
         let bp = CompilerPipeline.bundle_entry_path(path, opts.std_override, true)?
         let bundled = bp.source
-        let (expanded, parsed) = CompilerPipeline.expand_source_to_parsed(path, bundled)?
+        let target = CompilerPipeline.detect_kova_target(opts.target_override)
+        let (expanded, parsed) = CompilerPipeline.expand_source_to_parsed_for_target(path, bundled, target)?
         let all_tests = discover_test_fn_names(parsed.arena, parsed.program)
         if all_tests.len() == 0 {
             return Err("error[E0101]: no `@test` functions found in `" ++ path ++ "`")
@@ -1115,7 +1116,6 @@ impl PkgKbcCache {
             bopts.coverage_policy = CoveragePolicy.PartialAllowed
             bopts.quiet_coverage_warn = true
         }
-        let target = CompilerPipeline.detect_kova_target(bopts.target_override)
         let simd_ext = CompilerPipeline.detect_kova_simd_ext(CompilerPipeline.find_kova_bin())
         let main_tail = PkgKbcCache.build_test_main_only(tests, filtered_out)
 

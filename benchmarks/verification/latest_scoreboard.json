@@ -4,25 +4,25 @@
     "total_tasks": 150,
     "safe_tasks": 103,
     "unsafe_tasks": 47,
-    "correct_true": 37,
+    "correct_true": 38,
     "correct_false": 45,
-    "unknown": 66,
+    "unknown": 65,
     "tracked_gap": 2,
     "wrong_true": 0,
     "wrong_false": 0,
-    "svcomp_score": 119,
+    "svcomp_score": 121,
     "svcomp_max_score": 253,
-    "svcomp_pct": 47.0,
-    "total_l0": 446,
+    "svcomp_pct": 47.8,
+    "total_l0": 471,
     "total_l1": 0,
     "l0_offload_pct": 100.0,
     "median_annotation_ratio": 0.48,
     "mean_annotation_ratio": 0.47,
-    "kernel_checked": 37,
-    "kernel_passed": 37,
-    "total_kernel_certs": 497,
-    "mir_checked": 35,
-    "mir_passed": 35,
+    "kernel_checked": 38,
+    "kernel_passed": 38,
+    "total_kernel_certs": 520,
+    "mir_checked": 36,
+    "mir_passed": 36,
     "tracks": {
       "verifythis": {
         "total": 16,
@@ -83,7 +83,7 @@
         "total": 38,
         "safe": 32,
         "unsafe": 6,
-        "score": 20,
+        "score": 22,
         "max_score": 70,
         "wrong_true": 0,
         "wrong_false": 0,
@@ -208,7 +208,8 @@
       "kernel_certs": 0,
       "mir_ok": null,
       "diag_codes": [
-        "E0459"
+        "E0410",
+        "E0411"
       ],
       "error_snippet": ""
     },
@@ -229,7 +230,7 @@
       "kernel_certs": 0,
       "mir_ok": null,
       "diag_codes": [
-        "E0459"
+        "E0411"
       ],
       "error_snippet": ""
     },
@@ -416,7 +417,7 @@
       "kernel_certs": 0,
       "mir_ok": null,
       "diag_codes": [
-        "E0459"
+        "E0411"
       ],
       "error_snippet": ""
     },
@@ -1011,7 +1012,8 @@
       "kernel_certs": 0,
       "mir_ok": null,
       "diag_codes": [
-        "E0459"
+        "E0410",
+        "E0411"
       ],
       "error_snippet": ""
     },
@@ -1357,7 +1359,9 @@
       "kernel_certs": 0,
       "mir_ok": null,
       "diag_codes": [
-        "E0459"
+        "E0410",
+        "E0411",
+        "E0414"
       ],
       "error_snippet": ""
     },
@@ -2098,7 +2102,8 @@
       "kernel_certs": 0,
       "mir_ok": null,
       "diag_codes": [
-        "E0459"
+        "E0410",
+        "E0411"
       ],
       "error_snippet": ""
     },
@@ -2328,7 +2333,8 @@
       "kernel_certs": 0,
       "mir_ok": null,
       "diag_codes": [
-        "E0459"
+        "E0410",
+        "E0411"
       ],
       "error_snippet": ""
     },
@@ -2442,19 +2448,17 @@
       "category": "VT-2022",
       "path": "verifythis_archive/vta22_2022_point_cloud_safe.taut",
       "expected": "SAFE",
-      "outcome": "unknown",
-      "score": 0,
-      "l0_proved": 0,
+      "outcome": "correct_true",
+      "score": 2,
+      "l0_proved": 25,
       "l1_proved": 0,
       "spec_lines": 15,
       "code_lines": 19,
       "annotation_ratio": 0.79,
-      "kernel_ok": null,
-      "kernel_certs": 0,
-      "mir_ok": null,
-      "diag_codes": [
-        "E0459"
-      ],
+      "kernel_ok": true,
+      "kernel_certs": 23,
+      "mir_ok": true,
+      "diag_codes": [],
       "error_snippet": ""
     },
     {
@@ -2514,7 +2518,8 @@
       "kernel_certs": 0,
       "mir_ok": null,
       "diag_codes": [
-        "E0459"
+        "E0410",
+        "E0411"
       ],
       "error_snippet": ""
     },
@@ -2637,7 +2642,7 @@
       "kernel_certs": 0,
       "mir_ok": null,
       "diag_codes": [
-        "E0459"
+        "E0411"
       ],
       "error_snippet": ""
     },
@@ -2680,7 +2685,8 @@
       "kernel_certs": 0,
       "mir_ok": null,
       "diag_codes": [
-        "E0459"
+        "E0410",
+        "E0411"
       ],
       "error_snippet": ""
     },
@@ -2807,7 +2813,8 @@
       "kernel_certs": 0,
       "mir_ok": null,
       "diag_codes": [
-        "E0459"
+        "E0410",
+        "E0411"
       ],
       "error_snippet": ""
     },
@@ -2828,7 +2835,8 @@
       "kernel_certs": 0,
       "mir_ok": null,
       "diag_codes": [
-        "E0459"
+        "E0410",
+        "E0411"
       ],
       "error_snippet": ""
     },
@@ -2849,7 +2857,8 @@
       "kernel_certs": 0,
       "mir_ok": null,
       "diag_codes": [
-        "E0459"
+        "E0410",
+        "E0411"
       ],
       "error_snippet": ""
     },
@@ -2870,7 +2879,7 @@
       "kernel_certs": 0,
       "mir_ok": null,
       "diag_codes": [
-        "E0459"
+        "E0410"
       ],
       "error_snippet": ""
     },
@@ -2891,7 +2900,8 @@
       "kernel_certs": 0,
       "mir_ok": null,
       "diag_codes": [
-        "E0459"
+        "E0410",
+        "E0411"
       ],
       "error_snippet": ""
     },
@@ -2912,7 +2922,7 @@
       "kernel_certs": 0,
       "mir_ok": null,
       "diag_codes": [
-        "E0459"
+        "E0411"
       ],
       "error_snippet": ""
     },

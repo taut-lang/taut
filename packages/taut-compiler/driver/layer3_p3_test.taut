@@ -179,7 +179,7 @@ fn test_p3_d2_unbounded_nat_truncated_sub_and_d08_machine_int_bridge() {
         ++ "pub proof fn nat_to_u8_guarded(n Nat) u8\n"
         ++ "    requires n < 256\n"
         ++ "{\n"
-        ++ "    n.as(UInt8)\n"
+        ++ "    n.as(u8)\n"
         ++ "}\n"
         ++ "pub proof fn nat_to_i64_checked(n Nat) Option[Int] {\n"
         ++ "    Nat.to_int_checked(n)\n"
@@ -216,7 +216,7 @@ fn test_p3_d2_unbounded_nat_truncated_sub_and_d08_machine_int_bridge() {
         ++ "pub proof fn bad_narrow(n Nat) u8\n"
         ++ "    requires n <= INT64_MAX\n"
         ++ "{\n"
-        ++ "    n.as(UInt8)\n"
+        ++ "    n.as(u8)\n"
         ++ "}\n"
     let r_bn = tv.PureVerifier.check_source(br_narrow, false)
     testing.assert_true(!r_bn.ok && r_bn.has_code(tv.DiagCode.E0413), "insufficient range bound for UInt8 must reject with E0413")
@@ -537,7 +537,7 @@ fn test_p3_d6_adversarial_omitted_match_nat_bridge_and_p1_p3_sealed_cert_export(
         ++ "pub proof fn guarded_u64(n Nat) u64\n"
         ++ "    requires n <= 1000\n"
         ++ "{\n"
-        ++ "    n.as(UInt64)\n"
+        ++ "    n.as(u64)\n"
         ++ "}\n"
     let r_ok = tv.PureVerifier.check_source(adv_ok, false)
     let ok_e0 = if r_ok.diagnostics.len() > 0 { r_ok.diagnostics[0].format() } else { "none" }

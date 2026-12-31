@@ -464,4 +464,24 @@ int waitpid(int pid, int *status, int options) {
     return -1;
 }
 
+/* Unreachable extern stubs emitted in COFF symtab for unused KBC runtime slots. */
+void *__mir_os_getenv_unused(const char *name) {
+    (void)name;
+    return NULL;
+}
+
+void *__mir_unit_enum_at(int64_t idx) {
+    (void)idx;
+    return NULL;
+}
+
+int64_t __mir_ptr_read32(const void *p) {
+    (void)p;
+    return 0;
+}
+
+void *__mir_ptr_add(void *p, int64_t off) {
+    return (char *)p + off;
+}
+
 #endif /* _WIN32 */

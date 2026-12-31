@@ -654,7 +654,8 @@ impl PccCliRunner {
         let bundled = match CompilerPipeline.bundle_source_with_local_imports(path) {
             Ok(s) => s, Err(e) => { return PccCliRunner.fail_verify(path, slbl, e, e, opts.verbose_pcc) }
         }
-        let (expanded, parsed) = match CompilerPipeline.expand_source_to_parsed(path, bundled) {
+        let eff_target = CompilerPipeline.detect_kova_target(opts.target_override)
+        let (expanded, parsed) = match CompilerPipeline.expand_source_to_parsed_for_target(path, bundled, eff_target) {
             Ok(v) => v, Err(e) => { return PccCliRunner.fail_verify(path, slbl, e, e, opts.verbose_pcc) }
         }
         let rep = tv.PureVerifier.check_parsed(parsed, expanded, opts.strict_overflow)
@@ -758,7 +759,8 @@ impl PccCliRunner {
                 return PccCliResult.fail(e, ej)
             }
         }
-        let (expanded, _) = match CompilerPipeline.expand_source_to_parsed(path, bundled) {
+        let eff_target = CompilerPipeline.detect_kova_target(opts.target_override)
+        let (expanded, _) = match CompilerPipeline.expand_source_to_parsed_for_target(path, bundled, eff_target) {
             Ok(v) => v, Err(e) => {
                 let ej = if opts.ai_json { AiDiagEmitter.render_single_error(path, 1, 1, "E0100", "", "parse", e, [], "fix syntax error") }
                 else { PccCliRunner.err_json("taut-pcc-mutate-v1", path, "error", e) }
@@ -932,7 +934,8 @@ impl PccCliRunner {
         let bundled = match CompilerPipeline.bundle_source_with_local_imports(path) {
             Ok(s) => s, Err(e) => { return PccCliResult.fail(e, PccCliRunner.err_json("taut-pcc-diff-oracle-v1", path, "p0_mismatch", e)) }
         }
-        let (expanded, parsed) = match CompilerPipeline.expand_source_to_parsed(path, bundled) {
+        let eff_target = CompilerPipeline.detect_kova_target(opts.target_override)
+        let (expanded, parsed) = match CompilerPipeline.expand_source_to_parsed_for_target(path, bundled, eff_target) {
             Ok(v) => v, Err(e) => { return PccCliResult.fail(e, PccCliRunner.err_json("taut-pcc-diff-oracle-v1", path, "p0_mismatch", e)) }
         }
         let bundle = match mir.HighMirPccExporter.export_source(CompilerPipeline.module_name_from_path(path), expanded) {

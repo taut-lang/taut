@@ -225,6 +225,19 @@ impl LeanDepDiskLoader {
             || clean_raw.contains("/../")
     }
 
+    /// Returns `true` for POSIX (`/foo`) or Windows drive-letter (`D:/foo`) absolute paths.
+    pure fn is_abs_slash_path(p Text) bool
+        ensures p.len() == 0 => !result
+    {
+        if p.len() == 0 {
+            false
+        } else if p.starts_with("/") {
+            true
+        } else {
+            p.len() >= 3 && p.byte_at(1) == 58 && p.byte_at(2) == 47
+        }
+    }
+
     /// Pure fail-closed path identity check for the defining `std/proof` package (`E0750` exemption).
     /// Rejects empty paths, raw `..` traversal, substring spoofing, sibling prefix dirs, and nested subdirs.
     pub pure fn is_defining_std_proof_path_pure(
@@ -242,7 +255,7 @@ impl LeanDepDiskLoader {
         let norm_std = loader.PathUtil.normalize(abs_std_dir.replace_all("\\", "/"))
         if norm_std.is_empty() { return false }
         let norm_cwd = loader.PathUtil.normalize(cwd.replace_all("\\", "/"))
-        let std_abs = if norm_std.starts_with("/") {
+        let std_abs = if LeanDepDiskLoader.is_abs_slash_path(norm_std) {
             norm_std
         } else if !norm_cwd.is_empty() {
             loader.PathUtil.join(norm_cwd, norm_std)
@@ -250,7 +263,7 @@ impl LeanDepDiskLoader {
             return false
         }
         let proof_dir = loader.PathUtil.join(std_abs, "proof")
-        let target_abs = if clean_raw.starts_with("/") {
+        let target_abs = if LeanDepDiskLoader.is_abs_slash_path(clean_raw) {
             loader.PathUtil.normalize(clean_raw)
         } else if !norm_cwd.is_empty() {
             loader.PathUtil.join(norm_cwd, clean_raw)
@@ -277,9 +290,17 @@ impl LeanDepDiskLoader {
         }
         if !LeanDepDiskLoader.is_defining_std_proof_path_pure(target_path, cwd, std_dir) { return false }
         let norm_cwd = loader.PathUtil.normalize(cwd.replace_all("\\", "/"))
-        let target_abs = if clean_raw.starts_with("/") { norm_t } else { loader.PathUtil.join(norm_cwd, clean_raw) }
+        let target_abs = if LeanDepDiskLoader.is_abs_slash_path(clean_raw) {
+            norm_t
+        } else {
+            loader.PathUtil.join(norm_cwd, clean_raw)
+        }
         let norm_std = loader.PathUtil.normalize(std_dir.replace_all("\\", "/"))
-        let std_abs = if norm_std.starts_with("/") { norm_std } else { loader.PathUtil.join(norm_cwd, norm_std) }
+        let std_abs = if LeanDepDiskLoader.is_abs_slash_path(norm_std) {
+            norm_std
+        } else {
+            loader.PathUtil.join(norm_cwd, norm_std)
+        }
         let proof_dir = loader.PathUtil.join(std_abs, "proof")
         if fs.readlink(std_abs).is_ok() || fs.readlink(proof_dir).is_ok() || fs.readlink(target_abs).is_ok() {
             return false

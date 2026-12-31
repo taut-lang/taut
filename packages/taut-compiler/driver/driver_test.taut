@@ -2943,3 +2943,36 @@ fn test_detect_kova_target_windows_macos_linux_ftdd() {
     assert LibArtifactLinker.normalize_kova_target("aarch64-pc-windows-msvc") == "aarch64-windows"
     assert LibArtifactLinker.normalize_kova_target("windows-arm64") == "aarch64-windows"
 }
+
+@test
+fn test_target_attr_strip_and_cross_os_reexpand_ftdd() {
+    let multi_os = "@target(os = \"windows\")\npure fn plat_dir() Text { \"C:/Temp\" }\n"
+        ++ "@target(os = \"macos\")\npure fn plat_dir() Text { \"/private/tmp\" }\n"
+        ++ "@target(os = \"linux\")\npure fn plat_dir() Text { \"/tmp\" }\n"
+        ++ "pub pure fn get_dir() Text { plat_dir() }\n"
+    let (lin_exp, _) = match CompilerPipeline.expand_source_to_parsed_for_target("os.taut", multi_os, "x86_64-linux") {
+        Ok(v) => v
+        Err(_) => {
+            assert false
+            return
+        }
+    }
+    assert lin_exp.contains("\"/tmp\"") && !lin_exp.contains("@target(")
+    let (win_exp, _) = match CompilerPipeline.expand_source_to_parsed_for_target("os.taut", multi_os, "x86_64-windows") {
+        Ok(v) => v
+        Err(_) => {
+            assert false
+            return
+        }
+    }
+    assert win_exp.contains("\"C:/Temp\"") && !win_exp.contains("@target(")
+    // Re-expanding Linux output for macOS MUST NOT drop `plat_dir` (idempotency invariant)
+    let (re_exp, _) = match CompilerPipeline.expand_source_to_parsed_for_target("os.taut", lin_exp, "aarch64-macos") {
+        Ok(v) => v
+        Err(_) => {
+            assert false
+            return
+        }
+    }
+    assert re_exp.contains("fn plat_dir()") && re_exp.contains("\"/tmp\"")
+}
