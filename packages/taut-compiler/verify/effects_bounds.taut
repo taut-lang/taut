@@ -488,8 +488,17 @@ pure fn effect_is_pure_syntax_static_ctor(mod_nm Text, ty_nm Text, mname Text) B
 }
 
 pure fn effect_is_pure_scalar_static_call(ty_nm Text, mname Text) Bool {
-    ty_nm.match("Float" | "Float32" | "Float64" | "Int" | "UInt64")
-        && mname.match("parse" | "parse_lossy" | "from_bits" | "to_bits" | "from_int")
+    canonical_prim_type_name(ty_nm).match(
+        "Float" | "Float32" | "Float64" | "Float16" | "BFloat16"
+        | "Int" | "Int64" | "Int32" | "Int16" | "Int8" | "ISize"
+        | "UInt64" | "UInt32" | "UInt16" | "UInt8" | "Byte" | "USize"
+        | "Bool" | "Char"
+    ) && mname.match(
+        "parse" | "parse_lossy" | "from_bits" | "to_bits" | "from_int" | "from_text"
+        | "try_from" | "from" | "from_u32" | "sqrt" | "sqrt_nonnegative_float"
+        | "abs" | "fabs" | "floor" | "ceil" | "trunc" | "rint"
+        | "min_value" | "max_value" | "zero" | "one" | "default" | "shift_mask"
+    )
 }
 
 pure fn effect_is_simd_vec_ty(ty_nm Text) Bool {
@@ -1107,29 +1116,36 @@ impl Resolver {
         type_qual_name Text,
         method_name Text
     ) Option[SemTypeId] {
-        if type_qual_name == "Float"
+        let cname = canonical_prim_type_name(type_qual_name)
+        if (cname == "Float" || cname == "Float64")
             && method_name.match(
-            "parse_lossy" | "from_bits" | "sqrt" | "sqrt_nonnegative_float"
+            "from_int" | "parse_lossy" | "from_bits" | "sqrt" | "sqrt_nonnegative_float"
             | "abs" | "fabs" | "floor" | "ceil" | "trunc" | "rint"
+            | "zero" | "one" | "default"
         ) {
             return Some(self.types.ty_float())
         }
-        if (type_qual_name == "Float" || type_qual_name == "Float64") && method_name == "parse" {
+        if (cname == "Float" || cname == "Float64") && method_name == "parse" {
             return Some(self.types.intern_compound(
                     TyKind.TyResult, "Result", self.types.ty_float(), self.types.ty_text()
             ))
         }
-        if type_qual_name == "Float32" && method_name == "parse" {
+        if cname == "Float32" && method_name == "parse" {
             return Some(self.types.intern_compound(
                     TyKind.TyResult, "Result", self.types.lookup_named_type("Float32"), self.types.ty_text()
             ))
         }
-        if type_qual_name == "Float32"
+        if cname == "Float32"
             && method_name.match(
-            "from_bits" | "parse_lossy" | "sqrt" | "sqrt_nonnegative_float"
+            "from_int" | "from_bits" | "parse_lossy" | "sqrt" | "sqrt_nonnegative_float"
             | "abs" | "fabs" | "floor" | "ceil" | "trunc" | "rint"
+            | "zero" | "one" | "default"
         ) {
             return Some(self.types.lookup_named_type("Float32"))
+        }
+        if (cname == "Float16" || cname == "BFloat16")
+            && method_name.match("from_int" | "from_bits" | "parse_lossy" | "abs" | "zero" | "one" | "default") {
+            return Some(self.types.lookup_named_type(cname))
         }
         None
     }
@@ -1164,9 +1180,30 @@ impl Resolver {
             }
             return None
         }
-        if type_qual_name == "Int" && (method_name == "parse" || method_name == "from_text") {
+        let cname = canonical_prim_type_name(type_qual_name)
+        if cname.match(
+            "Int" | "Int64" | "Int32" | "Int16" | "Int8" | "ISize"
+            | "UInt8" | "Byte" | "UInt16" | "UInt32" | "UInt64" | "USize"
+        ) {
+            let sty = self.types.lookup_named_type(cname)
+            if method_name.match("parse" | "from_text" | "try_from") {
+                return Some(self.types.intern_compound(
+                        TyKind.TyOption, "Option", sty, self.types.ty_unknown()
+                ))
+            }
+            if method_name.match("from" | "min_value" | "max_value" | "zero" | "one" | "default") {
+                return Some(sty)
+            }
+            if method_name == "shift_mask" {
+                return Some(self.types.ty_int())
+            }
+        }
+        if cname == "Bool" && method_name == "default" {
+            return Some(self.types.ty_bool())
+        }
+        if cname == "Char" && method_name.match("from_u32" | "try_from") {
             return Some(self.types.intern_compound(
-                    TyKind.TyOption, "Option", self.types.ty_int(), self.types.ty_unknown()
+                    TyKind.TyOption, "Option", self.types.lookup_named_type("Char"), self.types.ty_unknown()
             ))
         }
         None

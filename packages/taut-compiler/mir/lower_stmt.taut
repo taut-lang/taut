@@ -1236,6 +1236,10 @@ impl AstLowerer {
         if dot >= 0 && mir_inc(dot) < ty_name.len() {
             return self.find_method_func(ty_name[mir_inc(dot)..ty_name.len()], method_name, mir_inc(depth))
         }
+        let sc_owner = mir_canonical_scalar_impl_owner(ty_name)
+        if sc_owner != ty_name {
+            return self.find_method_func(sc_owner, method_name, mir_inc(depth))
+        }
         Ok("")
     }
 

@@ -341,7 +341,7 @@ impl Resolver {
                     } else if d.kind.tag() == syntax.DeclKind.DkTrait.tag() {
                         self.check_trait_decl_generics(arena, d)
                     } else if d.kind.tag() == syntax.DeclKind.DkImpl.tag() {
-                        let owner_name = d.name
+                        let owner_name = canonical_scalar_impl_owner(d.name)
                         self.register_matmul_impl(arena, d, prog.decls[j])
                         if d.target_name == "Drop" || d.target_name.ends_with(".Drop") {
                             if !list_has_text(self.drop_types, owner_name) {

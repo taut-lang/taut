@@ -43,8 +43,8 @@ pure fn cv_ty_d(a syntax.AstArena, tid syntax.TypeId, depth Int) (LeanContainerK
         return if kk.tag() == 0 && vk.tag() == 0 && !kt.is_empty()
             && !vt.is_empty() { (LeanContainerKind.LcMap, "TautMap " ++ kt ++ " " ++ vt) } else { (LeanContainerKind.LcNone, "") }
     }
-    let nm = frame_ast_type_head(a, tid)
-    (LeanContainerKind.LcNone, if nm.match("Int" | "Int64") { "Int" } else if nm == "UInt8" { "UInt8" } else if nm == "Bool" { "Bool" } else if nm == "Text" { "String" } else { "" })
+    let nm = canonical_prim_type_name(frame_ast_type_head(a, tid))
+    (LeanContainerKind.LcNone, if nm.match("Int" | "Int64") { "Int" } else if nm == "UInt8" || nm == "Byte" { "UInt8" } else if nm == "Bool" { "Bool" } else if nm == "Text" { "String" } else { "" })
 }
 
 pure fn cv_term(a syntax.AstArena, eid syntax.ExprId, ctx LeanCviewCtx, old Bool, d Int) Option[(Text, Bool)] {

@@ -600,7 +600,8 @@ pure fn decl_is_verified_clamp_non_neg(arena syntax.AstArena, fn_name Text) Bool
         if d.kind.tag() == syntax.DeclKind.DkFn.tag() && d.name == fn_name && d.params.len() == 1 {
             let p_is_int = if d.params[0].ty.is_some() {
                 let tidx = d.params[0].ty.raw() - 1
-                tidx >= 0 && tidx < arena.types.len() && arena.types[tidx].name.match("Int" | "Int64")
+                tidx >= 0 && tidx < arena.types.len()
+                    && canonical_prim_type_name(arena.types[tidx].name).match("Int" | "Int64")
             } else { false }
             if p_is_int {
                 matched_idx = di

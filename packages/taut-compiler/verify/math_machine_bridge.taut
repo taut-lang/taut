@@ -1012,3 +1012,132 @@ pure fn is_d90_repr_discr_int_name(name Text) Bool {
         "Int" | "Int64" | "UInt64" | "Int32" | "UInt32" | "Int16" | "UInt16" | "UInt8" | "Byte" | "Char"
     )
 }
+
+/// Canonicalizes built-in scalar `impl` owner names so `impl int`/`i64`, `impl float`/`f64`,
+/// `impl f32`, `impl u8`/`byte` share a single method lookup table across aliases.
+pub pure fn canonical_scalar_impl_owner(name Text) Text {
+    let cn = canonical_prim_type_name(name)
+    if cn == "Int64" { return "Int" }
+    if cn == "Float64" { return "Float" }
+    if cn == "Byte" { return "UInt8" }
+    cn
+}
+
+/// Resolves built-in scalar associated constants (`u64.MAX`, `i64.MIN`, `int.MAX`, `u8.BITS`, `f64.NAN`, ...).
+pure fn resolve_scalar_assoc_const_type(types TypeTable, raw_type Text, member Text) Option[SemTypeId] {
+    let ms = MachineScalarKind.from_name(raw_type)
+    if !ms.is_scalar() {
+        return None
+    }
+    if member == "BITS" {
+        return Some(types.ty_int())
+    }
+    if ms.is_int() && member.match("MIN" | "MAX" | "ZERO" | "ONE") {
+        return Some(types.lookup_named_type(raw_type))
+    }
+    if ms.is_float()
+        && member.match("MIN" | "MAX" | "ZERO" | "ONE" | "NAN" | "INFINITY" | "NEG_INFINITY" | "EPSILON") {
+        return Some(types.lookup_named_type(raw_type))
+    }
+    if ms.tag() == MachineScalarKind.MsChar.tag() && member.match("MIN" | "MAX") {
+        return Some(types.lookup_named_type(raw_type))
+    }
+    None
+}
+
+/// Exact L0 interval for built-in scalar associated constants (`u8.MAX` -> `[255, 255]`, `u64.MAX` -> `[0, +inf)`, ...).
+pure fn eval_scalar_assoc_const_interval(raw_type Text, member Text, ptr_bits Int) Option[Interval] {
+    let ms = MachineScalarKind.from_name(raw_type)
+    if !ms.is_scalar() {
+        return None
+    }
+    let pw = if ptr_bits == 32 { 32 } else { 64 }
+    if member == "BITS" {
+        return Some(Interval.point(ms.bit_width(pw)))
+    }
+    if member == "ZERO" {
+        return Some(Interval.point(0))
+    }
+    if member == "ONE" {
+        return Some(Interval.point(1))
+    }
+    if member == "MIN" {
+        match ms {
+            MachineScalarKind.MsI8 => { return Some(Interval.point(-128)) }
+            MachineScalarKind.MsI16 => { return Some(Interval.point(-32768)) }
+            MachineScalarKind.MsI32 => { return Some(Interval.point(-2147483648)) }
+            MachineScalarKind.MsI64 => { return Some(Interval.point(VERIFY_I64_MIN)) }
+            MachineScalarKind.MsISize => {
+                return Some(Interval.point(if pw == 32 { -2147483648 } else { VERIFY_I64_MIN }))
+            }
+            MachineScalarKind.MsU8 | MachineScalarKind.MsU16 | MachineScalarKind.MsU32
+                | MachineScalarKind.MsU64 | MachineScalarKind.MsUSize | MachineScalarKind.MsChar => {
+                return Some(Interval.point(0))
+            }
+            MachineScalarKind.MsNone | MachineScalarKind.MsF16 | MachineScalarKind.MsBF16
+                | MachineScalarKind.MsF32 | MachineScalarKind.MsF64 | MachineScalarKind.MsBool => {
+                return Some(Interval.top())
+            }
+        }
+    }
+    if member == "MAX" {
+        match ms {
+            MachineScalarKind.MsI8 => { return Some(Interval.point(127)) }
+            MachineScalarKind.MsI16 => { return Some(Interval.point(32767)) }
+            MachineScalarKind.MsI32 => { return Some(Interval.point(2147483647)) }
+            MachineScalarKind.MsI64 => { return Some(Interval.point(VERIFY_I64_MAX)) }
+            MachineScalarKind.MsISize => {
+                return Some(Interval.point(if pw == 32 { 2147483647 } else { VERIFY_I64_MAX }))
+            }
+            MachineScalarKind.MsU8 => { return Some(Interval.point(255)) }
+            MachineScalarKind.MsU16 => { return Some(Interval.point(65535)) }
+            MachineScalarKind.MsU32 => { return Some(Interval.point(4294967295)) }
+            MachineScalarKind.MsU64 => { return Some(Interval.non_neg()) }
+            MachineScalarKind.MsUSize => {
+                return Some(if pw == 32 { Interval.point(4294967295) } else { Interval.non_neg() })
+            }
+            MachineScalarKind.MsChar => { return Some(Interval.point(1114111)) }
+            MachineScalarKind.MsNone | MachineScalarKind.MsF16 | MachineScalarKind.MsBF16
+                | MachineScalarKind.MsF32 | MachineScalarKind.MsF64 | MachineScalarKind.MsBool => {
+                return Some(Interval.top())
+            }
+        }
+    }
+    if ms.is_float() && member.match("NAN" | "INFINITY" | "NEG_INFINITY" | "EPSILON") {
+        return Some(Interval.top())
+    }
+    None
+}
+
+pure fn is_canon_bool_ty(name Text) Bool {
+    canonical_prim_type_name(name) == "Bool"
+}
+
+pure fn is_canon_i64_ty(name Text) Bool {
+    canonical_prim_type_name(name).match("Int" | "Int64")
+}
+
+pure fn is_canon_u64_ty(name Text) Bool {
+    canonical_prim_type_name(name).match("UInt64" | "USize")
+}
+
+pure fn is_canon_uint_ty(name Text) Bool {
+    canonical_prim_type_name(name).match("UInt64" | "USize" | "UInt32" | "UInt16" | "UInt8" | "Byte")
+}
+
+pure fn resolve_scalar_assoc_const_lhs(
+    types TypeTable,
+    syms SymTable,
+    arena syntax.AstArena,
+    lhs syntax.ExprId,
+    member Text
+) Option[SemTypeId] {
+    match arena_get_expr(arena, lhs) {
+        Some(ln) => if ln.kind.tag() == syntax.ExprKind.ExIdent.tag() && syms.lookup(ln.text).is_none() {
+            resolve_scalar_assoc_const_type(types, ln.text, member)
+        } else {
+            None
+        }
+        None => None
+    }
+}

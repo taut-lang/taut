@@ -323,7 +323,8 @@ impl MirModule {
     }
 
     pure fn type_key_fits_32bit_word(self, key Text) Bool {
-        if key.match("Unit" | "Int8" | "UInt8" | "Int16" | "UInt16" | "Int32" | "UInt32" | "ISize" | "USize" | "Bool") {
+        if mir_canonical_prim_name(key).match("Unit" | "Int8" | "UInt8" | "Byte" | "Int16" | "UInt16" | "Int32" |
+            "UInt32" | "ISize" | "USize" | "Bool" | "Char") {
             return true
         }
         let didx = self.find_distinct(key)
@@ -612,9 +613,9 @@ impl MirModule {
         if key.is_empty() {
             return false
         }
-        if key.match(
-            "Unit" | "Int" | "Int8" | "UInt8" | "Int16" | "UInt16" | "Int32" | "UInt32" | "Int64" | "UInt64" | "ISize"
-            | "USize" | "Bool" | "Float" | "Float32" | "Float64" | "Ptr"
+        if mir_canonical_prim_name(key).match(
+            "Unit" | "Int" | "Int8" | "UInt8" | "Byte" | "Int16" | "UInt16" | "Int32" | "UInt32" | "Int64" | "UInt64" | "ISize"
+            | "USize" | "Bool" | "Char" | "Float" | "Float32" | "Float64" | "Float16" | "BFloat16" | "Ptr"
         ) {
             return true
         }

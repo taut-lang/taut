@@ -663,7 +663,7 @@ impl FfiAuditState {
                             ret_val = !rbase.match("Unit" | "CVoid" | "()" | "")
                             ret_int = FfiAuditState.is_bare_int(rtn.name)
                             self.b1_checked = v_inc(self.b1_checked)
-                            if !ffi_b1_abi_ok(rbase == "Int" && FfiAuditState.is_handle_ctor(ef.name), false) {
+                            if !ffi_b1_abi_ok(canonical_prim_type_name(rbase) == "Int" && FfiAuditState.is_handle_ctor(ef.name), false) {
                                 let msg = "extern handle ctor `" ++ ef.name ++ "` returns bare `Int`"
                                 self.add_err(FfiBoundaryRule.RuleB1TypedAbi, ef.span, ef.name, msg)
                             }

@@ -607,7 +607,7 @@ pure fn lean_scalar_type_opt(arena syntax.AstArena, tid syntax.TypeId) Option[Te
     if idx < 0 || idx >= arena.types.len() {
         return None
     }
-    let tn = arena.types[idx].name
+    let tn = canonical_prim_type_name(arena.types[idx].name)
     if tn == "Int" || tn == "Int64" {
         Some("Int")
     } else if tn == "Bool" {

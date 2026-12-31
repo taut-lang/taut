@@ -118,9 +118,8 @@ impl FloatFmt {
     }
 
     pub pure fn from_type_head(head Text) FloatFmt {
-        if head == "Float32" { return FloatFmt.FmtF32 }
-        if head == "Float" || head == "Float64" { return FloatFmt.FmtF64 }
-        FloatFmt.FmtNone
+        let ch = canonical_prim_type_name(head)
+        if ch == "Float32" { FloatFmt.FmtF32 } else if ch.match("Float" | "Float64") { FloatFmt.FmtF64 } else { FloatFmt.FmtNone }
     }
 
     pub pure fn code(self) Int {

@@ -701,13 +701,14 @@ impl BuiltinDeriveKit {
             }
             ai = ct_step_inc(ai)
         }
-        let width = if repr == "UInt8" || repr == "Int8" {
+        let crepr = ct_canonical_prim_name(repr)
+        let width = if crepr.match("UInt8" | "Byte" | "Int8") {
             1
-        } else if repr == "UInt16" || repr == "Int16" {
+        } else if crepr == "UInt16" || crepr == "Int16" {
             2
-        } else if repr == "UInt32" || repr == "Int32" {
+        } else if crepr == "UInt32" || crepr == "Int32" {
             4
-        } else if repr == "UInt64" || repr == "Int64" {
+        } else if crepr == "UInt64" || crepr == "Int64" {
             8
         } else if !repr.is_empty() {
             return Err(ComptimeError.eval_err(

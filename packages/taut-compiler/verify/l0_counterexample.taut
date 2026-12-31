@@ -743,10 +743,9 @@ impl L0Verifier {
             return false
         }
         if oblig.is_distinct { return true }
-        if oblig.is_narrow_only && oblig.display_name.match("UInt64" | "USize") && val_eid.is_some() {
+        if oblig.is_narrow_only && is_canon_u64_ty(oblig.display_name) && val_eid.is_some() {
             if expr_is_nonneg_u64_lit(arena, val_eid)
-                || self.infer_l0_ty_name(arena, val_eid, types, 0).match("UInt64" | "USize" | "UInt32" | "UInt16" |
-                "UInt8") {
+                || is_canon_uint_ty(self.infer_l0_ty_name(arena, val_eid, types, 0)) {
                 return true
             }
         }

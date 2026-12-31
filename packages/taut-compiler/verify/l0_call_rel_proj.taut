@@ -491,7 +491,8 @@ impl L0Verifier {
         let rhead = if !rhead_tid.is_empty() { rhead_tid } else { self.ast_type_head_name(arena, md.ret_ty) }
         let is_int = rty.is_int_scalar() || rty.is_repr_unit_enum(types)
             || is_scalar_int_type_head(rhead, types)
-        let is_i64 = rty.kind.match(TyKind.TyInt | TyKind.TyInt64) || rhead.match("Int" | "Int64")
+        let is_i64 = rty.kind.match(TyKind.TyInt | TyKind.TyInt64)
+            || canonical_prim_type_name(rhead).match("Int" | "Int64")
         let is_non_int = rty.kind.is_float_scalar()
         if is_int || is_non_int {
             tmp_env.record_var_type_tags("result", is_int, is_i64, false, is_non_int)
@@ -883,7 +884,7 @@ pure fn unwrap_int_cast_or_raw(
                 if en.ty.is_some() {
                     let tidx = en.ty.raw() - 1
                     if tidx >= 0 && tidx < arena.types.len() {
-                        let nm = arena.types[tidx].name
+                        let nm = canonical_prim_type_name(arena.types[tidx].name)
                         if nm == "Int" || nm == "Int64" {
                             return unwrap_int_cast_or_raw(arena, en.lhs, env, v_inc(depth))
                         }

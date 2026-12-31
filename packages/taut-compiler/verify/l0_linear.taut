@@ -1008,7 +1008,7 @@ pure fn expr_to_lin(
         ExCall => container_len_to_lin(arena, eid, env, v_inc(depth), allow_result)
         ExCast => if en.text.match(".as" | ".as!") && !en.flag && en.ty.is_some()
             && en.ty.raw() > 0 && en.ty.raw() <= arena.types.len()
-            && arena.types[en.ty.raw() - 1].name.match("Int" | "Int64") {
+            && canonical_prim_type_name(arena.types[en.ty.raw() - 1].name).match("Int" | "Int64") {
             expr_to_lin(arena, en.lhs, env, ret_lin_opt, allow_result, v_inc(depth))
         } else { None }
         ExFloat | ExBool | ExStr | ExCStr | ExByteStr | ExFStr | ExImplies | ExRange | ExCoalesce
@@ -1236,13 +1236,12 @@ pure fn pack_target_bit_width(arena syntax.AstArena, tid syntax.TypeId) Int {
         return 0
     }
     let tn = arena.types[idx]
-    if tn.kind.tag() != syntax.TypeKind.TyNamed.tag() {
-        return 0
-    }
-    if tn.name == "UInt8" || tn.name == "Int8" { return 8 }
-    if tn.name == "UInt16" || tn.name == "Int16" { return 16 }
-    if tn.name == "UInt32" || tn.name == "Int32" { return 32 }
-    if tn.name == "UInt64" || tn.name == "Int64" || tn.name == "Int" { return 64 }
+    if tn.kind.tag() != syntax.TypeKind.TyNamed.tag() { return 0 }
+    let cn = canonical_prim_type_name(tn.name)
+    if cn.match("UInt8" | "Byte" | "Int8") { return 8 }
+    if cn == "UInt16" || cn == "Int16" { return 16 }
+    if cn == "UInt32" || cn == "Int32" { return 32 }
+    if cn.match("UInt64" | "Int64" | "Int") { return 64 }
     0
 }
 

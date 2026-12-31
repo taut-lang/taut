@@ -773,20 +773,21 @@ impl TypeTable {
     }
     {
         if self.methods.len() == 0 { return None }
-        let hit = self.method_idx.get(owner, mname)
+        let cowner = canonical_scalar_impl_owner(owner)
+        let hit = self.method_idx.get(cowner, mname)
         if hit >= 0 && hit < self.methods.len() { return Some(self.methods[hit]) }
         if self.method_idx.indexed_len < self.methods.len() {
             var i = if self.method_idx.indexed_len > 0 { self.method_idx.indexed_len } else { 0 }
             while i < self.methods.len() {
-                if self.methods[i].owner == owner && self.methods[i].name == mname {
+                if self.methods[i].owner == cowner && self.methods[i].name == mname {
                     return Some(self.methods[i])
                 }
                 i = v_inc(i)
             }
         }
-        if owner.contains("[") {
-            let base = strip_generic_inst_args(owner)
-            if base != owner {
+        if cowner.contains("[") {
+            let base = strip_generic_inst_args(cowner)
+            if base != cowner {
                 let hit2 = self.method_idx.get(base, mname)
                 if hit2 >= 0 && hit2 < self.methods.len() { return Some(self.methods[hit2]) }
                 if self.method_idx.indexed_len < self.methods.len() {

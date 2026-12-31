@@ -1198,10 +1198,10 @@ pure fn nocow_is_builtin_cow_head(name Text) Bool {
 pure fn nocow_named_ty_is_cow(name Text, types TypeTable, depth Int) Bool {
     if depth > 8 || name.is_empty() { return false }
     if nocow_is_builtin_cow_head(name) { return true }
-    if name.match(
-        "Int" | "Int8" | "Int16" | "Int32" | "Int64" | "UInt8" | "UInt16" | "UInt32" | "UInt64"
-        | "Float" | "Float32" | "Float64" | "Bool" | "Unit" | "USize" | "ISize" | "Span" | "MutSpan"
-        | "BytesView" | "StrView"
+    if canonical_prim_type_name(name).match(
+        "Int" | "Int8" | "Int16" | "Int32" | "Int64" | "UInt8" | "Byte" | "UInt16" | "UInt32" | "UInt64"
+        | "Float" | "Float32" | "Float64" | "Float16" | "BFloat16" | "Bool" | "Char" | "Unit" | "USize" | "ISize"
+        | "Span" | "MutSpan" | "BytesView" | "StrView"
     ) { return false }
     match types.find_distinct(name) {
         Some(di) => {

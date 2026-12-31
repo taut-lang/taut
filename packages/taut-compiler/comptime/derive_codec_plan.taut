@@ -31,7 +31,8 @@ pub enum CodecFieldKind {
 }
 
 impl CodecFieldKind {
-    pub pure fn parse_leaf(ty_name Text) Option[CodecFieldKind] {
+    pub pure fn parse_leaf(raw_ty_name Text) Option[CodecFieldKind] {
+        let ty_name = ct_canonical_prim_name(raw_ty_name)
         if ty_name == "Bool" {
             Some(CodecFieldKind.CkBool)
         } else if ty_name == "UInt8" || ty_name == "Byte" {

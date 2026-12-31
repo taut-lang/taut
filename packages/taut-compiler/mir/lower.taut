@@ -990,11 +990,11 @@ impl AstLowerer {
                             }
                         }
                         syntax.DeclKind.DkImpl => {
-                            let owner_ty = d.name
+                            let owner_ty = mir_canonical_scalar_impl_owner(d.name)
                             let pfx = if !d.target_name.is_empty() {
-                                d.name ++ "__" ++ d.target_name ++ "__"
+                                owner_ty ++ "__" ++ d.target_name ++ "__"
                             } else {
-                                d.name ++ "__"
+                                owner_ty ++ "__"
                             }
                             var mi = 0
                             while mi < d.methods.len() {
@@ -1112,11 +1112,11 @@ impl AstLowerer {
                             }
                         }
                         syntax.DeclKind.DkImpl => {
-                            let owner_ty = d.name
+                            let owner_ty = mir_canonical_scalar_impl_owner(d.name)
                             let pfx = if !d.target_name.is_empty() {
-                                d.name ++ "__" ++ d.target_name ++ "__"
+                                owner_ty ++ "__" ++ d.target_name ++ "__"
                             } else {
-                                d.name ++ "__"
+                                owner_ty ++ "__"
                             }
                             var mi = 0
                             while mi < d.methods.len() {

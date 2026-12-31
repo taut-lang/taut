@@ -464,7 +464,7 @@ impl SchemeALenCanon {
                 if !tid.is_some() { return None }
                 let idx = tid.raw() - 1
                 if idx < 0 || idx >= arena.types.len() { return None }
-                let tn = arena.types[idx].name
+                let tn = canonical_prim_type_name(arena.types[idx].name)
                 if tn.match("UInt8" | "Byte") { Some("UInt8") } else { None }
             }
         }
@@ -494,7 +494,7 @@ impl SchemeALenCanon {
                 }
             }
             syntax.TypeKind.TyNamed => {
-                let nm = strip_mod_qual_name(t.name)
+                let nm = canonical_prim_type_name(strip_mod_qual_name(t.name))
                 if nm == "Int" || nm == "Int64" { return Some(("Int", false)) }
                 if nm == "Bool" { return Some(("Bool", false)) }
                 if nm == "Bytes" { return Some(("List UInt8", true)) }

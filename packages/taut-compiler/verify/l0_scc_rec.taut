@@ -1300,7 +1300,7 @@ impl L0Verifier {
             let p = d.params[ri]
             let tidx = p.ty.raw() - 1
             let ty_ok = !p.ty.is_some() || tidx < 0 || tidx >= a.types.len()
-                || a.types[tidx].name.is_empty() || a.types[tidx].name.match("Int" | "Int64")
+                || a.types[tidx].name.is_empty() || canonical_prim_type_name(a.types[tidx].name).match("Int" | "Int64")
             if ty_ok && !p.is_inout && !beff.may_mutate(p.name) {
                 if p.name.match("depth" | "rec_depth" | "lvl") {
                     return RecGuardDetail {

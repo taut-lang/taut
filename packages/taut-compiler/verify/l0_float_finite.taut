@@ -593,7 +593,7 @@ impl L0Verifier {
         }
         // Plain `.as(Float32)`: reject overflowing literals and unproved Float64 -> Float32 narrowing (`E0413`)!
         if oblig.fmt.is_f32() && !expr_is_proven_int_in_env(arena, en.lhs, env, 0) {
-            let src_ty = self.infer_l0_ty_name(arena, en.lhs, types, 0)
+            let src_ty = canonical_prim_type_name(self.infer_l0_ty_name(arena, en.lhs, types, 0))
             if src_ty.match("Float16" | "BFloat16" | "Float32") { return }
             let fv = self.eval_float_expr(arena, en.lhs, env, types, FloatFmt.FmtF32, 0)
             if fv.is_lit_overflow || (!fv.is_finite_f32 && !fv.fmt.is_f32()) {

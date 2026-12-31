@@ -1225,7 +1225,7 @@ impl L0Verifier {
         if self.in_wrapping || self.in_ghost || self.defer_helper_ovf {
             return
         }
-        let nh = self.infer_narrow_int_head(arena, eid, types, 0)
+        let nh = canonical_prim_type_name(self.infer_narrow_int_head(arena, eid, types, 0))
         if !nh.match("Int8" | "Int16" | "Int32") {
             return
         }

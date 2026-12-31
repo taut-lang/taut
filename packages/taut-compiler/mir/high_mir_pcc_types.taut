@@ -547,7 +547,7 @@ pure fn pcc_find_pure_bool_helper(arena syntax.AstArena, fn_name Text) Option[sy
         return None
     }
     let rti = pd.ret_ty.raw() - 1
-    if rti < 0 || rti >= arena.types.len() || arena.types[rti].name != "Bool" {
+    if rti < 0 || rti >= arena.types.len() || mir_canonical_prim_name(arena.types[rti].name) != "Bool" {
         return None
     }
     Some(pd)

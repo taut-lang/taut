@@ -1227,7 +1227,7 @@ pure fn expr_is_proven_i64_in_env(
                 if !en.flag && en.text != ".as?" && en.ty.is_some() {
                     let tidx = en.ty.raw() - 1
                     if tidx >= 0 && tidx < arena.types.len() {
-                        let tn = arena.types[tidx].name
+                        let tn = canonical_prim_type_name(arena.types[tidx].name)
                         return tn == "Int" || tn == "Int64"
                     }
                 }

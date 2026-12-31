@@ -28,12 +28,16 @@ pub record TautcDriver {
 
 impl TautcDriver {
     pub pure fn new() TautcDriver {
-        TautcDriver { version = "0.8.0" }
+        TautcDriver { version = "0.9.0-next" }
+    }
+
+    pub pure fn version_banner() Text {
+        "tautc 0.9.0-next (Pure-Taut Stage-3, D-90 zero-legacy)"
     }
 
     pub pure fn usage() Text {
         let b = text.TextBuilder.new()
-        b.push_line("tautc — Unified 100% Pure-Taut Self-Hosting Compiler Driver (v0.8.0, D-75 Stage 3)")
+        b.push_line("tautc — Unified 100% Pure-Taut Self-Hosting Compiler Driver (v0.9.0-next, D-90 zero-legacy)")
         b.push_line("")
         b.push_line("Usage (full proof coverage is ON by default for `check` and `build`; opt out explicitly with `--allow-partial-coverage` or `--unproved`):")
         b.push_line("  tautc check [--require-full-coverage|--allow-partial-coverage|--unproved] [--strict-coverage] [--max-z3-per-fn <N>] [--verify-timeout <ms>] [--slow-fn-ms <ms>] [--z3-rlimit <N>] [--z3-jobs <N>] [--verify-jobs <N>] [--jobs <N>] [--parallel-gid] [--pbt-on-unknown] [--pbt-seed <N>] [--no-verify-watchdog] [--profile-slow-fns [N]] [--profile-json <path>] [--cache-dir <dir>] [--no-cache] [--target <triple>] [--warn-redundant-checks] [--audit-ffi-boundary] [--diff-spec-guard <base>] [--pins <file>] [--three-surface-receipt] [--spec-receipt <file>] [--proof-coverage] [--proof-coverage-json] [--proof-coverage-out <file>] [--verify-pcc] [--pcc-solver taut-lean|lean4|both] [--verbose-pcc] [--spec-mutate] [--spec-mutate-fn <name>] [--spec-mutate-cache <dir>] [--write-spec-lock <file>] [--lock-specs <file>] [--diff-oracle] [--diff-oracle-fn <name>] [--emit-cex-test [<out.taut>|-]] [--receipt-out <file>] [--dep-cert-out <file|dir>] [--export-lean4 <dir>] [--proof-goals <file:line:col>] [--show-goals <file:line:col>] [--json] [--ai-json] [--std <dir>] <path...>")
@@ -57,6 +61,7 @@ impl TautcDriver {
         b.push_line("  tautc verify-proofs [<dir>] [--pins <file>] [--root <dir>] [--scan <path>] [--solver kernel|taut-lean|lean4] [--json]")
         b.push_line("  tautc bootstrap-check <target.taut> [--peer-compiler <bin>] [--s2-compiler <bin>] [--allow-partial-coverage|--unproved] [--opt O0|O1|O2|O3|Os|Oz]")
         b.push_line("  tautc --self-test")
+        b.push_line("  tautc --version | version")
         b.push_line("  tautc --help")
         b.finish()
     }
@@ -209,6 +214,10 @@ impl TautcDriver {
     {
         if argv.len() == 0 {
             io.print(TautcDriver.usage())
+            return 0
+        }
+        if argv[0] == "--version" || argv[0] == "-V" || argv[0] == "version" {
+            io.println(TautcDriver.version_banner())
             return 0
         }
         if argv[0] == "__verify-shard" {
