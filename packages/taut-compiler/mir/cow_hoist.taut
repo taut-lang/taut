@@ -277,8 +277,8 @@ impl PerceusPlanner {
             while ii < blk.insts.len() && safe {
                 let ins = blk.insts[ii]
                 if blk_in && (mir_val_in_flag(ins.a0, addr_outside) || mir_val_in_flag(ins.a1, addr_outside)
-                    || mir_val_list_any_in_flag(ins.args, addr_outside) || mir_val_in_flag(ins.a0, load_outside)
-                    || mir_val_in_flag(ins.a1, load_outside) || mir_val_list_any_in_flag(ins.args, load_outside)) {
+                        || mir_val_list_any_in_flag(ins.args, addr_outside) || mir_val_in_flag(ins.a0, load_outside)
+                        || mir_val_in_flag(ins.a1, load_outside) || mir_val_list_any_in_flag(ins.args, load_outside)) {
                     safe = false
                 }
                 if mir_val_in_flag(ins.a1, addr_in_loop) { safe = false }
@@ -355,7 +355,7 @@ impl PerceusPlanner {
                 while ii < old_insts.len() {
                     var ins = old_insts[ii]
                     let drop = (ins.dst.is_some() && (mir_val_in_flag(ins.dst, addr_in_loop)
-                            || mir_val_in_flag(ins.dst, cow_in_loop)))
+                                || mir_val_in_flag(ins.dst, cow_in_loop)))
                         || (ins.op.tag() == MirOpKind.OpLocalLoad.tag() && ins.local_id.raw() == lid)
                     if !drop {
                         if mir_val_in_flag(ins.a0, tracked) {
@@ -450,7 +450,10 @@ impl PerceusPlanner {
                 } else if ins.op.tag() == MirOpKind.OpCowEnsureUnique.tag() && ins.dst.is_some()
                     && ins.dst.raw() < cap {
                     if mir_val_in_flag(ins.a0, addr_in) {
-                        if blk_in { rec_in[ins.dst.raw()] = true; drop_v[ins.dst.raw()] = true } else { safe = false }
+                        if blk_in {
+                            rec_in[ins.dst.raw()] = true
+                            drop_v[ins.dst.raw()] = true
+                        } else { safe = false }
                     } else if mir_val_in_flag(ins.a0, out_bad) { out_bad[ins.dst.raw()] = true }
                 }
                 ii = mir_inc(ii)
@@ -481,13 +484,17 @@ impl PerceusPlanner {
                     if mir_val_in_flag(ins.a0, rec_in) {
                         if !blk_in || ins.imm_int < 0 { safe = false }
                         else if mir_is_cow_hoistable_container_ty(ins.ty) {
-                            fval_in[ins.dst.raw()] = true; drop_v[ins.dst.raw()] = true; val_foff[ins.dst.raw()] = ins.imm_int
+                            fval_in[ins.dst.raw()] = true
+                            drop_v[ins.dst.raw()] = true
+                            val_foff[ins.dst.raw()] = ins.imm_int
                             if mir_find_int_slot(ro_fields, ins.imm_int) < 0 {
                                 ro_fields.push(ins.imm_int)
                                 ro_tys.push(ins.ty)
                             }
                         } else if ins.ty.is_flat_scalar() {
-                            fscal_in[ins.dst.raw()] = true; drop_v[ins.dst.raw()] = true; val_foff[ins.dst.raw()] = ins.imm_int
+                            fscal_in[ins.dst.raw()] = true
+                            drop_v[ins.dst.raw()] = true
+                            val_foff[ins.dst.raw()] = ins.imm_int
                             if mir_find_int_slot(ro_fields, ins.imm_int) < 0 {
                                 ro_fields.push(ins.imm_int)
                                 ro_tys.push(ins.ty)
@@ -506,7 +513,9 @@ impl PerceusPlanner {
                         let foff = mir_map_int(val_foff, ins.a0.raw())
                         if !blk_in || foff < 0 || !mir_is_cow_hoistable_container_ty(ins.ty) { safe = false }
                         else {
-                            fval_in[ins.dst.raw()] = true; drop_v[ins.dst.raw()] = true; val_foff[ins.dst.raw()] = foff
+                            fval_in[ins.dst.raw()] = true
+                            drop_v[ins.dst.raw()] = true
+                            val_foff[ins.dst.raw()] = foff
                             if mir_find_int_slot(mut_fields, foff) < 0 {
                                 mut_fields.push(foff)
                                 mut_tys.push(ins.ty)
@@ -527,7 +536,8 @@ impl PerceusPlanner {
                                 if foff < 0 || !g.params[ai].is_inout || !mir_is_cow_hoistable_container_ty(pty) {
                                     safe = false
                                 } else if mir_find_int_slot(mut_fields, foff) < 0 {
-                                    mut_fields.push(foff); mut_tys.push(pty)
+                                    mut_fields.push(foff)
+                                    mut_tys.push(pty)
                                 }
                             } else if mir_val_in_flag(ins.args[ai], addr_in) {
                                 if !g.params[ai].is_inout || !mir_fn_inout_param_stays_unique(m, g, ai, 0) {
@@ -552,7 +562,9 @@ impl PerceusPlanner {
         while vi < cap {
             if (fscal_in[vi] && (has_call_rec_addr || mir_find_int_slot(mut_scal_fields, val_foff[vi]) >= 0))
                 || (has_call_rec_addr && fval_in[vi]) {
-                fscal_in[vi] = false; fval_in[vi] = false; drop_v[vi] = false
+                fscal_in[vi] = false
+                fval_in[vi] = false
+                drop_v[vi] = false
             }
             vi = mir_inc(vi)
         }
@@ -601,7 +613,7 @@ impl PerceusPlanner {
                 let ins = blk.insts[ii]
                 let ot = ins.op.tag()
                 if blk_in && (mir_val_in_flag(ins.a0, out_bad) || mir_val_in_flag(ins.a1, out_bad)
-                    || mir_val_list_any_in_flag(ins.args, out_bad)) { return false }
+                        || mir_val_list_any_in_flag(ins.args, out_bad)) { return false }
                 if mir_val_in_flag(ins.a1, addr_in)
                     || mir_val_in_flag(ins.a1, rec_in) || mir_val_list_any_in_flag(ins.args, rec_in)
                     || mir_val_in_flag(ins.a1, faddr_in) || mir_val_in_flag(ins.a1, fval_in) { return false }
@@ -688,7 +700,7 @@ impl PerceusPlanner {
                     }
                 }
                 if !blk_in && (mir_val_in_flag(ins.a0, fscal_in) || mir_val_in_flag(ins.a1, fscal_in)
-                    || mir_val_list_any_in_flag(ins.args, fscal_in)) { return false }
+                        || mir_val_list_any_in_flag(ins.args, fscal_in)) { return false }
                 ii = mir_inc(ii)
             }
             if mir_term_uses_flag(blk.term, addr_in) || mir_term_uses_flag(blk.term, rec_in)
@@ -1132,7 +1144,8 @@ impl MirModule {
         while ri0 < f.blocks[rec_b].insts.len() {
             let rins = f.blocks[rec_b].insts[ri0]
             if rins.dst.raw() == u_rec.raw() && rins.op.tag() == MirOpKind.OpCowEnsureUnique.tag() {
-                rec_addr = rins.a0; break
+                rec_addr = rins.a0
+                break
             }
             ri0 = mir_inc(ri0)
         }
@@ -1146,7 +1159,8 @@ impl MirModule {
             while ai0 < f.blocks[raddr_b].insts.len() {
                 let ains = f.blocks[raddr_b].insts[ai0]
                 if ains.dst.raw() == rec_addr.raw() && ains.op.tag() == MirOpKind.OpLocalAddr.tag() {
-                    lid = ains.local_id.raw(); break
+                    lid = ains.local_id.raw()
+                    break
                 }
                 ai0 = mir_inc(ai0)
             }
@@ -1234,7 +1248,7 @@ impl MirModule {
                         }
                     }
                     if fa_v.is_some() && (ins.a0.raw() == fa_v.raw() || ins.a1.raw() == fa_v.raw()
-                        || mir_term_mentions_val(blk.term, fa_v.raw())) {
+                            || mir_term_mentions_val(blk.term, fa_v.raw())) {
                         return Err("SSA error in `" ++ f.name ++ "`: CgUnique nested CoW violated by hoisted field addr escape")
                     }
                     var ai = 0
@@ -1252,7 +1266,7 @@ impl MirModule {
                         let a1_scal = ins.a1.is_some() && ins.a1.raw() < val_tys.len()
                             && val_tys[ins.a1.raw()].is_flat_scalar()
                         let ok_u = (ot == MirOpKind.OpFieldAddr.tag() || ot == MirOpKind.OpFieldGet.tag()
-                            || (ot == MirOpKind.OpFieldSet.tag() && a1_scal)) && ins.imm_int != foff
+                                || (ot == MirOpKind.OpFieldSet.tag() && a1_scal)) && ins.imm_int != foff
                         if !ok_u {
                             return Err("SSA error in `" ++ f.name ++ "`: CgUnique nested CoW violated by record op on mutated field")
                         }

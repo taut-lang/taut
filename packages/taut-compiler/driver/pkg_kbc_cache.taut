@@ -151,7 +151,9 @@ impl PkgKbcCache {
                         if d.type_params.len() > 0 || !d.target_name.is_empty() {
                             return PkgIfaceStub { stub_src = "", iface_digest = "", extern_fn_names = [], eligible = false }
                         }
-                        b.push("impl "); b.push(d.name); b.push_line(" {")
+                        b.push("impl ")
+                        b.push(d.name)
+                        b.push_line(" {")
                         var mi = 0
                         while mi < d.methods.len() {
                             match tv.arena_get_decl(arena, d.methods[mi]) {
@@ -250,17 +252,26 @@ impl PkgKbcCache {
     ) Text {
         let b = text.TextBuilder.new()
         b.push(PKG_KBC_CACHE_SCHEMA)
-        b.push("|k="); b.push(key)
-        b.push("|t="); b.push(target)
-        b.push("|d="); b.push(dep_sha)
-        b.push("|kbc="); b.push(kbc_sha)
-        b.push("|if="); b.push(iface_digest)
-        b.push("|nf="); b.push_int(fn_count)
-        b.push("|rc="); b.push_int(rc_plans)
-        b.push("|stub="); b.push(stub_src)
+        b.push("|k=")
+        b.push(key)
+        b.push("|t=")
+        b.push(target)
+        b.push("|d=")
+        b.push(dep_sha)
+        b.push("|kbc=")
+        b.push(kbc_sha)
+        b.push("|if=")
+        b.push(iface_digest)
+        b.push("|nf=")
+        b.push_int(fn_count)
+        b.push("|rc=")
+        b.push_int(rc_plans)
+        b.push("|stub=")
+        b.push(stub_src)
         var i = 0
         while i < ext_fns.len() {
-            b.push("|e="); b.push(ext_fns[i])
+            b.push("|e=")
+            b.push(ext_fns[i])
             i = d_inc(i)
         }
         crypto.crypto_sha256_hex(b.finish())
@@ -1092,7 +1103,7 @@ impl PkgKbcCache {
         if tests.len() == 0 {
             return Err(
                 "error: `--filter " ++ opts.test_filter ++ "` matched 0 of "
-                ++ text.from_int(all_tests.len()) ++ " `@test` function(s) in `" ++ path ++ "`"
+                    ++ text.from_int(all_tests.len()) ++ " `@test` function(s) in `" ++ path ++ "`"
             )
         }
         let filtered_out = all_tests.len() - tests.len()
@@ -1223,10 +1234,10 @@ impl PkgKbcCache {
         {
             let eb = bp.embeds[pei]
             pre_embs.push(PreloadedEmbed {
-                const_name = eb.const_name
-                rel_path = eb.rel_path
-                bytes = eb.bytes
-                section_name = eb.section_name
+                    const_name = eb.const_name
+                    rel_path = eb.rel_path
+                    bytes = eb.bytes
+                    section_name = eb.section_name
             })
             pei = d_inc(pei)
         }

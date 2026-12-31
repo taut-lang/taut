@@ -518,7 +518,7 @@ impl Resolver {
         self.add_diag(
             DiagCode.E0301,
             ctx ++ ": cannot mix algebraic type `" ++ self.types.get(expected).display_name()
-            ++ "` with `" ++ self.types.get(actual).display_name() ++ "`",
+                ++ "` with `" ++ self.types.get(actual).display_name() ++ "`",
             "use explicit `.raw()` or constructor `.new(...)` to cross algebraic type boundaries",
             sp
         )
@@ -817,7 +817,7 @@ impl Resolver {
         let op = en.bin_op
         if op.match(
             syntax.BinOpKind.BinAnd | syntax.BinOpKind.BinOr
-            | syntax.BinOpKind.BinConcat | syntax.BinOpKind.BinMatMul
+                | syntax.BinOpKind.BinConcat | syntax.BinOpKind.BinMatMul
         ) {
             let lt0 = self.check_expr(arena, owner, en.lhs, v_inc(depth))
             let rt0 = self.check_expr(arena, owner, en.rhs, v_inc(depth))
@@ -825,8 +825,8 @@ impl Resolver {
         }
         let is_cmp = op.match(
             syntax.BinOpKind.BinEq | syntax.BinOpKind.BinNe
-            | syntax.BinOpKind.BinLt | syntax.BinOpKind.BinLe
-            | syntax.BinOpKind.BinGt | syntax.BinOpKind.BinGe
+                | syntax.BinOpKind.BinLt | syntax.BinOpKind.BinLe
+                | syntax.BinOpKind.BinGt | syntax.BinOpKind.BinGe
         )
         let is_shift = op.match(syntax.BinOpKind.BinShl | syntax.BinOpKind.BinShr)
         let exp_info = if !is_cmp { self.alg_info_of(expected_ty) } else { AlgTypeInfo.none() }
@@ -908,7 +908,7 @@ impl Resolver {
         if is_cmp {
             let is_ord = op.match(
                 syntax.BinOpKind.BinLt | syntax.BinOpKind.BinLe
-                | syntax.BinOpKind.BinGt | syntax.BinOpKind.BinGe
+                    | syntax.BinOpKind.BinGt | syntax.BinOpKind.BinGe
             )
             if is_ord && info.kind.tag() == AlgKind.AlgModInt.tag() {
                 self.add_diag(
@@ -926,7 +926,7 @@ impl Resolver {
             AlgKind.AlgWrapping => {
                 if op.match(
                     syntax.BinOpKind.BinAdd | syntax.BinOpKind.BinSub | syntax.BinOpKind.BinMul
-                    | syntax.BinOpKind.BinBitAnd | syntax.BinOpKind.BinBitOr | syntax.BinOpKind.BinBitXor
+                        | syntax.BinOpKind.BinBitAnd | syntax.BinOpKind.BinBitOr | syntax.BinOpKind.BinBitXor
                 ) {
                     return AlgBinOutcome { handled = true, res_ty = lt, lt = lt, rt = rt }
                 }
@@ -959,7 +959,7 @@ impl Resolver {
                         self.add_diag(
                             DiagCode.E0301,
                             "`" ++ info.canon_name ++ "` division `/` requires a prime modulus (`"
-                            ++ text.from_int(info.modulus) ++ "` is composite)",
+                                ++ text.from_int(info.modulus) ++ "` is composite)",
                             "prime-field division is enabled strictly when `comptime is_prime(P)` holds",
                             en.span
                         )
@@ -1178,7 +1178,7 @@ impl Resolver {
                         self.add_diag(
                             DiagCode.E0301,
                             "`" ++ info.canon_name ++ ".inv()` requires a prime modulus (`"
-                            ++ text.from_int(info.modulus) ++ "` is composite)",
+                                ++ text.from_int(info.modulus) ++ "` is composite)",
                             "prime-field inverse is enabled strictly when `comptime is_prime(P)` holds",
                             en.span
                         )
@@ -1320,7 +1320,7 @@ impl Resolver {
             let prev_exp = self.expected_call_ty
             if pslot >= 0 && pslot < len(param_tys)
                 && (self.alg_info_of(param_tys[pslot]).is_some()
-                || self.types.get(param_tys[pslot]).name.contains("[")) {
+                    || self.types.get(param_tys[pslot]).name.contains("[")) {
                 self.expected_call_ty = param_tys[pslot]
             } else {
                 self.expected_call_ty = SemTypeId.from(0)

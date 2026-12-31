@@ -202,7 +202,7 @@ impl VacState {
             if nb.is_empty() {
                 self.mark_unsat(
                     "contradictory bounds on `" ++ name ++ "` (" ++ text.from_int(nb.lo)
-                    ++ " > " ++ text.from_int(nb.hi) ++ ")"
+                        ++ " > " ++ text.from_int(nb.hi) ++ ")"
                 )
             }
         }

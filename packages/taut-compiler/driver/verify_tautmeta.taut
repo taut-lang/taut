@@ -51,16 +51,24 @@ impl VerifyFineCache {
     pure fn tautmeta_seal(pkg_key Text, rec TautMetaCacheRecord) Text {
         let b = text.TextBuilder.new()
         b.push(PKG_TAUTMETA_CACHE_SCHEMA)
-        b.push("|k="); b.push(pkg_key)
-        b.push("|tk="); b.push(rec.target_key)
-        b.push("|td="); b.push(if rec.is_target_dep { "1" } else { "0" })
-        b.push("|l0="); b.push_int(rec.l0_proofs)
-        b.push("|fk="); b.push_int(rec.farkas_certified)
-        b.push("|bv="); b.push_int(rec.bv_certified)
-        b.push("|cp="); b.push_int(rec.clauses_proved)
+        b.push("|k=")
+        b.push(pkg_key)
+        b.push("|tk=")
+        b.push(rec.target_key)
+        b.push("|td=")
+        b.push(if rec.is_target_dep { "1" } else { "0" })
+        b.push("|l0=")
+        b.push_int(rec.l0_proofs)
+        b.push("|fk=")
+        b.push_int(rec.farkas_certified)
+        b.push("|bv=")
+        b.push_int(rec.bv_certified)
+        b.push("|cp=")
+        b.push_int(rec.clauses_proved)
         var i = 0
         while i < rec.fn_seeds.len() {
-            b.push("\nS|"); b.push(VerifyFineCache.seed_canonical_str(rec.fn_seeds[i]))
+            b.push("\nS|")
+            b.push(VerifyFineCache.seed_canonical_str(rec.fn_seeds[i]))
             if i < rec.fn_modules.len() {
                 b.push("|m=")
                 b.push(rec.fn_modules[i])
@@ -69,8 +77,10 @@ impl VerifyFineCache {
         }
         var psi = 0
         while psi < rec.proved_sites.len() {
-            b.push("\nP|"); b.push_int(rec.proved_sites[psi].expr_id.raw())
-            b.push(":"); b.push_int(rec.proved_sites[psi].kind.tag().as(int))
+            b.push("\nP|")
+            b.push_int(rec.proved_sites[psi].expr_id.raw())
+            b.push(":")
+            b.push_int(rec.proved_sites[psi].kind.tag().as(int))
             psi = d_inc(psi)
         }
         crypto.crypto_sha256_hex(b.finish())
@@ -412,22 +422,36 @@ impl ObjCowCache {
     pure fn obj_meta_seal(rec ObjMetaRecord) Text {
         let b = text.TextBuilder.new()
         b.push(COW_STORE_OBJ_SCHEMA)
-        b.push("|k="); b.push(rec.obj_key)
-        b.push("|vm="); b.push(rec.verify_meta_key)
-        b.push("|kbc="); b.push(rec.kbc_sha256)
-        b.push("|obj="); b.push(rec.obj_sha256)
-        b.push("|tgt="); b.push(rec.target)
-        b.push("|opt="); b.push(rec.opt_level)
-        b.push("|bk="); b.push(rec.backend)
-        b.push("|tst="); b.push(if rec.is_test_mode { "1" } else { "0" })
-        b.push("|fn="); b.push_int(rec.fn_count)
-        b.push("|rc="); b.push_int(rec.rc_plans)
-        b.push("|gt="); b.push_int(rec.gate_tag)
-        b.push("|cov="); b.push(rec.coverage_mode)
-        b.push("|fc="); b.push(if rec.full_coverage_certified { "1" } else { "0" })
+        b.push("|k=")
+        b.push(rec.obj_key)
+        b.push("|vm=")
+        b.push(rec.verify_meta_key)
+        b.push("|kbc=")
+        b.push(rec.kbc_sha256)
+        b.push("|obj=")
+        b.push(rec.obj_sha256)
+        b.push("|tgt=")
+        b.push(rec.target)
+        b.push("|opt=")
+        b.push(rec.opt_level)
+        b.push("|bk=")
+        b.push(rec.backend)
+        b.push("|tst=")
+        b.push(if rec.is_test_mode { "1" } else { "0" })
+        b.push("|fn=")
+        b.push_int(rec.fn_count)
+        b.push("|rc=")
+        b.push_int(rec.rc_plans)
+        b.push("|gt=")
+        b.push_int(rec.gate_tag)
+        b.push("|cov=")
+        b.push(rec.coverage_mode)
+        b.push("|fc=")
+        b.push(if rec.full_coverage_certified { "1" } else { "0" })
         var i = 0
         while i < rec.exported_syms.len() {
-            b.push("|sym="); b.push(rec.exported_syms[i])
+            b.push("|sym=")
+            b.push(rec.exported_syms[i])
             i = d_inc(i)
         }
         crypto.crypto_sha256_hex(b.finish())
@@ -614,7 +638,7 @@ pub pure fn verify_kernel_certs_semantic_binding(
     if certs.len() != obl_thms.len() {
         return Err(
             "kernel_certs.json certificate count mismatch: expected "
-            ++ text.from_int(obl_thms.len()) ++ ", got " ++ text.from_int(certs.len())
+                ++ text.from_int(obl_thms.len()) ++ ", got " ++ text.from_int(certs.len())
         )
     }
     var i = 0
@@ -625,7 +649,7 @@ pub pure fn verify_kernel_certs_semantic_binding(
         if ob != obl_thms[i] {
             return Err(
                 "kernel_certs.json cert #" ++ text.from_int(i)
-                ++ " obligation mismatch: expected `" ++ obl_thms[i] ++ "`, got `" ++ ob ++ "`"
+                    ++ " obligation mismatch: expected `" ++ obl_thms[i] ++ "`, got `" ++ ob ++ "`"
             )
         }
         let steps = match c.get("steps") {
@@ -657,14 +681,14 @@ pub pure fn verify_kernel_certs_semantic_binding(
         if !has_real_math {
             return Err(
                 "kernel_certs.json cert #" ++ text.from_int(i)
-                ++ " is `smt_cert_integrity`-only (missing real mathematical kernel proof step)"
+                    ++ " is `smt_cert_integrity`-only (missing real mathematical kernel proof step)"
             )
         }
         if !bound {
             return Err(
                 "kernel_certs.json cert #" ++ text.from_int(i)
-                ++ " lacks matching SmtCertIntegrity binding (smt_file/sha256/obligation_id/proposition_sha256) for `"
-                ++ obl_files[i] ++ "`"
+                    ++ " lacks matching SmtCertIntegrity binding (smt_file/sha256/obligation_id/proposition_sha256) for `"
+                    ++ obl_files[i] ++ "`"
             )
         }
         discard verify_single_cert_semantic_steps(i, obl_thms[i], steps, obl_toks[i])?

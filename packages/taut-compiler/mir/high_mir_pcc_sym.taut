@@ -798,8 +798,8 @@ impl HighMirPccExporter {
                         if is_lp {
                             return Ok(
                                 "({ len := " ++ rv_e ++ "_len, e0 := (" ++ rv_e ++ "_at (0 : Int)), e1 := ("
-                                ++ rv_e ++ "_at (1 : Int)), e2 := (" ++ rv_e ++ "_at (2 : Int)), e3 := ("
-                                ++ rv_e ++ "_at (3 : Int)), at_fn := " ++ rv_e ++ "_at } : TautListInt)"
+                                    ++ rv_e ++ "_at (1 : Int)), e2 := (" ++ rv_e ++ "_at (2 : Int)), e3 := ("
+                                    ++ rv_e ++ "_at (3 : Int)), at_fn := " ++ rv_e ++ "_at } : TautListInt)"
                             )
                         }
                     }

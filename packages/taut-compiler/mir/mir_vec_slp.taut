@@ -237,11 +237,13 @@ pure fn mir_try_hoist_one_v128_loop(inout f MirFunc, hdr_bi int, preds List[int]
                 if ins.dst.is_some() && ins.dst.raw() < orig_cap && need_inv[ins.dst.raw()] {
                     if ins.a0.is_some() && ins.a0.raw() < def_b.len() && def_b[ins.a0.raw()] == body_bi
                         && ins.a0.raw() < orig_cap && !need_inv[ins.a0.raw()] {
-                        need_inv[ins.a0.raw()] = true; chg = true
+                        need_inv[ins.a0.raw()] = true
+                        chg = true
                     }
                     if ins.a1.is_some() && ins.a1.raw() < def_b.len() && def_b[ins.a1.raw()] == body_bi
                         && ins.a1.raw() < orig_cap && !need_inv[ins.a1.raw()] {
-                        need_inv[ins.a1.raw()] = true; chg = true
+                        need_inv[ins.a1.raw()] = true
+                        chg = true
                     }
                 }
                 ii = mir_inc(ii)
@@ -445,8 +447,16 @@ pure fn mir_try_slp_one_f32_accum_loop(inout f MirFunc, hdr_bi int, preds List[i
             f, body_bi, ii, const_has, const_vals, def_b, def_i
         )
         if ok {
-            m_st.push(ii); m_lid.push(lid); m_w.push(wv); m_base.push(bv); m_off.push(off)
-            m_sc.push(scv); m_ld.push(ld_i); m_get.push(get_i); m_mul.push(mul_i); m_add.push(add_i)
+            m_st.push(ii)
+            m_lid.push(lid)
+            m_w.push(wv)
+            m_base.push(bv)
+            m_off.push(off)
+            m_sc.push(scv)
+            m_ld.push(ld_i)
+            m_get.push(get_i)
+            m_mul.push(mul_i)
+            m_add.push(add_i)
         }
         ii = mir_inc(ii)
     }
@@ -458,7 +468,10 @@ pure fn mir_try_slp_one_f32_accum_loop(inout f MirFunc, hdr_bi int, preds List[i
     var i0 = 0
     while i0 < m_st.len() && !found_grp {
         if vec_int_at(m_off, i0, -1) == 0 {
-            grp[0] = i0; grp[1] = -1; grp[2] = -1; grp[3] = -1
+            grp[0] = i0
+            grp[1] = -1
+            grp[2] = -1
+            grp[3] = -1
             var j = 0
             while j < m_st.len() {
                 let off = vec_int_at(m_off, j, -1)
@@ -471,8 +484,10 @@ pure fn mir_try_slp_one_f32_accum_loop(inout f MirFunc, hdr_bi int, preds List[i
                 j = mir_inc(j)
             }
             if grp[1] >= 0 && grp[2] >= 0 && grp[3] >= 0 {
-                let l0 = vec_int_at(m_lid, grp[0], -1); let l1 = vec_int_at(m_lid, grp[1], -1)
-                let l2 = vec_int_at(m_lid, grp[2], -1); let l3 = vec_int_at(m_lid, grp[3], -1)
+                let l0 = vec_int_at(m_lid, grp[0], -1)
+                let l1 = vec_int_at(m_lid, grp[1], -1)
+                let l2 = vec_int_at(m_lid, grp[2], -1)
+                let l3 = vec_int_at(m_lid, grp[3], -1)
                 if l0 != l1 && l0 != l2 && l0 != l3 && l1 != l2 && l1 != l3 && l2 != l3 {
                     found_grp = true
                 }
@@ -624,7 +639,9 @@ pure fn mir_try_slp_one_f32_accum_loop(inout f MirFunc, hdr_bi int, preds List[i
                                                     pre_mul[q] = m_ii
                                                     pre_get[q] = g_ii
                                                     if q == 0 {
-                                                        p_w = gins.a0; p_b0 = bv; p_s0 = sv
+                                                        p_w = gins.a0
+                                                        p_b0 = bv
+                                                        p_s0 = sv
                                                     } else if !mir_f32_lists_same_identity(f, p_w, gins.a0, def_b, def_i)
                                                         || !mir_same_local_or_val(f, p_b0, bv, def_b, def_i)
                                                         || !mir_same_local_or_val(f, p_s0, sv, def_b, def_i) {
@@ -809,7 +826,7 @@ pure fn mir_try_slp_one_f32_accum_loop(inout f MirFunc, hdr_bi int, preds List[i
                     && inc_c.dst.raw() == st_c.a0.raw()
                     && (inc_c.op.tag() == MirOpKind.OpAdd.tag() || inc_c.op.tag() == MirOpKind.OpAddOvf.tag())
                     && ((vec_bool_at(const_has, inc_c.a1.raw()) && vec_int_at(const_vals, inc_c.a1.raw(), 0) == 1)
-                    || (vec_bool_at(const_has, inc_c.a0.raw()) && vec_int_at(const_vals, inc_c.a0.raw(), 0) == 1))
+                        || (vec_bool_at(const_has, inc_c.a0.raw()) && vec_int_at(const_vals, inc_c.a0.raw(), 0) == 1))
                 // Resolve `sc_v` (possibly via `OpLocalLoad(sc_lid)` stored in `body_bi` from `OpListGet(x, c_lid)`)
                 var sc_lid = -1
                 var col_lid = -1
@@ -824,7 +841,8 @@ pure fn mir_try_slp_one_f32_accum_loop(inout f MirFunc, hdr_bi int, preds List[i
                                 while k < bn {
                                     if bblk.insts[k].op.tag() == MirOpKind.OpLocalStore.tag()
                                         && bblk.insts[k].local_id.raw() == sc_lid {
-                                        sc_src = bblk.insts[k].a0; break
+                                        sc_src = bblk.insts[k].a0
+                                        break
                                     }
                                     k = mir_inc(k)
                                 }
@@ -862,7 +880,8 @@ pure fn mir_try_slp_one_f32_accum_loop(inout f MirFunc, hdr_bi int, preds List[i
                                 while k < bn {
                                     if bblk.insts[k].op.tag() == MirOpKind.OpLocalStore.tag()
                                         && bblk.insts[k].local_id.raw() == col_lid {
-                                        col_src = bblk.insts[k].a0; break
+                                        col_src = bblk.insts[k].a0
+                                        break
                                     }
                                     k = mir_inc(k)
                                 }
@@ -891,7 +910,7 @@ pure fn mir_try_slp_one_f32_accum_loop(inout f MirFunc, hdr_bi int, preds List[i
                                                 }
                                                 let str_c = vec_int_at(const_vals, mi0.a1.raw(), 0)
                                                 if (mi0.op.tag() == MirOpKind.OpMul.tag()
-                                                    || mi0.op.tag() == MirOpKind.OpMulOvf.tag())
+                                                        || mi0.op.tag() == MirOpKind.OpMulOvf.tag())
                                                     && bi0.op.tag() == MirOpKind.OpLocalLoad.tag()
                                                     && bi0.local_id.raw() != c_lid
                                                     && bi0.local_id.raw() != sc_lid
@@ -1121,7 +1140,9 @@ pure fn mir_try_slp_one_f32_accum_loop(inout f MirFunc, hdr_bi int, preds List[i
                                 )
                                 if bv.is_some() && loff == lane {
                                     if !e_dst.is_some() {
-                                        e_dst = ins.a0; e_base = bv; e_guard = ins.cow_guard
+                                        e_dst = ins.a0
+                                        e_base = bv
+                                        e_guard = ins.cow_guard
                                         e_set[lane] = ei
                                     } else if mir_f32_lists_same_identity(f, e_dst, ins.a0, def_b, def_i)
                                         && mir_same_local_or_val(f, e_base, bv, def_b, def_i) {

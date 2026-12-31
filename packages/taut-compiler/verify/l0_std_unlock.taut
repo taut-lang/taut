@@ -488,18 +488,18 @@ impl L0Verifier {
                         && list_has_text(self.active_tparam_names, ln.text) {
                         let bnds = self.lookup_active_tparam_bounds(ln.text)
                         if en.text == "zero" && (text_contains_word(bnds, "Zero")
-                            || text_contains_word(bnds, "Numeric")
-                            || text_contains_word(bnds, "Integer")
-                            || text_contains_word(bnds, "SignedInt")
-                            || text_contains_word(bnds, "UnsignedInt")
-                            || text_contains_word(bnds, "Signed")) {
+                                || text_contains_word(bnds, "Numeric")
+                                || text_contains_word(bnds, "Integer")
+                                || text_contains_word(bnds, "SignedInt")
+                                || text_contains_word(bnds, "UnsignedInt")
+                                || text_contains_word(bnds, "Signed")) {
                             return Some(Interval.point(0))
                         }
                         if en.text == "one" && (text_contains_word(bnds, "One")
-                            || text_contains_word(bnds, "Numeric")
-                            || text_contains_word(bnds, "Integer")
-                            || text_contains_word(bnds, "SignedInt")
-                            || text_contains_word(bnds, "UnsignedInt")) {
+                                || text_contains_word(bnds, "Numeric")
+                                || text_contains_word(bnds, "Integer")
+                                || text_contains_word(bnds, "SignedInt")
+                                || text_contains_word(bnds, "UnsignedInt")) {
                             return Some(Interval.point(1))
                         }
                     }
@@ -798,7 +798,7 @@ pure fn check_idx_ne_len_pred(
                     let len_sym = "#len:" ++ aname
                     let eq_ok = env.has_eq_len(vname, aname)
                         || (env.best_rel_le_3hop(len_sym, vname) == Some(0)
-                        && env.best_rel_le_3hop(vname, len_sym) == Some(0))
+                            && env.best_rel_le_3hop(vname, len_sym) == Some(0))
                     if eq_ok {
                         return Some(AtomicCheckRes.proved(
                                 ProofTier.TierL0Interval,
@@ -843,7 +843,7 @@ pure fn check_idx_ne_len_pred(
                     let len_sym = "#len:" ++ aname
                     let eq_ok = env.has_eq_len(vname, aname)
                         || (env.best_rel_le_3hop(len_sym, vname) == Some(0)
-                        && env.best_rel_le_3hop(vname, len_sym) == Some(0))
+                            && env.best_rel_le_3hop(vname, len_sym) == Some(0))
                     if eq_ok {
                         return Some(AtomicCheckRes.proved(
                                 ProofTier.TierL0Interval,

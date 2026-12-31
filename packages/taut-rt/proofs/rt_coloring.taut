@@ -141,16 +141,16 @@ pure fn is_spinlock_release_sym(nm Text) bool {
 pure fn is_mutex_acquire_sym(nm Text) bool {
     nm.match(
         "taut_os_mu_lock" | "taut_drops_lock_abi" | "taut_weak_lock_abi"
-        | "taut_fn_os_mu_lock" | "taut_fn_pal_mutex_lock" | "taut_fn_pal_os_mu_lock"
-        | "pthread_mutex_lock" | "AcquireSRWLockExclusive"
+            | "taut_fn_os_mu_lock" | "taut_fn_pal_mutex_lock" | "taut_fn_pal_os_mu_lock"
+            | "pthread_mutex_lock" | "AcquireSRWLockExclusive"
     )
 }
 
 pure fn is_mutex_release_sym(nm Text) bool {
     nm.match(
         "taut_os_mu_unlock" | "taut_drops_unlock_abi" | "taut_weak_unlock_abi"
-        | "taut_fn_os_mu_unlock" | "taut_fn_pal_mutex_unlock" | "taut_fn_pal_os_mu_unlock"
-        | "pthread_mutex_unlock" | "ReleaseSRWLockExclusive" | "__linux_inlined_mu_unlock"
+            | "taut_fn_os_mu_unlock" | "taut_fn_pal_mutex_unlock" | "taut_fn_pal_os_mu_unlock"
+            | "pthread_mutex_unlock" | "ReleaseSRWLockExclusive" | "__linux_inlined_mu_unlock"
     )
 }
 
@@ -158,8 +158,8 @@ pure fn is_mutex_release_sym(nm Text) bool {
 pure fn is_lock_wrapper_leaf(fn_name Text) bool {
     fn_name.match(
         "taut_mutex_lock" | "taut_zc_drops_lock_abi" | "taut_zc_weak_lock_abi"
-        | "taut_os_mu_lock" | "taut_fn_pal_os_mu_lock" | "taut_fn_os_mu_lock"
-        | "taut_fn_pal_mutex_lock"
+            | "taut_os_mu_lock" | "taut_fn_pal_os_mu_lock" | "taut_fn_os_mu_lock"
+            | "taut_fn_pal_mutex_lock"
     )
 }
 
@@ -176,39 +176,39 @@ pure fn is_condvar_wait_sym(nm Text) bool {
 pure fn is_channel_select_notify_hierarchy_fn(fn_name Text) bool {
     fn_name.match(
         "taut_fn_rt_chan_notify_waiters_locked" | "taut_chan_close" | "taut_chan_send"
-        | "taut_chan_try_send" | "taut_fn_chan_notify_select_waiters_locked"
-        | "taut_fn_rt_chan_close" | "taut_fn_rt_chan_send" | "taut_fn_rt_chan_try_send"
+            | "taut_chan_try_send" | "taut_fn_chan_notify_select_waiters_locked"
+            | "taut_fn_rt_chan_close" | "taut_fn_rt_chan_send" | "taut_fn_rt_chan_try_send"
     )
 }
 
 pure fn is_heap_alloc_sym(nm Text) bool {
     nm.match(
         "malloc" | "calloc" | "realloc" | "posix_memalign" | "_aligned_malloc"
-        | "mmap" | "VirtualAlloc" | "kova_taut_alloc_words"
-        | "taut_rc_alloc" | "taut_rc_alloc_raw_abi" | "taut_cstruct_alloc"
-        | "taut_cstruct_alloc_aligned" | "taut_alloc_aligned64_abi"
-        | "taut_os_cv_alloc" | "taut_os_mu_alloc"
-        | "taut_fn_pal_heap_calloc" | "taut_fn_pal_heap_realloc" | "taut_fn_pal_alloc_aligned64"
-        | "taut_fn_pal_vm_alloc_page_64k" | "taut_fn_os_alloc_zero" | "taut_fn_os_aligned_alloc_zero"
-        | "taut_fn_os_vm_alloc_pages" | "taut_fn_os_mu_alloc" | "taut_fn_os_cv_alloc"
-        | "__linux_sys_mmap"
+            | "mmap" | "VirtualAlloc" | "kova_taut_alloc_words"
+            | "taut_rc_alloc" | "taut_rc_alloc_raw_abi" | "taut_cstruct_alloc"
+            | "taut_cstruct_alloc_aligned" | "taut_alloc_aligned64_abi"
+            | "taut_os_cv_alloc" | "taut_os_mu_alloc"
+            | "taut_fn_pal_heap_calloc" | "taut_fn_pal_heap_realloc" | "taut_fn_pal_alloc_aligned64"
+            | "taut_fn_pal_vm_alloc_page_64k" | "taut_fn_os_alloc_zero" | "taut_fn_os_aligned_alloc_zero"
+            | "taut_fn_os_vm_alloc_pages" | "taut_fn_os_mu_alloc" | "taut_fn_os_cv_alloc"
+            | "__linux_sys_mmap"
     )
 }
 
 pure fn is_heap_free_sym(nm Text) bool {
     nm.match(
         "free" | "_aligned_free" | "munmap" | "VirtualFree"
-        | "taut_os_cv_free" | "taut_os_mu_free"
-        | "taut_fn_pal_heap_free" | "taut_fn_pal_vm_free_page_64k"
-        | "taut_fn_os_free" | "taut_fn_os_aligned_free" | "taut_fn_os_vm_free_pages"
-        | "taut_fn_os_mu_free" | "taut_fn_os_cv_free" | "__linux_sys_munmap"
+            | "taut_os_cv_free" | "taut_os_mu_free"
+            | "taut_fn_pal_heap_free" | "taut_fn_pal_vm_free_page_64k"
+            | "taut_fn_os_free" | "taut_fn_os_aligned_free" | "taut_fn_os_vm_free_pages"
+            | "taut_fn_os_mu_free" | "taut_fn_os_cv_free" | "__linux_sys_munmap"
     )
 }
 
 pure fn is_spawn_or_reactor_create_sym(nm Text) bool {
     nm.match(
         "taut_os_spawn_detached_abi" | "taut_os_thread_spawn_joinable_abi"
-        | "pthread_create" | "CreateThread" | "taut_reactor_new" | "kqueue" | "epoll_create1"
+            | "pthread_create" | "CreateThread" | "taut_reactor_new" | "kqueue" | "epoll_create1"
     )
 }
 
@@ -219,12 +219,12 @@ pure fn is_rc_teardown_sym(nm Text) bool {
 pure fn is_blocking_wait_sym(nm Text) bool {
     nm.match(
         "taut_os_cv_wait" | "taut_os_cv_timedwait_ns" | "taut_os_cv_timedwait_dl_ms"
-        | "taut_os_sleep_ms_abi" | "taut_thread_sleep_ms" | "taut_reactor_wait_raw_abi"
-        | "taut_fn_os_cv_wait" | "taut_fn_os_cv_timedwait_ms" | "taut_fn_os_sleep_ms"
-        | "taut_fn_os_poller_wait" | "pthread_cond_wait" | "pthread_cond_timedwait"
-        | "pthread_join" | "nanosleep" | "usleep" | "Sleep" | "SleepConditionVariableSRW"
-        | "kevent" | "epoll_wait" | "WaitForSingleObject"
-        | "taut_fn_linux_futex_wait" | "__linux_sys_futex_wait"
+            | "taut_os_sleep_ms_abi" | "taut_thread_sleep_ms" | "taut_reactor_wait_raw_abi"
+            | "taut_fn_os_cv_wait" | "taut_fn_os_cv_timedwait_ms" | "taut_fn_os_sleep_ms"
+            | "taut_fn_os_poller_wait" | "pthread_cond_wait" | "pthread_cond_timedwait"
+            | "pthread_join" | "nanosleep" | "usleep" | "Sleep" | "SleepConditionVariableSRW"
+            | "kevent" | "epoll_wait" | "WaitForSingleObject"
+            | "taut_fn_linux_futex_wait" | "__linux_sys_futex_wait"
     )
 }
 

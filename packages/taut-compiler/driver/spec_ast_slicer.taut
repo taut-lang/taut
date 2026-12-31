@@ -962,7 +962,7 @@ impl SpecAstSlicer {
                 (
                     "fill_zeros(" ++ pn ++ ".len())",
                     "\n    var _out List[Int] = []\n    var _i = 0\n    while _i < len(" ++ pn
-                    ++ ") {\n        _out.push(0)\n        _i = _i + 1\n    }\n    _out\n"
+                        ++ ") {\n        _out.push(0)\n        _i = _i + 1\n    }\n    _out\n"
                 )
             }
             out.push(AstMutant {
@@ -992,7 +992,7 @@ impl SpecAstSlicer {
                 (
                     "fill_first(" ++ pn ++ ")",
                     "\n    var _out List[Int] = []\n    var _i = 0\n    while _i < len(" ++ pn
-                    ++ ") {\n        _out.push(" ++ pn ++ "[0])\n        _i = _i + 1\n    }\n    _out\n"
+                        ++ ") {\n        _out.push(" ++ pn ++ "[0])\n        _i = _i + 1\n    }\n    _out\n"
                 )
             }
             out.push(AstMutant {
@@ -1043,9 +1043,16 @@ impl SpecAstSlicer {
                 let zdesc = text.TextBuilder.new()
                 var ei = 0
                 while ei < elem_fields.len() {
-                    zb.push("\n    "); zb.push(pn); zb.push("."); zb.push(elem_fields[ei]); zb.push(" = 0")
+                    zb.push("\n    ")
+                    zb.push(pn)
+                    zb.push(".")
+                    zb.push(elem_fields[ei])
+                    zb.push(" = 0")
                     if ei > 0 { zdesc.push("; ") }
-                    zdesc.push(pn); zdesc.push("."); zdesc.push(elem_fields[ei]); zdesc.push(" = 0")
+                    zdesc.push(pn)
+                    zdesc.push(".")
+                    zdesc.push(elem_fields[ei])
+                    zdesc.push(" = 0")
                     ei = d_inc(ei)
                 }
                 zb.push("\n")
@@ -1068,11 +1075,22 @@ impl SpecAstSlicer {
                 let sdesc = text.TextBuilder.new()
                 ei = 1
                 while ei < elem_fields.len() {
-                    sb.push("\n    "); sb.push(pn); sb.push("."); sb.push(elem_fields[ei]); sb.push(" = ")
-                    sb.push(pn); sb.push("."); sb.push(first_f)
+                    sb.push("\n    ")
+                    sb.push(pn)
+                    sb.push(".")
+                    sb.push(elem_fields[ei])
+                    sb.push(" = ")
+                    sb.push(pn)
+                    sb.push(".")
+                    sb.push(first_f)
                     if ei > 1 { sdesc.push("; ") }
-                    sdesc.push(pn); sdesc.push("."); sdesc.push(elem_fields[ei]); sdesc.push(" = ")
-                    sdesc.push(pn); sdesc.push("."); sdesc.push(first_f)
+                    sdesc.push(pn)
+                    sdesc.push(".")
+                    sdesc.push(elem_fields[ei])
+                    sdesc.push(" = ")
+                    sdesc.push(pn)
+                    sdesc.push(".")
+                    sdesc.push(first_f)
                     ei = d_inc(ei)
                 }
                 sb.push("\n")

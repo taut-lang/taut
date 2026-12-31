@@ -192,8 +192,8 @@ pub pure fn ext_extract_source_entries(
                                             params = ps
                                             ret_ty = rt
                                             guarantees = g
-                                            requires = reqs
-                                            ensures = enss
+                                                requires = reqs
+                                                ensures = enss
                                             has_default = hdef
                                     })
                                 }

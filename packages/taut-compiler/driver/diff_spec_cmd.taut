@@ -118,7 +118,7 @@ impl DiffSpecCliRunner {
         if base_is_dir != head_is_dir {
             return Err(
                 "error: `--diff-spec-guard` path kind mismatch: base `" ++ base_path
-                ++ "` and head `" ++ head_path ++ "` must both be files or both be directories"
+                    ++ "` and head `" ++ head_path ++ "` must both be files or both be directories"
             )
         }
         let base_snap = DiffSpecCliRunner.load_snapshot_path(base_path)?

@@ -135,7 +135,7 @@ pub ghost pure fn lemma_semver_antisymmetric(
     ensures result
 {
     semver_cmp_core(a_maj, a_min, a_pat, b_maj, b_min, b_pat)
-    == -semver_cmp_core(b_maj, b_min, b_pat, a_maj, a_min, a_pat)
+        == -semver_cmp_core(b_maj, b_min, b_pat, a_maj, a_min, a_pat)
 }
 
 /// Proves transitivity: `a <= b` and `b <= c` implies `a <= c`.

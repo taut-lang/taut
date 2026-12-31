@@ -9,7 +9,7 @@ import std.ffi
 pub record PyArgs {
     raw_tuple int
     count     int
-    where count >= 0
+        where count >= 0
 }
 
 impl PyArgs {
@@ -99,7 +99,7 @@ pub record PyMethodEntry {
     flags  int
     doc    Text
     // METH_VARARGS (1) | METH_NOARGS (4) | METH_O (8)
-    where flags == 1 || flags == 4 || flags == 8
+        where flags == 1 || flags == 4 || flags == 8
 }
 
 /// Pure OOP builder that constructs a native CPython module object (`PyModule_New` + `PyModule_AddFunctions`)

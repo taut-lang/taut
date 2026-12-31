@@ -756,7 +756,7 @@ impl SchemeALenCanon {
             pi = v_inc(pi)
         }
         let body_smt = SchemeALenCanon.emit_smt_expr(arena, body_eid, container_params, 0)
-            ?? return Err("FAIL-CLOSED: unsupported body expression in `" ++ d.name ++ "` for SMT-LIB2 export")
+        ?? return Err("FAIL-CLOSED: unsupported body expression in `" ++ d.name ++ "` for SMT-LIB2 export")
         hdr.push_line("(declare-const result " ++ ret_ty ++ ")")
         hdr.push_line("(assert (= result " ++ body_smt ++ "))")
         var ens_smts List[Text] = []
@@ -768,11 +768,11 @@ impl SchemeALenCanon {
             let ck = classify_fn_clause(src, arena, cid)
             if ck.tag() == FnClauseKind.FnRequires.tag() {
                 let rs = SchemeALenCanon.emit_smt_expr(arena, cid, container_params, 0)
-                    ?? return Err("FAIL-CLOSED: unsupported `requires` in `" ++ d.name ++ "` for SMT-LIB2 export")
+                ?? return Err("FAIL-CLOSED: unsupported `requires` in `" ++ d.name ++ "` for SMT-LIB2 export")
                 hdr.push_line("(assert " ++ rs ++ ")")
             } else if ck.tag() == FnClauseKind.FnEnsures.tag() {
                 let es = SchemeALenCanon.emit_smt_expr(arena, cid, container_params, 0)
-                    ?? return Err("FAIL-CLOSED: unsupported `ensures` in `" ++ d.name ++ "` for SMT-LIB2 export")
+                ?? return Err("FAIL-CLOSED: unsupported `ensures` in `" ++ d.name ++ "` for SMT-LIB2 export")
                 ens_smts.push(es)
             }
             ci = v_inc(ci)

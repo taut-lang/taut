@@ -353,7 +353,12 @@ fn test_item2_cache_cmd_status_limit_lru_gc_and_clear() {
     assert st0.total_bytes.raw() == 500
     assert st0.total_entries.raw() == 5
     assert st0.configured_limit.is_none()
-    let j0 = match json.JsonValue.parse(st0.to_json()) { Ok(v) => v, Err(_) => { assert false; json.JNull } }
+    let j0 = match json.JsonValue.parse(st0.to_json()) {
+        Ok(v) => v, Err(_) => {
+            assert false
+            json.JNull
+        }
+    }
     assert (j0.get_str("schema") ?? "") == CACHE_STATUS_SCHEMA
     assert (j0.get_int("total_bytes") ?? -1) == 500
     assert TautcDriver.run_argv(["cache", "status", "--json", "--cache-dir", croot]) == 0
@@ -414,8 +419,8 @@ fn test_item2_cache_cmd_status_limit_lru_gc_and_clear() {
     assert !fs.is_file(big_old) && fs.is_file(big_new)
     io.println(
         "[MEASURE][Item2] cache status=" ++ text.from_int(status_ms) ++ "ms | cache gc(1MB LRU)="
-        ++ text.from_int(gc_ms) ++ "ms (" ++ text.from_int(st_pre_gc.total_bytes.raw())
-        ++ "B -> " ++ text.from_int(st_post_gc.total_bytes.raw()) ++ "B)"
+            ++ text.from_int(gc_ms) ++ "ms (" ++ text.from_int(st_pre_gc.total_bytes.raw())
+            ++ "B -> " ++ text.from_int(st_post_gc.total_bytes.raw()) ++ "B)"
     )
 
     // 2e. CLI `tautc cache clear` removes all remaining cache entries while preserving config & z3-pool
@@ -624,7 +629,7 @@ fn test_item3_z3_slot_pool_cap_stale_recovery_and_cli_validation() {
     assert sp_check.active_count() == 0
     io.println(
         "[MEASURE][Item3] K=4 concurrent swarm on TAUT_Z3_JOBS=2: completed=4, peak_concurrent="
-        ++ text.from_int(observed_peak) ++ " (cap=2), elapsed=" ++ text.from_int(swarm_ms) ++ "ms"
+            ++ text.from_int(observed_peak) ++ " (cap=2), elapsed=" ++ text.from_int(swarm_ms) ++ "ms"
     )
 
     remove_temp_dir_best_effort(work)
@@ -721,11 +726,11 @@ fn test_item4_opt_os_binary_size_stripping_and_debug_preservation() {
     let sz_h_dbg = fs.stat(hello_os_dbg_bin).size
     io.println(
         "[MEASURE][Item4][hello.taut] O2: bin=" ++ text.from_int(sz_h_o2) ++ "B obj="
-        ++ text.from_int(art_h_o2.obj_bytes.raw()) ++ "B kbc=" ++ text.from_int(art_h_o2.kbc_bytes.raw())
-        ++ "B fns=" ++ text.from_int(art_h_o2.fn_count)
-        ++ " | Os: bin=" ++ text.from_int(sz_h_os) ++ "B obj=" ++ text.from_int(art_h_os.obj_bytes.raw())
-        ++ "B kbc=" ++ text.from_int(art_h_os.kbc_bytes.raw()) ++ "B fns=" ++ text.from_int(art_h_os.fn_count)
-        ++ " | Os --debug: bin=" ++ text.from_int(sz_h_dbg) ++ "B"
+            ++ text.from_int(art_h_o2.obj_bytes.raw()) ++ "B kbc=" ++ text.from_int(art_h_o2.kbc_bytes.raw())
+            ++ "B fns=" ++ text.from_int(art_h_o2.fn_count)
+            ++ " | Os: bin=" ++ text.from_int(sz_h_os) ++ "B obj=" ++ text.from_int(art_h_os.obj_bytes.raw())
+            ++ "B kbc=" ++ text.from_int(art_h_os.kbc_bytes.raw()) ++ "B fns=" ++ text.from_int(art_h_os.fn_count)
+            ++ " | Os --debug: bin=" ++ text.from_int(sz_h_dbg) ++ "B"
     )
     // `--opt Os` dramatically shrinks KBC, object, and final stripped binary!
     assert art_h_os.fn_count < art_h_o2.fn_count
@@ -749,26 +754,26 @@ fn test_item4_opt_os_binary_size_stripping_and_debug_preservation() {
     assert devloop_write_file(
         cli_src,
         "import std.text\n\n"
-        ++ "pub pure fn live_sum(n int) int\n"
-        ++ "    requires n >= 0 && n <= 1000\n"
-        ++ "    ensures result >= 0\n"
-        ++ "{\n"
-        ++ "    var acc = 0\n"
-        ++ "    var i = 0\n"
-        ++ "    while i < n {\n"
-        ++ "        acc = wrapping { acc + i }\n"
-        ++ "        i = wrapping { i + 1 }\n"
-        ++ "    }\n"
-        ++ "    if acc >= 0 { acc } else { 0 }\n"
-        ++ "}\n\n"
-        ++ "pub pure fn unused_dead_helper_a(x int) int { wrapping { x * 31 + 7 } }\n"
-        ++ "pub pure fn unused_dead_helper_b(x int) int { wrapping { unused_dead_helper_a(x) + 19 } }\n"
-        ++ "pub pure fn unused_dead_helper_c(x int) int { wrapping { unused_dead_helper_b(x) * 3 } }\n\n"
-        ++ "pub fn main() int {\n"
-        ++ "    let s = live_sum(10)\n"
-        ++ "    println(\"MINI_CLI_SUM=\" ++ text.from_int(s))\n"
-        ++ "    if s == 45 { 0 } else { 1 }\n"
-        ++ "}\n"
+            ++ "pub pure fn live_sum(n int) int\n"
+            ++ "    requires n >= 0 && n <= 1000\n"
+            ++ "    ensures result >= 0\n"
+            ++ "{\n"
+            ++ "    var acc = 0\n"
+            ++ "    var i = 0\n"
+            ++ "    while i < n {\n"
+            ++ "        acc = wrapping { acc + i }\n"
+            ++ "        i = wrapping { i + 1 }\n"
+            ++ "    }\n"
+            ++ "    if acc >= 0 { acc } else { 0 }\n"
+            ++ "}\n\n"
+            ++ "pub pure fn unused_dead_helper_a(x int) int { wrapping { x * 31 + 7 } }\n"
+            ++ "pub pure fn unused_dead_helper_b(x int) int { wrapping { unused_dead_helper_a(x) + 19 } }\n"
+            ++ "pub pure fn unused_dead_helper_c(x int) int { wrapping { unused_dead_helper_b(x) * 3 } }\n\n"
+            ++ "pub fn main() int {\n"
+            ++ "    let s = live_sum(10)\n"
+            ++ "    println(\"MINI_CLI_SUM=\" ++ text.from_int(s))\n"
+            ++ "    if s == 45 { 0 } else { 1 }\n"
+            ++ "}\n"
     )
     let cli_o2_bin = loader.PathUtil.join(work, "mini_cli_O2")
     let cli_os_bin = loader.PathUtil.join(work, "mini_cli_Os")
@@ -801,10 +806,10 @@ fn test_item4_opt_os_binary_size_stripping_and_debug_preservation() {
     let sz_c_os = fs.stat(cli_os_bin).size
     io.println(
         "[MEASURE][Item4][mini_cli.taut] O2: bin=" ++ text.from_int(sz_c_o2) ++ "B obj="
-        ++ text.from_int(art_c_o2.obj_bytes.raw()) ++ "B kbc=" ++ text.from_int(art_c_o2.kbc_bytes.raw())
-        ++ "B fns=" ++ text.from_int(art_c_o2.fn_count)
-        ++ " | Os: bin=" ++ text.from_int(sz_c_os) ++ "B obj=" ++ text.from_int(art_c_os.obj_bytes.raw())
-        ++ "B kbc=" ++ text.from_int(art_c_os.kbc_bytes.raw()) ++ "B fns=" ++ text.from_int(art_c_os.fn_count)
+            ++ text.from_int(art_c_o2.obj_bytes.raw()) ++ "B kbc=" ++ text.from_int(art_c_o2.kbc_bytes.raw())
+            ++ "B fns=" ++ text.from_int(art_c_o2.fn_count)
+            ++ " | Os: bin=" ++ text.from_int(sz_c_os) ++ "B obj=" ++ text.from_int(art_c_os.obj_bytes.raw())
+            ++ "B kbc=" ++ text.from_int(art_c_os.kbc_bytes.raw()) ++ "B fns=" ++ text.from_int(art_c_os.fn_count)
     )
     assert art_c_os.fn_count < art_c_o2.fn_count
     assert art_c_os.kbc_bytes.raw() < art_c_o2.kbc_bytes.raw()

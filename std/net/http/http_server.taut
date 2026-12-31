@@ -1124,7 +1124,7 @@ pub fn http_serve_sharded(
                                     }
                                     let last = conn_fds.len() - 1
                                     if slot >= 0 && slot < last && last < conn_fds.len() && last < conn_bufs.len()
-                                    && slot < conn_fds.len() && slot < conn_bufs.len() {
+                                        && slot < conn_fds.len() && slot < conn_bufs.len() {
                                         let moved_fd = conn_fds[last]
                                         conn_fds[slot] = moved_fd
                                         conn_bufs[slot] = conn_bufs[last]

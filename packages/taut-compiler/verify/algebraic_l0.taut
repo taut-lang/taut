@@ -75,8 +75,8 @@ impl L0Verifier {
             if li.is_some() || ri.is_some() {
                 if en.bin_op.match(
                     syntax.BinOpKind.BinEq | syntax.BinOpKind.BinNe
-                    | syntax.BinOpKind.BinLt | syntax.BinOpKind.BinLe
-                    | syntax.BinOpKind.BinGt | syntax.BinOpKind.BinGe
+                        | syntax.BinOpKind.BinLt | syntax.BinOpKind.BinLe
+                        | syntax.BinOpKind.BinGt | syntax.BinOpKind.BinGe
                 ) {
                     return Some(Interval.range(0, 1))
                 }
@@ -368,8 +368,8 @@ pure fn collect_wrapping_in_expr(
         syntax.ExprKind.ExWrapping => {
             out.push(
                 "warning[W0460]: lexical `wrapping { ... }` block is deprecated (line "
-                ++ text.from_int(en.span.line)
-                ++ "); migrate to `Wrapping[T]` or suppress with `@allow(legacy_wrapping_block)`"
+                    ++ text.from_int(en.span.line)
+                    ++ "); migrate to `Wrapping[T]` or suppress with `@allow(legacy_wrapping_block)`"
             )
             collect_wrapping_in_stmts(arena, en.stmts, out, nd)
         }

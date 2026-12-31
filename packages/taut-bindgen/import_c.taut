@@ -24,7 +24,7 @@ record CParseState {
     unions         List[CUnionDecl]
     funcs          List[CFuncDecl]
     diagnostics    List[CImportDiagnostic]
-    where pos >= 0
+        where pos >= 0
 }
 
 record CBaseTypeOut {
@@ -34,7 +34,7 @@ record CBaseTypeOut {
     is_inline bool
     is_packed bool
     next_pos  int
-    where next_pos >= 0
+        where next_pos >= 0
 }
 
 record CDeclaratorOut {
@@ -42,7 +42,7 @@ record CDeclaratorOut {
     ty        CType
     bit_width int
     next_pos  int
-    where bit_width >= 0 && next_pos >= 0
+        where bit_width >= 0 && next_pos >= 0
 }
 
 record CParamListOut {
@@ -50,7 +50,7 @@ record CParamListOut {
     is_variadic bool
     c_sig_part  Text
     next_pos    int
-    where next_pos >= 0
+        where next_pos >= 0
 }
 
 // =========================================================================

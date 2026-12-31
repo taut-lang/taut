@@ -397,7 +397,7 @@ impl ComptimeExpander {
         if call_expr.args.len() != mdecl.params.len() {
             return Err(ComptimeError.eval_err(
                     "macro `" ++ mdecl.name ++ "!` expects " ++ text.from_int(mdecl.params.len()) ++ " argument(s), got "
-                    ++ text.from_int(call_expr.args.len()),
+                        ++ text.from_int(call_expr.args.len()),
                     call_decl.span
             ))
         }
@@ -516,7 +516,7 @@ impl ComptimeExpander {
         if mc.args.len() != mdecl.params.len() {
             return Err(ComptimeError.eval_err(
                     "macro `" ++ mdecl.name ++ "!` expects " ++ text.from_int(mdecl.params.len()) ++ " argument(s), got "
-                    ++ text.from_int(mc.args.len()),
+                        ++ text.from_int(mc.args.len()),
                     mc.span
             ))
         }

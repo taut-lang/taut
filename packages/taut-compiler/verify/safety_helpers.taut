@@ -664,8 +664,8 @@ impl L0Verifier {
             self.add_diag(
                 DiagCode.E0796,
                 "VerifiabilityBudgetExceeded: function `" ++ qualified_fn ++ "` required "
-                ++ text.from_int(fn_z3) ++ " L1/Z3 query(ies), exceeding budget max_z3_per_fn="
-                ++ text.from_int(self.max_z3_per_fn),
+                    ++ text.from_int(fn_z3) ++ " L1/Z3 query(ies), exceeding budget max_z3_per_fn="
+                    ++ text.from_int(self.max_z3_per_fn),
                 "strengthen local contracts/invariants for L0 discharge or raise `max_z3_per_fn`",
                 sp
             )

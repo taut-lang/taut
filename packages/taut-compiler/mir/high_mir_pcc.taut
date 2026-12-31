@@ -227,7 +227,7 @@ impl HighMirPccExporter {
                         "loop missing invariant"
                     )
                     message = "loop at line " ++ text.from_int(lspec.line)
-                    ++ ": unable to auto-infer loop invariant for `ensures`; add `invariant ...` (and optional `decreases ...`) clause"
+                        ++ ": unable to auto-infer loop invariant for `ensures`; add `invariant ...` (and optional `decreases ...`) clause"
             })
         }
         let lean_fn = pcc_sanitize_ident(f.name)

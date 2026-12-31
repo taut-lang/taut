@@ -27,10 +27,10 @@ def main() -> int:
         sys.stderr.write("ERROR: could not locate `sync_site` binary or `taut` compiler\n")
         return 1
     env = {**os.environ, "TAUT_STD_DIR": os.environ.get("TAUT_STD_DIR", str(ROOT / "std"))}
-    backend = "kova" if (os.environ.get("KOVA_BIN") or shutil.which("kova")) else "llvm"
+    backend = "kova"
     with tempfile.TemporaryDirectory(prefix="taut_sync_site_") as td:
         out = Path(td) / ("sync_site.exe" if os.name == "nt" else "sync_site")
-        bld = subprocess.run([taut, "build", "--backend", backend, "--opt", "O2", str(TOOL_MAIN), "-o", str(out)], cwd=str(ROOT), env=env, capture_output=True, text=True)
+        bld = subprocess.run([taut, "build", "--allow-partial-coverage", "--backend", backend, "--opt", "O2", str(TOOL_MAIN), "-o", str(out)], cwd=str(ROOT), env=env, capture_output=True, text=True)
         if bld.returncode != 0:
             sys.stderr.write(f"ERROR: failed to build Pure-Taut `tools/sync_site`: {bld.stderr.strip()}\n")
             return bld.returncode

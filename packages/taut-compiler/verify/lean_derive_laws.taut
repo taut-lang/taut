@@ -115,8 +115,8 @@ pure fn lean_field_type_is_reflexive_derive_eq(
     }
     if cname.match(
         "Bool" | "Text" | "Int" | "Int8" | "Int16" | "Int32" | "Int64" | "ISize"
-        | "UInt8" | "UInt16" | "UInt32" | "UInt64" | "USize" | "Byte" | "Char"
-        | "Positive" | "NonNegative" | "NonZero"
+            | "UInt8" | "UInt16" | "UInt32" | "UInt64" | "USize" | "Byte" | "Char"
+            | "Positive" | "NonNegative" | "NonZero"
     ) {
         return true
     }
@@ -617,16 +617,16 @@ pub pure fn lean_export_derived_trait_laws(
             Some(d) => {
                 if lean_decl_is_unit_enum(d)
                     && (attr_has_arg_ident(arena, d.attrs, "derive", "Eq")
-                    || attr_has_arg_ident(arena, d.attrs, "derive", "PartialEq")
-                    || attr_has_arg_ident(arena, d.attrs, "derive", "Ord")
-                    || attr_has_arg_ident(arena, d.attrs, "derive", "PartialOrd")
-                    || attr_has_arg_ident(arena, d.attrs, "derive", "Hash")) {
+                        || attr_has_arg_ident(arena, d.attrs, "derive", "PartialEq")
+                        || attr_has_arg_ident(arena, d.attrs, "derive", "Ord")
+                        || attr_has_arg_ident(arena, d.attrs, "derive", "PartialOrd")
+                        || attr_has_arg_ident(arena, d.attrs, "derive", "Hash")) {
                     has_any_derived = true
                     break
                 }
                 if d.kind.tag() == syntax.DeclKind.DkRecord.tag() && !d.is_ghost && d.fields.len() > 0
                     && (attr_has_arg_ident(arena, d.attrs, "derive", "Eq")
-                    || attr_has_arg_ident(arena, d.attrs, "derive", "Ord")) {
+                        || attr_has_arg_ident(arena, d.attrs, "derive", "Ord")) {
                     has_any_derived = true
                     break
                 }

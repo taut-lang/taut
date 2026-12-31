@@ -625,7 +625,7 @@ impl L0Verifier {
         // Case 5: Local return variable `rel_le` / `lt_len` (`min_needed <= target <= c`, `ClassId.from(cur) < len(parent)`)!
         if allow_result && ret_eid.is_some()
             && (op_tag == syntax.BinOpKind.BinLe.tag() || op_tag == syntax.BinOpKind.BinLt.tag()
-            || op_tag == syntax.BinOpKind.BinGe.tag() || op_tag == syntax.BinOpKind.BinGt.tag()) {
+                || op_tag == syntax.BinOpKind.BinGe.tag() || op_tag == syntax.BinOpKind.BinGt.tag()) {
             match check_ret_var_len_bound(arena, ret_eid, lhs_eid, rhs_eid, op_tag, env) {
                 Some(lr) => { return Some(lr) }
                 None => {}
@@ -699,8 +699,8 @@ impl L0Verifier {
                     // (or power-of-2 modulus dividing `2^64` on 64-bit `Int` operands!).
                     let exact_mul = !self.in_wrapping
                         || (mod_d > 0 && (mod_d & (mod_d - 1)) == 0
-                        && expr_is_proven_i64_in_env(arena, en.lhs, env, 0)
-                        && expr_is_proven_i64_in_env(arena, en.rhs, env, 0))
+                            && expr_is_proven_i64_in_env(arena, en.lhs, env, 0)
+                            && expr_is_proven_i64_in_env(arena, en.rhs, env, 0))
                     if exact_mul {
                         match eval_const_int_in_env(arena, en.rhs, env, 0) {
                             Some(c) => { if c > 0 && (c % mod_d) == 0 { return true } }
@@ -1213,8 +1213,8 @@ impl L0Verifier {
         if !eid.is_some() || self.in_wrapping { return }
         if !op.match(
             syntax.BinOpKind.BinAdd | syntax.BinOpKind.BinSub | syntax.BinOpKind.BinMul
-            | syntax.BinOpKind.BinDiv | syntax.BinOpKind.BinRem
-            | syntax.BinOpKind.BinShl | syntax.BinOpKind.BinShr
+                | syntax.BinOpKind.BinDiv | syntax.BinOpKind.BinRem
+                | syntax.BinOpKind.BinShl | syntax.BinOpKind.BinShr
         ) {
             return
         }
@@ -1365,8 +1365,8 @@ impl L0Verifier {
         let is_self_rec = !self.active_fn_name.is_empty() && callee_name == self.active_fn_name
         let is_cycle = is_self_rec
             || (!self.has_verified_ensures(callee_name)
-            && !self.active_fn_name.is_empty()
-            && self.fn_can_reach_target(arena, callee_name, self.active_fn_name))
+                && !self.active_fn_name.is_empty()
+                && self.fn_can_reach_target(arena, callee_name, self.active_fn_name))
         if is_cycle {
             return ret_iv
         }

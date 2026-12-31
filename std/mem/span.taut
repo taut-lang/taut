@@ -13,7 +13,7 @@ pub import std.prelude.{Span}
 pub record MutSpan[T] {
     ptr MutPtr[T]
     len int
-    where len >= 0
+        where len >= 0
 }
 
 impl[T] Span[T] {

@@ -413,7 +413,10 @@ fn pal_sys_exec_args(prog PalObjPtr, args_list PalObjPtr) PalObjPtr {
         unsafe {
             discard dup2(out_w, 1i32)
             discard dup2(err_w, 2i32)
-            discard close(out_r); discard close(out_w); discard close(err_r); discard close(err_w)
+            discard close(out_r)
+            discard close(out_w)
+            discard close(err_r)
+            discard close(err_w)
             discard execvp(p, argv.as(Ptr[CStr]))
             _exit(127i32)
         }
@@ -422,14 +425,21 @@ fn pal_sys_exec_args(prog PalObjPtr, args_list PalObjPtr) PalObjPtr {
         discard close(out_w)
         discard close(err_w)
     }
-    var ocap = 4096; var olen = 0; var ecap = 4096; var elen = 0
+    var ocap = 4096
+    var olen = 0
+    var ecap = 4096
+    var elen = 0
     var ob = unsafe { malloc(ocap.as(usize)).as(int) }
     var eb = unsafe { malloc(ecap.as(usize)).as(int) }
     var pf = PalPollFdPair16 { w0 = 0, w1 = 0 }
     let pfp = mut_ptr_of(pf).as(int)
     unsafe {
-        ptr_write(pfp.as(MutPtr[i32]), out_r); ptr_write((pfp + 4).as(MutPtr[i16]), 1i16); ptr_write((pfp + 6).as(MutPtr[i16]), 0i16)
-        ptr_write((pfp + 8).as(MutPtr[i32]), err_r); ptr_write((pfp + 12).as(MutPtr[i16]), 1i16); ptr_write((pfp + 14).as(MutPtr[i16]), 0i16)
+        ptr_write(pfp.as(MutPtr[i32]), out_r)
+        ptr_write((pfp + 4).as(MutPtr[i16]), 1i16)
+        ptr_write((pfp + 6).as(MutPtr[i16]), 0i16)
+        ptr_write((pfp + 8).as(MutPtr[i32]), err_r)
+        ptr_write((pfp + 12).as(MutPtr[i16]), 1i16)
+        ptr_write((pfp + 14).as(MutPtr[i16]), 0i16)
     }
     unsafe { taut_sched_enter_blocking() }
     var open_cnt = 2
@@ -761,22 +771,31 @@ fn pal_sys_exec_args(prog PalObjPtr, args_list PalObjPtr) PalObjPtr {
         unsafe {
             discard dup2(out_w, 1i32)
             discard dup2(err_w, 2i32)
-            discard pal_close_fd(out_r); discard pal_close_fd(out_w)
-            discard pal_close_fd(err_r); discard pal_close_fd(err_w)
+            discard pal_close_fd(out_r)
+            discard pal_close_fd(out_w)
+            discard pal_close_fd(err_r)
+            discard pal_close_fd(err_w)
             discard execvp(p, argv.as(Ptr[CStr]))
             _exit(127i32)
         }
     }
     discard pal_close_fd(out_w)
     discard pal_close_fd(err_w)
-    var ocap = 4096; var olen = 0; var ecap = 4096; var elen = 0
+    var ocap = 4096
+    var olen = 0
+    var ecap = 4096
+    var elen = 0
     var ob = unsafe { malloc(ocap.as(usize)).as(int) }
     var eb = unsafe { malloc(ecap.as(usize)).as(int) }
     var pf = PalPollFdPair16 { w0 = 0, w1 = 0 }
     let pfp = mut_ptr_of(pf).as(int)
     unsafe {
-        ptr_write(pfp.as(MutPtr[i32]), out_r); ptr_write((pfp + 4).as(MutPtr[i16]), 1i16); ptr_write((pfp + 6).as(MutPtr[i16]), 0i16)
-        ptr_write((pfp + 8).as(MutPtr[i32]), err_r); ptr_write((pfp + 12).as(MutPtr[i16]), 1i16); ptr_write((pfp + 14).as(MutPtr[i16]), 0i16)
+        ptr_write(pfp.as(MutPtr[i32]), out_r)
+        ptr_write((pfp + 4).as(MutPtr[i16]), 1i16)
+        ptr_write((pfp + 6).as(MutPtr[i16]), 0i16)
+        ptr_write((pfp + 8).as(MutPtr[i32]), err_r)
+        ptr_write((pfp + 12).as(MutPtr[i16]), 1i16)
+        ptr_write((pfp + 14).as(MutPtr[i16]), 0i16)
     }
     unsafe { taut_sched_enter_blocking() }
     var open_cnt = 2
@@ -1154,11 +1173,15 @@ fn win_cmd_append_arg(buf_p MutPtr[int], len_p MutPtr[int], cap_p MutPtr[int], a
         var bs = 0
         while true {
             let c = unsafe { ptr_read((base + i).as(Ptr[u8])).as(int) }
-            if c == 92 || (is_prog != 0 && c == 47) { bs = bs + 1; i = i + 1 } else { break }
+            if c == 92 || (is_prog != 0 && c == 47) {
+                bs = bs + 1
+                i = i + 1
+            } else { break }
         }
         let ch = unsafe { ptr_read((base + i).as(Ptr[u8])).as(int) }
         if ch == 0 {
-            var k = 0; while k < bs * 2 {
+            var k = 0
+            while k < bs * 2 {
                 win_cmd_push_byte(buf_p, len_p, cap_p, 92)
                 k = k + 1
             }
@@ -1166,7 +1189,8 @@ fn win_cmd_append_arg(buf_p MutPtr[int], len_p MutPtr[int], cap_p MutPtr[int], a
             return
         }
         let emit = if ch == 34 { bs * 2 + 1 } else { bs }
-        var k = 0; while k < emit {
+        var k = 0
+        while k < emit {
             win_cmd_push_byte(buf_p, len_p, cap_p, 92)
             k = k + 1
         }
@@ -1180,7 +1204,9 @@ fn pal_sys_exec_args(prog PalObjPtr, args_list PalObjPtr) PalObjPtr {
     let p = rt_text_cstr(prog)
     let argc = if !args_list.is_null() { rt_obj_len(args_list) } else { 0 }
     rt_sys_exec_set_stderr_abi(PalAddr.from(0), 0)
-    var cmd int = 0; var clen int = 0; var ccap int = 0
+    var cmd int = 0
+    var clen int = 0
+    var ccap int = 0
     win_cmd_append_arg(mut_ptr_of(cmd), mut_ptr_of(clen), mut_ptr_of(ccap), p, 1)
     var ai = 0
     while ai < argc {
@@ -1268,7 +1294,12 @@ fn pal_sys_exec_args(prog PalObjPtr, args_list PalObjPtr) PalObjPtr {
     }
     let eth = unsafe { CreateThread(0.as(Ptr[CVoid]), 0usize, c_fn_ptr(win_drain_pipe_worker), ectx.as(MutPtr[CVoid]), 0u32, 0.as(MutPtr[u32])) }
     discard win_drain_pipe_worker(octx.as(MutPtr[CVoid]))
-    if (eth.raw().as(int)) != 0 { unsafe { discard WaitForSingleObject(eth, 4294967295u32); discard CloseHandle(eth) } } else { discard win_drain_pipe_worker(ectx.as(MutPtr[CVoid])) }
+    if (eth.raw().as(int)) != 0 {
+        unsafe {
+            discard WaitForSingleObject(eth, 4294967295u32)
+            discard CloseHandle(eth)
+        }
+    } else { discard win_drain_pipe_worker(ectx.as(MutPtr[CVoid])) }
     let hproc = WinHandle.from(unsafe { ptr_read(pi.as(Ptr[int])) }.as(MutPtr[CVoid]))
     let hth = WinHandle.from(unsafe { ptr_read((pi + 8).as(Ptr[int])) }.as(MutPtr[CVoid]))
     unsafe {

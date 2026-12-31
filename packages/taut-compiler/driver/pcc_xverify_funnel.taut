@@ -91,11 +91,16 @@ impl PccFunnelCacheKey {
         let callee_h = crypto.crypto_sha256_hex("pcc-callee-summary-v2|" ++ callee_summary)
         let mver = if mutator_version.is_empty() { PCC_FUNNEL_MUTATOR_VERSION } else { mutator_version }
         let b = text.TextBuilder.new()
-        b.push("pcc-funnel-key-v2|fn="); b.push(fn_name)
-        b.push("|body="); b.push(body_h)
-        b.push("|contract="); b.push(cont_h)
-        b.push("|callee="); b.push(callee_h)
-        b.push("|mutver="); b.push(mver)
+        b.push("pcc-funnel-key-v2|fn=")
+        b.push(fn_name)
+        b.push("|body=")
+        b.push(body_h)
+        b.push("|contract=")
+        b.push(cont_h)
+        b.push("|callee=")
+        b.push(callee_h)
+        b.push("|mutver=")
+        b.push(mver)
         PccFunnelCacheKey {
             fn_name
             fn_body_hash = body_h
@@ -125,14 +130,16 @@ impl PccFunnelCacheKey {
                 while ri < sl.requires_texts.len()
                     invariant ri >= 0
                 {
-                    cb.push("req:"); cb.push_line(sl.requires_texts[ri])
+                    cb.push("req:")
+                    cb.push_line(sl.requires_texts[ri])
                     ri = d_inc(ri)
                 }
                 var ei = 0
                 while ei < sl.ensures_texts.len()
                     invariant ei >= 0
                 {
-                    cb.push("ens:"); cb.push_line(sl.ensures_texts[ei])
+                    cb.push("ens:")
+                    cb.push_line(sl.ensures_texts[ei])
                     ei = d_inc(ei)
                 }
                 body_s = sl.body_text
@@ -269,14 +276,22 @@ impl PccFunnelReport {
         strength PccFunnelStrength
     ) Text {
         let b = text.TextBuilder.new()
-        b.push("pcc-funnel-seal-v2|key="); b.push(key_digest)
-        b.push("|fn="); b.push(fn_name)
-        b.push("|tot="); b.push_int(total)
-        b.push("|k="); b.push_int(killed)
-        b.push("|e="); b.push_int(equiv)
-        b.push("|w="); b.push_int(weak)
-        b.push("|u="); b.push_int(unknown)
-        b.push("|str="); b.push(strength.slug())
+        b.push("pcc-funnel-seal-v2|key=")
+        b.push(key_digest)
+        b.push("|fn=")
+        b.push(fn_name)
+        b.push("|tot=")
+        b.push_int(total)
+        b.push("|k=")
+        b.push_int(killed)
+        b.push("|e=")
+        b.push_int(equiv)
+        b.push("|w=")
+        b.push_int(weak)
+        b.push("|u=")
+        b.push_int(unknown)
+        b.push("|str=")
+        b.push(strength.slug())
         crypto.crypto_sha256_hex(b.finish())
     }
 
@@ -323,9 +338,9 @@ impl PccFunnelReport {
         } else {
             Err(
                 "error[PCC-MUTATE]: `--require-strong-specs` failed for `" ++ self.fn_name
-                ++ "` (strength=" ++ self.strength.label() ++ ", weak="
-                ++ text.from_int(self.survived_weak_spec) ++ ", unknown="
-                ++ text.from_int(self.unknown_fail_closed) ++ ")"
+                    ++ "` (strength=" ++ self.strength.label() ++ ", weak="
+                    ++ text.from_int(self.survived_weak_spec) ++ ", unknown="
+                    ++ text.from_int(self.unknown_fail_closed) ++ ")"
             )
         }
     }

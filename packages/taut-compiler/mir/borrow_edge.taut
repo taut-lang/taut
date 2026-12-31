@@ -84,7 +84,8 @@ impl MirModule {
             if eidx < 0 || eidx >= self.enums.len() { false } else {
                 let ed = self.enums[eidx]
                 if ed.variant_tags.len() == 0 || ed.variant_tags.len() != ed.has_payload.len() { false } else {
-                    var i = 0; var ok = true
+                    var i = 0
+                    var ok = true
                     while i < ed.variant_tags.len() {
                         if ed.has_payload[i] || ed.variant_tags[i] < 0 || ed.variant_tags[i] >= 256 { ok = false }
                         i = mir_inc(i)
@@ -119,8 +120,8 @@ impl MirModule {
         }
         if fn_name.match(
             "Span__from_bytes" | "Span__subspan" | "Span__slice" | "MutSpan__as_span"
-            | "MutSpan__subspan" | "MutSpan__slice" | "Cursor__as_span" | "SpanCursor__new"
-            | "SpanCursor__as_span"
+                | "MutSpan__subspan" | "MutSpan__slice" | "Cursor__as_span" | "SpanCursor__new"
+                | "SpanCursor__as_span"
         ) {
             return 0
         }
@@ -332,7 +333,7 @@ impl PerceusPlanner {
             let bpr = bpv.raw()
             if avr >= 0 && avr < cap && avr < is_view_val.len() && avr < carries_borrow.len()
                 && (is_view_val[avr] || carries_borrow[avr]
-                || (bpr >= 0 && bpr < cap && bpr < is_view_val.len() && is_view_val[bpr])) {
+                    || (bpr >= 0 && bpr < cap && bpr < is_view_val.len() && is_view_val[bpr])) {
                 let old_n = edges.len()
                 mir_add_borrow_edge_uniq(edges, bpv, av)
                 if edges.len() > old_n { changed = true }
@@ -489,7 +490,8 @@ impl MirFunc {
         ensures self.unique_inout_params.len() == 0 => !result
     {
         if self.unique_inout_params.len() == 0 { false } else {
-            var i = 0; var found = false
+            var i = 0
+            var found = false
             while i < self.unique_inout_params.len() {
                 if self.unique_inout_params[i] { found = true }
                 i = mir_inc(i)
@@ -513,7 +515,8 @@ impl MirFunc {
         if lid < 0 || lid >= self.locals.len() || !self.locals[lid].is_inout
             || !self.has_any_unique_inout() { false } else {
             let nm = self.locals[lid].name
-            var pi = 0; var found = false
+            var pi = 0
+            var found = false
             while pi < self.params.len() && pi < self.unique_inout_params.len() {
                 if self.params[pi].is_inout && self.params[pi].name == nm { found = self.unique_inout_params[pi] }
                 pi = mir_inc(pi)
@@ -660,7 +663,7 @@ pure fn mir_inout_rec_addr_is_inplace_cow_only(f MirFunc, addr_v MirValId) bool 
                     let ok_op = ins.op.tag() == MirOpKind.OpFieldGet.tag()
                         || (ins.op.tag() == MirOpKind.OpFieldSet.tag() && a1_scal)
                         || (ins.op.tag() == MirOpKind.OpFieldAddr.tag()
-                        && mir_inout_addr_is_inplace_cow_only(f, ins.dst))
+                            && mir_inout_addr_is_inplace_cow_only(f, ins.dst))
                     if !ok_op { return false }
                 }
                 ii = mir_inc(ii)
@@ -838,7 +841,7 @@ pure fn mir_fn_byval_param_readonly_noescape(f MirFunc, pi int) bool {
                 let is_init_st = ins.op.tag() == MirOpKind.OpLocalStore.tag() && ins.local_id.raw() == param_lid
                 let is_ro = ins.op.match(
                     MirOpKind.OpListGet | MirOpKind.OpListLen | MirOpKind.OpBytesGet
-                    | MirOpKind.OpBytesLen | MirOpKind.OpRcInc | MirOpKind.OpRcDec
+                        | MirOpKind.OpBytesLen | MirOpKind.OpRcInc | MirOpKind.OpRcDec
                 ) || (ins.op.tag() == MirOpKind.OpFieldGet.tag() && ins.ty.is_flat_scalar())
                 if !is_init_st && !is_ro { return false }
             }
@@ -1026,7 +1029,8 @@ pure fn mir_elim_readonly_param_locals(m MirModule, inout f MirFunc) {
     }
     if !any { return }
     var repl = List.filled(cap, MirValId.none())
-    let n_blk = f.blocks.len(); bi = 0
+    let n_blk = f.blocks.len()
+    bi = 0
     while bi < n_blk && bi < f.blocks.len() {
         var blk = f.blocks[bi]
         var ninsts List[MirInst] = []
@@ -1274,7 +1278,8 @@ pure fn mir_inout_region_is_alias_free_ext(
                         if ar >= 0 && ar < cap {
                             let aty = val_tys[ar]
                             if !aty.is_flat_scalar() || aty.kind.tag() == MirTypeKind.MtPtr.tag() {
-                                has_non_scal = true; break
+                                has_non_scal = true
+                                break
                             }
                         }
                         ai = mir_inc(ai)

@@ -22,13 +22,13 @@ pure fn strip_mod_qual_name(raw Text) Text {
 pure fn effect_is_pure_std_zero_heap_intrinsic(cname Text) bool {
     cname.match(
         "bytes_len" | "bytes_equals" | "bytes_find_byte"
-        | "wrapping_add" | "wrapping_sub" | "wrapping_mul" | "wrapping_neg"
-        | "saturating_add" | "saturating_sub"
-        | "f64_to_bits" | "f64_from_bits" | "f32_to_bits" | "f32_from_bits" | "float_is_nan"
-        | "str_len" | "clamp_non_neg"
-        | "is_space_byte" | "is_digit_byte" | "is_upper_byte" | "is_lower_byte"
-        | "is_alpha_byte" | "is_alnum_byte" | "is_hex_byte" | "signum_int" | "parse_hex_digit_raw"
-        | "popcnt" | "clz" | "ctz"
+            | "wrapping_add" | "wrapping_sub" | "wrapping_mul" | "wrapping_neg"
+            | "saturating_add" | "saturating_sub"
+            | "f64_to_bits" | "f64_from_bits" | "f32_to_bits" | "f32_from_bits" | "float_is_nan"
+            | "str_len" | "clamp_non_neg"
+            | "is_space_byte" | "is_digit_byte" | "is_upper_byte" | "is_lower_byte"
+            | "is_alpha_byte" | "is_alnum_byte" | "is_hex_byte" | "signum_int" | "parse_hex_digit_raw"
+            | "popcnt" | "clz" | "ctz"
     ) || cname.starts_with("math_") || cname.starts_with("simd_") || effect_is_pure_std_extra_zero_heap(cname)
 }
 
@@ -36,8 +36,8 @@ pure fn effect_is_pure_std_zero_heap_intrinsic(cname Text) bool {
 pure fn effect_is_pure_std_trap_intrinsic(cname Text) bool {
     cname.match(
         "bytes_get" | "bytes_read_u16_be" | "bytes_read_u16_le"
-        | "bytes_read_u32_be" | "bytes_read_u32_le" | "bytes_read_u64_be" | "bytes_read_u64_le"
-        | "str_byte_at"
+            | "bytes_read_u32_be" | "bytes_read_u32_le" | "bytes_read_u64_be" | "bytes_read_u64_le"
+            | "str_byte_at"
     ) || effect_is_pure_std_extra_trap(cname)
 }
 
@@ -45,14 +45,14 @@ pure fn effect_is_pure_std_trap_intrinsic(cname Text) bool {
 pure fn effect_is_pure_std_heap_intrinsic(cname Text) bool {
     cname.match(
         "bytes_new" | "bytes_filled" | "bytes_zeroed" | "bytes_push" | "bytes_set" | "bytes_clear"
-        | "bytes_append" | "bytes_append_range" | "bytes_push_text"
-        | "bytes_push_u16_be" | "bytes_push_u16_le" | "bytes_push_u32_be" | "bytes_push_u32_le"
-        | "bytes_push_u64_be" | "bytes_push_u64_le"
-        | "bytes_write_u16_be" | "bytes_write_u16_le" | "bytes_write_u32_be" | "bytes_write_u32_le"
-        | "bytes_write_u64_be" | "bytes_write_u64_le"
-        | "bytes_slice" | "bytes_to_text" | "text_to_bytes" | "bytes_to_hex"
-        | "str_slice" | "int_to_text" | "float_to_text" | "f32_to_text"
-        | "buf_push_slice" | "buf_push_bytes_range" | "buf_push_line" | "buf_push_char"
+            | "bytes_append" | "bytes_append_range" | "bytes_push_text"
+            | "bytes_push_u16_be" | "bytes_push_u16_le" | "bytes_push_u32_be" | "bytes_push_u32_le"
+            | "bytes_push_u64_be" | "bytes_push_u64_le"
+            | "bytes_write_u16_be" | "bytes_write_u16_le" | "bytes_write_u32_be" | "bytes_write_u32_le"
+            | "bytes_write_u64_be" | "bytes_write_u64_le"
+            | "bytes_slice" | "bytes_to_text" | "text_to_bytes" | "bytes_to_hex"
+            | "str_slice" | "int_to_text" | "float_to_text" | "f32_to_text"
+            | "buf_push_slice" | "buf_push_bytes_range" | "buf_push_line" | "buf_push_char"
     ) || effect_is_pure_std_extra_heap(cname)
 }
 
@@ -62,11 +62,11 @@ pure fn effect_is_pure_std_heap_intrinsic(cname Text) bool {
 pure fn effect_is_zero_heap_atomic_intrinsic(cname Text) bool {
     cname.match(
         "atomic_load_raw" | "atomic_store_raw" | "atomic_cas_raw" | "atomic_cas_val_raw"
-        | "atomic_fetch_add_raw" | "atomic_fetch_sub_raw" | "atomic_fetch_and_raw"
-        | "atomic_fetch_or_raw" | "atomic_fetch_xor_raw" | "atomic_xchg_raw"
-        | "atomic_fence"
-        | "atomic_load" | "atomic_store" | "atomic_cas" | "atomic_cas_val"
-        | "atomic_fetch_add" | "atomic_fetch_sub" | "atomic_swap" | "atomic_xchg"
+            | "atomic_fetch_add_raw" | "atomic_fetch_sub_raw" | "atomic_fetch_and_raw"
+            | "atomic_fetch_or_raw" | "atomic_fetch_xor_raw" | "atomic_xchg_raw"
+            | "atomic_fence"
+            | "atomic_load" | "atomic_store" | "atomic_cas" | "atomic_cas_val"
+            | "atomic_fetch_add" | "atomic_fetch_sub" | "atomic_swap" | "atomic_xchg"
     )
 }
 
@@ -358,14 +358,14 @@ impl EffectAnalyzer {
 pure fn effect_is_builtin_container_ty(ty Text) bool {
     canonical_prim_type_name(ty).match("List" | "Option" | "Result" | "Map" | "Set" | "Bytes" | "Text" | "TextBuilder" |
         "Slice"
-        | "map.Map" | "set.Set" | "builder.TextBuilder"
-        | "collections.Map" | "collections.Set" | "std.collections.Map" | "std.collections.Set"
-        | "text.TextBuilder" | "std.text.TextBuilder" | "bytes.Bytes" | "std.bytes.Bytes"
-        | "mem.Span" | "mem.MutSpan" | "std.mem.Span" | "std.mem.MutSpan"
-        | "Ptr" | "MutPtr" | "CStr" | "Span" | "MutSpan"
-        | "Int" | "Int8" | "Int16" | "Int32" | "Int64" | "ISize"
-        | "UInt8" | "UInt16" | "UInt32" | "UInt64" | "USize" | "Byte"
-        | "Float" | "Float32" | "Float64" | "Float16" | "BFloat16" | "Bool" | "Char")
+            | "map.Map" | "set.Set" | "builder.TextBuilder"
+            | "collections.Map" | "collections.Set" | "std.collections.Map" | "std.collections.Set"
+            | "text.TextBuilder" | "std.text.TextBuilder" | "bytes.Bytes" | "std.bytes.Bytes"
+            | "mem.Span" | "mem.MutSpan" | "std.mem.Span" | "std.mem.MutSpan"
+            | "Ptr" | "MutPtr" | "CStr" | "Span" | "MutSpan"
+            | "Int" | "Int8" | "Int16" | "Int32" | "Int64" | "ISize"
+            | "UInt8" | "UInt16" | "UInt32" | "UInt64" | "USize" | "Byte"
+            | "Float" | "Float32" | "Float64" | "Float16" | "BFloat16" | "Bool" | "Char")
 }
 
 /// Returns the base type head before `[...]` (e.g. `"Box[dyn Run]"` -> `"Box"`, `"dyn Run"` -> `"dyn Run"`).
@@ -429,14 +429,14 @@ pure fn effect_type_str_args(ty_str Text) List[Text] {
 pure fn effect_is_json_ty(h Text) bool { h == "JsonValue" || h.ends_with(".JsonValue") }
 pure fn effect_is_json_method(m Text) bool {
     m.match("object" | "array" | "null" | "parse" | "stringify" | "get" | "get_str" | "get_int"
-        | "get_bool" | "get_float" | "get_arr" | "get_obj" | "as_str" | "as_int" | "as_bool"
-        | "as_float" | "as_arr" | "as_obj" | "is_null" | "is_str" | "is_int" | "is_bool"
-        | "is_arr" | "is_obj" | "set" | "put" | "push" | "append" | "len" | "keys" | "has")
+            | "get_bool" | "get_float" | "get_arr" | "get_obj" | "as_str" | "as_int" | "as_bool"
+            | "as_float" | "as_arr" | "as_obj" | "is_null" | "is_str" | "is_int" | "is_bool"
+            | "is_arr" | "is_obj" | "set" | "put" | "push" | "append" | "len" | "keys" | "has")
 }
 pure fn effect_is_text_builder_ty(h Text) bool { h == "TextBuilder" || h.ends_with(".TextBuilder") }
 pure fn effect_is_text_builder_method(m Text) bool {
     m.match("new" | "with_capacity" | "push" | "push_line" | "push_int" | "push_byte"
-        | "push_char" | "finish" | "len" | "is_empty")
+            | "push_char" | "finish" | "len" | "is_empty")
 }
 pure fn effect_is_wire_serializer_ty(h Text) bool { h == "WireSerializer" || h.ends_with(".WireSerializer") }
 pure fn effect_is_wire_serializer_method(m Text) bool {
@@ -446,40 +446,40 @@ pure fn effect_is_pure_crypto_mod_call(mod_nm Text, fn_nm Text) bool {
     (mod_nm == "sha256" && fn_nm.match("sha256_hex" | "sha256_bytes" | "sha256_text" | "hash"))
         || (mod_nm == "crypto" && fn_nm.match(
             "crypto_sha256_hex" | "crypto_sha256_bytes" | "crypto_bytes_to_hex" | "ct_eq"
-            | "sha256_hex" | "sha256_bytes"
+                | "sha256_hex" | "sha256_bytes"
     ))
 }
 
 pure fn effect_is_pure_math_mod_call(mod_nm Text, fn_nm Text) bool {
     mod_nm == "math" && fn_nm.match(
         "abs" | "fabs" | "min" | "max" | "clamp" | "sqrt" | "sqrt_nonnegative_float" | "math_sqrt"
-        | "sin" | "cos" | "tan" | "asin" | "acos" | "atan" | "atan2"
-        | "floor" | "ceil" | "round" | "trunc" | "rint" | "pow" | "exp" | "log" | "log2" | "log10"
-        | "is_nan" | "is_finite"
+            | "sin" | "cos" | "tan" | "asin" | "acos" | "atan" | "atan2"
+            | "floor" | "ceil" | "round" | "trunc" | "rint" | "pow" | "exp" | "log" | "log2" | "log10"
+            | "is_nan" | "is_finite"
     )
 }
 
 pure fn effect_is_extra_alloc_static_call(mname Text) bool {
     mname.match("from_float" | "from_bool" | "from_byte" | "from_char" | "from_utf8" | "from_utf8_lossy"
-        | "from_text" | "from_list" | "join" | "repeat")
+            | "from_text" | "from_list" | "join" | "repeat")
 }
 
 pure fn effect_is_pure_known_builtin_method(mname Text) bool {
     mname.match("find" | "rfind" | "index_of" | "last_index_of" | "parse_int" | "parse_float"
-        | "has" | "contains_key" | "remove" | "swap_remove" | "truncate" | "reverse" | "sort"
-        | "first" | "last" | "as_bytes" | "as_span" | "subspan" | "is_ascii" | "ok" | "err"
-        | "get_byte" | "set_byte" | "read_u16_le" | "read_u32_le" | "read_u64_le" | "read_i32_le" | "read_i64_le"
-        | "read_u32_be" | "read_f32_le" | "read_f64_le" | "checked_add" | "checked_sub" | "checked_mul"
-        | "checked_div" | "checked_rem" | "saturating_mul")
+            | "has" | "contains_key" | "remove" | "swap_remove" | "truncate" | "reverse" | "sort"
+            | "first" | "last" | "as_bytes" | "as_span" | "subspan" | "is_ascii" | "ok" | "err"
+            | "get_byte" | "set_byte" | "read_u16_le" | "read_u32_le" | "read_u64_le" | "read_i32_le" | "read_i64_le"
+            | "read_u32_be" | "read_f32_le" | "read_f64_le" | "checked_add" | "checked_sub" | "checked_mul"
+            | "checked_div" | "checked_rem" | "saturating_mul")
 }
 
 pure fn effect_is_alloc_known_builtin_method(mname Text) bool {
     mname.match("set" | "put" | "extend" | "append_range" | "reserve" | "resize" | "keys" | "values" | "entries"
-        | "trim_start" | "trim_end" | "strip_prefix" | "strip_suffix" | "to_lower" | "to_upper"
-        | "to_lowercase" | "to_uppercase" | "replace" | "repeat" | "join" | "chars" | "bytes"
-        | "push_u8" | "push_u16_le" | "push_u32_le" | "push_u32_be" | "push_u64_le" | "push_i32_le" | "push_i64_le"
-        | "push_bytes" | "push_slice" | "push_str" | "push_bytes_range" | "write_u32_le" | "write_u64_le"
-        | "write_byte" | "write_bytes" | "drain" | "split_off" | "copy_from")
+            | "trim_start" | "trim_end" | "strip_prefix" | "strip_suffix" | "to_lower" | "to_upper"
+            | "to_lowercase" | "to_uppercase" | "replace" | "repeat" | "join" | "chars" | "bytes"
+            | "push_u8" | "push_u16_le" | "push_u32_le" | "push_u32_be" | "push_u64_le" | "push_i32_le" | "push_i64_le"
+            | "push_bytes" | "push_slice" | "push_str" | "push_bytes_range" | "write_u32_le" | "write_u64_le"
+            | "write_byte" | "write_bytes" | "drain" | "split_off" | "copy_from")
 }
 
 pure fn effect_is_pure_syntax_static_ctor(mod_nm Text, ty_nm Text, mname Text) bool {
@@ -490,21 +490,21 @@ pure fn effect_is_pure_syntax_static_ctor(mod_nm Text, ty_nm Text, mname Text) b
 pure fn effect_is_pure_scalar_static_call(ty_nm Text, mname Text) bool {
     canonical_prim_type_name(ty_nm).match(
         "Float" | "Float32" | "Float64" | "Float16" | "BFloat16"
-        | "Int" | "Int64" | "Int32" | "Int16" | "Int8" | "ISize"
-        | "UInt64" | "UInt32" | "UInt16" | "UInt8" | "Byte" | "USize"
-        | "Bool" | "Char"
+            | "Int" | "Int64" | "Int32" | "Int16" | "Int8" | "ISize"
+            | "UInt64" | "UInt32" | "UInt16" | "UInt8" | "Byte" | "USize"
+            | "Bool" | "Char"
     ) && mname.match(
         "parse" | "parse_lossy" | "from_bits" | "to_bits" | "from_int" | "from_text"
-        | "try_from" | "from" | "from_u32" | "sqrt" | "sqrt_nonnegative_float"
-        | "abs" | "fabs" | "floor" | "ceil" | "trunc" | "rint"
-        | "min_value" | "max_value" | "zero" | "one" | "default" | "shift_mask"
+            | "try_from" | "from" | "from_u32" | "sqrt" | "sqrt_nonnegative_float"
+            | "abs" | "fabs" | "floor" | "ceil" | "trunc" | "rint"
+            | "min_value" | "max_value" | "zero" | "one" | "default" | "shift_mask"
     )
 }
 
 pure fn effect_is_simd_vec_ty(ty_nm Text) bool {
     ty_nm.match(
         "Float32x4" | "Float32x8" | "Float64x2" | "Float64x4"
-        | "Int32x4" | "Int64x2" | "Int64x4" | "UInt8x16" | "V128"
+            | "Int32x4" | "Int64x2" | "Int64x4" | "UInt8x16" | "V128"
     )
 }
 
@@ -521,8 +521,8 @@ pure fn effect_classify_simd_instance_call(ty_nm Text, mname Text) (bool, bool) 
     if !effect_is_simd_vec_ty(ty_nm) { return (false, false) }
     if mname.match(
         "add" | "sub" | "mul" | "div" | "min" | "max" | "fma" | "select" | "reduce_sum" | "dot"
-        | "and" | "or" | "xor" | "shuffle" | "cmpeq_mask" | "cmpeq_vec_mask" | "cmplt_mask"
-        | "aes_enc" | "aes_enc_last" | "aes_dec" | "aes_dec_last" | "aes_imc"
+            | "and" | "or" | "xor" | "shuffle" | "cmpeq_mask" | "cmpeq_vec_mask" | "cmplt_mask"
+            | "aes_enc" | "aes_enc_last" | "aes_dec" | "aes_dec_last" | "aes_imc"
     ) {
         return (true, false)
     }
@@ -533,7 +533,7 @@ pure fn effect_classify_simd_instance_call(ty_nm Text, mname Text) (bool, bool) 
 pure fn effect_simd_instance_ret_ty(rhead Text, mname Text) Text {
     if mname.match(
         "add" | "sub" | "mul" | "div" | "min" | "max" | "fma" | "select" | "and" | "or" | "xor"
-        | "shuffle" | "with_lane" | "aes_enc" | "aes_enc_last" | "aes_dec" | "aes_dec_last" | "aes_imc"
+            | "shuffle" | "with_lane" | "aes_enc" | "aes_enc_last" | "aes_dec" | "aes_dec_last" | "aes_imc"
     ) {
         return rhead
     }
@@ -552,8 +552,8 @@ pure fn effect_simd_instance_ret_ty(rhead Text, mname Text) Text {
 pure fn effect_is_pure_syntax_parser_call(mod_nm Text, ty_nm Text, mname Text) bool {
     mod_nm.match("syntax" | "sx") && ty_nm == "Parser"
         && mname.match("parse_source" | "parse_source_with_recovery" | "parse_expr_source"
-        | "parse_quote_items_source" | "parse_quote_expr_source" | "parse_quote_arms_source"
-        | "parse_quote_args_source" | "parse_quote_fields_source" | "parse_quote_variants_source")
+            | "parse_quote_items_source" | "parse_quote_expr_source" | "parse_quote_arms_source"
+            | "parse_quote_args_source" | "parse_quote_fields_source" | "parse_quote_variants_source")
 }
 
 impl EffectAnalyzer {
@@ -790,25 +790,25 @@ pure fn effect_is_known_pure_cross_pkg_trait_method(short_trait Text, mname Text
     if short_trait == "Serializer" {
         return mname.match(
             "emit_int" | "emit_i8" | "emit_i16" | "emit_i32" | "emit_i64"
-            | "emit_u8" | "emit_u16" | "emit_u32" | "emit_u64" | "emit_isize" | "emit_usize"
-            | "emit_byte" | "emit_f32" | "emit_f64" | "emit_float" | "emit_bool"
-            | "emit_text" | "emit_bytes" | "emit_null"
-            | "begin_seq" | "seq_elem" | "end_seq"
-            | "begin_record" | "record_field" | "end_record"
-            | "begin_map" | "map_key" | "map_val" | "end_map"
-            | "begin_variant" | "end_variant" | "finish"
+                | "emit_u8" | "emit_u16" | "emit_u32" | "emit_u64" | "emit_isize" | "emit_usize"
+                | "emit_byte" | "emit_f32" | "emit_f64" | "emit_float" | "emit_bool"
+                | "emit_text" | "emit_bytes" | "emit_null"
+                | "begin_seq" | "seq_elem" | "end_seq"
+                | "begin_record" | "record_field" | "end_record"
+                | "begin_map" | "map_key" | "map_val" | "end_map"
+                | "begin_variant" | "end_variant" | "finish"
         )
     }
     if short_trait == "Deserializer" {
         return mname.match(
             "expect_int" | "expect_i8" | "expect_i16" | "expect_i32" | "expect_i64"
-            | "expect_u8" | "expect_u16" | "expect_u32" | "expect_u64" | "expect_isize" | "expect_usize"
-            | "expect_byte" | "expect_f32" | "expect_f64" | "expect_float" | "expect_bool"
-            | "expect_text" | "expect_bytes" | "is_next_null"
-            | "begin_seq" | "next_seq_elem" | "end_seq"
-            | "begin_record" | "next_record_field" | "end_record"
-            | "begin_map" | "next_map_key" | "end_map"
-            | "begin_variant" | "end_variant"
+                | "expect_u8" | "expect_u16" | "expect_u32" | "expect_u64" | "expect_isize" | "expect_usize"
+                | "expect_byte" | "expect_f32" | "expect_f64" | "expect_float" | "expect_bool"
+                | "expect_text" | "expect_bytes" | "is_next_null"
+                | "begin_seq" | "next_seq_elem" | "end_seq"
+                | "begin_record" | "next_record_field" | "end_record"
+                | "begin_map" | "next_map_key" | "end_map"
+                | "begin_variant" | "end_variant"
         )
     }
     if short_trait == "ToJson" { return mname == "to_json" }
@@ -836,18 +836,18 @@ pure fn effect_is_known_pure_cross_pkg_trait_method(short_trait Text, mname Text
     if short_trait == "Bitwise" {
         return mname.match(
             "bit_and" | "bit_or" | "bit_xor" | "bit_not" | "shl" | "shr"
-            | "rotl" | "rotr" | "rotate_left" | "rotate_right" | "shift_mask"
+                | "rotl" | "rotr" | "rotate_left" | "rotate_right" | "shift_mask"
         )
     }
     if short_trait.match("Numeric" | "Signed" | "Integer" | "SignedInt" | "UnsignedInt" | "Floating") {
         return mname.match(
             "zero" | "one" | "min_value" | "max_value" | "from_int_lit"
-            | "add" | "sub" | "mul" | "div" | "rem" | "neg"
-            | "wrapping_add" | "wrapping_sub" | "wrapping_mul" | "wrapping_neg"
-            | "saturating_add" | "saturating_sub" | "saturating_mul"
-            | "abs" | "signum" | "eq" | "ne" | "cmp"
-            | "bit_and" | "bit_or" | "bit_xor" | "bit_not" | "shl" | "shr"
-            | "rotl" | "rotr" | "rotate_left" | "rotate_right" | "shift_mask"
+                | "add" | "sub" | "mul" | "div" | "rem" | "neg"
+                | "wrapping_add" | "wrapping_sub" | "wrapping_mul" | "wrapping_neg"
+                | "saturating_add" | "saturating_sub" | "saturating_mul"
+                | "abs" | "signum" | "eq" | "ne" | "cmp"
+                | "bit_and" | "bit_or" | "bit_xor" | "bit_not" | "shl" | "shr"
+                | "rotl" | "rotr" | "rotate_left" | "rotate_right" | "shift_mask"
         )
     }
     false
@@ -862,7 +862,7 @@ pure fn effect_is_pure_cross_pkg_mod_call(mod_nm Text, fn_nm Text) bool {
         || (mod_nm == "sha1" && fn_nm.match("sha1_digest" | "sha1_hex"))
         || (mod_nm == "crypto" && fn_nm.match(
             "crypto_sha1_bytes" | "crypto_sha256_bytes" | "crypto_sha256_hex"
-            | "sha1_bytes" | "sha256_bytes" | "sha256_hex"
+                | "sha1_bytes" | "sha256_bytes" | "sha256_hex"
     ))
         || (mod_nm == "iter" && fn_nm.match(
             "list_iter" | "zip_iter" | "map_iter" | "filter_iter" | "enumerate_iter" | "range_iter"
@@ -876,9 +876,9 @@ pure fn effect_is_pure_cross_pkg_mod_call(mod_nm Text, fn_nm Text) bool {
 pure fn effect_is_pure_std_extra_zero_heap(cname Text) bool {
     cname.match(
         "slice_len" | "bytes_eq_range" | "bytes_eq_text_range" | "bytes_ptr"
-        | "weak_is_alive" | "is_utf8_cont" | "frozen_is_immortal"
-        | "rc_freeze_immortal" | "rc_is_immortal"
-        | "static_addr" | "mut_ptr_of" | "c_fn_ptr" | "text_cstr_ptr"
+            | "weak_is_alive" | "is_utf8_cont" | "frozen_is_immortal"
+            | "rc_freeze_immortal" | "rc_is_immortal"
+            | "static_addr" | "mut_ptr_of" | "c_fn_ptr" | "text_cstr_ptr"
     )
 }
 
@@ -891,8 +891,8 @@ pure fn effect_is_pure_std_extra_trap(cname Text) bool {
 pure fn effect_is_pure_std_extra_heap(cname Text) bool {
     cname.match(
         "byte_to_text" | "bytes_slice_to_text" | "list_clear" | "list_pop_shrink" | "list_extend"
-        | "weak_upgrade" | "base64_encode" | "base64_decode" | "sha1_digest" | "sha256_bytes" | "sha256_hex"
-        | "frozen_new"
+            | "weak_upgrade" | "base64_encode" | "base64_decode" | "sha1_digest" | "sha256_bytes" | "sha256_hex"
+            | "frozen_new"
     )
 }
 
@@ -911,10 +911,10 @@ pure fn effect_is_recognized_builtin_method(recv_head Text, mname Text) bool {
     }
     if mname.match(
         "find" | "rfind" | "has" | "contains_key" | "get_or" | "parse_int" | "parse_float" | "as_span" | "subspan"
-        | "trim_start" | "trim_end" | "strip_prefix" | "strip_suffix" | "to_lower" | "to_upper"
-        | "replace" | "extend" | "append_range" | "keys" | "values" | "join"
-        | "push_u32_le" | "push_u32_be" | "push_u64_le" | "push_bytes" | "push_slice" | "push_str" | "push_bytes_range"
-        | "push_line" | "weekday"
+            | "trim_start" | "trim_end" | "strip_prefix" | "strip_suffix" | "to_lower" | "to_upper"
+            | "replace" | "extend" | "append_range" | "keys" | "values" | "join"
+            | "push_u32_le" | "push_u32_be" | "push_u64_le" | "push_bytes" | "push_slice" | "push_str" | "push_bytes_range"
+            | "push_line" | "weekday"
     ) {
         return true
     }
@@ -924,7 +924,7 @@ pure fn effect_is_recognized_builtin_method(recv_head Text, mname Text) bool {
     mname.match("clz" | "ctz" | "popcnt" | "bswap" | "rotl" | "rotr")
         && canonical_prim_type_name(recv_head).match(
         "Int" | "Int8" | "Int16" | "Int32" | "Int64" | "ISize"
-        | "UInt8" | "UInt16" | "UInt32" | "UInt64" | "USize" | "Byte"
+            | "UInt8" | "UInt16" | "UInt32" | "UInt64" | "USize" | "Byte"
     )
 }
 
@@ -1120,8 +1120,8 @@ impl Resolver {
         if (cname == "Float" || cname == "Float64")
             && method_name.match(
             "from_int" | "parse_lossy" | "from_bits" | "sqrt" | "sqrt_nonnegative_float"
-            | "abs" | "fabs" | "floor" | "ceil" | "trunc" | "rint"
-            | "zero" | "one" | "default"
+                | "abs" | "fabs" | "floor" | "ceil" | "trunc" | "rint"
+                | "zero" | "one" | "default"
         ) {
             return Some(self.types.ty_float())
         }
@@ -1138,8 +1138,8 @@ impl Resolver {
         if cname == "Float32"
             && method_name.match(
             "from_int" | "from_bits" | "parse_lossy" | "sqrt" | "sqrt_nonnegative_float"
-            | "abs" | "fabs" | "floor" | "ceil" | "trunc" | "rint"
-            | "zero" | "one" | "default"
+                | "abs" | "fabs" | "floor" | "ceil" | "trunc" | "rint"
+                | "zero" | "one" | "default"
         ) {
             return Some(self.types.lookup_named_type("Float32"))
         }
@@ -1183,7 +1183,7 @@ impl Resolver {
         let cname = canonical_prim_type_name(type_qual_name)
         if cname.match(
             "Int" | "Int64" | "Int32" | "Int16" | "Int8" | "ISize"
-            | "UInt8" | "Byte" | "UInt16" | "UInt32" | "UInt64" | "USize"
+                | "UInt8" | "Byte" | "UInt16" | "UInt32" | "UInt64" | "USize"
         ) {
             let sty = self.types.lookup_named_type(cname)
             if method_name.match("parse" | "from_text" | "try_from") {
@@ -1264,6 +1264,6 @@ pure fn effect_is_zero_heap_builtin_free_call(cname Text) bool {
 pure fn effect_is_heap_builtin_free_call(cname Text) bool {
     cname.match(
         "alloc" | "atomic_new" | "List" | "Bytes" | "push" | "list_filled"
-        | "buf_new" | "buf_push_byte" | "buf_push_int" | "buf_push_str" | "buf_push_text" | "buf_finish"
+            | "buf_new" | "buf_push_byte" | "buf_push_int" | "buf_push_str" | "buf_push_text" | "buf_finish"
     ) || effect_is_pure_std_heap_intrinsic(cname)
 }

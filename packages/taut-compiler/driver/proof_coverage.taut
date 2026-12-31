@@ -90,7 +90,8 @@ impl ProofCoverageReport {
     pub pure fn render_markdown(self) Text { cov_render_markdown_impl(self) }
 
     pub pure fn to_json_value(self) json.JsonValue {
-        var items List[json.JsonValue] = []; var i = 0
+        var items List[json.JsonValue] = []
+        var i = 0
         while i < self.entries.len() {
             let e = self.entries[i]
             items.push(
@@ -152,8 +153,8 @@ impl ProofCoverageReport {
                 if e.bucket.tag() == ProofCoverageBucket.NeedsProofOrSpec.tag() {
                     b.push_line(
                         "  " ++ e.file ++ ":" ++ text.from_int(e.line)
-                        ++ ": error[E0791]: `" ++ e.fn_name ++ "` in `NeedsProofOrSpec` ("
-                        ++ e.gap_reason.slug() ++ "): " ++ e.detail
+                            ++ ": error[E0791]: `" ++ e.fn_name ++ "` in `NeedsProofOrSpec` ("
+                            ++ e.gap_reason.slug() ++ "): " ++ e.detail
                     )
                 }
                 i = d_inc(i)
@@ -173,7 +174,7 @@ impl ProofCoverageReport {
             if e.bucket.tag() == ProofCoverageBucket.NeedsProofOrSpec.tag() {
                 b.push_line(
                     "  uncovered: " ++ e.file ++ ":" ++ text.from_int(e.line)
-                    ++ ": `" ++ e.fn_name ++ "` (" ++ e.gap_reason.slug() ++ "): " ++ e.detail
+                        ++ ": `" ++ e.fn_name ++ "` (" ++ e.gap_reason.slug() ++ "): " ++ e.detail
                 )
             }
             i = d_inc(i)
@@ -291,7 +292,9 @@ pure fn scan_expr(
     let en = match tv.arena_get_expr(a, cur_eid) { Some(v) => v, None => { return } }
     if cov_ek(en, sx.ExprKind.ExUnsafe) { s.has_unsafe = true }
     if en.kind.match(sx.ExprKind.ExUnsafe | sx.ExprKind.ExAwait | sx.ExprKind.ExLambda) {
-        s.has_mut_io_rec = true; s.has_io_or_rec = true; s.has_io_call = true
+        s.has_mut_io_rec = true
+        s.has_io_or_rec = true
+        s.has_io_call = true
     }
     let h = cov_ident(a, en.lhs)
     if cov_ek(en, sx.ExprKind.ExCall) && !h.is_empty() && extern_fns.get(h) >= 0
@@ -300,20 +303,28 @@ pure fn scan_expr(
     }
     if (cov_ek(en, sx.ExprKind.ExCall) && h.match("print" | "println" | "eprint" | "eprintln"))
         || (cov_ek(en, sx.ExprKind.ExMethodCall) && h.match("io" | "fs" | "process" | "os" | "net" | "env")
-        && !cov_has_text(s.local_vars, h)) {
-        s.has_mut_io_rec = true; s.has_io_or_rec = true; s.has_io_call = true
+            && !cov_has_text(s.local_vars, h)) {
+        s.has_mut_io_rec = true
+        s.has_io_or_rec = true
+        s.has_io_call = true
     }
     if (cov_ek(en, sx.ExprKind.ExCall) && h == nm)
         || (cov_ek(en, sx.ExprKind.ExMethodCall) && h == "self" && en.text == nm) {
-        s.has_mut_io_rec = true; s.has_io_or_rec = true; s.has_self_rec = true
+        s.has_mut_io_rec = true
+        s.has_io_or_rec = true
+        s.has_self_rec = true
     }
-    scan_expr(a, en.lhs, nm, auto_loops, extern_fns, nd, s); scan_expr(a, en.rhs, nm, auto_loops, extern_fns, nd, s)
-    scan_expr(a, en.cond, nm, auto_loops, extern_fns, nd, s); scan_stmts(a, en.stmts, nm, auto_loops, extern_fns, nd, s)
-    var i = 0; while i < en.args.len() {
+    scan_expr(a, en.lhs, nm, auto_loops, extern_fns, nd, s)
+    scan_expr(a, en.rhs, nm, auto_loops, extern_fns, nd, s)
+    scan_expr(a, en.cond, nm, auto_loops, extern_fns, nd, s)
+    scan_stmts(a, en.stmts, nm, auto_loops, extern_fns, nd, s)
+    var i = 0
+    while i < en.args.len() {
         scan_expr(a, en.args[i], nm, auto_loops, extern_fns, nd, s)
         i = d_inc(i)
     }
-    var j = 0; while j < en.arms.len() {
+    var j = 0
+    while j < en.arms.len() {
         scan_expr(a, en.arms[j].guard, nm, auto_loops, extern_fns, nd, s)
         scan_expr(a, en.arms[j].body, nm, auto_loops, extern_fns, nd, s)
         j = d_inc(j)
@@ -331,15 +342,22 @@ pure fn scan_stmts(
 ) {
     if stmts.len() == 0 { return }
     if d > 64 { return cov_taint(s) }
-    let nd = d_inc(d); var i = 0
+    let nd = d_inc(d)
+    var i = 0
     while i < stmts.len() {
-        let st = match tv.arena_get_stmt(a, stmts[i]) { Some(v) => v, None => { i = d_inc(i); continue } }
+        let st = match tv.arena_get_stmt(a, stmts[i]) {
+            Some(v) => v, None => {
+                i = d_inc(i)
+                continue
+            }
+        }
         if st.kind.match(sx.StmtKind.StLet | sx.StmtKind.StVar) && !st.name.is_empty()
             && !cov_has_text(s.local_vars, st.name) {
             s.local_vars.push(st.name)
         }
         if st.kind.match(sx.StmtKind.StWhile | sx.StmtKind.StFor) {
-            s.has_loop = true; s.has_mut_io_rec = true
+            s.has_loop = true
+            s.has_mut_io_rec = true
             let is_auto = cov_has_int(auto_loops, st.span.line)
             if st.kind.tag() == sx.StmtKind.StWhile.tag() && st.invariants.len() == 0 && !is_auto {
                 s.has_unproved_loop = true
@@ -354,8 +372,10 @@ pure fn scan_stmts(
                 s.has_io_call = true
             }
         }
-        scan_expr(a, st.lhs, nm, auto_loops, extern_fns, nd, s); scan_expr(a, st.expr, nm, auto_loops, extern_fns, nd, s)
-        scan_stmts(a, st.body, nm, auto_loops, extern_fns, nd, s); scan_stmts(a, st.else_body, nm, auto_loops, extern_fns, nd, s)
+        scan_expr(a, st.lhs, nm, auto_loops, extern_fns, nd, s)
+        scan_expr(a, st.expr, nm, auto_loops, extern_fns, nd, s)
+        scan_stmts(a, st.body, nm, auto_loops, extern_fns, nd, s)
+        scan_stmts(a, st.else_body, nm, auto_loops, extern_fns, nd, s)
         i = d_inc(i)
     }
 }
@@ -443,7 +463,8 @@ pure fn cov_ensures_is_tautological(a sx.AstArena, eid sx.ExprId, d int) bool {
 
 pure fn cov_acc(a sx.AstArena, eid sx.ExprId, d int) bool {
     if !eid.is_some() || d > 8 { return false }
-    let en = match tv.arena_get_expr(a, eid) { Some(v) => v, None => { return false } }; let nd = d_inc(d)
+    let en = match tv.arena_get_expr(a, eid) { Some(v) => v, None => { return false } }
+    let nd = d_inc(d)
     if en.kind.match(sx.ExprKind.ExField | sx.ExprKind.ExTupleIdx) { return cov_path(a, en.lhs, nd) }
     if cov_ek(en, sx.ExprKind.ExCoalesce) && (cov_path(a, en.lhs, nd) || cov_acc(a, en.lhs, nd)) {
         return cov_elit(a, en.rhs, nd)
@@ -458,7 +479,8 @@ pure fn cov_acc(a sx.AstArena, eid sx.ExprId, d int) bool {
 
 pure fn cov_is_proved_call(a sx.AstArena, eid sx.ExprId, pfns tv.StrIndex, d int) bool {
     if !eid.is_some() || d > 8 { return false }
-    let en = match tv.arena_get_expr(a, eid) { Some(v) => v, None => { return false } }; let nd = d_inc(d)
+    let en = match tv.arena_get_expr(a, eid) { Some(v) => v, None => { return false } }
+    let nd = d_inc(d)
     let fn_nm = if cov_ek(en, sx.ExprKind.ExCall) {
         cov_ident(a, en.lhs)
     } else if cov_ek(en, sx.ExprKind.ExMethodCall) && cov_path(a, en.lhs, nd) {
@@ -470,18 +492,25 @@ pure fn cov_is_proved_call(a sx.AstArena, eid sx.ExprId, pfns tv.StrIndex, d int
         }
     } else { "" }
     if fn_nm.is_empty() || pfns.get(fn_nm) < 0 { return false }
-    var i = 0; while i < en.args.len() { if !cov_val(a, en.args[i], pfns, nd) { return false }; i = d_inc(i) }; true
+    var i = 0
+    while i < en.args.len() {
+        if !cov_val(a, en.args[i], pfns, nd) { return false }
+        i = d_inc(i)
+    }
+    true
 }
 
 pure fn cov_is_bigint_const_expr(a sx.AstArena, eid sx.ExprId, d int) bool {
     if !eid.is_some() || d > 8 { return false }
-    let en = match tv.arena_get_expr(a, eid) { Some(v) => v, None => { return false } }; let nd = d_inc(d)
+    let en = match tv.arena_get_expr(a, eid) { Some(v) => v, None => { return false } }
+    let nd = d_inc(d)
     if !cov_ek(en, sx.ExprKind.ExMethodCall) { return false }
     if en.text.match("zero" | "one" | "from") && cov_path(a, en.lhs, nd) {
         var i = 0
         while i < en.args.len() {
             let ok = match tv.arena_get_expr(a, en.args[i]) { Some(an) => an.kind.is_pure_literal(), None => false }
-            if !ok { return false }; i = d_inc(i)
+            if !ok { return false }
+            i = d_inc(i)
         }
         return true
     }
@@ -492,7 +521,8 @@ pure fn cov_is_bigint_const_expr(a sx.AstArena, eid sx.ExprId, d int) bool {
                 Some(an) => an.kind.is_pure_literal() || cov_is_bigint_const_expr(a, en.args[i], nd)
                 None => false
             }
-            if !ok { return false }; i = d_inc(i)
+            if !ok { return false }
+            i = d_inc(i)
         }
         return true
     }
@@ -501,7 +531,8 @@ pure fn cov_is_bigint_const_expr(a sx.AstArena, eid sx.ExprId, d int) bool {
 
 pure fn cov_val(a sx.AstArena, eid sx.ExprId, pfns tv.StrIndex, d int) bool {
     if !eid.is_some() || d > 8 { return false }
-    let en = match tv.arena_get_expr(a, eid) { Some(v) => v, None => { return false } }; let nd = d_inc(d)
+    let en = match tv.arena_get_expr(a, eid) { Some(v) => v, None => { return false } }
+    let nd = d_inc(d)
     if en.kind.is_pure_literal() || cov_ek(en, sx.ExprKind.ExIdent)
         || cov_acc(a, eid, nd)
         || cov_is_proved_call(a, eid, pfns, nd) || cov_is_bigint_const_expr(a, eid, nd) {
@@ -538,20 +569,26 @@ pure fn cov_val(a sx.AstArena, eid sx.ExprId, pfns tv.StrIndex, d int) bool {
     }
     let is_enum_ctor_call = (cov_ek(en, sx.ExprKind.ExCall) && match tv.arena_get_expr(a, en.lhs) {
             Some(cn) => (cov_ek(cn, sx.ExprKind.ExIdent) && cn.text.match("Some" | "Ok" | "Err"))
-            || (cov_ek(cn, sx.ExprKind.ExField) && !cn.text.is_empty()
-                && cn.text.byte_at(0) >= b'A' && cn.text.byte_at(0) <= b'Z' && cov_path(a, cn.lhs, nd))
+                || (cov_ek(cn, sx.ExprKind.ExField) && !cn.text.is_empty()
+                    && cn.text.byte_at(0) >= b'A' && cn.text.byte_at(0) <= b'Z' && cov_path(a, cn.lhs, nd))
             None => false
     }) || (cov_ek(en, sx.ExprKind.ExMethodCall) && !en.text.is_empty()
-        && en.text.byte_at(0) >= b'A' && en.text.byte_at(0) <= b'Z' && cov_path(a, en.lhs, nd))
+            && en.text.byte_at(0) >= b'A' && en.text.byte_at(0) <= b'Z' && cov_path(a, en.lhs, nd))
     let ok_h = cov_ek(en, sx.ExprKind.ExRecordLit) || cov_ek(en, sx.ExprKind.ExTuple) || is_enum_ctor_call
         || (cov_ek(en, sx.ExprKind.ExMethodCall) && en.text.match("from" | "new" | "zero" | "one" | "none" | "dummy" | "default" | "empty" | "bottom" | "top" | "range" | "i128_min_bi" | "i128_max_bi") && cov_path(a, en.lhs, nd))
     if !ok_h { return false }
-    var i = 0; while i < en.args.len() { if !cov_val(a, en.args[i], pfns, nd) { return false }; i = d_inc(i) }; true
+    var i = 0
+    while i < en.args.len() {
+        if !cov_val(a, en.args[i], pfns, nd) { return false }
+        i = d_inc(i)
+    }
+    true
 }
 
 pure fn cov_pred(a sx.AstArena, eid sx.ExprId, pfns tv.StrIndex, d int) bool {
     if !eid.is_some() || d > 10 { return false }
-    let en = match tv.arena_get_expr(a, eid) { Some(v) => v, None => { return false } }; let nd = d_inc(d)
+    let en = match tv.arena_get_expr(a, eid) { Some(v) => v, None => { return false } }
+    let nd = d_inc(d)
     if cov_ek(en, sx.ExprKind.ExBool) || cov_is_proved_call(a, eid, pfns, nd) { return true }
     if cov_ek(en, sx.ExprKind.ExUnary) && en.un_op.tag() == sx.UnOpKind.UnNot.tag() {
         return cov_pred(a, en.lhs, pfns, nd) || cov_acc(a, en.lhs, nd)
@@ -563,7 +600,12 @@ pure fn cov_pred(a sx.AstArena, eid sx.ExprId, pfns tv.StrIndex, d int) bool {
     }
     if cov_ek(en, sx.ExprKind.ExMethodCall) && en.text.match("eq" | "is_zero" | "is_negative" | "is_positive")
         && (cov_path(a, en.lhs, nd) || cov_acc(a, en.lhs, nd)) {
-        var i = 0; while i < en.args.len() { if !cov_val(a, en.args[i], pfns, nd) { return false }; i = d_inc(i) }; return true
+        var i = 0
+        while i < en.args.len() {
+            if !cov_val(a, en.args[i], pfns, nd) { return false }
+            i = d_inc(i)
+        }
+        return true
     }
     if cov_ek(en, sx.ExprKind.ExImplies) {
         return (cov_pred(a, en.lhs, pfns, nd) || cov_acc(a, en.lhs, nd))
@@ -611,18 +653,20 @@ pure fn cov_checked_index(a sx.AstArena, raw sx.ExprId, pfns tv.StrIndex) bool {
 
 pure fn cov_ctor(a sx.AstArena, raw sx.ExprId, pfns tv.StrIndex, d int) bool {
     if d > 8 { return false }
-    let eid = cov_unw(a, raw); let en = match tv.arena_get_expr(a, eid) { Some(v) => v, None => { return false } }; let nd = d_inc(d)
+    let eid = cov_unw(a, raw)
+    let en = match tv.arena_get_expr(a, eid) { Some(v) => v, None => { return false } }
+    let nd = d_inc(d)
     if cov_is_bigint_const_expr(a, eid, nd) || cov_is_proved_call(a, eid, pfns, nd) { return true }
     if en.kind.match(sx.ExprKind.ExRecordLit | sx.ExprKind.ExCall | sx.ExprKind.ExList)
         || (cov_ek(en, sx.ExprKind.ExMethodCall) && (en.text.match("from" | "new" | "zero" | "one" | "none" | "dummy" | "bottom" | "top" | "range")
-            || (!en.text.is_empty() && en.text.byte_at(0) >= b'A' && en.text.byte_at(0) <= b'Z'))) {
+                || (!en.text.is_empty() && en.text.byte_at(0) >= b'A' && en.text.byte_at(0) <= b'Z'))) {
         return cov_val(a, eid, pfns, nd)
     }
     cov_ek(en, sx.ExprKind.ExIf) && en.rhs.is_some() && cov_pred(a, en.cond, pfns, 0)
         && match cov_one(a, en.stmts) {
         Some(te) => (cov_elit(a, te, 0) && cov_ctor(a, en.rhs, pfns, nd))
             || ((cov_ctor(a, te, pfns, nd) || cov_checked_index(a, te, pfns))
-            && (cov_elit(a, en.rhs, 0) || cov_ctor(a, en.rhs, pfns, nd)))
+                && (cov_elit(a, en.rhs, 0) || cov_ctor(a, en.rhs, pfns, nd)))
         None => false
     }
 }
@@ -632,7 +676,13 @@ pure fn cov_matcher(a sx.AstArena, raw sx.ExprId, pfns tv.StrIndex, d int) bool 
     let en = match tv.arena_get_expr(a, cov_unw(a, raw)) { Some(v) => v, None => { return false } }
     if cov_ek(en, sx.ExprKind.ExMatch) && en.arms.len() > 0 && (cov_path(a, en.lhs, 0) || cov_acc(a, en.lhs, 0)) {
         let nd = d_inc(d)
-        var i = 0; while i < en.arms.len() { let ab = cov_unw(a, en.arms[i].body); if en.arms[i].guard.is_some() || !(cov_elit(a, ab, 0) || cov_path(a, ab, 0) || cov_acc(a, ab, 0) || cov_ctor(a, ab, pfns, 0) || cov_matcher(a, ab, pfns, nd)) { return false }; i = d_inc(i) }; return true
+        var i = 0
+        while i < en.arms.len() {
+            let ab = cov_unw(a, en.arms[i].body)
+            if en.arms[i].guard.is_some() || !(cov_elit(a, ab, 0) || cov_path(a, ab, 0) || cov_acc(a, ab, 0) || cov_ctor(a, ab, pfns, 0) || cov_matcher(a, ab, pfns, nd)) { return false }
+            i = d_inc(i)
+        }
+        return true
     }
     cov_ek(en, sx.ExprKind.ExIf) && en.rhs.is_some() && cov_pred(a, en.cond, pfns, 0)
         && match cov_one(a, en.stmts) { Some(te) => cov_elit(a, te, 0) && (cov_elit(a, en.rhs, 0) || cov_matcher(a, en.rhs, pfns, d_inc(d))), None => false }
@@ -640,7 +690,8 @@ pure fn cov_matcher(a sx.AstArena, raw sx.ExprId, pfns tv.StrIndex, d int) bool 
 
 pure fn cov_fmt_expr(a sx.AstArena, eid sx.ExprId, pfns tv.StrIndex, d int) bool {
     if d > 40 || !eid.is_some() { return false }
-    let en = match tv.arena_get_expr(a, cov_unw(a, eid)) { Some(v) => v, None => { return false } }; let nd = d_inc(d)
+    let en = match tv.arena_get_expr(a, cov_unw(a, eid)) { Some(v) => v, None => { return false } }
+    let nd = d_inc(d)
     if en.kind.is_pure_literal() || cov_ek(en, sx.ExprKind.ExIdent) || cov_acc(a, eid, 0)
         || cov_pred(a, eid, pfns, 0)
         || (cov_ek(en, sx.ExprKind.ExList) && en.args.len() == 0) { return true }
@@ -660,7 +711,7 @@ pure fn cov_fmt_expr(a sx.AstArena, eid sx.ExprId, pfns tv.StrIndex, d int) bool
         let ok_call = match tv.arena_get_expr(a, en.lhs) {
             Some(cn) => (cov_ek(cn, sx.ExprKind.ExIdent) && pfns.get(cn.text) >= 0)
                 || (cov_ek(cn, sx.ExprKind.ExField) && cov_ident(a, cn.lhs) == "json"
-                && cn.text.match("JStr" | "JInt" | "JBool" | "JFloat" | "JArr" | "JObj"))
+                    && cn.text.match("JStr" | "JInt" | "JBool" | "JFloat" | "JArr" | "JObj"))
             None => false
         }
         if ok_call {
@@ -684,8 +735,8 @@ pure fn cov_fmt_expr(a sx.AstArena, eid sx.ExprId, pfns tv.StrIndex, d int) bool
             return true
         }
         if en.text.match("from_int" | "raw" | "new" | "finish" | "name" | "code_name" | "format" | "display" | "to_text"
-            | "label" | "slug" | "object" | "array" | "stringify" | "to_json_value" | "to_option"
-            | "trim" | "trim_start" | "trim_end" | "to_lower" | "to_upper") {
+                | "label" | "slug" | "object" | "array" | "stringify" | "to_json_value" | "to_option"
+                | "trim" | "trim_start" | "trim_end" | "to_lower" | "to_upper") {
             var i = 0
             while i < en.args.len() {
                 if !cov_fmt_expr(a, en.args[i], pfns, nd) { return false }
@@ -746,7 +797,8 @@ pure fn cov_fmt_expr(a sx.AstArena, eid sx.ExprId, pfns tv.StrIndex, d int) bool
 
 pure fn cov_fmt_stmts(a sx.AstArena, stmts List[sx.StmtId], pfns tv.StrIndex, d int) bool {
     if d > 20 || stmts.len() == 0 { return false }
-    let nd = d_inc(d); var i = 0
+    let nd = d_inc(d)
+    var i = 0
     while i < stmts.len() {
         let st = match tv.arena_get_stmt(a, stmts[i]) { Some(v) => v, None => { return false } }
         let ok = if st.kind.match(sx.StmtKind.StExpr | sx.StmtKind.StReturn) {
@@ -758,14 +810,14 @@ pure fn cov_fmt_stmts(a sx.AstArena, stmts List[sx.StmtId], pfns tv.StrIndex, d 
         } else if st.kind.tag() == sx.StmtKind.StAssign.tag() {
             cov_path(a, st.lhs, 0) && (
                 (st.assign_op.tag() == sx.AssignOpKind.AssignAdd.tag()
-                    && match tv.arena_get_expr(a, st.expr) { Some(e) => e.kind.is_pure_literal(), None => false })
-                || (st.assign_op.tag() == sx.AssignOpKind.AssignEq.tag()
-                    && match tv.arena_get_expr(a, st.expr) {
+                        && match tv.arena_get_expr(a, st.expr) { Some(e) => e.kind.is_pure_literal(), None => false })
+                    || (st.assign_op.tag() == sx.AssignOpKind.AssignEq.tag()
+                        && match tv.arena_get_expr(a, st.expr) {
                         Some(e) => cov_ek(e, sx.ExprKind.ExMethodCall) && e.text == "set" && e.args.len() == 2
-                        && cov_fmt_expr(a, st.expr, pfns, nd)
+                            && cov_fmt_expr(a, st.expr, pfns, nd)
                         None => false
                 })
-                || match tv.arena_get_expr(a, st.expr) {
+                    || match tv.arena_get_expr(a, st.expr) {
                     Some(e) => cov_ek(e, sx.ExprKind.ExCall) && e.args.len() == 1
                     None => false
                 }
@@ -786,7 +838,8 @@ pure fn cov_ret_is_text_or_json(a sx.AstArena, tid sx.TypeId) bool {
 
 pure fn cov_pub_transparent(a sx.AstArena, d sx.DeclNode, pfns tv.StrIndex) Option[Text] {
     let stmts = d.body
-    let n = stmts.len(); if n == 0 { return None }
+    let n = stmts.len()
+    if n == 0 { return None }
     let last = match tv.arena_get_stmt(a, stmts[n - 1]) { Some(v) => v, None => { return None } }
     if !last.kind.match(sx.StmtKind.StExpr | sx.StmtKind.StReturn) || !last.expr.is_some() { return None }
     if n == 1 {
@@ -798,7 +851,8 @@ pure fn cov_pub_transparent(a sx.AstArena, d sx.DeclNode, pfns tv.StrIndex) Opti
         return None
     }
     if n <= 8 && cov_ctor(a, last.expr, pfns, 0) {
-        var i = 0; var all_ok = true
+        var i = 0
+        var all_ok = true
         while i < n - 1 {
             let ok = match tv.arena_get_stmt(a, stmts[i]) {
                 Some(st) => if st.kind.tag() == sx.StmtKind.StLet.tag() {
@@ -816,12 +870,17 @@ pure fn cov_pub_transparent(a sx.AstArena, d sx.DeclNode, pfns tv.StrIndex) Opti
                 } else { false }
                 None => false
             }
-            if !ok { all_ok = false; break }; i = d_inc(i)
+            if !ok {
+                all_ok = false
+                break
+            }
+            i = d_inc(i)
         }
         if all_ok { return Some("pure constructor") }
     }
     if n <= 8 && cov_pred(a, last.expr, pfns, 0) {
-        var i = 0; var all_ok = true
+        var i = 0
+        var all_ok = true
         while i < n - 1 {
             let ok = match tv.arena_get_stmt(a, stmts[i]) {
                 Some(st) => if st.kind.tag() == sx.StmtKind.StLet.tag() {
@@ -842,15 +901,24 @@ pure fn cov_pub_transparent(a sx.AstArena, d sx.DeclNode, pfns tv.StrIndex) Opti
                 } else { false }
                 None => false
             }
-            if !ok { all_ok = false; break }; i = d_inc(i)
+            if !ok {
+                all_ok = false
+                break
+            }
+            i = d_inc(i)
         }
         if all_ok { return Some("pure predicate") }
     }
     if n <= 24 && cov_elit(a, last.expr, 0) {
-        var j = 0; var all_ok = true
+        var j = 0
+        var all_ok = true
         while j < n - 1 {
             let ok = match tv.arena_get_stmt(a, stmts[j]) { Some(st) => st.kind.tag() == sx.StmtKind.StExpr.tag() && match tv.arena_get_expr(a, st.expr) { Some(ie) => cov_ek(ie, sx.ExprKind.ExIf) && !ie.rhs.is_some() && cov_pred(a, ie.cond, pfns, 0) && match cov_one(a, ie.stmts) { Some(te) => cov_elit(a, te, 0), None => false }, None => false }, None => false }
-            if !ok { all_ok = false; break }; j = d_inc(j)
+            if !ok {
+                all_ok = false
+                break
+            }
+            j = d_inc(j)
         }
         if all_ok { return Some("pure enum matcher") }
     }
@@ -930,7 +998,8 @@ impl ProofCoverageReporter {
         let cand = if fs.is_file(cand0) { cand0 } else { cov_resolve_workspace_lean_pin(root, pin)? }
         if !fs.is_file(cand) { return Err("missing external Lean file `" ++ pin ++ "`") }
         let lsrc = match fs.read(cand) { Ok(s) => s, Err(e) => { return Err("failed to read `" ++ cand ++ "`: " ++ e.message()) } }
-        let sha = CompilerPipeline.sha256_hex_bytes(lsrc.to_bytes()); let toks = LeanStaticAuditor.tokenize(lsrc)?
+        let sha = CompilerPipeline.sha256_hex_bytes(lsrc.to_bytes())
+        let toks = LeanStaticAuditor.tokenize(lsrc)?
         match LeanStaticAuditor.scan_forbidden_tokens(toks) { Some(bad) => { return Err("external Lean pin rejected: " ++ bad) }, None => {} }
         let prop_text = LeanStaticAuditor.extract_theorem_prop_from_tokens(toks, thm)?
         let strength = LeanStaticAuditor.classify_external_lean_strength(toks, prop_text, fn_name, thm)
@@ -1087,19 +1156,26 @@ impl ProofCoverageReporter {
             has_unproved_loop = false, unann_ln = None, has_mut_io_rec = false, has_io_or_rec = false
             has_io_call = false, has_self_rec = false, local_vars = []
         }
-        var pi = 0; var has_inout = false; while pi < d.params.len() {
+        var pi = 0
+        var has_inout = false
+        while pi < d.params.len() {
             if d.params[pi].is_inout { has_inout = true }
             if !d.params[pi].name.is_empty() { sc.local_vars.push(d.params[pi].name) }
             if d.params[pi].has_def
-                && receipt_expr_has_unsafe(ctx.arena, d.params[pi].def_expr, 0) { sc.has_unsafe = true }; pi = d_inc(pi)
+                && receipt_expr_has_unsafe(ctx.arena, d.params[pi].def_expr, 0) { sc.has_unsafe = true }
+            pi = d_inc(pi)
         }
         scan_stmts(ctx.arena, d.body, d.name, ctx.auto_loops, ctx.extern_fns, 0, sc)
-        var ci = 0; var has_ens = false; var has_nonvac_ens = false; while ci < d.clauses.len() {
+        var ci = 0
+        var has_ens = false
+        var has_nonvac_ens = false
+        while ci < d.clauses.len() {
             if tv.classify_fn_clause(ctx.src, ctx.arena, d.clauses[ci]).tag() == tv.FnClauseKind.FnEnsures.tag() {
                 has_ens = true
                 if !cov_ensures_is_tautological(ctx.arena, d.clauses[ci], 0) { has_nonvac_ens = true }
             }
-            if receipt_expr_has_unsafe(ctx.arena, d.clauses[ci], 0) { sc.has_unsafe = true }; ci = d_inc(ci)
+            if receipt_expr_has_unsafe(ctx.arena, d.clauses[ci], 0) { sc.has_unsafe = true }
+            ci = d_inc(ci)
         }
         if sc.has_unsafe { return m.gap(CoverageGapReason.UnsafeOrExtern, "`unsafe` trust boundary") }
         if sc.has_extern_call {
@@ -1131,7 +1207,8 @@ impl ProofCoverageReporter {
                             let e = m.gap(CoverageGapReason.UnprovedObligation, "hard safety violation (no_heap/ghost/linear/gate) despite external Lean pin")
                             return e
                         }
-                        let e = m.ext(pr, th, sha, strength, pr ++ "#" ++ th ++ " (sha256=" ++ (if sha.len() >= 12 { sha[0..12] } else { sha }) ++ "..., " ++ strength.label() ++ ")"); return e
+                        let e = m.ext(pr, th, sha, strength, pr ++ "#" ++ th ++ " (sha256=" ++ (if sha.len() >= 12 { sha[0..12] } else { sha }) ++ "..., " ++ strength.label() ++ ")")
+                        return e
                     }
                     Err(e) => {
                         let g = m.gap(CoverageGapReason.BrokenExternalLeanPin, e)
@@ -1204,7 +1281,8 @@ impl ProofCoverageReporter {
                 Some(pe) => {
                     let meta_e = CovMeta { rid = pe.root_id, qn, file = ctx.target, line = d.span.line }
                     let ep_lbl = match pe.endpoint_option() { Some(ep) => ep.label(), None => "hir" }
-                    let e = meta_e.auto(ep_lbl, pe.solver_kind.label(), false, det); return e
+                    let e = meta_e.auto(ep_lbl, pe.solver_kind.label(), false, det)
+                    return e
                 }
                 None => {
                     let e = m.auto("hir", "l0_interval", false, det)
@@ -1220,7 +1298,8 @@ impl ProofCoverageReporter {
             let sd = "synthesized private-helper spec (transparent_pure_def)"
             return m.auto("CompositionalSpec", "FnSummaryAnalyzer+L0", true, sd)
         }
-        let tp = "TransparentPureDef"; let ts = "TransparentPure+L0"
+        let tp = "TransparentPureDef"
+        let ts = "TransparentPure+L0"
         if !vs.has_diag && vs.bad_cl == 0 && !tv.attrs_has(d.attrs, "verify.opaque") && !has_inout && !sc.has_loop
             && !sc.has_mut_io_rec && !is_rec && !vs.has_io {
             if is_priv { return m.auto(tp, ts, true, "transparent_pure_def: private helper") }

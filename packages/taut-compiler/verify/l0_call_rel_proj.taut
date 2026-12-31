@@ -659,9 +659,9 @@ pure fn expr_is_proven_int_for_lin(
                 && expr_is_proven_int_for_lin(arena, en.lhs, env, ret_is_int_dom, v_inc(depth))
             syntax.ExprKind.ExBinary => en.bin_op.match(
                 syntax.BinOpKind.BinAdd | syntax.BinOpKind.BinSub | syntax.BinOpKind.BinMul
-                | syntax.BinOpKind.BinDiv | syntax.BinOpKind.BinRem
-                | syntax.BinOpKind.BinBitAnd | syntax.BinOpKind.BinBitOr | syntax.BinOpKind.BinBitXor
-                | syntax.BinOpKind.BinShl | syntax.BinOpKind.BinShr
+                    | syntax.BinOpKind.BinDiv | syntax.BinOpKind.BinRem
+                    | syntax.BinOpKind.BinBitAnd | syntax.BinOpKind.BinBitOr | syntax.BinOpKind.BinBitXor
+                    | syntax.BinOpKind.BinShl | syntax.BinOpKind.BinShr
             ) && expr_is_proven_int_for_lin(arena, en.lhs, env, ret_is_int_dom, v_inc(depth))
                 && expr_is_proven_int_for_lin(arena, en.rhs, env, ret_is_int_dom, v_inc(depth))
             syntax.ExprKind.ExMethodCall => {

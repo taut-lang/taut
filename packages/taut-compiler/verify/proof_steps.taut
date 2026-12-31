@@ -104,7 +104,7 @@ impl L0Verifier {
                                 })
                                 bctx.push_euf_eq(c_lhs_euf, c_rhs_euf)
                                 if is_eq_goal && ((c_lhs_euf == ls.cur_lhs_euf && c_rhs_euf == ls.cur_rhs_euf)
-                                    || (c_lhs_euf == ls.cur_rhs_euf && c_rhs_euf == ls.cur_lhs_euf)) {
+                                        || (c_lhs_euf == ls.cur_rhs_euf && c_rhs_euf == ls.cur_lhs_euf)) {
                                     ls.goal_closed = true
                                     ls.cur_goal_txt = "QED (0 goals)"
                                 }
@@ -709,7 +709,7 @@ impl L0Verifier {
                         DiagCode.E0751,
                         edges[ei].reason,
                         "fix `calc` edge #" ++ text.from_int(edges[ei].edge_index)
-                        ++ " to prove `" ++ edges[ei].lhs_text ++ " == " ++ edges[ei].rhs_text ++ "`",
+                            ++ " to prove `" ++ edges[ei].lhs_text ++ " == " ++ edges[ei].rhs_text ++ "`",
                         edge_sp
                     )
                     break
@@ -1013,7 +1013,7 @@ impl D85TacticStep {
                                     let is_qualified = cname.contains(".")
                                     let is_builtin_fn = cname.match(
                                         "Some" | "Ok" | "Err" | "len" | "is_prime" | "yield_val"
-                                        | "block_on" | "print" | "println" | "panic" | "unreachable"
+                                            | "block_on" | "print" | "println" | "panic" | "unreachable"
                                     )
                                     if is_known_tac
                                         || (!is_qualified && !list_has_text(declared_fns, cname) && !is_builtin_fn) {

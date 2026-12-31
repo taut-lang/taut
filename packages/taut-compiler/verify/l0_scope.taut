@@ -261,9 +261,9 @@ pure fn pats_are_exhaustive_for_ty(
             fi = v_inc(fi)
         }
         let ok_cov = ok_irref || (ok_subs.len() > 0 && ty.elem.raw() > 0
-            && pats_are_exhaustive_for_ty(arena, ok_subs, types.get(ty.elem), types, v_inc(depth)))
+                && pats_are_exhaustive_for_ty(arena, ok_subs, types.get(ty.elem), types, v_inc(depth)))
         let err_cov = err_irref || (err_subs.len() > 0 && ty.extra.raw() > 0
-            && pats_are_exhaustive_for_ty(arena, err_subs, types.get(ty.extra), types, v_inc(depth)))
+                && pats_are_exhaustive_for_ty(arena, err_subs, types.get(ty.extra), types, v_inc(depth)))
         return ok_cov && err_cov
     }
     if ty.kind.tag() == TyKind.TyEnum.tag() {
@@ -687,7 +687,7 @@ impl L0Env {
                         || eqlen_token_mentions_any_root(b.idx_var, local_decls) {
                         if !has_ow_roots
                             || (!list_has_text(outer_write_roots, ir) && !list_has_text(outer_write_roots, ar)
-                            && !eqlen_token_mentions_any_root(b.idx_var, outer_write_roots)) {
+                                && !eqlen_token_mentions_any_root(b.idx_var, outer_write_roots)) {
                             next_eq.push(b)
                         }
                     }
@@ -1036,7 +1036,9 @@ pure fn stmts_uncond_unit_step_ctr(
     av List[Text], uinc List[Text], fs L0FrameIndex, nio List[Text], hio List[Text], d int
 ) (bool, int) {
     if d > 10 { return (false, 0) }
-    var step = prior; var dec_alias = ""; var i = 0
+    var step = prior
+    var dec_alias = ""
+    var i = 0
     while i < stmts.len() {
         let st = match arena_get_stmt(a, stmts[i]) { Some(v) => v, None => { return (false, 0) } }
         match st.kind {
@@ -1063,7 +1065,7 @@ pure fn stmts_uncond_unit_step_ctr(
                                 match eval_const_int_expr(a, st.expr, 0) { Some(c) => c == 1, None => false }
                             } else if st.assign_op.tag() == syntax.AssignOpKind.AssignEq.tag() {
                                 match_unit_dec_with_pos_dec(a, st.expr, ctr, av, uinc)
-                                || (!dec_alias.is_empty() && expr_is_ident_named(a, st.expr, dec_alias))
+                                    || (!dec_alias.is_empty() && expr_is_ident_named(a, st.expr, dec_alias))
                             } else { false }
                         } else if st.assign_op.tag() == syntax.AssignOpKind.AssignAdd.tag() {
                             match eval_const_int_expr(a, st.expr, 0) { Some(c) => c == 1, None => false }
@@ -1223,7 +1225,8 @@ pure fn rec_check_stmts(
 ) bool {
     if stmts.len() == 0 { return true }
     if d > 40 { return false }
-    let nd = v_inc(d); var i = 0
+    let nd = v_inc(d)
+    var i = 0
     while i < stmts.len() {
         let st = match arena_get_stmt(a, stmts[i]) { Some(v) => v, None => { return false } }
         if !rec_check_expr(a, st.lhs, fn_nm, pnm, pidx, av, uinc, nd, hits)
@@ -1314,10 +1317,10 @@ impl L0Verifier {
                 let entry_le_ok = entry_nonneg && (
                     if !info.inclusive {
                         ce.hi == 0 || (!info.arr.is_empty() && entry_env.proves_le_len(info.ctr, info.arr))
-                        || (info.is_const_lim && ce.hi <= info.lim_hi)
-                        || (!info.is_const_lim && !info.lim.is_empty() && (
+                            || (info.is_const_lim && ce.hi <= info.lim_hi)
+                            || (!info.is_const_lim && !info.lim.is_empty() && (
                                 env_has_rel_le(entry_env, info.ctr, info.lim, 0)
-                                || (!entry_env.get(info.lim).empty && ce.hi <= entry_env.get(info.lim).lo)
+                                    || (!entry_env.get(info.lim).empty && ce.hi <= entry_env.get(info.lim).lo)
                         ))
                     } else { ce.hi == 0 || ce.hi <= info.lim_hi }
                 )

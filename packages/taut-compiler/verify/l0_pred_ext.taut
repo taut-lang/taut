@@ -510,8 +510,8 @@ pure fn refine_env_from_cond_subst(
         }
     }
     if both_int && (op_tag == syntax.BinOpKind.BinLe.tag() || op_tag == syntax.BinOpKind.BinLt.tag()
-        || op_tag == syntax.BinOpKind.BinGe.tag() || op_tag == syntax.BinOpKind.BinGt.tag()
-        || op_tag == syntax.BinOpKind.BinEq.tag() || op_tag == syntax.BinOpKind.BinNe.tag()) {
+            || op_tag == syntax.BinOpKind.BinGe.tag() || op_tag == syntax.BinOpKind.BinGt.tag()
+            || op_tag == syntax.BinOpKind.BinEq.tag() || op_tag == syntax.BinOpKind.BinNe.tag()) {
         refine_subst_or_cur_lin_cmp(arena, cn.lhs, cn.rhs, eff_snames, eff_sexprs, op_tag, env)
     }
     // Division upper-bound refinement: `v <= numer / d` (or `!(v > numer / d)`) with `numer >= 0, d > 0`
@@ -1220,7 +1220,8 @@ impl L0Env {
         var pass = 0
         while pass < 2 {
             var changed = false
-            var i = 0; let n_rl = self.rel_le.len()
+            var i = 0
+            let n_rl = self.rel_le.len()
             while i < n_rl && i < self.rel_le.len() {
                 let r = self.rel_le[i]
                 let aiv = self.get(r.lhs)
@@ -1271,7 +1272,8 @@ impl L0Env {
         var pass = 0
         while pass < 3 {
             var changed = false
-            var i = 0; let n_sl = self.sym_lin.len()
+            var i = 0
+            let n_sl = self.sym_lin.len()
             while i < n_sl && i < self.sym_lin.len() {
                 let sb = self.sym_lin[i]
                 let ev = sb.lin.eval_interval(self)
@@ -1348,8 +1350,8 @@ pure fn expr_is_bool_compound(arena syntax.AstArena, eid syntax.ExprId) bool {
             if en.kind.tag() == syntax.ExprKind.ExBinary.tag() {
                 return en.bin_op.match(
                     syntax.BinOpKind.BinEq | syntax.BinOpKind.BinNe | syntax.BinOpKind.BinLt
-                    | syntax.BinOpKind.BinLe | syntax.BinOpKind.BinGt | syntax.BinOpKind.BinGe
-                    | syntax.BinOpKind.BinAnd | syntax.BinOpKind.BinOr
+                        | syntax.BinOpKind.BinLe | syntax.BinOpKind.BinGt | syntax.BinOpKind.BinGe
+                        | syntax.BinOpKind.BinAnd | syntax.BinOpKind.BinOr
                 )
             }
             false
@@ -1382,9 +1384,19 @@ impl L0Verifier {
         var q_eid = syntax.ExprId.none()
         var d = 0
         match eval_const_int_in_env(arena, en.rhs, env, 0) {
-            Some(c) => { if c > 0 { q_eid = en.lhs; d = c } }
+            Some(c) => {
+                if c > 0 {
+                    q_eid = en.lhs
+                    d = c
+                }
+            }
             None => match eval_const_int_in_env(arena, en.lhs, env, 0) {
-                Some(c) => { if c > 0 { q_eid = en.rhs; d = c } }
+                Some(c) => {
+                    if c > 0 {
+                        q_eid = en.rhs
+                        d = c
+                    }
+                }
                 None => {}
             }
         }

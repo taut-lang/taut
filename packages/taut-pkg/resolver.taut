@@ -313,12 +313,12 @@ impl PkgResolver {
                             if self.strict_constraints && d.path.is_empty() && d.git.is_empty() {
                                 return Err(
                                     "unresolved registry dependency `"
-                                    ++ d.name
-                                    ++ "` ("
-                                    ++ d.version_req
-                                    ++ ") required by `"
-                                    ++ m.name
-                                    ++ "`"
+                                        ++ d.name
+                                        ++ "` ("
+                                        ++ d.version_req
+                                        ++ ") required by `"
+                                        ++ m.name
+                                        ++ "`"
                                 )
                             }
                         }
@@ -328,14 +328,14 @@ impl PkgResolver {
                                 if !req.matches(target_ver) {
                                     return Err(
                                         "version conflict: `"
-                                        ++ m.name
-                                        ++ "` requires `"
-                                        ++ d.name
-                                        ++ " "
-                                        ++ d.version_req
-                                        ++ "`, but resolved version is `"
-                                        ++ manifests[di].version
-                                        ++ "`"
+                                            ++ m.name
+                                            ++ "` requires `"
+                                            ++ d.name
+                                            ++ " "
+                                            ++ d.version_req
+                                            ++ "`, but resolved version is `"
+                                            ++ manifests[di].version
+                                            ++ "`"
                                     )
                                 }
                             }

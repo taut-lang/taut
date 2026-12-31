@@ -29,8 +29,8 @@ impl ModelCheckCliRunner {
     pure fn should_skip_std_pkg(pkg Text) bool {
         pkg.match(
             "std.collections" | "std.text" | "std.verify" | "std.ffi" | "std.core" | "std.sync"
-            | "std.net.reactor" | "std.os.net" | "std.os.process" | "std.os.fs"
-            | "std.os.env" | "std.os.io" | "std.os.args" | "std.time"
+                | "std.net.reactor" | "std.os.net" | "std.os.process" | "std.os.fs"
+                | "std.os.env" | "std.os.io" | "std.os.args" | "std.time"
         ) || pkg.starts_with("std.os.")
     }
 

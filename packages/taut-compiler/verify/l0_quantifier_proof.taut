@@ -755,9 +755,9 @@ pure fn split_ascending_unit_step_body(
         Some(ls) => ls.kind.tag() == syntax.StmtKind.StAssign.tag()
             && expr_is_ident_named(arena, ls.lhs, ctr)
             && ((ls.assign_op.tag() == syntax.AssignOpKind.AssignAdd.tag()
-                && match eval_const_int_expr(arena, ls.expr, 0) { Some(c) => c == 1, None => false })
-            || (ls.assign_op.tag() == syntax.AssignOpKind.AssignEq.tag()
-                && match_guarded_unit_inc_expr(arena, ls.expr, ctr, active_vars, unit_inc_fns, false)))
+                    && match eval_const_int_expr(arena, ls.expr, 0) { Some(c) => c == 1, None => false })
+                || (ls.assign_op.tag() == syntax.AssignOpKind.AssignEq.tag()
+                    && match_guarded_unit_inc_expr(arena, ls.expr, ctr, active_vars, unit_inc_fns, false)))
         None => false
     }
     if !last_ok { return None }
@@ -1035,10 +1035,10 @@ pure fn expr_call_is_pure_subst_arg(
     match arena_get_expr(arena, en.lhs) {
         Some(cn) => cn.kind.tag() == syntax.ExprKind.ExIdent.tag()
             && ((cn.text.match("len" | "bytes_len" | "slice_len" | "str_len" | "list_len")
-                && en.args.len() == 1 && expr_is_pure_subst_arg(arena, en.args[0], env, v_inc(depth)))
-            || (cn.text.match("bytes_get" | "byte_at" | "slice_get")
-                && en.args.len() == 2 && expr_is_pure_subst_arg(arena, en.args[0], env, v_inc(depth))
-                && expr_is_pure_subst_arg(arena, en.args[1], env, v_inc(depth))))
+                    && en.args.len() == 1 && expr_is_pure_subst_arg(arena, en.args[0], env, v_inc(depth)))
+                || (cn.text.match("bytes_get" | "byte_at" | "slice_get")
+                    && en.args.len() == 2 && expr_is_pure_subst_arg(arena, en.args[0], env, v_inc(depth))
+                    && expr_is_pure_subst_arg(arena, en.args[1], env, v_inc(depth))))
         None => false
     }
 }
@@ -1049,7 +1049,8 @@ pure fn ptac_unwrap_succ(s Text) Option[Text] {
 }
 
 pure fn ptac_fold_const(op Text, ln Text, rn Text) Option[Text] {
-    let lv = parse_int_lit(ln)?; let rv = parse_int_lit(rn)?
+    let lv = parse_int_lit(ln)?
+    let rv = parse_int_lit(rn)?
     if op == "+" && lv >= 0 && rv >= 0 { return Some(text.from_int(v_checked_add(lv, rv)?)) }
     if op == "-" { return Some(text.from_int(v_checked_sub(lv, rv)?)) }
     if op == "*" && lv >= 0 && rv >= 0 { return Some(text.from_int(v_checked_mul(lv, rv)?)) }
@@ -1092,14 +1093,17 @@ pub pure fn ptac_simp_term(raw Text, depth int) Text { ptac_norm_term(raw, true,
 
 pure fn ptac_match_pat(pat Text, term Text, params List[Text], inout bn List[Text], inout bv List[Text], d int) bool {
     if d > 20 { return false }
-    let p = syntax.d85_strip_parens(pat); let t = syntax.d85_strip_parens(term)
+    let p = syntax.d85_strip_parens(pat)
+    let t = syntax.d85_strip_parens(term)
     if list_has_text(params, p) {
         var i = 0
         while i < bn.len() && i < bv.len() {
             if bn[i] == p { return bv[i] == t }
             i = v_inc(i)
         }
-        bn.push(p); bv.push(t); return true
+        bn.push(p)
+        bv.push(t)
+        return true
     }
     if p == t { return true }
     match ptac_unwrap_succ(p) {
@@ -1125,8 +1129,11 @@ pure fn ptac_match_pat(pat Text, term Text, params List[Text], inout bn List[Tex
 /// Rewrites one occurrence of pattern `(pat_lhs -> pat_rhs)` in `term` (handling `params`).
 pure fn ptac_rewrite_term(term Text, pat_lhs Text, pat_rhs Text, params List[Text], d int) Option[Text] {
     if d > 20 { return None }
-    let t = ptac_peano_norm(term, 0); let pl = ptac_peano_norm(pat_lhs, 0); let pr = ptac_peano_norm(pat_rhs, 0)
-    var bn List[Text] = []; var bv List[Text] = []
+    let t = ptac_peano_norm(term, 0)
+    let pl = ptac_peano_norm(pat_lhs, 0)
+    let pr = ptac_peano_norm(pat_rhs, 0)
+    var bn List[Text] = []
+    var bv List[Text] = []
     if ptac_match_pat(pl, t, params, bn, bv, 0) {
         return Some(ptac_peano_norm(syntax.d85_subst_many(pr, bn, bv), 0))
     }
@@ -1206,7 +1213,8 @@ pure fn ptac_lin_implies_le(hyp_le LinExpr, goal_le LinExpr) bool {
 
 pure fn ptac_hles_imply(hles List[LinExpr], goal_le LinExpr) bool {
     if goal_le.terms.len() == 0 && goal_le.const_val <= 0 { return true }
-    let nh = hles.len(); var i = 0
+    let nh = hles.len()
+    var i = 0
     while i < nh {
         if ptac_lin_implies_le(hles[i], goal_le) { return true }
         var j = i
@@ -1232,7 +1240,8 @@ pure fn ptac_hles_imply(hles List[LinExpr], goal_le LinExpr) bool {
 /// Sound linear arithmetic checker for `omega()` inside `proof { ... }`.
 pure fn ptac_omega_proves(hyps List[D85Hyp], target Text) bool {
     let tgt = syntax.d85_strip_parens(target)
-    var hles List[LinExpr] = []; var hi = 0
+    var hles List[LinExpr] = []
+    var hi = 0
     while hi < hyps.len() {
         ptac_collect_conjunct_hles(hyps[hi].prop, hles)
         hi = v_inc(hi)
@@ -1255,7 +1264,8 @@ pure fn ptac_hyps_contradictory(hyps List[D85Hyp]) bool {
         let p = syntax.d85_strip_parens(hyps[i].prop)
         if p == "False" || p == "false" { return true }
         if p.starts_with("!") {
-            let pos = syntax.d85_strip_parens(syntax.d85_slice(p, 1, p.len())); var j = 0
+            let pos = syntax.d85_strip_parens(syntax.d85_slice(p, 1, p.len()))
+            var j = 0
             while j < hyps.len() {
                 if syntax.d85_strip_parens(hyps[j].prop) == pos { return true }
                 j = v_inc(j)
@@ -1263,7 +1273,8 @@ pure fn ptac_hyps_contradictory(hyps List[D85Hyp]) bool {
         }
         match syntax.d85_split_binop(p, "!=", false) {
             Some((l, r)) => {
-                let nl = ptac_peano_norm(l, 0); let nr = ptac_peano_norm(r, 0)
+                let nl = ptac_peano_norm(l, 0)
+                let nr = ptac_peano_norm(r, 0)
                 if nl == nr { return true }
                 var j = 0
                 while j < hyps.len() {

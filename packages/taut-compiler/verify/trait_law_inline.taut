@@ -643,8 +643,8 @@ pure fn inline_impl_methods_for_law(
             if en.bin_op.match(syntax.BinOpKind.BinEq | syntax.BinOpKind.BinNe)
                 && !target_type_is_reflexive_builtin(target_ty, types)
                 && (l_is_t || r_is_t
-                || expr_has_target_type_in_law(arena, nl, target_ty, target_vars, reg, trait_nm, 0)
-                || expr_has_target_type_in_law(arena, nr, target_ty, target_vars, reg, trait_nm, 0)) {
+                    || expr_has_target_type_in_law(arena, nl, target_ty, target_vars, reg, trait_nm, 0)
+                    || expr_has_target_type_in_law(arena, nr, target_ty, target_vars, reg, trait_nm, 0)) {
                 match find_concrete_impl_method(arena, prog, reg, trait_nm, target_ty, "eq") {
                     Some(eq_md) => {
                         if len(eq_md.params) == 2 {

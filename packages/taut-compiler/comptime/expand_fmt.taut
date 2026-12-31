@@ -78,8 +78,8 @@ impl ExpandFmt {
             || k == syntax.ExprKind.ExImplies.tag()
         let post_only = postfix
             && ((k == syntax.ExprKind.ExUnary.tag() && en.un_op.tag() != syntax.UnOpKind.UnAwait.tag())
-            || k == syntax.ExprKind.ExIf.tag() || k == syntax.ExprKind.ExMatch.tag()
-            || k == syntax.ExprKind.ExLambda.tag())
+                || k == syntax.ExprKind.ExIf.tag() || k == syntax.ExprKind.ExMatch.tag()
+                || k == syntax.ExprKind.ExLambda.tag())
         if low || post_only {
             b.push("(")
             ExpandFmt.fmt_expr(arena, eid, b, indent, depth)
@@ -524,13 +524,17 @@ impl ExpandFmt {
                     }
                 }
                 if emit_raw_block {
-                    b.push(" "); ExpandFmt.fmt_expr(arena, e.lhs, b, indent, ct_step_inc(depth))
+                    b.push(" ")
+                    ExpandFmt.fmt_expr(arena, e.lhs, b, indent, ct_step_inc(depth))
                 } else {
-                    b.push(" { "); ExpandFmt.fmt_expr(arena, inline_expr, b, indent, ct_step_inc(depth)); b.push(" }")
+                    b.push(" { ")
+                    ExpandFmt.fmt_expr(arena, inline_expr, b, indent, ct_step_inc(depth))
+                    b.push(" }")
                 }
             }
             ExComptime => if e.text == "comptime_if" && e.lhs.is_some() {
-                b.push("comptime "); ExpandFmt.fmt_expr(arena, e.lhs, b, indent, ct_step_inc(depth))
+                b.push("comptime ")
+                ExpandFmt.fmt_expr(arena, e.lhs, b, indent, ct_step_inc(depth))
             } else { b.push(e.text) }
             ExMacroCall | ExQuote | ExUnquote => { b.push(e.text) }
         }

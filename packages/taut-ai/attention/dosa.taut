@@ -40,7 +40,7 @@ pub record CausalBlock {
     pub start     TokenPos
     pub end_inc   TokenPos
     pub query_pos TokenPos
-    where block_k.raw() <= block_q.raw()
+        where block_k.raw() <= block_q.raw()
         && start.raw() <= end_inc.raw()
         && end_inc.raw() <= query_pos.raw()
 }
@@ -100,17 +100,17 @@ pub record DoSAConfig {
     pub attn_scale    f32
     max_tensor_elems  Positive[int]
     max_summary_elems Positive[int]
-    where (n_heads <= DOSA_MAX_HEADS
-        && head_dim <= DOSA_MAX_HEAD_DIM
-        && block_size <= DOSA_MAX_BLOCK_SIZE
-        && top_k <= DOSA_MAX_BLOCKS
-        && max_seq_len >= block_size
-        && max_seq_len <= DOSA_MAX_SEQ_LEN)
+        where (n_heads <= DOSA_MAX_HEADS
+            && head_dim <= DOSA_MAX_HEAD_DIM
+            && block_size <= DOSA_MAX_BLOCK_SIZE
+            && top_k <= DOSA_MAX_BLOCKS
+            && max_seq_len >= block_size
+            && max_seq_len <= DOSA_MAX_SEQ_LEN)
         && (max_blocks <= DOSA_MAX_BLOCKS
-        && max_tensor_elems <= DOSA_MAX_TENSOR_ELEMS
-        && max_summary_elems <= DOSA_MAX_TENSOR_ELEMS
-        && env_alpha >= 0.0f32 && env_alpha <= 10.0f32
-        && attn_scale > 0.0f32 && attn_scale <= 100.0f32)
+            && max_tensor_elems <= DOSA_MAX_TENSOR_ELEMS
+            && max_summary_elems <= DOSA_MAX_TENSOR_ELEMS
+            && env_alpha >= 0.0f32 && env_alpha <= 10.0f32
+            && attn_scale > 0.0f32 && attn_scale <= 100.0f32)
 }
 
 impl DoSAConfig {
@@ -915,17 +915,17 @@ pub record DoSAAttention {
     dense_scores List[f32]
     summary_seq  NonNegative[int]
     summary_blks NonNegative[int]
-    where (k_mean.len() >= 1 && k_mean.len() <= DOSA_MAX_TENSOR_ELEMS
-        && k_radius.len() >= 1 && k_radius.len() <= DOSA_MAX_BLOCKS * DOSA_MAX_HEADS
-        && scores_blk.len() >= 1 && scores_blk.len() <= DOSA_MAX_BLOCK_SIZE
-        && acc_head.len() >= 1 && acc_head.len() <= DOSA_MAX_HEAD_DIM)
+        where (k_mean.len() >= 1 && k_mean.len() <= DOSA_MAX_TENSOR_ELEMS
+            && k_radius.len() >= 1 && k_radius.len() <= DOSA_MAX_BLOCKS * DOSA_MAX_HEADS
+            && scores_blk.len() >= 1 && scores_blk.len() <= DOSA_MAX_BLOCK_SIZE
+            && acc_head.len() >= 1 && acc_head.len() <= DOSA_MAX_HEAD_DIM)
         && (best_idx.len() >= 1 && best_idx.len() <= DOSA_MAX_BLOCKS
-        && best_score.len() >= 1 && best_score.len() <= DOSA_MAX_BLOCKS
-        && sel_start.len() >= 2 && sel_start.len() <= DOSA_MAX_BLOCKS + 1
-        && sel_end.len() >= 2 && sel_end.len() <= DOSA_MAX_BLOCKS + 1)
+            && best_score.len() >= 1 && best_score.len() <= DOSA_MAX_BLOCKS
+            && sel_start.len() >= 2 && sel_start.len() <= DOSA_MAX_BLOCKS + 1
+            && sel_end.len() >= 2 && sel_end.len() <= DOSA_MAX_BLOCKS + 1)
         && (dense_scores.len() >= 1 && dense_scores.len() <= DOSA_MAX_SEQ_LEN
-        && summary_seq <= DOSA_MAX_SEQ_LEN
-        && summary_blks <= DOSA_MAX_BLOCKS)
+            && summary_seq <= DOSA_MAX_SEQ_LEN
+            && summary_blks <= DOSA_MAX_BLOCKS)
 }
 
 impl DoSAAttention {
@@ -1015,8 +1015,8 @@ impl DoSAAttention {
             && head >= 0 && head < self.cfg.n_heads
         Err(_) => true
     }
-    ensures self.summary_seq == old(self.summary_seq)
-    ensures self.summary_blks == old(self.summary_blks)
+        ensures self.summary_seq == old(self.summary_seq)
+        ensures self.summary_blks == old(self.summary_blks)
     {
         if seq_len < 1 || seq_len > self.cfg.max_seq_len {
             return Err("DoSAAttention.select_causal_blocks: seq_len out of configured range")

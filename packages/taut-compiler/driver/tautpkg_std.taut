@@ -354,8 +354,10 @@ impl TautPkgStdManager {
         let files = TautPkgStdManager.list_non_test_taut_files(pkg_dir)
         if files.len() == 0 { return None }
         let b = text.TextBuilder.new()
-        b.push("tautpkg-src-v1|mod="); b.push(mod_key)
-        b.push("|shim="); b.push(mir.std_shim_source_for_mod(mod_key))
+        b.push("tautpkg-src-v1|mod=")
+        b.push(mod_key)
+        b.push("|shim=")
+        b.push(mir.std_shim_source_for_mod(mod_key))
         var i = 0
         while i < files.len()
             invariant i >= 0
@@ -365,7 +367,12 @@ impl TautPkgStdManager {
                 Ok(s) => s
                 Err(_) => { return None }
             }
-            b.push("|F:"); b.push(files[i]); b.push(":"); b.push_int(src.len()); b.push(":"); b.push(src)
+            b.push("|F:")
+            b.push(files[i])
+            b.push(":")
+            b.push_int(src.len())
+            b.push(":")
+            b.push(src)
             i = d_inc(i)
         }
         let h = crypto.crypto_sha256_hex(b.finish())
@@ -651,7 +658,7 @@ impl TautPkgStdManager {
     {
         crypto.crypto_sha256_hex(
             "tautpkg-rt-abi-v1|" ++ policy.compiler_ver ++ "|" ++ policy.target_triple
-            ++ "|" ++ policy.opt_level.cli_name() ++ "|" ++ text.from_int(policy.packed_flags())
+                ++ "|" ++ policy.opt_level.cli_name() ++ "|" ++ text.from_int(policy.packed_flags())
         )
     }
 
@@ -671,7 +678,7 @@ impl TautPkgStdManager {
     {
         if pkg.mod_key.len() == 0 { return Err("empty std mod_key") }
         let src_sha = TautPkgStdManager.compute_std_pkg_source_sha256(pkg.mod_key, pkg.pkg_dir)
-            ?? return Err("failed to hash std package `" ++ pkg.mod_key ++ "`")
+        ?? return Err("failed to hash std package `" ++ pkg.mod_key ++ "`")
         let dep_manifest = TautPkgDepManifest.from_deps(dep_entries)
         var ko = TautPkgKbcObj.empty()
         var ps = TautPkgPubSigs.empty(pkg.file_names, pkg.dep_mods)
@@ -871,7 +878,7 @@ impl TautPkgStdManager {
     {
         let t0 = time.Instant.now()
         let std_root = TautPkgStdManager.resolve_std_root(".", std_override)
-            ?? return Err("error: could not locate `std/` directory (pass `--std <dir>`)")
+        ?? return Err("error: could not locate `std/` directory (pass `--std <dir>`)")
         let out_dir = TautPkgStdManager.resolve_out_dir_for_write(out_dir_in, opts)
         if !fs.is_dir(out_dir) && !fs.mkdir_all(out_dir) {
             return Err("error: failed to create `" ++ out_dir ++ "`")
@@ -988,8 +995,10 @@ impl TautPkgStdManager {
                 while ci < job_files.len()
                     invariant ci >= 0
                 {
-                    sh_b.push("'"); sh_b.push(self_bin.replace_all("'", "'\\''"))
-                    sh_b.push("' __precompile-tautpkg '"); sh_b.push(job_files[ci].replace_all("'", "'\\''"))
+                    sh_b.push("'")
+                    sh_b.push(self_bin.replace_all("'", "'\\''"))
+                    sh_b.push("' __precompile-tautpkg '")
+                    sh_b.push(job_files[ci].replace_all("'", "'\\''"))
                     sh_b.push("' &\n")
                     ci = d_inc(ci)
                 }
@@ -1142,7 +1151,10 @@ impl TautPkgStdManager {
         while ei < done_entries.len()
             invariant ei >= 0
         {
-            tb.push("|"); tb.push(done_entries[ei].pkg_name); tb.push("="); tb.push(done_entries[ei].pkg_sha256)
+            tb.push("|")
+            tb.push(done_entries[ei].pkg_name)
+            tb.push("=")
+            tb.push(done_entries[ei].pkg_sha256)
             ei = d_inc(ei)
         }
         let std_idx = TautPkgStdIndex {

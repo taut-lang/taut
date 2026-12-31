@@ -747,7 +747,12 @@ impl L0Env {
             let rel = lin_terms_match_sign(ex, lin)
             if rel == -1 {
                 match v_checked_add(ex.const_val, lin.const_val) {
-                    Some(sc) => { if sc > 0 { self.unreachable = true; return } }
+                    Some(sc) => {
+                        if sc > 0 {
+                            self.unreachable = true
+                            return
+                        }
+                    }
                     None => {}
                 }
             } else if rel == 1 {
@@ -1203,7 +1208,7 @@ pure fn expr_is_proven_i64_in_env(
             syntax.ExprKind.ExField => match expr_arr_key(arena, eid) {
                 Some(k) => list_has_text(env.ext.i64_vars, k)
                     || (!env.has_binding(key_root_ident(k)) && !list_has_text(env.ext.non_int_vars, k)
-                    && env.has_const_name(en.text))
+                        && env.has_const_name(en.text))
                 None => false
             }
             syntax.ExprKind.ExCall => extract_len_target_name(arena, eid).is_some()
@@ -1213,14 +1218,14 @@ pure fn expr_is_proven_i64_in_env(
                 (en.text == "len" && en.args.len() == 0 && env_allows_builtin_len(arena, en.lhs, env))
                     || (en.text == "byte_at" && en.args.len() == 1)
                     || (en.text == "raw" && en.args.len() == 0
-                    && env.allows_raw_identity(arena, en.lhs)
-                    && expr_is_proven_i64_in_env(arena, en.lhs, env, v_inc(depth)))
+                        && env.allows_raw_identity(arena, en.lhs)
+                        && expr_is_proven_i64_in_env(arena, en.lhs, env, v_inc(depth)))
             }
             syntax.ExprKind.ExUnary => en.un_op.tag() == syntax.UnOpKind.UnNeg.tag()
                 && expr_is_proven_i64_in_env(arena, en.lhs, env, v_inc(depth))
             syntax.ExprKind.ExBinary => en.bin_op.match(
                 syntax.BinOpKind.BinAdd | syntax.BinOpKind.BinSub | syntax.BinOpKind.BinMul
-                | syntax.BinOpKind.BinDiv | syntax.BinOpKind.BinRem
+                    | syntax.BinOpKind.BinDiv | syntax.BinOpKind.BinRem
             ) && expr_is_proven_i64_in_env(arena, en.lhs, env, v_inc(depth))
                 && expr_is_proven_i64_in_env(arena, en.rhs, env, v_inc(depth))
             syntax.ExprKind.ExCast => {

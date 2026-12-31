@@ -734,7 +734,7 @@ impl L0Verifier {
                 discard self.check_float_ag_value(arena, en.lhs, oblig, env, types, lbl, sp)
             } else if len(en.args) == 2
                 && ((en.kind.tag() == syntax.ExprKind.ExMethodCall.tag() && en.text == "filled" && expr_is_ident_named(arena, en.lhs, "List"))
-                || (en.kind.tag() == syntax.ExprKind.ExCall.tag() && expr_is_ident_named(arena, en.lhs, "list_filled"))) {
+                    || (en.kind.tag() == syntax.ExprKind.ExCall.tag() && expr_is_ident_named(arena, en.lhs, "list_filled"))) {
                 discard self.check_float_ag_value(arena, en.args[1], oblig, env, types, lbl, sp)
             }
             None => {}
@@ -945,18 +945,18 @@ impl L0Verifier {
         if en.kind.tag() == syntax.ExprKind.ExBinary.tag()
             && en.bin_op.match(
             syntax.BinOpKind.BinLt | syntax.BinOpKind.BinLe | syntax.BinOpKind.BinGt
-            | syntax.BinOpKind.BinGe
+                | syntax.BinOpKind.BinGe
         ) {
             let l_is_flit = match arena_get_expr(arena, en.lhs) {
                 Some(n) => n.kind.tag() == syntax.ExprKind.ExFloat.tag()
                     || (n.kind.tag() == syntax.ExprKind.ExUnary.tag() && n.un_op.tag() == syntax.UnOpKind.UnNeg.tag()
-                    && match arena_get_expr(arena, n.lhs) { Some(i) => i.kind.tag() == syntax.ExprKind.ExFloat.tag(), None => false })
+                        && match arena_get_expr(arena, n.lhs) { Some(i) => i.kind.tag() == syntax.ExprKind.ExFloat.tag(), None => false })
                 None => false
             }
             let r_is_flit = match arena_get_expr(arena, en.rhs) {
                 Some(n) => n.kind.tag() == syntax.ExprKind.ExFloat.tag()
                     || (n.kind.tag() == syntax.ExprKind.ExUnary.tag() && n.un_op.tag() == syntax.UnOpKind.UnNeg.tag()
-                    && match arena_get_expr(arena, n.lhs) { Some(i) => i.kind.tag() == syntax.ExprKind.ExFloat.tag(), None => false })
+                        && match arena_get_expr(arena, n.lhs) { Some(i) => i.kind.tag() == syntax.ExprKind.ExFloat.tag(), None => false })
                 None => false
             }
             if !l_is_flit && !r_is_flit { return None }

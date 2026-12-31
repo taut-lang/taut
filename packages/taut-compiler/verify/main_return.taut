@@ -166,7 +166,7 @@ impl L0Verifier {
                                         self.add_diag(
                                             DiagCode.E0414,
                                             "unsafe or malformed `@" ++ a.path ++ "` path `" ++ en.text
-                                            ++ "` (absolute paths, backslashes, and `..` traversal are forbidden)",
+                                                ++ "` (absolute paths, backslashes, and `..` traversal are forbidden)",
                                             "use a normalized relative path inside the declaring package directory",
                                             en.span
                                         )
@@ -255,11 +255,11 @@ impl L0Verifier {
                 }
                 if ln.kind.tag() == syntax.ExprKind.ExBinary.tag()
                     && ln.bin_op.match(
-                        syntax.BinOpKind.BinEq | syntax.BinOpKind.BinNe
+                    syntax.BinOpKind.BinEq | syntax.BinOpKind.BinNe
                         | syntax.BinOpKind.BinLt | syntax.BinOpKind.BinLe
                         | syntax.BinOpKind.BinGt | syntax.BinOpKind.BinGe
                         | syntax.BinOpKind.BinAnd | syntax.BinOpKind.BinOr
-                    ) {
+                ) {
                     return true
                 }
             }
@@ -504,7 +504,7 @@ impl MainReturnValidator {
                                 diags.push(Diag.new(
                                         DiagCode.E0205,
                                         "freestanding/`--no-runtime` `main()` cannot return `" ++ rname
-                                        ++ "` (requires hosted `stderr` runtime)",
+                                            ++ "` (requires hosted `stderr` runtime)",
                                         "use `fn main()` or `fn main() Int` in freestanding/`--no-runtime` mode",
                                         d.span
                                 ))

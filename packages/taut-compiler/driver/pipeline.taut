@@ -416,7 +416,10 @@ impl CompilerPipeline {
                 Err(e) => { return Err("error[E0101]: failed to read `" ++ cur ++ "`: " ++ e.message()) }
             }
             let parsed = syntax.Parser.parse_source_with_recovery(src)
-            if !skip_embeds { let fembeds = EmbedAssetResolver.collect_from_file(cur, parsed.arena, parsed.program)?; discard EmbedAssetResolver.merge_unique(all_embeds, fembeds)? }
+            if !skip_embeds {
+                let fembeds = EmbedAssetResolver.collect_from_file(cur, parsed.arena, parsed.program)?
+                discard EmbedAssetResolver.merge_unique(all_embeds, fembeds)?
+            }
             let imps = loader.ImportNormalizer.extract_imports(parsed.arena, parsed.program)
             var deps List[Text] = []
             let cur_dir = loader.PathUtil.parent_dir(cur)
@@ -928,10 +931,14 @@ impl CompilerPipeline {
         if in_path.len() == 0 {
             return Err("empty input path")
         }
-        var pkg_kbc_hits = 0; var pkg_kbc_misses = 0; var stage_unit_kbcs List[Bytes] = []
+        var pkg_kbc_hits = 0
+        var pkg_kbc_misses = 0
+        var stage_unit_kbcs List[Bytes] = []
         var stage_tpkg = TautPkgBuildPreload.empty()
         var stage_tpkg_objs List[Text] = []
-        var stage_ffi = FfiBuildAttrs.empty(); var stage_dep_end = 0; var mod_name = CompilerPipeline.module_name_from_path(in_path)
+        var stage_ffi = FfiBuildAttrs.empty()
+        var stage_dep_end = 0
+        var mod_name = CompilerPipeline.module_name_from_path(in_path)
         let kova_bin = CompilerPipeline.find_kova_bin()
         let simd_ext = CompilerPipeline.detect_kova_simd_ext(kova_bin)
         // Memory-bounded fast path for hosted `--skip-verify --no-cache` builds without header/receipt/size-prune:
@@ -950,7 +957,9 @@ impl CompilerPipeline {
         let compiled = match inc_opt {
             Some(inc) => {
                 prof.mark("pkg_kbc_incremental")
-                pkg_kbc_hits = inc.cache_stats.pkg_kbc_hits; pkg_kbc_misses = inc.cache_stats.pkg_kbc_misses; stage_unit_kbcs = inc.unit_kbcs
+                pkg_kbc_hits = inc.cache_stats.pkg_kbc_hits
+                pkg_kbc_misses = inc.cache_stats.pkg_kbc_misses
+                stage_unit_kbcs = inc.unit_kbcs
                 KbcCompileOutput {
                     kbc = inc.kbc, fn_count = inc.fn_count, rc_plans = inc.rc_plans, gate = inc.gate
                     summary = inc.summary, expanded_src = inc.expanded_src, parsed = inc.parsed
@@ -959,7 +968,8 @@ impl CompilerPipeline {
             }
             None => {
                 let bp = fallback_bp ?? CompilerPipeline.bundle_entry_path_with_opts(in_path, opts, false)?
-                stage_ffi = bp.ffi_attrs(); prof.mark("bundle_load")
+                stage_ffi = bp.ffi_attrs()
+                prof.mark("bundle_load")
                 if !bp.pkg_name.is_empty() { mod_name = bp.pkg_name.replace_all("-", "_") }
                 let tpkg = TautPkgStdManager.try_load_std_tautpkgs_for_build(
                     bp.source, in_path, target, kova_bin, opts, work_dir
@@ -1006,9 +1016,9 @@ impl CompilerPipeline {
             if opts.strict_coverage && !rec.strict_gate_passed {
                 return Err(
                     "FAIL-CLOSED `--strict-coverage` rejected `" ++ mod_name
-                    ++ "` (safety=" ++ rec.safety_lowering_verdict.label()
-                    ++ ", functional=" ++ rec.functional_spec_verdict.label()
-                    ++ ", unspec_pub_fns=" ++ text.from_int(rec.unspec_pub_fns.len()) ++ ")"
+                        ++ "` (safety=" ++ rec.safety_lowering_verdict.label()
+                        ++ ", functional=" ++ rec.functional_spec_verdict.label()
+                        ++ ", unspec_pub_fns=" ++ text.from_int(rec.unspec_pub_fns.len()) ++ ")"
                 )
             }
         }
@@ -1091,7 +1101,8 @@ impl CompilerPipeline {
                 return Err(e)
             }
         }
-        let eff_opts = opts.with_ffi_attrs(stage.ffi_attrs); let mod_name = stage.mod_name
+        let eff_opts = opts.with_ffi_attrs(stage.ffi_attrs)
+        let mod_name = stage.mod_name
         let kbc_path = stage.kbc_path
         let obj_path = if !opts.emit_obj_path.is_empty() { opts.emit_obj_path } else { loader.PathUtil.join(work_dir, mod_name ++ ".o") }
         let kova_bin = CompilerPipeline.find_kova_bin()
@@ -1111,7 +1122,8 @@ impl CompilerPipeline {
                 Ok(_) => {}
                 Err(e) => {
                     if opts.emit_kbc_path.is_empty() { discard fs.remove_file(kbc_path) }
-                    remove_temp_dir_best_effort(work_dir); return Err(e)
+                    remove_temp_dir_best_effort(work_dir)
+                    return Err(e)
                 }
             }
         }

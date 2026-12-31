@@ -152,7 +152,7 @@ impl L0Verifier {
                                                                         Some(dk) => {
                                                                             if dk >= 1
                                                                                 && (!self.in_wrapping
-                                                                                || pre_assign_env.get(ln.text).sub(Interval.point(dk)).overflow_ok) {
+                                                                                    || pre_assign_env.get(ln.text).sub(Interval.point(dk)).overflow_ok) {
                                                                                 env.promote_le_to_lt_on_dec(ln.text)
                                                                                 kept_dec = true
                                                                             }
@@ -698,7 +698,8 @@ impl L0Verifier {
                             let body_locals = collect_block_local_decls(arena, st.body)
                             let body_writes = collect_outer_writes_stmts(arena, st.body, [], 0)
                             let body_write_paths = collect_outer_write_paths_stmts(arena, st.body, [], 0)
-                            let prev_sup = self.suppress_diags; let prev_may_trap = self.active_may_trap
+                            let prev_sup = self.suppress_diags
+                            let prev_may_trap = self.active_may_trap
                             self.suppress_diags = true
                             let entry_env = env.clone_env()
                             var loop_env = env.clone_env()
@@ -744,7 +745,8 @@ impl L0Verifier {
                                 arena, st, entry_env, loop_env, body_locals, body_writes, types, depth
                             )
                             let auto_counted = self.analyze_counted_while_loop(arena, st, entry_env, loop_env)
-                            self.suppress_diags = prev_sup; self.active_may_trap = prev_may_trap
+                            self.suppress_diags = prev_sup
+                            self.active_may_trap = prev_may_trap
                             match auto_counted {
                                 Some(ci) => {
                                     let bnd = if !ci.arr.is_empty() { "len(" ++ ci.arr ++ ")" } else { ci.lim }

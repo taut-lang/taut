@@ -126,15 +126,15 @@ pure fn lean_prev_allows_prime(src Text, i int) bool {
 pure fn is_forbidden_lean_token(tok Text) bool {
     tok.match(
         "sorry"
-        | "admit"
-        | "axiom"
-        | "unsafe"
-        | "implemented_by"
-        | "native_decide"
-        | "sorryAx"
-        | "extern"
-        | "ofReduceBool"
-        | "trustCompiler"
+            | "admit"
+            | "axiom"
+            | "unsafe"
+            | "implemented_by"
+            | "native_decide"
+            | "sorryAx"
+            | "extern"
+            | "ofReduceBool"
+            | "trustCompiler"
     )
 }
 
@@ -620,7 +620,7 @@ impl LeanStaticAuditor {
                     let is_priv = i > 0 && toks[i - 1].is_ident && toks[i - 1].text == "private"
                     let is_derive_prelude = is_priv && toks[ni].text.match(
                         "tautCmpInt_eq_zero_iff" | "tautCmpInt_le_zero_iff"
-                        | "tautBeqSymm" | "tautBeqTrans" | "tautAndCongr" | "tautHashInt_congr"
+                            | "tautBeqSymm" | "tautBeqTrans" | "tautAndCongr" | "tautHashInt_congr"
                     )
                     if !is_derive_prelude {
                         out.push(toks[ni].text)
@@ -643,7 +643,7 @@ impl LeanStaticAuditor {
         if decls.len() != expected.len() {
             return Err(
                 file_label ++ ": declared theorem root count mismatch (expected "
-                ++ text.from_int(expected.len()) ++ ", found " ++ text.from_int(decls.len()) ++ ")"
+                    ++ text.from_int(expected.len()) ++ ", found " ++ text.from_int(decls.len()) ++ ")"
             )
         }
         var di = 0
@@ -750,17 +750,17 @@ pure fn is_real_math_kernel_rule(step json.JsonValue) bool {
         Some(r) => {
             return r.match(
                 "farkas_unsat"
-                | "euf_unsat"
-                | "bv_bounds_unsat"
-                | "resolution_unsat"
-                | "interval_contains"
-                | "interval_add"
-                | "congruence_add"
-                | "linear_combination"
-                | "bounds_index_safe"
-                | "octagon_triangle"
-                | "induction_termination"
-                | "equal_subst"
+                    | "euf_unsat"
+                    | "bv_bounds_unsat"
+                    | "resolution_unsat"
+                    | "interval_contains"
+                    | "interval_add"
+                    | "congruence_add"
+                    | "linear_combination"
+                    | "bounds_index_safe"
+                    | "octagon_triangle"
+                    | "induction_termination"
+                    | "equal_subst"
             )
         }
         None => {}
@@ -801,7 +801,7 @@ pure fn build_signed_kernel_cert_bundle(
                 if ms.len() == 0 {
                     return Err(
                         "FAIL-CLOSED: obligation `" ++ obls[i].theorem_name
-                        ++ "` produced 0 mathematical kernel proof steps"
+                            ++ "` produced 0 mathematical kernel proof steps"
                     )
                 }
                 var mi = 0
@@ -809,7 +809,7 @@ pure fn build_signed_kernel_cert_bundle(
                     if !is_real_math_kernel_rule(ms[mi]) {
                         return Err(
                             "FAIL-CLOSED: obligation `" ++ obls[i].theorem_name
-                            ++ "` emitted non-mathematical kernel step at index " ++ text.from_int(mi)
+                                ++ "` emitted non-mathematical kernel step at index " ++ text.from_int(mi)
                         )
                     }
                     steps.push(ms[mi])
@@ -819,7 +819,7 @@ pure fn build_signed_kernel_cert_bundle(
             Ok(_) | Err(_) => {
                 return Err(
                     "FAIL-CLOSED: obligation `" ++ obls[i].theorem_name
-                    ++ "` emitted malformed kernel_steps_json"
+                        ++ "` emitted malformed kernel_steps_json"
                 )
             }
         }
@@ -1052,7 +1052,7 @@ pure fn check_taut_lean_json_output(
     if verdict != "VERIFIED" || !ax_ok || !goals_ok || !replay_ok {
         return Err(
             "taut-lean strict JSON check failed on `" ++ file_label
-            ++ "` (verdict=" ++ verdict ++ ", expected_roots=" ++ text.from_int(expected_roots) ++ ")"
+                ++ "` (verdict=" ++ verdict ++ ", expected_roots=" ++ text.from_int(expected_roots) ++ ")"
         )
     }
     Ok(true)

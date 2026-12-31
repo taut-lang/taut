@@ -273,7 +273,7 @@ pub trait StateMachine {
 pub record Span[T] {
     ptr Ptr[T]
     len int
-    where len >= 0
+        where len >= 0
 }
 
 /// Contextual untyped integer literal protocol for algebraic integer types (`D-86`).
@@ -320,7 +320,7 @@ pub record Saturating[T Integer] {
 /// Prime-field F_p division `/` and `.inv()` are enabled strictly when `comptime is_prime(P)`.
 pub record ModInt[const P int] {
     val int
-    where val >= 0
+        where val >= 0
 }
 
 // =========================================================================

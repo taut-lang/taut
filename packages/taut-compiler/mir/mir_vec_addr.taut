@@ -466,16 +466,16 @@ pure fn mir_inst_is_pure_dce_eligible(ins MirInst) bool {
         return match MirIntrinKind.from_code(ins.imm_int) {
             Some(k) => k.match(
                 MirIntrinKind.MiF32SelectGt | MirIntrinKind.MiSimdF32x4New | MirIntrinKind.MiSimdF32x4Splat
-                | MirIntrinKind.MiSimdF32x4Add | MirIntrinKind.MiSimdF32x4Sub | MirIntrinKind.MiSimdF32x4Mul
-                | MirIntrinKind.MiSimdF32x4Div | MirIntrinKind.MiSimdF32x4Min | MirIntrinKind.MiSimdF32x4Max
-                | MirIntrinKind.MiSimdF32x4Fma | MirIntrinKind.MiSimdF32x4Select
-                | MirIntrinKind.MiSimdF32x4ReduceSum | MirIntrinKind.MiSimdF32x4Dot
-                | MirIntrinKind.MiSimdF32x4CmpEq | MirIntrinKind.MiSimdF32x4CmpGt | MirIntrinKind.MiSimdF32x4CmpGe
-                | MirIntrinKind.MiSimdF32x4BitSelect | MirIntrinKind.MiSimdF32x4ToI32
-                | MirIntrinKind.MiSimdI32x4ToF32Bits | MirIntrinKind.MiSimdF32x4SelectGt
-                | MirIntrinKind.MiSimdF32x4ReduceMaxGt | MirIntrinKind.MiSimdI32x4New
-                | MirIntrinKind.MiSimdI32x4Splat | MirIntrinKind.MiSimdI32x4Add | MirIntrinKind.MiSimdI32x4Sub
-                | MirIntrinKind.MiSimdI32x4Mul | MirIntrinKind.MiSimdI32x4ReduceSum
+                    | MirIntrinKind.MiSimdF32x4Add | MirIntrinKind.MiSimdF32x4Sub | MirIntrinKind.MiSimdF32x4Mul
+                    | MirIntrinKind.MiSimdF32x4Div | MirIntrinKind.MiSimdF32x4Min | MirIntrinKind.MiSimdF32x4Max
+                    | MirIntrinKind.MiSimdF32x4Fma | MirIntrinKind.MiSimdF32x4Select
+                    | MirIntrinKind.MiSimdF32x4ReduceSum | MirIntrinKind.MiSimdF32x4Dot
+                    | MirIntrinKind.MiSimdF32x4CmpEq | MirIntrinKind.MiSimdF32x4CmpGt | MirIntrinKind.MiSimdF32x4CmpGe
+                    | MirIntrinKind.MiSimdF32x4BitSelect | MirIntrinKind.MiSimdF32x4ToI32
+                    | MirIntrinKind.MiSimdI32x4ToF32Bits | MirIntrinKind.MiSimdF32x4SelectGt
+                    | MirIntrinKind.MiSimdF32x4ReduceMaxGt | MirIntrinKind.MiSimdI32x4New
+                    | MirIntrinKind.MiSimdI32x4Splat | MirIntrinKind.MiSimdI32x4Add | MirIntrinKind.MiSimdI32x4Sub
+                    | MirIntrinKind.MiSimdI32x4Mul | MirIntrinKind.MiSimdI32x4ReduceSum
             ) || (ins.proved_safe && k.match(
                     MirIntrinKind.MiSimdF32x4Load | MirIntrinKind.MiSimdF32x4Lane | MirIntrinKind.MiSimdI32x4Lane
             ))
@@ -484,12 +484,12 @@ pure fn mir_inst_is_pure_dce_eligible(ins MirInst) bool {
     }
     ins.op.match(
         MirOpKind.OpConstInt | MirOpKind.OpConstBool | MirOpKind.OpConstStr | MirOpKind.OpConstUnit
-        | MirOpKind.OpCopy | MirOpKind.OpLocalLoad | MirOpKind.OpLocalAddr | MirOpKind.OpEnumTag
-        | MirOpKind.OpAdd | MirOpKind.OpSub | MirOpKind.OpMul | MirOpKind.OpNeg
-        | MirOpKind.OpIntCast | MirOpKind.OpFloatFromF32Bits | MirOpKind.OpFloatToF32Bits
-        | MirOpKind.OpEq | MirOpKind.OpNe | MirOpKind.OpLt | MirOpKind.OpLe | MirOpKind.OpGt | MirOpKind.OpGe
-        | MirOpKind.OpNot | MirOpKind.OpBitNot | MirOpKind.OpBitAnd | MirOpKind.OpBitOr
-        | MirOpKind.OpBitXor
+            | MirOpKind.OpCopy | MirOpKind.OpLocalLoad | MirOpKind.OpLocalAddr | MirOpKind.OpEnumTag
+            | MirOpKind.OpAdd | MirOpKind.OpSub | MirOpKind.OpMul | MirOpKind.OpNeg
+            | MirOpKind.OpIntCast | MirOpKind.OpFloatFromF32Bits | MirOpKind.OpFloatToF32Bits
+            | MirOpKind.OpEq | MirOpKind.OpNe | MirOpKind.OpLt | MirOpKind.OpLe | MirOpKind.OpGt | MirOpKind.OpGe
+            | MirOpKind.OpNot | MirOpKind.OpBitNot | MirOpKind.OpBitAnd | MirOpKind.OpBitOr
+            | MirOpKind.OpBitXor
     )
 }
 
@@ -1057,8 +1057,8 @@ pure fn mir_match_clean_2blk_loop(
         let hins = hblk.insts[hi]
         if !hins.op.match(
             MirOpKind.OpLocalLoad | MirOpKind.OpConstInt | MirOpKind.OpConstBool | MirOpKind.OpCopy
-            | MirOpKind.OpLt | MirOpKind.OpLe | MirOpKind.OpGt | MirOpKind.OpGe
-            | MirOpKind.OpEq | MirOpKind.OpNe | MirOpKind.OpNot
+                | MirOpKind.OpLt | MirOpKind.OpLe | MirOpKind.OpGt | MirOpKind.OpGe
+                | MirOpKind.OpEq | MirOpKind.OpNe | MirOpKind.OpNot
         ) {
             return (false, -1, -1, -1)
         }
@@ -1087,11 +1087,11 @@ pure fn mir_match_clean_2blk_loop(
         let op = bblk.insts[ii].op
         if op.match(
             MirOpKind.OpCall | MirOpKind.OpCallIndirect | MirOpKind.OpListNew | MirOpKind.OpListFilled
-            | MirOpKind.OpListPush | MirOpKind.OpListPop | MirOpKind.OpCowEnsureUnique
-            | MirOpKind.OpAllocRecord | MirOpKind.OpFieldSet | MirOpKind.OpLocalAddr
-            | MirOpKind.OpFieldAddr | MirOpKind.OpListElemAddr | MirOpKind.OpTrap
-            | MirOpKind.OpBytesNew | MirOpKind.OpBytesPush | MirOpKind.OpBytesSet
-            | MirOpKind.OpRcInc | MirOpKind.OpRcDec | MirOpKind.OpRcDropLocal
+                | MirOpKind.OpListPush | MirOpKind.OpListPop | MirOpKind.OpCowEnsureUnique
+                | MirOpKind.OpAllocRecord | MirOpKind.OpFieldSet | MirOpKind.OpLocalAddr
+                | MirOpKind.OpFieldAddr | MirOpKind.OpListElemAddr | MirOpKind.OpTrap
+                | MirOpKind.OpBytesNew | MirOpKind.OpBytesPush | MirOpKind.OpBytesSet
+                | MirOpKind.OpRcInc | MirOpKind.OpRcDec | MirOpKind.OpRcDropLocal
         ) {
             return (false, -1, -1, -1)
         }
@@ -1129,7 +1129,7 @@ pure fn mir_idx_is_loop_inv_in_body(
         return lid >= 0 && lid < loc_stored.len() && !loc_stored[lid]
     }
     if ins.op.match(MirOpKind.OpAdd | MirOpKind.OpAddOvf | MirOpKind.OpSub | MirOpKind.OpSubOvf
-        | MirOpKind.OpMul | MirOpKind.OpMulOvf)
+            | MirOpKind.OpMul | MirOpKind.OpMulOvf)
         && ins.int_meta.width.tag() == MirIntWidth.W64.tag()
         && ins.int_meta.mode.match(MirArithMode.AmWrapping | MirArithMode.AmProvedNsw | MirArithMode.AmProvedNuw) {
         return mir_idx_is_loop_inv_in_body(f, ins.a0, body_bi, loc_stored, def_b, def_i, idom, mir_inc(depth))
@@ -1203,8 +1203,8 @@ pure fn mir_pair_v128_loads_in_fn(inout f MirFunc) {
                         }
                         if jins.op.match(
                             MirOpKind.OpCall | MirOpKind.OpCallIndirect | MirOpKind.OpListSet
-                            | MirOpKind.OpListPush | MirOpKind.OpLocalStore | MirOpKind.OpFieldSet
-                            | MirOpKind.OpCowEnsureUnique | MirOpKind.OpTrap
+                                | MirOpKind.OpListPush | MirOpKind.OpLocalStore | MirOpKind.OpFieldSet
+                                | MirOpKind.OpCowEnsureUnique | MirOpKind.OpTrap
                         ) {
                             break
                         }

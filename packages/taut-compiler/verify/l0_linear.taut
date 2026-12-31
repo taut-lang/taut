@@ -769,8 +769,8 @@ pure fn expr_leftmost_start(arena syntax.AstArena, eid syntax.ExprId, depth int)
         Some(en) => {
             if en.kind.match(
                 syntax.ExprKind.ExBinary | syntax.ExprKind.ExImplies | syntax.ExprKind.ExRange
-                | syntax.ExprKind.ExCoalesce | syntax.ExprKind.ExCast | syntax.ExprKind.ExCall
-                | syntax.ExprKind.ExMethodCall | syntax.ExprKind.ExField | syntax.ExprKind.ExIndex
+                    | syntax.ExprKind.ExCoalesce | syntax.ExprKind.ExCast | syntax.ExprKind.ExCall
+                    | syntax.ExprKind.ExMethodCall | syntax.ExprKind.ExField | syntax.ExprKind.ExIndex
             ) {
                 if en.lhs.is_some() {
                     let ls = expr_leftmost_start(arena, en.lhs, v_inc(depth))

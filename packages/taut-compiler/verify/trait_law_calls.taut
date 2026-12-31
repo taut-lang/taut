@@ -419,7 +419,7 @@ impl L0Verifier {
                     if en.text == "result" {
                         return self.active_ret_ty_name.match("Float" | "Float32" | "Float64")
                             || (list_has_text(self.active_tparam_names, self.active_ret_ty_name)
-                            && !self.trait_state.registry.bounds_have_law_kind(
+                                && !self.trait_state.registry.bounds_have_law_kind(
                                 self.lookup_active_tparam_bounds(self.active_ret_ty_name),
                                 TraitLawKind.TlEqRefl
                         ))
@@ -445,7 +445,7 @@ impl L0Verifier {
                             let el = canonical_prim_type_name(self.lookup_active_var_elem(anm))
                             if el.match("Float" | "Float32" | "Float64")
                                 || (list_has_text(self.active_tparam_names, el)
-                                && !self.trait_state.registry.bounds_have_law_kind(
+                                    && !self.trait_state.registry.bounds_have_law_kind(
                                     self.lookup_active_tparam_bounds(el),
                                     TraitLawKind.TlEqRefl
                             )) {
@@ -489,7 +489,7 @@ impl L0Verifier {
                 if en.kind.tag() == syntax.ExprKind.ExBinary.tag() {
                     if en.bin_op.match(
                         syntax.BinOpKind.BinAdd | syntax.BinOpKind.BinSub | syntax.BinOpKind.BinMul
-                        | syntax.BinOpKind.BinDiv | syntax.BinOpKind.BinRem
+                            | syntax.BinOpKind.BinDiv | syntax.BinOpKind.BinRem
                     ) {
                         let any_flt = self.expr_is_float_domain_in_env(arena, en.lhs, env, 0)
                             || self.expr_is_float_domain_in_env(arena, en.rhs, env, 0)
@@ -538,7 +538,7 @@ impl L0Verifier {
                     let vty = canonical_prim_type_name(self.lookup_active_var_ty(en.text))
                     return vty.match(
                         "Float" | "Float32" | "Float64" | "Finite" | "UnitInterval"
-                        | "FiniteFloat" | "UnitFloat" | "NonNegFloat" | "PositiveFloat"
+                            | "FiniteFloat" | "UnitFloat" | "NonNegFloat" | "PositiveFloat"
                     )
                 }
                 if en.kind.tag() == syntax.ExprKind.ExField.tag() {

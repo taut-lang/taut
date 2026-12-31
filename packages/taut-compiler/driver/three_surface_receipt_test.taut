@@ -327,9 +327,24 @@ pub fn sort_strong(inout a Arr2)
     assert len(tgt.positive_witnesses) >= 1
     assert len(tgt.unknown_gaps) == 0
 
-    let req_ord = match tgt.find_requirement("sorted_order") { Some(r) => r, None => { assert false; return } }
-    let req_len = match tgt.find_requirement("length_preserved") { Some(r) => r, None => { assert false; return } }
-    let req_ms = match tgt.find_requirement("element_multiset_preservation") { Some(r) => r, None => { assert false; return } }
+    let req_ord = match tgt.find_requirement("sorted_order") {
+        Some(r) => r, None => {
+            assert false
+            return
+        }
+    }
+    let req_len = match tgt.find_requirement("length_preserved") {
+        Some(r) => r, None => {
+            assert false
+            return
+        }
+    }
+    let req_ms = match tgt.find_requirement("element_multiset_preservation") {
+        Some(r) => r, None => {
+            assert false
+            return
+        }
+    }
     assert req_ord.status == taut_kernel.RequirementStatus.ProvenBySpec
     assert req_len.status == taut_kernel.RequirementStatus.ProvenBySpec
     assert req_ms.status == taut_kernel.RequirementStatus.ProvenBySpec

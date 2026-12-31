@@ -156,8 +156,8 @@ pub record OnnxNodeDesc {
 pure fn onnx_op_supported(op Text) bool {
     op.match(
         "MatMul" | "Gemm" | "Add" | "Mul" | "Relu" | "Gelu"
-        | "Softmax" | "LayerNormalization" | "RMSNormalization"
-        | "QuantizeLinear" | "DequantizeLinear"
+            | "Softmax" | "LayerNormalization" | "RMSNormalization"
+            | "QuantizeLinear" | "DequantizeLinear"
     )
 }
 

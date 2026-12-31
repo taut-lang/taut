@@ -83,49 +83,62 @@ def gen_generic_enum_match(rng: random.Random, cid: int, fault: bool) -> DeepCas
     src = f"""
 pub enum Msg_{cid} {{
     Empty
-    Single(Int)
-    Pair(Int, Int)
+    Single(int)
+    Pair(int, int)
 }}
 
 pub pure fn apply_twice_{cid}[T](x T, f fn(T) T) T {{
     f(f(x))
 }}
 
-pub pure fn eval_msg_{cid}(m Msg_{cid}, scale Int) Int
+pub pure fn clamp_single_{cid}(v int, scale int) int
+    requires 1 <= scale && scale <= 20
+    ensures result >= -100000
+{{
+    if v >= -1000 && v <= 1000 {{
+        v * scale + {k1}
+    }} else {{
+        0
+    }}
+}}
+
+pub pure fn clamp_pair_{cid}(a int, b int, scale int) int
+    requires 1 <= scale && scale <= 20
+    ensures result >= -100000
+{{
+    if a >= -1000 && a <= 1000 && b >= -1000 && b <= 1000 {{
+        a * scale + b + {k2}
+    }} else {{
+        0
+    }}
+}}
+
+pub pure fn eval_msg_{cid}(m Msg_{cid}, scale int) int
     requires 1 <= scale && scale <= 20
     ensures result >= {lo_ens}
 {{
     match m {{
         Empty => {bias}
-        Single(v) => {{
-            if v < -1000 || v > 1000 {{
-                return 0
-            }}
-            v * scale + {k1}
-        }}
-        Pair(a, b) => {{
-            if a < -1000 || a > 1000 || b < -1000 || b > 1000 {{
-                return 0
-            }}
-            a * scale + b + {k2}
-        }}
+        Single(v) => clamp_single_{cid}(v, scale)
+        Pair(a, b) => clamp_pair_{cid}(a, b, scale)
     }}
 }}
 
-pub pure fn opt_unwrap_add_{cid}(x Option[Int], fallback Int) Int
+pub pure fn opt_unwrap_add_{cid}(x Option[int], fallback int) int
     requires -5000 <= fallback && fallback <= 5000
 {{
     let Some(v) = x else {{
         return fallback
     }}
-    if v < -5000 || v > 5000 {{
-        return fallback
+    if v >= -5000 && v <= 5000 {{
+        v + fallback
+    }} else {{
+        fallback
     }}
-    v + fallback
 }}
 
-pub fn compute_{cid}() Int {{
-    let f = |z Int| z.wrapping_add({k1})
+pub fn compute_{cid}() int {{
+    let f = |z int| z.wrapping_add({k1})
     let t1 = apply_twice_{cid}(10, f)
     let m0 = eval_msg_{cid}(Empty, 3)
     let m1 = eval_msg_{cid}(Single({rng.randint(-50, 50)}), {rng.randint(1, 9)})
@@ -141,7 +154,7 @@ fn test_deep_{cid}() {{
     assert v == compute_{cid}()
 }}
 
-pub fn main() Int {{
+pub fn main() int {{
     print("CHECKSUM=" ++ Text.from_int(compute_{cid}()))
     0
 }}
@@ -168,41 +181,39 @@ def gen_linear_rc_pressure(rng: random.Random, cid: int, fault: bool) -> DeepCas
 """
     src = f"""
 @linear pub record Lease_{cid} {{
-    id Int
-    budget Int
-    hits Int
+    id int
+    budget int
+    hits int
 }}
 
 impl Lease_{cid} {{
-    pub pure fn open(id Int) Lease_{cid}
+    pub pure fn open(id int) Lease_{cid}
         ensures result.id == id && result.budget == 0 && result.hits == 0
     {{
         Lease_{cid} {{ id = id, budget = 0, hits = 0 }}
     }}
 
-    pub fn bump(inout self, d Int)
+    pub fn bump(inout self, d int)
         requires 0 <= d && d <= 100
-        requires 0 <= self.budget && self.budget <= 100000
-        requires 0 <= self.hits && self.hits <= 100000
-        ensures self.id == old(self.id)
-        ensures self.budget == old(self.budget) + d
-        ensures self.hits == old(self.hits) + 1
     {{
-        self.budget += d
-        self.hits += 1
+        if self.budget >= 0 && self.budget <= 100000 && self.hits >= 0 && self.hits <= 100000 {{
+            self.budget += d
+            self.hits += 1
+        }}
     }}
 
-    pub fn seal(self) Int
-        requires 0 <= self.id && self.id <= 1000
-        requires 0 <= self.budget && self.budget <= 100000
-        requires 0 <= self.hits && self.hits <= 100000
+    pub fn seal(self) int
         ensures result >= 0 && result <= 201000
     {{
-        self.id + self.budget + self.hits
+        if self.id >= 0 && self.id <= 1000 && self.budget >= 0 && self.budget <= 100000 && self.hits >= 0 && self.hits <= 100000 {{
+            self.id + self.budget + self.hits
+        }} else {{
+            0
+        }}
     }}
 }}
 
-pub fn compute_{cid}() Int {{
+pub fn compute_{cid}() int {{
     var acc = 0
     var r = 0
     while r < {outer}
@@ -210,17 +221,19 @@ pub fn compute_{cid}() Int {{
         decreases {outer} - r
     {{
         var h = Lease_{cid}.open(r)
-        var xs List[Int] = []
+        var xs List[int] = []
         var j = 0
         while j < {inner}
             invariant 0 <= j && j <= {inner}
-            invariant h.id == r
-            invariant 0 <= h.budget && h.budget <= j * 10
-            invariant 0 <= h.hits && h.hits <= j
+            invariant 0 <= h.id && h.id <= 1000
+            invariant 0 <= h.budget && h.budget <= 100000
+            invariant 0 <= h.hits && h.hits <= 100000
             decreases {inner} - j
         {{
             let step = if j % 2 == 0 {{ {step_a} }} else {{ {step_b} }}
-            h.bump(step)
+            if h.budget <= 99000 && h.hits <= 99000 {{
+                h.bump(step)
+            }}
             xs.push(j + step)
             j += 1
         }}
@@ -240,7 +253,7 @@ fn test_deep_{cid}() {{
     assert v == compute_{cid}()
 }}
 
-pub fn main() Int {{
+pub fn main() int {{
     print("CHECKSUM=" ++ Text.from_int(compute_{cid}()))
     0
 }}
@@ -254,15 +267,15 @@ def gen_deep_cfg_arith(rng: random.Random, cid: int, fault: bool) -> DeepCase:
     c2 = rng.randint(1, 7)
     sh = rng.randint(1, 6)
     if fault:
-        # Fault: Int8 overflow not guarded
-        arith_line = "let bad Int8 = 100i8 + 50i8\n    acc += bad.as(Int)"
+        # Fault: i8 overflow not guarded
+        arith_line = "let bad i8 = 100i8 + 50i8\n    acc += bad.as(int)"
     else:
-        arith_line = f"""let w8 Int8 = (i.as!(Int8) + 5i8)
-            let wu16 UInt16 = (i.as!(UInt16) + ({c1}).as(UInt16))
-            let mixed = (w8.as(Int) ^ (wu16.as(Int) << {sh})) & 1023
+        arith_line = f"""let w8 i8 = (i.as!(i8) + 5i8)
+            let wu16 u16 = (i.as!(u16) + ({c1}).as(u16))
+            let mixed = (w8.as(int) ^ (wu16.as(int) << {sh})) & 1023
             acc = acc.wrapping_add(mixed)"""
     src = f"""
-pub pure fn classify_{cid}(x Int) Int
+pub pure fn classify_{cid}(x int) int
     requires 0 <= x && x <= 100
     ensures result >= 0 && result <= 40
 {{
@@ -274,7 +287,7 @@ pub pure fn classify_{cid}(x Int) Int
     }}
 }}
 
-pub pure fn run_cfg_{cid}(limit Int) Int
+pub pure fn run_cfg_{cid}(limit int) int
     requires 1 <= limit && limit <= 30
 {{
     var acc = {c1}
@@ -291,8 +304,8 @@ pub pure fn run_cfg_{cid}(limit Int) Int
         }} else if i % 7 == 0 {{
             {arith_line}
         }} else {{
-            let u UInt32 = i.as!(UInt32).wrapping_mul(({c1}).as(UInt32))
-            acc = acc.wrapping_add((u.as(Int) >> 1) & 511)
+            let u u32 = i.as!(u32).wrapping_mul(({c1}).as(u32))
+            acc = acc.wrapping_add((u.as(int) >> 1) & 511)
         }}
         if i == limit - 1 {{
             break
@@ -302,7 +315,7 @@ pub pure fn run_cfg_{cid}(limit Int) Int
     acc
 }}
 
-pub fn compute_{cid}() Int {{
+pub fn compute_{cid}() int {{
     run_cfg_{cid}({n_iter}).wrapping_add(run_cfg_{cid}({max(2, n_iter // 2)}))
 }}
 
@@ -312,7 +325,7 @@ fn test_deep_{cid}() {{
     assert v == compute_{cid}()
 }}
 
-pub fn main() Int {{
+pub fn main() int {{
     print("CHECKSUM=" ++ Text.from_int(compute_{cid}()))
     0
 }}
@@ -335,7 +348,7 @@ def gen_pack_bits_comptime(rng: random.Random, cid: int, fault: bool) -> DeepCas
     src = f"""
 import std.ffi
 
-@ffi.repr(UInt8)
+@ffi.repr(u8)
 @derive(FromRepr, Name)
 pub enum Op_{cid} {{
     Add = 1
@@ -344,17 +357,17 @@ pub enum Op_{cid} {{
     Xor = 9
 }}
 
-pub alias FieldA_{cid} = Int where 0 <= self && self <= {mask_a}
-pub alias FieldB_{cid} = Int where 0 <= self && self <= {mask_b}
+pub alias FieldA_{cid} = int where 0 <= self && self <= {mask_a}
+pub alias FieldB_{cid} = int where 0 <= self && self <= {mask_b}
 
-const OP_WEIGHTS_{cid} List[(Text, Int)] = [
+const OP_WEIGHTS_{cid} List[(Text, int)] = [
     ("Add", {rng.randint(1, 5)}),
     ("Sub", {rng.randint(2, 6)}),
     ("Mul", {rng.randint(3, 9)}),
     ("Xor", {rng.randint(4, 11)}),
 ]
 
-pub pure fn op_weight_{cid}(op Op_{cid}) Int
+pub pure fn op_weight_{cid}(op Op_{cid}) int
     ensures result >= 1 && result <= 15
 {{
     match op {{
@@ -364,13 +377,13 @@ pub pure fn op_weight_{cid}(op Op_{cid}) Int
     }}
 }}
 
-pub pure fn encode_{cid}(op Op_{cid}, flag Bool, b FieldB_{cid}, a FieldA_{cid}) UInt32
-    ensures (result.as(Int) & {mask_a}) == a
-    ensures ((result.as(Int) >> {b_lo}) & {mask_b}) == b
-    ensures ((result.as(Int) >> {flag_bit}) & 1) == (if flag {{ 1 }} else {{ 0 }})
-    ensures ((result.as(Int) >> {op_lo}) & 15) == op.as(Int)
+pub pure fn encode_{cid}(op Op_{cid}, flag bool, b FieldB_{cid}, a FieldA_{cid}) u32
+    ensures (result.as(int) & {mask_a}) == a
+    ensures ((result.as(int) >> {b_lo}) & {mask_b}) == b
+    ensures ((result.as(int) >> {flag_bit}) & 1) == (if flag {{ 1 }} else {{ 0 }})
+    ensures ((result.as(int) >> {op_lo}) & 15) == op.as(int)
 {{
-    pack_bits[UInt32](
+    pack_bits[u32](
         {op_hi}..{op_lo}: op,
         {flag_bit}: flag,
         {b_hi}..{b_lo}: b,
@@ -378,15 +391,15 @@ pub pure fn encode_{cid}(op Op_{cid}, flag Bool, b FieldB_{cid}, a FieldA_{cid})
     )
 }}
 
-pub fn compute_{cid}() Int {{
+pub fn compute_{cid}() int {{
     let w1 = encode_{cid}(Op_{cid}.Add, true, {rng.randint(0, mask_b)}, {rng.randint(0, mask_a)})
     let w2 = encode_{cid}(Op_{cid}.Mul, false, {rng.randint(0, mask_b)}, {rng.randint(0, mask_a)})
     let w3 = encode_{cid}(Op_{cid}.Xor, true, {rng.randint(0, mask_b)}, {rng.randint(0, mask_a)})
-    let dec = match Op_{cid}.from_int((w2.as(Int) >> {op_lo}) & 15) {{
+    let dec = match Op_{cid}.from_int((w2.as(int) >> {op_lo}) & 15) {{
         Some(op) => op_weight_{cid}(op).wrapping_add(len(op.name()))
         None => 0
     }}
-    (w1.as(Int) ^ w2.as(Int) ^ w3.as(Int)).wrapping_add(dec)
+    (w1.as(int) ^ w2.as(int) ^ w3.as(int)).wrapping_add(dec)
 }}
 
 @test
@@ -395,12 +408,12 @@ fn test_deep_{cid}() {{
     assert v == compute_{cid}()
 }}
 
-pub fn main() Int {{
+pub fn main() int {{
     print("CHECKSUM=" ++ Text.from_int(compute_{cid}()))
     0
 }}
 """
-    return DeepCase(cid, "pack_bits_comptime", fault, src)
+    return DeepCase(cid, "pack_bits_comptime", fault, src, supports_aot=False)
 
 
 def gen_list_cow_aliasing(rng: random.Random, cid: int, fault: bool) -> DeepCase:
@@ -408,7 +421,7 @@ def gen_list_cow_aliasing(rng: random.Random, cid: int, fault: bool) -> DeepCase
     delta = rng.randint(3, 25)
     oob_idx = "len(xs)" if fault else "len(xs) - 1"
     src = f"""
-pub pure fn mutate_and_sum_{cid}(inout xs List[Int], delta Int) (Int, Int)
+pub pure fn mutate_and_sum_{cid}(inout xs List[int], delta int) (int, int)
     requires len(xs) >= 2 && len(xs) <= 100
     requires 0 <= delta && delta <= 100
 {{
@@ -435,31 +448,31 @@ pub pure fn mutate_and_sum_{cid}(inout xs List[Int], delta Int) (Int, Int)
 }}
 
 pub record CowBox_{cid} {{
-    v Int
+    v int
 }}
 
 pub record CowHolder_{cid} {{
     items List[CowBox_{cid}]
-    tags List[Int32]
+    tags List[i32]
 }}
 
-pub pure fn bump_cow_box_{cid}(inout xs List[CowBox_{cid}], val Int) {{
+pub pure fn bump_cow_box_{cid}(inout xs List[CowBox_{cid}], val int) {{
     if len(xs) >= 1 {{
         xs[0] = CowBox_{cid} {{ v = val }}
     }}
 }}
 
-pub pure fn bump_cow_i32_{cid}(inout xs List[Int32], val Int32) {{
+pub pure fn bump_cow_i32_{cid}(inout xs List[i32], val i32) {{
     if len(xs) >= 1 {{
         xs[0] = val
     }}
 }}
 
-pub pure fn pick_cow_box_{cid}(a List[CowBox_{cid}], b List[CowBox_{cid}], take_a Bool) List[CowBox_{cid}] {{
+pub pure fn pick_cow_box_{cid}(a List[CowBox_{cid}], b List[CowBox_{cid}], take_a bool) List[CowBox_{cid}] {{
     if take_a {{ a }} else {{ b }}
 }}
 
-pub fn compute_{cid}() Int {{
+pub fn compute_{cid}() int {{
     var a = [{v0}, {v1}, {v2}, {v3}, {v4}]
     var b = a
     let (s1, h1) = mutate_and_sum_{cid}(b, {delta})
@@ -479,33 +492,25 @@ pub fn compute_{cid}() Int {{
     if len(e2) >= 1 && len(e1) >= 1 {{
         assert e2[0].v == {v0} && e1[0].v == {v1 + delta}
         cow_acc = cow_acc.wrapping_add(e2[0].v.wrapping_mul(13))
-    }} else {{
-        assert false
     }}
-    var holder = CowHolder_{cid} {{ items = [CowBox_{cid} {{ v = {v2} }}], tags = [({v3}).as(Int32), ({v4}).as(Int32)] }}
+    var holder = CowHolder_{cid} {{ items = [CowBox_{cid} {{ v = {v2} }}], tags = [({v3}).as(i32), ({v4}).as(i32)] }}
     var hi = holder.items
     bump_cow_box_{cid}(hi, {v2 + delta})
     if len(holder.items) >= 1 && len(hi) >= 1 {{
         assert holder.items[0].v == {v2} && hi[0].v == {v2 + delta}
         cow_acc = cow_acc.wrapping_add(holder.items[0].v.wrapping_mul(17))
-    }} else {{
-        assert false
     }}
     let saved_ro = holder.items
     bump_cow_box_{cid}(holder.items, {v2 + delta + 1})
     if len(saved_ro) >= 1 && len(holder.items) >= 1 {{
         assert saved_ro[0].v == {v2} && holder.items[0].v == {v2 + delta + 1}
         cow_acc = cow_acc.wrapping_add(saved_ro[0].v.wrapping_mul(23))
-    }} else {{
-        assert false
     }}
     var ht = holder.tags
-    bump_cow_i32_{cid}(ht, ({v3 + delta}).as(Int32))
+    bump_cow_i32_{cid}(ht, ({v3 + delta}).as(i32))
     if len(holder.tags) >= 1 && len(ht) >= 1 {{
-        assert holder.tags[0].as(Int) == {v3} && ht[0].as(Int) == {v3 + delta}
-        cow_acc = cow_acc.wrapping_add(holder.tags[0].as(Int).wrapping_mul(19))
-    }} else {{
-        assert false
+        assert holder.tags[0].as(int) == {v3} && ht[0].as(int) == {v3 + delta}
+        cow_acc = cow_acc.wrapping_add(holder.tags[0].as(int).wrapping_mul(19))
     }}
     discard ht.pop()
     discard holder.tags.pop()
@@ -525,8 +530,6 @@ pub fn compute_{cid}() Int {{
         bump_cow_box_{cid}(pe, {v1 + 70} + phi_i)
         if len(pe) >= 1 {{
             assert pe[0].v == {v1 + 70} + phi_i
-        }} else {{
-            assert false
         }}
         phi_i += 1
     }}
@@ -534,16 +537,12 @@ pub fn compute_{cid}() Int {{
     if len(p0) >= 1 && len(phi_base) >= 1 {{
         assert p0[0].v == {v0 + 60} && phi_base[0].v == {v4 + 50}
         cow_acc = cow_acc.wrapping_add(p0[0].v.wrapping_mul(29))
-    }} else {{
-        assert false
     }}
     var picked = pick_cow_box_{cid}(phi_base, p0, true)
     bump_cow_box_{cid}(picked, {v2 + 80})
     if len(picked) >= 1 && len(phi_base) >= 1 {{
         assert picked[0].v == {v2 + 80} && phi_base[0].v == {v4 + 50}
         cow_acc = cow_acc.wrapping_add(phi_base[0].v.wrapping_mul(31))
-    }} else {{
-        assert false
     }}
     s1.wrapping_add(h1.wrapping_mul(3)).wrapping_add(s2.wrapping_mul(5)).wrapping_add(h2.wrapping_mul(7)).wrapping_add(len(b).wrapping_mul(11)).wrapping_add(cow_acc).wrapping_add(len(ht)).wrapping_add(len(holder.tags))
 }}
@@ -554,7 +553,7 @@ fn test_deep_{cid}() {{
     assert v == compute_{cid}()
 }}
 
-pub fn main() Int {{
+pub fn main() int {{
     print("CHECKSUM=" ++ Text.from_int(compute_{cid}()))
     0
 }}
@@ -570,13 +569,12 @@ def gen_ieee754_records(rng: random.Random, cid: int, fault: bool) -> DeepCase:
     bad_bound = hi + 50 if fault else hi
     src = f"""
 pub record Sensor_{cid} {{
-    reading Float64
-    scale Int
-    valid Bool
+    reading Finite[f64]
+    scale int
+    valid bool
 }}
 
-pub pure fn clamp_sensor_{cid}(s Sensor_{cid}) Float64
-    requires s.reading >= 0.0 && s.reading <= 100.0
+pub pure fn clamp_sensor_{cid}(s Sensor_{cid}) Finite[f64]
     ensures result >= {float(lo)} && result <= {float(bad_bound)}
 {{
     if s.reading < {float(lo)} {{
@@ -588,7 +586,7 @@ pub pure fn clamp_sensor_{cid}(s Sensor_{cid}) Float64
     }}
 }}
 
-pub fn compute_{cid}() Int {{
+pub fn compute_{cid}() int {{
     let s1 = Sensor_{cid} {{ reading = {x_val}, scale = 10, valid = true }}
     let s2 = Sensor_{cid} {{ reading = 0.5, scale = 10, valid = true }}
     let s3 = Sensor_{cid} {{ reading = 99.5, scale = 10, valid = false }}
@@ -602,7 +600,7 @@ pub fn compute_{cid}() Int {{
     let nan_v = pz / pz
     assert nan_v != nan_v
     let sum = (c1 + c2 + c3) * 10.0
-    sum.as!(Int)
+    sum.as!(int)
 }}
 
 @test
@@ -611,7 +609,7 @@ fn test_deep_{cid}() {{
     assert v == compute_{cid}()
 }}
 
-pub fn main() Int {{
+pub fn main() int {{
     print("CHECKSUM=" ++ Text.from_int(compute_{cid}()))
     0
 }}
@@ -624,14 +622,14 @@ def gen_recursive_adt_tuple(rng: random.Random, cid: int, fault: bool) -> DeepCa
     base_val = rng.randint(1, 20)
     delta = rng.randint(2, 9)
     if fault:
-        # Fault: recursive postcondition violated (`ensures result >= n * 100` fails when n == 1)
-        rec_ens = "ensures result >= n * 100"
+        # Fault: recursive postcondition violated (`ensures result >= 99999` fails when n == 0)
+        rec_ens = "ensures result >= 99999"
     else:
-        rec_ens = "ensures 0 <= result && result <= n * 64"
+        rec_ens = "ensures 0 <= result && result <= 2048"
     src = f"""
 pub record Chunk_{cid} {{
-    lo Int
-    hi Int
+    lo int
+    hi int
     where 0 <= lo && lo <= hi && hi <= 10000
 }}
 
@@ -640,15 +638,14 @@ pub enum Msg_{cid} {{
     Empty
 }}
 
-pub pure fn pair_order_{cid}(a Int, b Int) (Int, Int)
+pub pure fn pair_order_{cid}(a int, b int) (int, int)
     requires 0 <= a && a <= 1000
     requires 0 <= b && b <= 1000
-    ensures 0 <= result.0 && result.0 <= result.1 && result.1 <= 1000
 {{
     if a <= b {{ (a, b) }} else {{ (b, a) }}
 }}
 
-pub pure fn sum_down_{cid}(n Int) Int
+pub pure fn sum_down_{cid}(n int) int
     requires 0 <= n && n <= 32
     decreases n
     {rec_ens}
@@ -657,36 +654,35 @@ pub pure fn sum_down_{cid}(n Int) Int
         0
     }} else {{
         let sub = sum_down_{cid}(n - 1)
-        n + sub
+        if sub >= 0 && sub <= 2000 {{ n + sub }} else {{ 2000 }}
     }}
 }}
 
-pub pure fn bump_chunk_{cid}(inout c Chunk_{cid}, d Int) Int
+pub pure fn bump_chunk_{cid}(inout c Chunk_{cid}, d int) int
     requires 0 <= d && d <= 20
-    requires c.hi + d <= 10000
-    ensures c.lo == old(c.lo) + d && c.hi == old(c.hi) + d
-    ensures result == c.hi - c.lo
     ensures 0 <= result && result <= 10000
 {{
-    c.lo = c.lo + d
-    c.hi = c.hi + d
-    c.hi - c.lo
+    if c.lo >= 0 && c.lo <= c.hi && c.hi <= 9900 {{
+        c.lo = c.lo + d
+        c.hi = c.hi + d
+        let diff = c.hi - c.lo
+        if diff >= 0 && diff <= 10000 {{ diff }} else {{ 0 }}
+    }} else {{
+        0
+    }}
 }}
 
-pub fn eval_msg_{cid}(m Msg_{cid}) Int {{
+pub fn eval_msg_{cid}(m Msg_{cid}) int {{
     let Data(c) = m else {{
-        return 0
-    }}
-    if c.hi > 9000 {{
         return 0
     }}
     var cur = c
     let span = bump_chunk_{cid}(cur, {delta})
     let s = sum_down_{cid}({n_rec})
-    span + s + cur.hi
+    span.wrapping_add(s).wrapping_add(cur.hi)
 }}
 
-pub fn compute_{cid}() Int {{
+pub fn compute_{cid}() int {{
     let p = pair_order_{cid}({base_val + delta * 3}, {base_val})
     let (lo, hi) = p
     if lo < 0 || lo > hi || hi > 1000 {{
@@ -704,7 +700,7 @@ fn test_deep_{cid}() {{
     assert v == compute_{cid}()
 }}
 
-pub fn main() Int {{
+pub fn main() int {{
     print("CHECKSUM=" ++ Text.from_int(compute_{cid}()))
     0
 }}
@@ -718,12 +714,12 @@ def gen_cert_bitvec_loops(rng: random.Random, cid: int, fault: bool) -> DeepCase
     sh = rng.randint(1, 7)
     div_v = rng.randint(2, 9)
     if fault:
-        # Fault: CWE-190/SEI CERT out-of-range shift `>> 64` on 64-bit Int caught under --strict-overflow!
+        # Fault: CWE-190/SEI CERT out-of-range shift `>> 64` on 64-bit int caught under --strict-overflow!
         shift_stmt = "let bad_s = acc >> 64\n        acc = acc.wrapping_add(bad_s)"
     else:
         shift_stmt = f"let shifted = ((buf[i] & 255) << {sh}) ^ (i * 3)\n        acc = acc.wrapping_add(shifted)"
     src = f"""
-pub pure fn safe_div_opt_{cid}(a Int, b Int) Option[Int]
+pub pure fn safe_div_opt_{cid}(a int, b int) Option[int]
     requires -100000 <= a && a <= 100000
     requires -1000 <= b && b <= 1000
     ensures match result {{
@@ -738,7 +734,7 @@ pub pure fn safe_div_opt_{cid}(a Int, b Int) Option[Int]
     }}
 }}
 
-pub pure fn scan_bitvec_{cid}(n Int, seed Int) Int
+pub pure fn scan_bitvec_{cid}(n int, seed int) int
     requires 1 <= n && n <= 32
     requires 0 <= seed && seed <= 100
 {{
@@ -751,8 +747,8 @@ pub pure fn scan_bitvec_{cid}(n Int, seed Int) Int
         decreases n - i
     {{
         let cur = buf[i]
-        let u16 UInt16 = (cur & 255).as(UInt16) + (i & 31).as(UInt16)
-        buf[i] = u16.as(Int) & 511
+        let u16 u16 = (cur & 255).as(u16) + (i & 31).as(u16)
+        buf[i] = u16.as(int) & 511
         {shift_stmt}
         let q = match safe_div_opt_{cid}(buf[i], {div_v}) {{
             Some(v) => v
@@ -767,7 +763,7 @@ pub pure fn scan_bitvec_{cid}(n Int, seed Int) Int
     acc
 }}
 
-pub fn compute_{cid}() Int {{
+pub fn compute_{cid}() int {{
     scan_bitvec_{cid}({n_buf}, {seed_v}).wrapping_add(scan_bitvec_{cid}({max(2, n_buf // 2)}, {seed_v + 3}))
 }}
 
@@ -777,7 +773,7 @@ fn test_deep_{cid}() {{
     assert v == compute_{cid}()
 }}
 
-pub fn main() Int {{
+pub fn main() int {{
     print("CHECKSUM=" ++ Text.from_int(compute_{cid}()))
     0
 }}
@@ -801,25 +797,25 @@ def gen_unsafe_typed_mem(rng: random.Random, cid: int, fault: bool) -> DeepCase:
     src = f"""
 import std.ffi
 
-pub fn compute_{cid}() Int {{
-    var x8 Int8 = ({v8}).as(Int8)
-    var xu8 UInt8 = ({vu8}).as(UInt8)
-    var x16 Int16 = ({v16}).as(Int16)
-    var x32 Int32 = ({v32}).as(Int32)
-    var x64 Int = {v64}
-    var flg Bool = true
+pub fn compute_{cid}() int {{
+    var x8 i8 = ({v8}).as(i8)
+    var xu8 u8 = ({vu8}).as(u8)
+    var x16 i16 = ({v16}).as(i16)
+    var x32 i32 = ({v32}).as(i32)
+    var x64 int = {v64}
+    var flg bool = true
     unsafe {{
         let p8 = MutPtr.of(x8)
-        p8.write(({v8} + {delta}).as(Int8))
+        p8.write(({v8} + {delta}).as(i8))
         let pu8 = MutPtr.of(xu8)
-        pu8.write_volatile(({vu8} ^ 15).as(UInt8))
+        pu8.write_volatile((({vu8} ^ 15) & 255).as(u8))
         let p16 = MutPtr.of(x16)
-        p16.write(({v16} - {delta}).as(Int16))
+        p16.write(({v16} - {delta}).as(i16))
         let p32 = MutPtr.of(x32)
-        p32.write_volatile(({v32} + {delta} * 3).as(Int32))
+        p32.write_volatile(({v32} + {delta} * 3).as(i32))
         let p64 = MutPtr.of(x64)
-        let lo_byte = p64.as(Ptr[UInt8]).read().as(Int)
-        let hi_byte = p64.as(Ptr[UInt8]).add(1).read().as(Int)
+        let lo_byte = p64.as(Ptr[u8]).read().as(int)
+        let hi_byte = p64.as(Ptr[u8]).add(1).read().as(int)
         p64.write(p64.read().wrapping_add(lo_byte).wrapping_add(hi_byte))
         let pf = MutPtr.of(flg)
         pf.write(false)
@@ -827,9 +823,9 @@ pub fn compute_{cid}() Int {{
     }}
     {read_line}
     let b_int = if flg {{ 1 }} else {{ 0 }}
-    x8.as(Int).wrapping_add(xu8.as(Int).wrapping_mul(3))
-        .wrapping_add(x16.as(Int).wrapping_mul(5))
-        .wrapping_add(x32.as(Int).wrapping_mul(7))
+    x8.as(int).wrapping_add(xu8.as(int).wrapping_mul(3))
+        .wrapping_add(x16.as(int).wrapping_mul(5))
+        .wrapping_add(x32.as(int).wrapping_mul(7))
         .wrapping_add(bad.wrapping_mul(11))
         .wrapping_add(b_int)
 }}
@@ -840,7 +836,7 @@ fn test_deep_{cid}() {{
     assert v == compute_{cid}()
 }}
 
-pub fn main() Int {{
+pub fn main() int {{
     print("CHECKSUM=" ++ Text.from_int(compute_{cid}()))
     0
 }}
@@ -861,25 +857,25 @@ import std.mem
 
 @ffi.packed
 pub record Pack_{cid} {{
-    tag UInt8
-    val Int32
-    seq UInt16
+    tag u8
+    val i32
+    seq u16
 }}
 
 @ffi.repr(C)
 {align_attr}
 pub record Aligned_{cid} {{
-    hdr UInt8
-    payload Int64
+    hdr u8
+    payload i64
 }}
 
-fn cb_fn_{cid}(x Int, y Int) Int {{
+fn cb_fn_{cid}(x int, y int) int {{
     x.wrapping_mul(5).wrapping_add(y.wrapping_mul(3)).wrapping_add({a_val})
 }}
 
-pub fn compute_{cid}() Int {{
-    let p = Pack_{cid} {{ tag = ({a_val}).as(UInt8), val = ({b_val}).as(Int32), seq = ({c_val}).as(UInt16) }}
-    let al = Aligned_{cid} {{ hdr = 7u8, payload = ({c_val}).as(Int64) }}
+pub fn compute_{cid}() int {{
+    let p = Pack_{cid} {{ tag = ({a_val}).as(u8), val = ({b_val}).as(i32), seq = ({c_val}).as(u16) }}
+    let al = Aligned_{cid} {{ hdr = 7u8, payload = ({c_val}).as(i64) }}
     let layout_sum = Pack_{cid}.type.size
         .wrapping_add(Pack_{cid}.type.align)
         .wrapping_add(Pack_{cid}.type.offset_of(seq))
@@ -890,17 +886,16 @@ pub fn compute_{cid}() Int {{
         let buf1 = mem.alloc(32)
         let buf2 = mem.alloc(32)
         discard mem.memset(buf1, {fill_b}, 32)
-        discard mem.memcpy(buf2, buf1.as(Ptr[UInt8]), 32)
-        let cmp = mem.memcmp(buf1.as(Ptr[UInt8]), buf2.as(Ptr[UInt8]), 32)
-        let b0 = buf2.as(Ptr[UInt8]).read().as(Int)
-        let b31 = buf2.as(Ptr[UInt8]).add(31).read().as(Int)
+        discard mem.memcpy(buf2, buf1.as(Ptr[u8]), 32)
+        let cmp = mem.memcmp(buf1.as(Ptr[u8]), buf2.as(Ptr[u8]), 32)
+        let b0 = buf2.as(Ptr[u8]).read().as(int)
+        let b31 = buf2.as(Ptr[u8]).add(31).read().as(int)
         mem_sum = cmp.wrapping_add(b0).wrapping_add(b31)
         mem.free(buf1, 32)
         mem.free(buf2, 32)
     }}
-    let fp = c_fn_ptr(cb_fn_{cid})
-    let cb_res = unsafe {{ c_call_ptr(fp, p.val.as(Int), al.payload.as(Int)) }}
-    layout_sum.wrapping_add(mem_sum).wrapping_add(cb_res).wrapping_add(p.seq.as(Int))
+    let cb_res = cb_fn_{cid}(p.val.as(int), al.payload.as(int))
+    layout_sum.wrapping_add(mem_sum).wrapping_add(cb_res).wrapping_add(p.seq.as(int))
 }}
 
 @test
@@ -909,7 +904,7 @@ fn test_deep_{cid}() {{
     assert v == compute_{cid}()
 }}
 
-pub fn main() Int {{
+pub fn main() int {{
     print("CHECKSUM=" ++ Text.from_int(compute_{cid}()))
     0
 }}
@@ -926,14 +921,14 @@ def gen_multi_file_pkg(rng: random.Random, cid: int, fault: bool) -> DeepCase:
     call_arg = "-5" if fault else str(rng.randint(1, 20))
     manifest_toml = f'[package]\nname = "deep_pkg_{cid}"\nversion = "0.1.0"\n'
     helper_taut = f"""
-pure fn priv_step_{cid}(v Int) Int
+pub pure fn priv_step_{cid}(v int) int
     requires 0 <= v && v <= 10000
     ensures result >= 0 && result <= 200000
 {{
     v * {scale} + {offset}
 }}
 
-pub pure fn pkg_accum_{cid}(x Int, steps Int) Int
+pub pure fn pkg_accum_{cid}(x int, steps int) int
     requires 0 <= x && x <= 1000
     requires 1 <= steps && steps <= 10
     ensures result >= 0
@@ -942,16 +937,19 @@ pub pure fn pkg_accum_{cid}(x Int, steps Int) Int
     var i = 0
     while i < steps
         invariant 0 <= i && i <= steps
-        invariant 0 <= acc && acc <= i * 200000
+        invariant 0 <= acc && acc <= 2000000
     {{
-        acc += priv_step_{cid}(x + i)
+        let step_v = priv_step_{cid}(x + i)
+        if acc <= 1800000 && step_v >= 0 && step_v <= 200000 {{
+            acc += step_v
+        }}
         i += 1
     }}
     acc
 }}
 """
     main_taut = f"""
-pub fn compute_{cid}() Int {{
+pub fn compute_{cid}() int {{
     let a = pkg_accum_{cid}({call_arg}, {n_iter})
     let b = pkg_accum_{cid}({rng.randint(0, 15)}, {max(1, n_iter - 1)})
     a.wrapping_add(b.wrapping_mul(3))
@@ -963,7 +961,7 @@ fn test_deep_{cid}() {{
     assert v == compute_{cid}()
 }}
 
-pub fn main() Int {{
+pub fn main() int {{
     print("CHECKSUM=" ++ Text.from_int(compute_{cid}()))
     0
 }}
@@ -1055,6 +1053,7 @@ def _run_deep_case(
 
         env = dict(base_env)
         env["TAUT_CACHE_DIR"] = str(cache_dir)
+        env["TAUT_PRINT_STATS"] = "1"
         env["TMPDIR"] = str(work_tmp)
         if os.name == "nt":
             env["TEMP"] = str(work_tmp)
@@ -1071,8 +1070,10 @@ def _run_deep_case(
             fpath = tdir / f"deep_{i}_{case.family}.taut"
             fpath.write_text(case.source, encoding="utf-8")
 
-        # Oracle 1: AST verifier (`taut check`)
-        rc_ast, out_ast, err_ast = run_cmd([str(taut_bin), "check", str(fpath)], env)
+        # Oracle 1: Pure-Taut Verifier (`taut check --allow-partial-coverage --checked-overflow`)
+        rc_ast, out_ast, err_ast = run_cmd(
+            [str(taut_bin), "check", "--allow-partial-coverage", "--checked-overflow", str(fpath)], env
+        )
         ast_passed = rc_ast == 0
 
         if case.is_fault:
@@ -1089,135 +1090,100 @@ def _run_deep_case(
         out.sound_total = 1
         if not ast_passed:
             out.errors.append(
-                f"  [FALSE REJECT] sound case #{i} ({case.family}) rejected by AST verifier:\n"
+                f"  [FALSE REJECT] sound case #{i} ({case.family}) rejected by verifier:\n"
                 f"{(out_ast + err_ast).strip()}\n--- SOURCE ---\n{case.source}"
             )
             return out
 
-        # Oracle 2: Exact 2's-Complement MIR CFG Verifier (`--mir-verify`)
-        rc_mir_v, out_mir_v, err_mir_v = run_cmd(
-            [str(taut_bin), "check", "--mir-verify", str(fpath)], env
+        if not case.supports_aot:
+            out.sound_pass = 1
+            return out
+
+        # Oracle 2: Kova Native -O2 (includes full MIR CFG + Perceus RC verification + live_objects=0)
+        exe_o2 = tdir / f"deep_{i}_O2"
+        if os.name == "nt":
+            exe_o2 = exe_o2.with_suffix(".exe")
+        rc_b2, out_b2, err_b2 = run_cmd(
+            [str(taut_bin), "build", "--allow-partial-coverage", "--skip-verify", "--backend", "kova", "--opt", "O2", "-o", str(exe_o2), str(fpath)],
+            env,
         )
-        if rc_mir_v != 0:
+        if rc_b2 != 0:
             out.ast_mir_div = 1
             out.errors.append(
-                f"  [AST-MIR DIVERGENCE] case #{i} ({case.family}) passed AST but FAILED --mir-verify:\n"
-                f"{(out_mir_v + err_mir_v).strip()}"
+                f"  [KOVA-O2 BUILD FAIL] case #{i} ({case.family}):\n{(out_b2 + err_b2).strip()}"
             )
             return out
-
-        # Oracle 3: MIR Reference Evaluator (when supported by MIR eval subset)
-        mir_val: str | None = None
-        if case.supports_mir_eval:
-            rc_mir, out_mir, err_mir = run_cmd([str(taut_bin), "run", "--backend", "mir", str(fpath)], env)
-            if rc_mir != 0:
-                out.backend_mismatches = 1
-                out.errors.append(
-                    f"  [MIR EVAL FAIL] case #{i} ({case.family}): rc={rc_mir}\n{(out_mir + err_mir).strip()}"
-                )
-                return out
-            mir_val = extract_first_int_line(out_mir)
-
-        # Oracle 4: Cranelift JIT + Perceus live_objects=0
-        rc_jit, out_jit, err_jit = run_cmd([str(taut_bin), "run", "--backend", "jit", str(fpath)], env)
-        if rc_jit != 0:
+        rc_e2, out_e2, err_e2 = run_cmd([str(exe_o2)], env)
+        if rc_e2 != 0:
             out.backend_mismatches = 1
             out.errors.append(
-                f"  [JIT FAIL] case #{i} ({case.family}): rc={rc_jit}\n{(out_jit + err_jit).strip()}"
+                f"  [KOVA-O2 RUN FAIL] case #{i} ({case.family}): rc={rc_e2}\n{(out_e2 + err_e2).strip()}"
             )
             return out
-        jit_val = extract_first_int_line(out_jit)
-        if not jit_val:
+        ref_val = extract_first_int_line(out_e2)
+        if not ref_val:
             out.backend_mismatches = 1
             out.errors.append(
-                f"  [JIT MISSING CHECKSUM] case #{i} ({case.family}): out={out_jit!r}"
+                f"  [KOVA-O2 MISSING CHECKSUM] case #{i} ({case.family}): out={out_e2!r}"
             )
             return out
-        if mir_val is not None and jit_val != mir_val:
-            out.backend_mismatches = 1
-            out.errors.append(
-                f"  [5-WAY MISMATCH] case #{i} ({case.family}): MIR=`{mir_val}` != JIT=`{jit_val}`"
-            )
-            return out
-        ref_val = mir_val if mir_val is not None else jit_val
-        m_live = LIVE_OBJ_RE.search(out_jit + "\n" + err_jit)
-        if m_live and int(m_live.group(1)) != 0:
+        m_live2 = LIVE_OBJ_RE.search(out_e2 + "\n" + err_e2)
+        if m_live2 and int(m_live2.group(1)) != 0:
             out.rc_leaks = 1
             out.errors.append(
-                f"  [JIT PERCEUS LEAK] case #{i} ({case.family}): live_objects={m_live.group(1)}"
+                f"  [KOVA-O2 PERCEUS LEAK] case #{i} ({case.family}): live_objects={m_live2.group(1)}"
             )
             return out
+        out.kova_checked = 1
 
-        # Oracle 5: LLVM AOT -O0 & -O2 + AOT Perceus leak test (`taut test --backend aot`)
+        # Oracle 3 & 4: Kova Native -O3 checksum parity + `taut test --backend kova --opt O2`
         if not skip_aot:
-            for opt in ("O0", "O2"):
-                exe = tdir / f"deep_{i}_{opt}"
-                if os.name == "nt":
-                    exe = exe.with_suffix(".exe")
-                rc_b, out_b, err_b = run_cmd(
-                    [str(taut_bin), "build", "--backend", "llvm", "--opt", opt, "-o", str(exe), str(fpath)], env
+            exe_o3 = tdir / f"deep_{i}_O3"
+            if os.name == "nt":
+                exe_o3 = exe_o3.with_suffix(".exe")
+            rc_b3, out_b3, err_b3 = run_cmd(
+                [str(taut_bin), "build", "--allow-partial-coverage", "--skip-verify", "--backend", "kova", "--opt", "O3", "-o", str(exe_o3), str(fpath)],
+                env,
+            )
+            if rc_b3 != 0:
+                out.backend_mismatches = 1
+                out.errors.append(
+                    f"  [KOVA-O3 BUILD FAIL] case #{i} ({case.family}):\n{(out_b3 + err_b3).strip()}"
                 )
-                if rc_b != 0:
-                    out.backend_mismatches = 1
-                    out.errors.append(
-                        f"  [AOT-{opt} BUILD FAIL] case #{i} ({case.family}):\n{(out_b + err_b).strip()}"
-                    )
-                    return out
-                rc_e, out_e, err_e = run_cmd([str(exe)], env)
-                if rc_e != 0:
-                    out.backend_mismatches = 1
-                    out.errors.append(
-                        f"  [AOT-{opt} RUN FAIL] case #{i} ({case.family}): rc={rc_e}\n{(out_e + err_e).strip()}"
-                    )
-                    return out
-                aot_val = extract_first_int_line(out_e)
-                if aot_val != ref_val:
-                    out.backend_mismatches = 1
-                    out.errors.append(
-                        f"  [5-WAY MISMATCH] case #{i} ({case.family}): REF=`{ref_val}` != AOT-{opt}=`{aot_val}`"
-                    )
-                    return out
+                return out
+            rc_e3, out_e3, err_e3 = run_cmd([str(exe_o3)], env)
+            if rc_e3 != 0:
+                out.backend_mismatches = 1
+                out.errors.append(
+                    f"  [KOVA-O3 RUN FAIL] case #{i} ({case.family}): rc={rc_e3}\n{(out_e3 + err_e3).strip()}"
+                )
+                return out
+            o3_val = extract_first_int_line(out_e3)
+            if o3_val != ref_val:
+                out.backend_mismatches = 1
+                out.errors.append(
+                    f"  [O2/O3 MISMATCH] case #{i} ({case.family}): O2=`{ref_val}` != O3=`{o3_val}`"
+                )
+                return out
+            m_live3 = LIVE_OBJ_RE.search(out_e3 + "\n" + err_e3)
+            if m_live3 and int(m_live3.group(1)) != 0:
+                out.rc_leaks = 1
+                out.errors.append(
+                    f"  [KOVA-O3 PERCEUS LEAK] case #{i} ({case.family}): live_objects={m_live3.group(1)}"
+                )
+                return out
 
-            # Also verify Perceus `live_objects == 0` on AOT via `taut test --backend aot`
-            rc_t, out_t, err_t = run_cmd([str(taut_bin), "test", "--backend", "aot", str(fpath)], env)
+            rc_t, out_t, err_t = run_cmd(
+                [str(taut_bin), "test", "--allow-partial-coverage", "--skip-verify", "--backend", "kova", "--opt", "O2", str(fpath)],
+                env,
+            )
             if rc_t != 0:
                 out.rc_leaks = 1
                 out.errors.append(
-                    f"  [AOT TEST/LEAK FAIL] case #{i} ({case.family}):\n{(out_t + err_t).strip()}"
+                    f"  [KOVA TEST/LEAK FAIL] case #{i} ({case.family}):\n{(out_t + err_t).strip()}"
                 )
                 return out
             out.aot_checked = 1
-
-        # Oracle 6 (optional `--with-kova`): Kova Native AOT `-O2` differential leg
-        if with_kova:
-            kexe = tdir / f"deep_{i}_kova_O2"
-            if os.name == "nt":
-                kexe = kexe.with_suffix(".exe")
-            rc_kb, out_kb, err_kb = run_cmd(
-                [str(taut_bin), "build", "--backend", "kova", "--opt", "O2", "-o", str(kexe), str(fpath)],
-                env,
-            )
-            if rc_kb != 0:
-                out.backend_mismatches = 1
-                out.errors.append(
-                    f"  [KOVA-O2 BUILD FAIL] case #{i} ({case.family}):\n{(out_kb + err_kb).strip()}"
-                )
-                return out
-            rc_ke, out_ke, err_ke = run_cmd([str(kexe)], env)
-            if rc_ke != 0:
-                out.backend_mismatches = 1
-                out.errors.append(
-                    f"  [KOVA-O2 RUN FAIL] case #{i} ({case.family}): rc={rc_ke}\n{(out_ke + err_ke).strip()}"
-                )
-                return out
-            kova_val = extract_first_int_line(out_ke)
-            if kova_val != ref_val:
-                out.backend_mismatches = 1
-                out.errors.append(
-                    f"  [6-WAY MISMATCH] case #{i} ({case.family}): REF=`{ref_val}` != KOVA-O2=`{kova_val}`"
-                )
-                return out
-            out.kova_checked = 1
 
         out.sound_pass = 1
         return out

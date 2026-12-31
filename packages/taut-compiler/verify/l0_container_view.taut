@@ -62,7 +62,8 @@ impl ViewVal {
         if self.kind == ViewValKind.VvConst && b.kind == ViewValKind.VvConst {
             return if self.text == b.text { ViewCmpStatus.VcEqual } else { ViewCmpStatus.VcNotEq }
         }
-        let va = self.as_var() ?? return ViewCmpStatus.VcUnknown; let vb = b.as_var() ?? return ViewCmpStatus.VcUnknown
+        let va = self.as_var() ?? return ViewCmpStatus.VcUnknown
+        let vb = b.as_var() ?? return ViewCmpStatus.VcUnknown
         if va == vb { ViewCmpStatus.VcEqual } else if env.ext.views.has_ne(va, vb) { ViewCmpStatus.VcNotEq } else { ViewCmpStatus.VcUnknown }
     }
 }
@@ -109,7 +110,8 @@ impl ContainerViewState {
         if !key.is_empty() && !list_has_text(self.invalidated, key) { self.invalidated.push(key) }
     }
     pure fn unmark_invalidated(inout self, key Text) {
-        var kept List[Text] = []; var k = 0
+        var kept List[Text] = []
+        var k = 0
         while k < self.invalidated.len() {
             if self.invalidated[k] != key { kept.push(self.invalidated[k]) }
             k = v_inc(k)
@@ -137,12 +139,14 @@ impl ContainerViewState {
         self.entries.push(entry)
     }
     pure fn invalidate(inout self, key Text) {
-        var kept List[ContainerViewEntry] = []; var i = 0
+        var kept List[ContainerViewEntry] = []
+        var i = 0
         while i < self.entries.len() {
             if !env_key_overlaps(self.entries[i].key, key) { kept.push(self.entries[i]) }
             i = v_inc(i)
         }
-        self.entries = kept; self.mark_inv(key)
+        self.entries = kept
+        self.mark_inv(key)
     }
     pure fn add_ne(inout self, a Text, b Text) {
         if a.is_empty() || b.is_empty() || a == b || self.ne.len() >= 32 || self.has_ne(a, b) { return }
@@ -150,7 +154,9 @@ impl ContainerViewState {
     }
     pure fn has_ne(self, a Text, b Text) bool {
         if a.is_empty() || b.is_empty() || a == b { return false }
-        let lo = if a < b { a } else { b }; let hi = if a < b { b } else { a }; var i = 0
+        let lo = if a < b { a } else { b }
+        let hi = if a < b { b } else { a }
+        var i = 0
         while i < self.ne.len() {
             if self.ne[i].a == lo && self.ne[i].b == hi { return true }
             i = v_inc(i)
@@ -162,7 +168,8 @@ impl ContainerViewState {
         if own { self.mark_inv(tgt) }
         if self.ne.len() == 0 && self.entries.len() == 0 { return }
         if (own || nested) && self.ne.len() > 0 {
-            var kn List[ViewNePair] = []; var i = 0
+            var kn List[ViewNePair] = []
+            var i = 0
             while i < self.ne.len() {
                 let p = self.ne[i]
                 if !key_hit_fast(p.a, tgt, own, nested) && !key_hit_fast(p.b, tgt, own, nested) { kn.push(p) }
@@ -171,7 +178,8 @@ impl ContainerViewState {
             self.ne = kn
         }
         if self.entries.len() > 0 {
-            var ke List[ContainerViewEntry] = []; var i = 0
+            var ke List[ContainerViewEntry] = []
+            var i = 0
             let n_e = self.entries.len()
             while i < n_e && i < self.entries.len() {
                 let e = self.entries[i]
@@ -203,11 +211,15 @@ impl ContainerViewState {
         if self.entries.len() == 0 && other.entries.len() == 0 {
             return ContainerViewState { entries = [], ne, invalidated = inv }
         }
-        var ks List[Text] = []; var ims List[bool] = []
-        collect_keys(self.entries, ks, ims); collect_keys(other.entries, ks, ims)
-        var out List[ContainerViewEntry] = []; var i = 0
+        var ks List[Text] = []
+        var ims List[bool] = []
+        collect_keys(self.entries, ks, ims)
+        collect_keys(other.entries, ks, ims)
+        var out List[ContainerViewEntry] = []
+        var i = 0
         while i < ks.len() && i < ims.len() {
-            let k = ks[i]; let im = ims[i]
+            let k = ks[i]
+            let im = ims[i]
             if !text_list_hits_key(inv, k) {
                 let dl = if im { LinExpr.constant(0) } else { LinExpr.var_term(old_len_sym(k)) }
                 let d = ContainerViewEntry.mk(k, im, false, dl, [])
@@ -253,12 +265,14 @@ pure fn vv_hits_any(v ViewVal, targets List[Text]) bool {
     false
 }
 pure fn scrub_entry(e ContainerViewEntry, targets List[Text]) ContainerViewEntry {
-    var ops List[ViewOp] = []; var i = 0
+    var ops List[ViewOp] = []
+    var i = 0
     while i < e.ops.len() {
         let op = e.ops[i]
         let n = if vv_hits_any(op.key, targets) { ViewOp { kind = ViewOpKind.VoUnknown, key = ViewVal.unk(), val = ViewVal.unk() } }
         else if vv_hits_any(op.val, targets) { ViewOp { kind = op.kind, key = op.key, val = ViewVal.unk() } } else { op }
-        ops.push(n); i = v_inc(i)
+        ops.push(n)
+        i = v_inc(i)
     }
     e.with_ops(e.cur_len_lin, ops)
 }
@@ -266,9 +280,12 @@ pure fn join_entry(a ContainerViewEntry, b ContainerViewEntry) Option[ContainerV
     if a.is_map != b.is_map || a.origin != b.origin || a.fresh != b.fresh { return None }
     if !a.is_map && !lin_eq_exact(a.cur_len_lin, b.cur_len_lin) { return None }
     if a.ops.len() == b.ops.len() {
-        var ops List[ViewOp] = []; var ok = true; var i = 0
+        var ops List[ViewOp] = []
+        var ok = true
+        var i = 0
         while i < a.ops.len() {
-            let oa = a.ops[i]; let ob = b.ops[i]
+            let oa = a.ops[i]
+            let ob = b.ops[i]
             if oa.kind.tag() != ob.kind.tag() {
                 ok = false
                 break
@@ -277,7 +294,10 @@ pure fn join_entry(a ContainerViewEntry, b ContainerViewEntry) Option[ContainerV
             match oa.kind {
                 ViewOpKind.VoPush => ops.push(ViewOp { kind = ViewOpKind.VoPush, key = ViewVal.unk(), val = jv })
                 ViewOpKind.VoPop | ViewOpKind.VoUnknown => ops.push(oa)
-                ViewOpKind.VoRemove => if oa.key.exact_eq(ob.key) { ops.push(oa) } else { ok = false; break }
+                ViewOpKind.VoRemove => if oa.key.exact_eq(ob.key) { ops.push(oa) } else {
+                    ok = false
+                    break
+                }
                 ViewOpKind.VoSet => if oa.key.exact_eq(ob.key) { ops.push(ViewOp { kind = ViewOpKind.VoSet, key = oa.key, val = jv }) }
                 else if !a.is_map {
                     ops.push(ViewOp { kind = ViewOpKind.VoSet, key = oa.key, val = ViewVal.unk() })
@@ -299,7 +319,8 @@ pure fn join_entry(a ContainerViewEntry, b ContainerViewEntry) Option[ContainerV
 
 impl L0Env {
     pure fn with_old_len_nonneg(self, lin LinExpr) L0Env {
-        var out = self.clone_env(); var i = 0
+        var out = self.clone_env()
+        var i = 0
         while i < lin.terms.len() {
             let nm = lin.terms[i].name
             if nm.starts_with("old(len(") && out.get(nm).is_top() { out.set(nm, Interval.alloc_len()) }
@@ -308,7 +329,9 @@ impl L0Env {
         out
     }
     pure fn old_state_env(self) L0Env {
-        var out = self.empty_preserving_raw_flags(); out.ext.non_int_vars = self.ext.non_int_vars; out
+        var out = self.empty_preserving_raw_flags()
+        out.ext.non_int_vars = self.ext.non_int_vars
+        out
     }
 }
 
@@ -330,7 +353,8 @@ pure fn lin_diff_sign(diff LinExpr, env L0Env) int {
         }
         None => {}
     }
-    let e = env.with_old_len_nonneg(diff); let div = diff.eval_interval(e)
+    let e = env.with_old_len_nonneg(diff)
+    let div = diff.eval_interval(e)
     if !div.empty {
         if div.lo == 0 && div.hi == 0 { return 2 }
         if div.hi < 0 { return -1 }
@@ -341,12 +365,14 @@ pure fn lin_diff_sign(diff LinExpr, env L0Env) int {
 
 impl LinExpr {
     pure fn math_ge(self, min_c int, env L0Env) bool {
-        let e = env.with_old_len_nonneg(self); let iv = self.eval_interval(e)
+        let e = env.with_old_len_nonneg(self)
+        let iv = self.eval_interval(e)
         if !iv.empty && iv.lo >= min_c { return true }
         if self.const_val < min_c { return false }
         var i = 0
         while i < self.terms.len() {
-            let t = self.terms[i]; let tiv = e.get(t.name)
+            let t = self.terms[i]
+            let tiv = e.get(t.name)
             if tiv.empty || (t.coeff > 0 && tiv.lo < 0) || (t.coeff < 0 && tiv.hi > 0) { return false }
             i = v_inc(i)
         }
@@ -387,7 +413,8 @@ impl LinExpr {
 pure fn snap_vv(a syntax.AstArena, eid syntax.ExprId, env L0Env, d int) ViewVal {
     if d > 12 || !eid.is_some() { return ViewVal.unk() }
     match eval_const_int_in_env(a, eid, env, v_inc(d)) { Some(c) => { return ViewVal.of_lin(LinExpr.constant(c)) }, None => {} }
-    let en = arena_get_expr(a, eid) ?? return ViewVal.unk(); let k = en.kind.tag()
+    let en = arena_get_expr(a, eid) ?? return ViewVal.unk()
+    let k = en.kind.tag()
     if k == syntax.ExprKind.ExStr.tag() { return ViewVal.of_tag(ViewValKind.VvConst, "\"" ++ en.text) }
     if k == syntax.ExprKind.ExBool.tag() { return ViewVal.of_tag(ViewValKind.VvConst, "#" ++ en.text) }
     if k == syntax.ExprKind.ExInt.tag() {
@@ -416,7 +443,8 @@ pure fn step_view(
     if d > 12 || b.ops.len() >= MAX_CONTAINER_VIEW_OPS { return None }
     var ops = b.ops
     if op == "set" && args.len() == 2 || (b.is_map && op == "insert" && args.len() == 2) {
-        ops.push(ViewOp { kind = ViewOpKind.VoSet, key = snap_vv(a, args[0], e, v_inc(d)), val = snap_vv(a, args[1], e, v_inc(d)) }); return Some(b.with_ops(b.cur_len_lin, ops))
+        ops.push(ViewOp { kind = ViewOpKind.VoSet, key = snap_vv(a, args[0], e, v_inc(d)), val = snap_vv(a, args[1], e, v_inc(d)) })
+        return Some(b.with_ops(b.cur_len_lin, ops))
     }
     if b.is_map {
         if op.match("remove" | "delete") && args.len() == 1 {
@@ -427,11 +455,13 @@ pure fn step_view(
     }
     if op == "push" && args.len() == 1 {
         let nl = b.cur_len_lin.add(LinExpr.constant(1)) ?? return None
-        ops.push(ViewOp { kind = ViewOpKind.VoPush, key = ViewVal.unk(), val = snap_vv(a, args[0], e, v_inc(d)) }); return Some(b.with_ops(nl, ops))
+        ops.push(ViewOp { kind = ViewOpKind.VoPush, key = ViewVal.unk(), val = snap_vv(a, args[0], e, v_inc(d)) })
+        return Some(b.with_ops(nl, ops))
     }
     if op == "pop" && args.len() == 0 && (plo >= 1 || b.cur_len_lin.math_ge(1, e)) {
         let nl = b.cur_len_lin.sub(LinExpr.constant(1)) ?? return None
-        ops.push(ViewOp { kind = ViewOpKind.VoPop, key = ViewVal.unk(), val = ViewVal.unk() }); return Some(b.with_ops(nl, ops))
+        ops.push(ViewOp { kind = ViewOpKind.VoPop, key = ViewVal.unk(), val = ViewVal.unk() })
+        return Some(b.with_ops(nl, ops))
     }
     None
 }
@@ -449,7 +479,8 @@ pure fn resolve_view_expr(
     d int
 ) Option[ContainerViewEntry] {
     if d > 12 || !eid.is_some() { return None }
-    let en = arena_get_expr(a, eid) ?? return None; let k = en.kind.tag()
+    let en = arena_get_expr(a, eid) ?? return None
+    let k = en.kind.tag()
     if k == syntax.ExprKind.ExOld.tag() && en.args.len() == 1 {
         return resolve_view_expr(a, en.args[0], env.old_state_env(), im, v_inc(d))
     }
@@ -465,7 +496,8 @@ pure fn resolve_view_expr(
     }
     if !im && k == syntax.ExprKind.ExList.tag() {
         if en.args.len() > MAX_CONTAINER_VIEW_OPS { return None }
-        var ops List[ViewOp] = []; var i = 0
+        var ops List[ViewOp] = []
+        var i = 0
         while i < en.args.len() {
             ops.push(ViewOp { kind = ViewOpKind.VoPush, key = ViewVal.unk(), val = snap_vv(a, en.args[i], env, v_inc(d)) })
             i = v_inc(i)
@@ -479,7 +511,8 @@ pure fn resolve_view_expr(
         None => {
             if env.is_mutated(key) { return None }
             if im { return Some(ContainerViewEntry.mk(key, true, false, LinExpr.constant(0), [])) }
-            let lv = env.get_len(key); let is_r = key == "result" || key.starts_with("result.")
+            let lv = env.get_len(key)
+            let is_r = key == "result" || key.starts_with("result.")
                 || key.starts_with("result[")
             let il = env.get_sym_len_lin(key) ?? (if lv.is_point() && (is_r || !env.has_binding(key_root_ident(key))) { LinExpr.constant(lv.lo) } else if is_r { return None } else { LinExpr.var_term(old_len_sym(key)) })
             Some(ContainerViewEntry.mk(key, false, false, il, []))
@@ -546,7 +579,8 @@ pure fn container_len_to_lin(a syntax.AstArena, eid syntax.ExprId, env L0Env, d 
 
 pure fn refine_container_view_cond(a syntax.AstArena, l syntax.ExprId, r syntax.ExprId, op u8, inout env L0Env) {
     if op == syntax.BinOpKind.BinNe.tag() || op == syntax.BinOpKind.BinEq.tag() {
-        let lk = expr_arr_key_in_env(a, l, env) ?? return; let rk = expr_arr_key_in_env(a, r, env) ?? return
+        let lk = expr_arr_key_in_env(a, l, env) ?? return
+        let rk = expr_arr_key_in_env(a, r, env) ?? return
         if op == syntax.BinOpKind.BinNe.tag() { env.ext.views.add_ne(lk, rk) } else if env.ext.views.has_ne(lk, rk) { env.unreachable = true }
         return
     }
@@ -557,7 +591,8 @@ pure fn refine_container_view_cond(a syntax.AstArena, l syntax.ExprId, r syntax.
     let rt = rlin.single_term() ?? return
     if rt.coeff != 1 { return }
     let md = v_checked_add(rlin.const_val, if op == syntax.BinOpKind.BinLt.tag() || op == syntax.BinOpKind.BinGt.tag() { -1 } else { 0 }) ?? return
-    env.add_rel_le(iname, rt.name, md); env.add_local_rel_le(iname, rt.name, md)
+    env.add_rel_le(iname, rt.name, md)
+    env.add_local_rel_le(iname, rt.name, md)
 }
 
 @ffi.repr(u8)
@@ -570,9 +605,11 @@ pure fn eval_entry_lookup(e ContainerViewEntry, q ViewVal, env L0Env) LookupRes 
     let u = lk(LookupKind.LkUnk, ViewVal.unk())
     if e.is_map { if q.is_unk() { return u } } else if q.kind != ViewValKind.VvLin
         || !q.lin.math_ge(0, env) { return u }
-    var cl = e.cur_len_lin; var i = e.ops.len()
+    var cl = e.cur_len_lin
+    var i = e.ops.len()
     while i > 0 {
-        let idx = v_dec(i); let op = e.ops[idx]
+        let idx = v_dec(i)
+        let op = e.ops[idx]
         match op.kind {
             ViewOpKind.VoSet | ViewOpKind.VoRemove => {
                 if op.kind == ViewOpKind.VoRemove && !e.is_map { return u }
@@ -605,7 +642,8 @@ pure fn eval_entry_lookup(e ContainerViewEntry, q ViewVal, env L0Env) LookupRes 
 
 pure fn eval_lookup_expr(a syntax.AstArena, eid syntax.ExprId, se L0Env, pe L0Env, im bool, d int) LookupRes {
     if d > 16 || !eid.is_some() { return lk(LookupKind.LkUnk, ViewVal.unk()) }
-    let u = lk(LookupKind.LkUnk, ViewVal.unk()); let en = arena_get_expr(a, eid) ?? return u
+    let u = lk(LookupKind.LkUnk, ViewVal.unk())
+    let en = arena_get_expr(a, eid) ?? return u
     if en.kind.tag() == syntax.ExprKind.ExOld.tag() && en.args.len() == 1 {
         return eval_lookup_expr(a, en.args[0], se.old_state_env(), pe, im, v_inc(d))
     }
@@ -631,7 +669,8 @@ pure fn eval_lookup_expr(a syntax.AstArena, eid syntax.ExprId, se L0Env, pe L0En
             None => {}
         }
     }
-    let v = snap_vv(a, eid, se, 0); if v.is_unk() { u } else { lk(LookupKind.LkVal, v) }
+    let v = snap_vv(a, eid, se, 0)
+    if v.is_unk() { u } else { lk(LookupKind.LkVal, v) }
 }
 
 pure fn expr_has_seq_elem(a syntax.AstArena, eid syntax.ExprId, d int) bool {
@@ -670,7 +709,8 @@ impl L0Verifier {
             env.ext.views.invalidate(nm)
             return
         }
-        let n_m = is_ctor_new(a, en, "Map"); let n_s = en.kind.tag() == syntax.ExprKind.ExList.tag()
+        let n_m = is_ctor_new(a, en, "Map")
+        let n_s = en.kind.tag() == syntax.ExprKind.ExList.tag()
             || is_ctor_new(a, en, "Bytes")
         let sk = expr_arr_key_in_env(a, eid, env) ?? ""
         if !n_m && !n_s && (sk.is_empty() || sk == nm) { return }
@@ -696,9 +736,12 @@ impl L0Verifier {
     ) {
         let en = arena_get_expr(a, eid) ?? return
         if en.kind.tag() != syntax.ExprKind.ExMethodCall.tag() { return }
-        let key = expr_arr_key_in_env(a, en.lhs, env) ?? return; let im = own == "Map" || pre.get_e(key, true).is_some()
+        let key = expr_arr_key_in_env(a, en.lhs, env) ?? return
+        let im = own == "Map" || pre.get_e(key, true).is_some()
         if en.text == "clear" && en.args.len() == 0 {
-            env.ext.views.set_e(ContainerViewEntry.mk(key, im, true, LinExpr.constant(0), [])); if !im { env.set_sym_len_lin(key, LinExpr.constant(0)) }; return
+            env.ext.views.set_e(ContainerViewEntry.mk(key, im, true, LinExpr.constant(0), []))
+            if !im { env.set_sym_len_lin(key, LinExpr.constant(0)) }
+            return
         }
         if pre.is_inv(key) {
             if im { env.ext.views.invalidate(key) }
@@ -738,11 +781,18 @@ impl L0Verifier {
     pure fn snapshot_ret_container_view(self, a syntax.AstArena, ret syntax.ExprId, src L0Env, inout dst L0Env) {
         if !ret.is_some() { return }
         self.snapshot_ret_span_snapshot(a, ret, src, dst)
-        match resolve_view_expr(a, ret, src, false, 0) { Some(sv) => { dst.ext.views.set_e(sv.rebind("result")); dst.set_sym_len_lin("result", sv.cur_len_lin) }, None => {} }
+        match resolve_view_expr(a, ret, src, false, 0) {
+            Some(sv) => {
+                dst.ext.views.set_e(sv.rebind("result"))
+                dst.set_sym_len_lin("result", sv.cur_len_lin)
+            },
+            None => {}
+        }
         match resolve_view_expr(a, ret, src, true, 0) { Some(mv) => dst.ext.views.set_e(mv.rebind("result")), None => {} }
     }
     pure fn index_proved_via_container_view(self, a syntax.AstArena, idx syntax.ExprId, arr Text, env L0Env) bool {
-        let sv = env.ext.views.get_e(arr, false) ?? return false; let il = expr_to_lin(a, idx, env, None, false, 0) ?? return false
+        let sv = env.ext.views.get_e(arr, false) ?? return false
+        let il = expr_to_lin(a, idx, env, None, false, 0) ?? return false
         il.math_ge(0, env) && il.proved_lt(sv.cur_len_lin, env)
     }
     pure fn verify_container_view_pred(
@@ -761,7 +811,8 @@ impl L0Verifier {
         let eq = op == syntax.BinOpKind.BinEq.tag()
         match cmp_lookup(eval_lookup_expr(a, l, env, env, true, 0), eval_lookup_expr(a, r, env, env, true, 0), env, eq, "Map view") { Some(res) => { return Some(res) }, None => {} }
         if expr_has_seq_elem(a, l, 0) || expr_has_seq_elem(a, r, 0) {
-            let la = eval_lookup_expr(a, l, env, env, false, 0); let lb = eval_lookup_expr(a, r, env, env, false, 0)
+            let la = eval_lookup_expr(a, l, env, env, false, 0)
+            let lb = eval_lookup_expr(a, r, env, env, false, 0)
             return cmp_lookup(la, lb, env, eq, "Seq view")
         }
         None
@@ -957,7 +1008,7 @@ impl L0Verifier {
         match arena_get_expr(arena, ant_eid) {
             Some(an) => if an.kind.tag() == syntax.ExprKind.ExBinary.tag()
                 && ((ant_pol && an.bin_op.tag() == syntax.BinOpKind.BinOr.tag())
-                || (!ant_pol && an.bin_op.tag() == syntax.BinOpKind.BinAnd.tag())) {
+                    || (!ant_pol && an.bin_op.tag() == syntax.BinOpKind.BinAnd.tag())) {
                 let r1 = self.verify_implication_parts(
                     arena,
                     an.lhs,

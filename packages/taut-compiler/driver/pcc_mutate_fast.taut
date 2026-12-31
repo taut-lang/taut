@@ -821,15 +821,34 @@ impl PccMutateFast {
     pure fn build_rec_probes(n_fields int) List[List[int]] {
         var out List[List[int]] = []
         if n_fields == 2 {
-            out.push([2, 1]); out.push([1, 2]); out.push([0, 5]); out.push([5, 0])
-            out.push([10, 2]); out.push([7, 7]); out.push([-2, 5]); out.push([5, -2])
-            out.push([100, 1]); out.push([0, 0])
+            out.push([2, 1])
+            out.push([1, 2])
+            out.push([0, 5])
+            out.push([5, 0])
+            out.push([10, 2])
+            out.push([7, 7])
+            out.push([-2, 5])
+            out.push([5, -2])
+            out.push([100, 1])
+            out.push([0, 0])
         } else if n_fields == 3 {
-            out.push([2, 1, 2]); out.push([1, 2, 2]); out.push([5, 2, 2]); out.push([0, 3, 2])
-            out.push([7, 3, 2]); out.push([3, 1, 3]); out.push([5, 2, 1]); out.push([10, 4, 2])
-            out.push([100, 1, 2]); out.push([-2, 5, 2]); out.push([5, -2, 2]); out.push([0, 0, 2])
+            out.push([2, 1, 2])
+            out.push([1, 2, 2])
+            out.push([5, 2, 2])
+            out.push([0, 3, 2])
+            out.push([7, 3, 2])
+            out.push([3, 1, 3])
+            out.push([5, 2, 1])
+            out.push([10, 4, 2])
+            out.push([100, 1, 2])
+            out.push([-2, 5, 2])
+            out.push([5, -2, 2])
+            out.push([0, 0, 2])
         } else if n_fields == 4 {
-            out.push([3, 1, 2, 3]); out.push([5, 2, 1, 3]); out.push([1, 2, 3, 3]); out.push([7, 0, 4, 3])
+            out.push([3, 1, 2, 3])
+            out.push([5, 2, 1, 3])
+            out.push([1, 2, 3, 3])
+            out.push([7, 0, 4, 3])
         }
         out
     }
@@ -948,8 +967,8 @@ impl PccMutateFast {
                             if PccMutateFast.any_clause_false(arena, enss, post_bds, old_bds, [], []) {
                                 return Some(
                                     "concrete ensures counterexample on "
-                                    ++ PccMutateFast.format_record_vals(rec, rv)
-                                    ++ " -> " ++ PccMutateFast.format_record_vals(rec, ev.rec_out)
+                                        ++ PccMutateFast.format_record_vals(rec, rv)
+                                        ++ " -> " ++ PccMutateFast.format_record_vals(rec, ev.rec_out)
                                 )
                             }
                         }
@@ -986,7 +1005,7 @@ impl PccMutateFast {
                             if PccMutateFast.any_clause_false_mode(arena, enss, old_bds, old_bds, ev.list_out, lv, val_ret_l) {
                                 return Some(
                                     "concrete ensures counterexample on " ++ PccMutateFast.format_int_list(lv)
-                                    ++ " -> " ++ PccMutateFast.format_int_list(ev.list_out)
+                                        ++ " -> " ++ PccMutateFast.format_int_list(ev.list_out)
                                 )
                             }
                         }
@@ -1049,7 +1068,9 @@ impl PccMutateFast {
                         while bi < len(ofn.params) && bi < len(pvals) {
                             bds.push((ofn.params[bi].name, pvals[bi]))
                             if bi > 0 { ib.push(", ") }
-                            ib.push(ofn.params[bi].name); ib.push("="); ib.push_int(pvals[bi])
+                            ib.push(ofn.params[bi].name)
+                            ib.push("=")
+                            ib.push_int(pvals[bi])
                             bi = d_inc(bi)
                         }
                         if PccCexFinder.check_all_requires(arena, reqs, bds) {

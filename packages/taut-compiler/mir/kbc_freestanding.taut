@@ -1031,13 +1031,13 @@ pure fn mir_check_freestanding_target_ty(
                 if !allow_f32 {
                     return Err(
                         "freestanding 32-bit target `" ++ target_triple
-                        ++ "` forbids unsupported f32 type/op in `" ++ fn_name ++ "`"
+                            ++ "` forbids unsupported f32 type/op in `" ++ fn_name ++ "`"
                     )
                 }
             } else if !allow_f64 {
                 return Err(
                     "freestanding 32-bit target `" ++ target_triple
-                    ++ "` forbids unsupported f64 type/op in `" ++ fn_name ++ "`"
+                        ++ "` forbids unsupported f64 type/op in `" ++ fn_name ++ "`"
                 )
             }
             Ok(true)
@@ -1046,7 +1046,7 @@ pure fn mir_check_freestanding_target_ty(
             if ty.is_v128() && kbc_target_ptr_bytes(target_triple) == 4 {
                 return Err(
                     "freestanding 32-bit target `" ++ target_triple
-                    ++ "` forbids unsupported v128 SIMD type in `" ++ fn_name ++ "`"
+                        ++ "` forbids unsupported v128 SIMD type in `" ++ fn_name ++ "`"
                 )
             }
             Ok(true)
@@ -1080,7 +1080,7 @@ pub pure fn kbc_verify_wire_tag_entry(kind Text, actual int, expected int, name 
     if actual != expected {
         return Err(
             "KBC wire schema drift (" ++ kind ++ " `" ++ name ++ "`): emitted tag "
-            ++ text.from_int(actual) ++ ", canonical tag is " ++ text.from_int(expected)
+                ++ text.from_int(actual) ++ ", canonical tag is " ++ text.from_int(expected)
         )
     }
     Ok(1)
@@ -1122,13 +1122,13 @@ pub pure fn kbc_verify_mir_wire_schema_parity(expected_schema_id Text, expected_
     if expected_schema_id != KBC_WIRE_SCHEMA_ID {
         return Err(
             "KBC wire schema ID drift: expected `" ++ expected_schema_id
-            ++ "`, canonical is `" ++ KBC_WIRE_SCHEMA_ID ++ "`"
+                ++ "`, canonical is `" ++ KBC_WIRE_SCHEMA_ID ++ "`"
         )
     }
     if expected_sha256 != KBC_WIRE_SCHEMA_SHA256 {
         return Err(
             "KBC wire schema digest drift: expected `" ++ expected_sha256
-            ++ "`, canonical is `" ++ KBC_WIRE_SCHEMA_SHA256 ++ "`"
+                ++ "`, canonical is `" ++ KBC_WIRE_SCHEMA_SHA256 ++ "`"
         )
     }
     let n_hdr = kbc_verify_wire_table_list("header", [

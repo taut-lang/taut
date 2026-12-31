@@ -397,7 +397,7 @@ pure fn p3_parse_atom(
             KernelErr.new(
                 InvalidFormat,
                 "negative integer literal `-" ++ nxt
-                ++ "` is not a valid unbounded `Nat` (truncated subtraction satisfies `0 - 1 == 0`)"
+                    ++ "` is not a valid unbounded `Nat` (truncated subtraction satisfies `0 - 1 == 0`)"
             )
         )
     }

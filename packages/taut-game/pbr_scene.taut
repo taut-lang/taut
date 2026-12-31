@@ -81,7 +81,7 @@ physics.px.len() == physics.py.len() && physics.px.len() == physics.pz.len() &&
 physics.px.len() == physics.vx.len() && physics.px.len() == physics.vy.len() &&
 physics.px.len() == physics.vz.len() && physics.px.len() == physics.inv_mass.len() &&
 physics.px.len() == physics.radius.len()
-ensures match result { Ok(out) => out.width == width && out.height == height, Err(_) => true }
+    ensures match result { Ok(out) => out.width == width && out.height == height, Err(_) => true }
 {
     if width > 16384 || height > 16384 {
         return Err("PBR framebuffer dimensions exceed 16K limit")

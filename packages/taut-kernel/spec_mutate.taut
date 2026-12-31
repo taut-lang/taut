@@ -461,7 +461,7 @@ record FnBodySpan {
     pub body_start_line int
     pub ret_is_int      bool
     pub ret_is_bool     bool
-    where decl_start >= 0 && contract_start >= decl_start && body_start >= contract_start
+        where decl_start >= 0 && contract_start >= decl_start && body_start >= contract_start
         && body_end >= body_start && body_start_line >= 1
 }
 
@@ -603,8 +603,8 @@ pure fn find_ensures_fn_bodies(src Text) List[FnBodySpan] {
                         let (after_blk, blk_nls) = skip_balanced(src, h, 123, 125)
                         if in_clause
                             && (is_contract_brace_continuation(src, after_blk)
-                            || prev_hdr_word == "else"
-                            || prev_hdr_word == "match")
+                                || prev_hdr_word == "else"
+                                || prev_hdr_word == "match")
                         {
                             cur_line = sum2_capped(cur_line, blk_nls)
                             h = if after_blk >= 0 { after_blk } else { 0 }
@@ -724,7 +724,7 @@ impl SpecMutant {
 
 pub record SpecMutator {
     pub max_mutants_per_fn int
-    where max_mutants_per_fn >= 1
+        where max_mutants_per_fn >= 1
 }
 
 pure fn expr_can_precede_binary_op(prev_sig int, prev_word Text) bool {

@@ -323,7 +323,10 @@ pure fn pobj_rewrite_unit_link_clean_prefixed(
     }
     var out = Bytes.with_capacity(buf.len())
     // Header (16 bytes) + module name
-    out.push(75u8); out.push(66u8); out.push(67u8); out.push(0u8)
+    out.push(75u8)
+    out.push(66u8)
+    out.push(67u8)
+    out.push(0u8)
     pobj_push_u32_le(out, mir.KBC_VERSION_VAL)
     pobj_push_u32_le(out, unit.flags)
     pobj_push_u32_le(out, unit.fns.len())
@@ -483,13 +486,13 @@ impl PkgObjCache {
     pure fn sidecar_seal(rec PkgObjMetaRecord) Text {
         crypto.crypto_sha256_hex(
             PKG_OBJ_CACHE_SCHEMA
-            ++ "|k=" ++ rec.obj_key
-            ++ "|tgt=" ++ rec.target_triple
-            ++ "|opt=" ++ rec.opt_level
-            ++ "|kv=" ++ rec.kova_ver
-            ++ "|kbc=" ++ rec.pkg_kbc_sha256
-            ++ "|exp=" ++ rec.symbol_export_mode
-            ++ "|obj=" ++ rec.obj_sha256
+                ++ "|k=" ++ rec.obj_key
+                ++ "|tgt=" ++ rec.target_triple
+                ++ "|opt=" ++ rec.opt_level
+                ++ "|kv=" ++ rec.kova_ver
+                ++ "|kbc=" ++ rec.pkg_kbc_sha256
+                ++ "|exp=" ++ rec.symbol_export_mode
+                ++ "|obj=" ++ rec.obj_sha256
         )
     }
 
@@ -609,8 +612,8 @@ impl PkgObjCache {
                 } else {
                     let is_cli_rt = fe.name.match(
                         "taut_rt_save_args_abi" | "taut_rt_saved_argc_abi" | "taut_rt_saved_argv_abi"
-                        | "__mir_rc_stat_alloc" | "__mir_rc_stat_cow" | "__mir_rc_stat_free"
-                        | "__mir_maybe_print_stats"
+                            | "__mir_rc_stat_alloc" | "__mir_rc_stat_cow" | "__mir_rc_stat_free"
+                            | "__mir_maybe_print_stats"
                     )
                     let already = if is_cli_rt {
                         ui != cli_owner
@@ -846,11 +849,17 @@ impl PkgObjCache {
             var oi = 0
             while oi < obj_paths.len()
                 invariant oi >= 0
-            { objs.push(obj_paths[oi]); oi = d_inc(oi) }
+            {
+                objs.push(obj_paths[oi])
+                oi = d_inc(oi)
+            }
             var ci = 0
             while ci < c_objs.len()
                 invariant ci >= 0
-            { objs.push(c_objs[ci]); ci = d_inc(ci) }
+            {
+                objs.push(c_objs[ci])
+                ci = d_inc(ci)
+            }
             let ar_res = LibArtifactLinker.archive_static_lib(objs, out_bin, target)
             if need_aux_dir { remove_temp_dir_best_effort(aux_dir) }
             discard ar_res?
@@ -866,7 +875,8 @@ impl PkgObjCache {
             []
         }
         if opts.lib_kind != BuildLibKind.LibShared && target == "x86_64-macos" {
-            cc_args.push("-arch"); cc_args.push("x86_64")
+            cc_args.push("-arch")
+            cc_args.push("x86_64")
         }
         CompanionBuildHelper.append_pre_obj_link_flags(cc_args, target, opts)
         CompanionBuildHelper.append_size_link_flags(cc_args, target, opts)
@@ -881,18 +891,28 @@ impl PkgObjCache {
             var ei = 0
             while ei < exp_args.len()
                 invariant ei >= 0
-            { cc_args.push(exp_args[ei]); ei = d_inc(ei) }
+            {
+                cc_args.push(exp_args[ei])
+                ei = d_inc(ei)
+            }
         }
         var oi = 0
         while oi < obj_paths.len()
             invariant oi >= 0
-        { cc_args.push(obj_paths[oi]); oi = d_inc(oi) }
+        {
+            cc_args.push(obj_paths[oi])
+            oi = d_inc(oi)
+        }
         var ci = 0
         while ci < c_objs.len()
             invariant ci >= 0
-        { cc_args.push(c_objs[ci]); ci = d_inc(ci) }
+        {
+            cc_args.push(c_objs[ci])
+            ci = d_inc(ci)
+        }
         CompanionBuildHelper.append_post_obj_link_flags_for_target(cc_args, target, opts)
-        cc_args.push("-o"); cc_args.push(out_bin)
+        cc_args.push("-o")
+        cc_args.push(out_bin)
         let link_res = match LinkRspHelper.spawn_cc_link(cc_bin, cc_args, target, aux_dir) {
             Ok(lr) => lr
             Err(e) => {

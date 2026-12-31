@@ -39,7 +39,7 @@ pub record TermNode {
 
 pub record TermArena {
     nodes List[TermNode]
-    where nodes.len() >= 1
+        where nodes.len() >= 1
 }
 
 impl TermArena {

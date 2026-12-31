@@ -166,7 +166,7 @@ impl Parser {
         ensures self.tokens.len() == old(self.tokens.len())
     {
         if !(self.at(TokKind.QuestionQuestion)
-            || (self.at(TokKind.Newline) && self.peek_non_nl().is_kind(TokKind.QuestionQuestion))) {
+                || (self.at(TokKind.Newline) && self.peek_non_nl().is_kind(TokKind.QuestionQuestion))) {
             return Ok(first)
         }
         var parts List[ExprId] = [first]
@@ -973,9 +973,9 @@ impl Parser {
                                 || tn.name == "unquote_ident"
                                 || tn.name.match(
                                 "int" | "i8" | "i16" | "i32" | "i64" | "isize"
-                                | "u8" | "byte" | "u16" | "u32" | "u64" | "usize"
-                                | "float" | "f16" | "bf16" | "f32" | "f64"
-                                | "bool" | "char"
+                                    | "u8" | "byte" | "u16" | "u32" | "u64" | "usize"
+                                    | "float" | "f16" | "bf16" | "f32" | "f64"
+                                    | "bool" | "char"
                             ) {
                                 saw_type_shape = true
                             } else {
@@ -1026,7 +1026,7 @@ impl Parser {
         // Lowercase value receivers (`a[i[j]].len()`, `a[CONST].len()`) NEVER take `[T]` before `.`!
         // Only uppercase type receivers (`Box[Int].new()`, `Box[Int] { ... }`) allow `.` or `{` after `[T]`.
         let valid_follow = !after_dot_cast && (after.is_kind(TokKind.LParen)
-            || (recv_is_upper && (after.is_kind(TokKind.Dot) || (!self.no_struct_lit && after.is_kind(TokKind.LBrace)))))
+                || (recv_is_upper && (after.is_kind(TokKind.Dot) || (!self.no_struct_lit && after.is_kind(TokKind.LBrace)))))
         if valid_follow && (recv_is_upper || saw_type_shape) {
             out_types = parsed_types
             out_gargs = parsed_gargs

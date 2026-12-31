@@ -252,10 +252,10 @@ impl KbcFnBuf {
             return Ok(self.emit(K_OP_PTR_ADD, K_FLAG_NONE, K_TY_PTR, 0, base_p, off_v, MK_A0_A1_VID))
         }
         let is_write = cname.match("__mir_mmio_write8" | "__mir_mmio_write32" | "__mir_mmio_write64"
-            | "__mir_ptr_write8" | "__mir_ptr_write32" | "__mir_ptr_write64")
+                | "__mir_ptr_write8" | "__mir_ptr_write32" | "__mir_ptr_write64")
         let is_read = cname.match(
             "__mir_mmio_read8" | "__mir_mmio_read32" | "__mir_mmio_read64"
-            | "__mir_ptr_read8" | "__mir_ptr_read32" | "__mir_ptr_read64"
+                | "__mir_ptr_read8" | "__mir_ptr_read32" | "__mir_ptr_read64"
         )
         if !is_write && !is_read {
             return Err("freestanding --no-runtime fail-closed: unknown freestanding intrinsic `" ++ cname ++ "`")
@@ -1027,12 +1027,12 @@ impl KbcEmitter {
 pure fn mir_is_hw_intrin_extern(name Text) bool {
     name.match(
         "__mir_aes_enc" | "__mir_aes_enc_last" | "__mir_aes_dec" | "__mir_aes_dec_last" | "__mir_aes_imc"
-        | "__mir_clmul_lo" | "__mir_clmul_hi" | "__mir_v128_load" | "__mir_v128_store"
-        | "__mir_v128_load_bytes" | "__mir_v128_store_bytes" | "__mir_v128_and" | "__mir_v128_or"
-        | "__mir_v128_xor" | "__mir_v128_from_u64x2" | "__mir_v128_lane_u64" | "__mir_clz" | "__mir_ctz"
-        | "__mir_popcnt" | "__mir_bitrev64" | "__mir_bswap" | "__mir_rotl" | "__mir_rotr"
-        | "__mir_fsqrt" | "__mir_fsqrt_nonneg" | "__mir_fabs" | "__mir_ffloor" | "__mir_fceil"
-        | "__mir_ftrunc" | "__mir_frint"
+            | "__mir_clmul_lo" | "__mir_clmul_hi" | "__mir_v128_load" | "__mir_v128_store"
+            | "__mir_v128_load_bytes" | "__mir_v128_store_bytes" | "__mir_v128_and" | "__mir_v128_or"
+            | "__mir_v128_xor" | "__mir_v128_from_u64x2" | "__mir_v128_lane_u64" | "__mir_clz" | "__mir_ctz"
+            | "__mir_popcnt" | "__mir_bitrev64" | "__mir_bswap" | "__mir_rotl" | "__mir_rotr"
+            | "__mir_fsqrt" | "__mir_fsqrt_nonneg" | "__mir_fabs" | "__mir_ffloor" | "__mir_fceil"
+            | "__mir_ftrunc" | "__mir_frint"
     )
 }
 

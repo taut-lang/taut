@@ -60,7 +60,7 @@ pub record ChainAuditReport {
     total_violations int
     steps            List[ChainStepReport]
     end_to_end       CompatReport
-    where version_count >= 0 && hop_count >= 0 && total_violations >= 0
+        where version_count >= 0 && hop_count >= 0 && total_violations >= 0
 }
 
 /// Verified 3-phase Expand-Backfill-Contract SQL migration plan.
@@ -74,7 +74,7 @@ pub record MigrationPlan {
     backfill_ops    int
     contract_ops    int
     sql_script      Text
-    where expand_ops >= 0 && backfill_ops >= 0 && contract_ops >= 0
+        where expand_ops >= 0 && backfill_ops >= 0 && contract_ops >= 0
 }
 
 /// Single tamper-evident SHA-256 hash-chained evolution deployment receipt.
@@ -87,7 +87,7 @@ pub record EvolutionLockEntry {
     violation_count  int
     prev_entry_sha256 Text
     entry_sha256     Text
-    where seq >= 1 && violation_count >= 0
+        where seq >= 1 && violation_count >= 0
 }
 
 /// Append-only SHA-256 hash-chained evolution ledger.

@@ -1346,12 +1346,12 @@ impl L0Verifier {
             let rroot = key_root_ident(rk_pair.0)
             if !lk_pair.1 && self.is_active_param(lroot)
                 && (lin_env.is_shadowed_inout(lroot)
-                || (!list_has_text(self.active_inout_params, lroot) && lin_env.is_mutated(lroot))) {
+                    || (!list_has_text(self.active_inout_params, lroot) && lin_env.is_mutated(lroot))) {
                 return None
             }
             if !rk_pair.1 && self.is_active_param(rroot)
                 && (lin_env.is_shadowed_inout(rroot)
-                || (!list_has_text(self.active_inout_params, rroot) && lin_env.is_mutated(rroot))) {
+                    || (!list_has_text(self.active_inout_params, rroot) && lin_env.is_mutated(rroot))) {
                 return None
             }
         }

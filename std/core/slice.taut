@@ -11,7 +11,7 @@ pub record Slice[T] {
     owner List[T]
     start int
     count int
-    where start >= 0 && count >= 0 && start + count <= len(owner)
+        where start >= 0 && count >= 0 && start + count <= len(owner)
 }
 
 impl[T] Slice[T] {

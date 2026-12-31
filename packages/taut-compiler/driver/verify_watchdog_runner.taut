@@ -364,19 +364,29 @@ impl CacheDuReport {
 
     pure fn format_human_impl(self) Text {
         let b = text.TextBuilder.new()
-        b.push("Cache root:  "); b.push_line(self.cache_root)
-        b.push("CoW store:   "); b.push_line(self.store_root)
+        b.push("Cache root:  ")
+        b.push_line(self.cache_root)
+        b.push("CoW store:   ")
+        b.push_line(self.store_root)
         b.push("Total usage: ")
         b.push(CacheStore.format_bytes_human(self.total_bytes))
-        b.push(" (cache="); b.push(CacheStore.format_bytes_human(self.cache_bytes))
-        b.push(", store="); b.push(CacheStore.format_bytes_human(CacheBytes.from(self.store_bytes.raw())))
-        b.push(", entries="); b.push_int(self.total_entries.raw()); b.push_line(")")
+        b.push(" (cache=")
+        b.push(CacheStore.format_bytes_human(self.cache_bytes))
+        b.push(", store=")
+        b.push(CacheStore.format_bytes_human(CacheBytes.from(self.store_bytes.raw())))
+        b.push(", entries=")
+        b.push_int(self.total_entries.raw())
+        b.push_line(")")
         var i = 0
         while i < self.domains.len() {
             let dm = self.domains[i]
-            b.push("  "); b.push(dm.name); b.push(": ")
+            b.push("  ")
+            b.push(dm.name)
+            b.push(": ")
             b.push(CacheStore.format_bytes_human(dm.total_bytes))
-            b.push(" ("); b.push_int(dm.entry_count.raw()); b.push_line(" files)")
+            b.push(" (")
+            b.push_int(dm.entry_count.raw())
+            b.push_line(" files)")
             i = d_inc(i)
         }
         b.finish()
@@ -432,21 +442,35 @@ pub record CacheDoctorReport {
 impl CacheDoctorReport {
     pub pure fn format_human(self) Text {
         let b = text.TextBuilder.new()
-        b.push("CACHE DOCTOR "); b.push_line(self.health.label())
-        b.push("  cache_root:  "); b.push_line(self.cache_root)
-        b.push("  store_root:  "); b.push_line(self.store_root)
-        b.push("  cow_mode:    "); b.push_line(self.cow_mode.label())
-        b.push("  checked:     "); b.push_int(self.checked_files)
-        b.push(" file(s) | corrupt="); b.push_int(self.corrupt_files)
-        b.push(" | quarantined="); b.push_int(self.quarantined_files)
-        b.push(" | stale_locks="); b.push_int(self.stale_locks_found)
-        b.push(" (reclaimed="); b.push_int(self.stale_locks_fixed); b.push_line(")")
+        b.push("CACHE DOCTOR ")
+        b.push_line(self.health.label())
+        b.push("  cache_root:  ")
+        b.push_line(self.cache_root)
+        b.push("  store_root:  ")
+        b.push_line(self.store_root)
+        b.push("  cow_mode:    ")
+        b.push_line(self.cow_mode.label())
+        b.push("  checked:     ")
+        b.push_int(self.checked_files)
+        b.push(" file(s) | corrupt=")
+        b.push_int(self.corrupt_files)
+        b.push(" | quarantined=")
+        b.push_int(self.quarantined_files)
+        b.push(" | stale_locks=")
+        b.push_int(self.stale_locks_found)
+        b.push(" (reclaimed=")
+        b.push_int(self.stale_locks_fixed)
+        b.push_line(")")
         var i = 0
         while i < self.issues.len() {
             let it = self.issues[i]
-            b.push("  ["); b.push(it.severity)
+            b.push("  [")
+            b.push(it.severity)
             if it.fixed { b.push(":FIXED") }
-            b.push("] "); b.push(it.path); b.push(": "); b.push_line(it.detail)
+            b.push("] ")
+            b.push(it.path)
+            b.push(": ")
+            b.push_line(it.detail)
             i = d_inc(i)
         }
         b.finish()
@@ -687,13 +711,16 @@ impl CowStore {
             if !fs.is_file(mp) { return Err("orphaned .kbc missing companion .kbcmeta.json") }
         }
         if path.ends_with(".tautmeta.bin") || path.ends_with(".tautfn.bin") {
-            let b_ok = VerifyFineCache.verify_bin_artifact_for_doctor(path)?; return Ok(b_ok)
+            let b_ok = VerifyFineCache.verify_bin_artifact_for_doctor(path)?
+            return Ok(b_ok)
         }
         if path.ends_with(".tautpkg") || path.ends_with(".tpkgidx") {
-            let t_ok = TautPkgStdManager.verify_tautpkg_for_doctor(path)?; return Ok(t_ok)
+            let t_ok = TautPkgStdManager.verify_tautpkg_for_doctor(path)?
+            return Ok(t_ok)
         }
         if path.ends_with(".objmeta") {
-            let o_ok = PkgObjCache.verify_objmeta_for_doctor(path)?; return Ok(o_ok)
+            let o_ok = PkgObjCache.verify_objmeta_for_doctor(path)?
+            return Ok(o_ok)
         }
         if path.ends_with(".o") {
             if path.contains("/tautpkg/.objs/") {

@@ -796,7 +796,7 @@ pure fn project_record_where_extra_len_facts(
             let b_old = "#old_len:" ++ b_full
             var same_arr = src.proves_arrs_eq_len(a_full, b_full)
                 || (src.best_rel_le_3hop("#len:" ++ a_full, "#len:" ++ b_full) == Some(0)
-                && src.best_rel_le_3hop("#len:" ++ b_full, "#len:" ++ a_full) == Some(0))
+                    && src.best_rel_le_3hop("#len:" ++ b_full, "#len:" ++ a_full) == Some(0))
             if !same_arr
                 && src.best_rel_le_3hop(a_old, b_old) == Some(0)
                 && src.best_rel_le_3hop(b_old, a_old) == Some(0) {
@@ -866,9 +866,9 @@ pure fn project_record_where_extra_len_facts(
                                             let a_moved_k = src.best_local_or_rel_le(a_len_sym, old_a) == Some(k)
                                                 && src.best_local_or_rel_le(old_a, a_len_sym) == Some(neg_k)
                                             let old_matched = (src.best_local_or_rel_le(raw_t, old_a) == Some(0)
-                                                && src.best_local_or_rel_le(old_a, raw_t) == Some(0))
+                                                    && src.best_local_or_rel_le(old_a, raw_t) == Some(0))
                                                 || (src.best_local_or_rel_le(base_t, old_a) == Some(0)
-                                                && src.best_local_or_rel_le(old_a, base_t) == Some(0))
+                                                    && src.best_local_or_rel_le(old_a, base_t) == Some(0))
                                             if a_moved_k && old_matched {
                                                 delta_eq = true
                                             }
@@ -1032,7 +1032,7 @@ pure fn record_where_conjunct_all_fields_unmutated(
             }
             return post_env.has_eq_len("#old_len:" ++ fk, fk)
                 || (post_env.best_local_or_rel_le("#len:" ++ fk, "#old_len:" ++ fk) == Some(0)
-                && post_env.best_local_or_rel_le("#old_len:" ++ fk, "#len:" ++ fk) == Some(0))
+                    && post_env.best_local_or_rel_le("#old_len:" ++ fk, "#len:" ++ fk) == Some(0))
         }
         None => {}
     }

@@ -154,7 +154,7 @@ impl RequirementStatus {
     @deny(wildcard_match)
     pub pure fn is_gap(self) bool
         ensures result == (self.tag() == RequirementStatus.MissingFromSpec.tag()
-        || self.tag() == RequirementStatus.CounterexampleFound.tag())
+            || self.tag() == RequirementStatus.CounterexampleFound.tag())
     {
         self.tag() == RequirementStatus.MissingFromSpec.tag()
             || self.tag() == RequirementStatus.CounterexampleFound.tag()
@@ -702,7 +702,7 @@ impl ThreeSurfaceAuditor {
         all_na bool
     ) bool
         ensures result == (sa_verdict.tag() == CoverageVerdict.NoObligations.tag()
-        && sa_failed == 0 && sa_unproved == 0 && all_na)
+            && sa_failed == 0 && sa_unproved == 0 && all_na)
     {
         sa_verdict.tag() == CoverageVerdict.NoObligations.tag()
             && sa_failed == 0 && sa_unproved == 0 && all_na
@@ -1208,7 +1208,7 @@ impl ThreeSurfaceAuditor {
             if tv_parsed != exp_tv {
                 return CheckResult.tampered(
                     "target `" ++ sym ++ "` `adequacy_verdict` `" ++ tv_parsed.label()
-                    ++ "` contradicts expected `" ++ exp_tv.label() ++ "`"
+                        ++ "` contradicts expected `" ++ exp_tv.label() ++ "`"
                 )
             }
             if !taut_ex { all_targets_taut = false }
@@ -1263,13 +1263,13 @@ impl ThreeSurfaceAuditor {
         if sc_verdict != expected_overall {
             return CheckResult.tampered(
                 "`surface_c.adequacy_verdict` `" ++ sc_verdict.label()
-                ++ "` contradicts expected `" ++ expected_overall.label() ++ "`"
+                    ++ "` contradicts expected `" ++ expected_overall.label() ++ "`"
             )
         }
         if overall_verdict != expected_overall {
             return CheckResult.tampered(
                 "`surfaces.overall_adequacy_verdict` `" ++ overall_verdict.label()
-                ++ "` contradicts expected `" ++ expected_overall.label() ++ "`"
+                    ++ "` contradicts expected `" ++ expected_overall.label() ++ "`"
             )
         }
         let n_obls = obls.len()

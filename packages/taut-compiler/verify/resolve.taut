@@ -177,8 +177,8 @@ impl Resolver {
                                 is_linear = attrs_has(d.attrs, "linear")
                                 is_ghost = d.is_ghost
                                 is_view = attrs_has(d.attrs, "mem.view")
-                                || attrs_has(d.attrs, "view")
-                                || ((d.name == "Span" || d.name == "MutSpan") && d.type_params.len() > 0)
+                                    || attrs_has(d.attrs, "view")
+                                    || ((d.name == "Span" || d.name == "MutSpan") && d.type_params.len() > 0)
                                 is_external = attrs_has(d.attrs, "external_pkg") || attrs_has(d.attrs, "foreign_pkg")
                                 where_exprs = d.clauses
                         })
@@ -721,7 +721,7 @@ impl Resolver {
                 fi = v_inc(fi)
             }
             if D85TacticStep.classify_proof_fn_body_with_fns(arena, dfns, d).tag()
-            == ProofFnBodyKind.PfbFlatTacticBody.tag() {
+                == ProofFnBodyKind.PfbFlatTacticBody.tag() {
                 self.syms.truncate_to(mark)
                 return
             }
@@ -893,7 +893,7 @@ impl Resolver {
                         let prev_exp = self.expected_call_ty
                         if v_inc(i) == stmts.len()
                             && (self.alg_info_of(ret_ty).is_some() || self.types.get(ret_ty).name.contains("[")
-                            || (self.has_std_proof && self.types.get(ret_ty).name == "Nat")) {
+                                || (self.has_std_proof && self.types.get(ret_ty).name == "Nat")) {
                             self.expected_call_ty = ret_ty
                         }
                         last_ty = self.check_expr(arena, owner, st.expr, v_inc(depth))

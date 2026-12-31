@@ -393,8 +393,8 @@ impl ReceiptVerdict {
     @deny(wildcard_match)
     pub pure fn claims_proved(self) bool
         ensures result == (self.tag() == ReceiptVerdict.ProvedClean.tag()
-        || self.tag() == ReceiptVerdict.ProvedWithAssumptions.tag()
-        || self.tag() == ReceiptVerdict.ProvedWithAxioms.tag())
+            || self.tag() == ReceiptVerdict.ProvedWithAssumptions.tag()
+            || self.tag() == ReceiptVerdict.ProvedWithAxioms.tag())
     {
         self.tag() == ReceiptVerdict.ProvedClean.tag()
             || self.tag() == ReceiptVerdict.ProvedWithAssumptions.tag()
@@ -749,7 +749,7 @@ pub record EndpointCoverageSummary {
     has_safety_lowering_flag  bool
     has_functional_spec_flag  bool
     functional_covered_flag   bool
-    where match safety_lowering_ep {
+        where match safety_lowering_ep {
         OptionalEndpoint.None => !has_safety_lowering_flag
         OptionalEndpoint.Hir
             | OptionalEndpoint.Mir
@@ -758,7 +758,7 @@ pub record EndpointCoverageSummary {
             | OptionalEndpoint.LinkedImage
             | OptionalEndpoint.Process => has_safety_lowering_flag
     }
-    where match functional_spec_ep {
+        where match functional_spec_ep {
         OptionalEndpoint.None => !has_functional_spec_flag
         OptionalEndpoint.Hir
             | OptionalEndpoint.Mir
@@ -767,25 +767,25 @@ pub record EndpointCoverageSummary {
             | OptionalEndpoint.LinkedImage
             | OptionalEndpoint.Process => has_functional_spec_flag
     }
-    where match safety_lowering_verdict {
+        where match safety_lowering_verdict {
         CoverageVerdict.Covered => has_safety_lowering_flag
         CoverageVerdict.NoObligations
             | CoverageVerdict.Uncovered
             | CoverageVerdict.BudgetExhausted
             | CoverageVerdict.Failed => true
     }
-    where !functional_covered_flag || (
+        where !functional_covered_flag || (
         has_functional_spec_flag
-        && unspec_pub_fns.len() == 0
-        && (match functional_spec_verdict {
+            && unspec_pub_fns.len() == 0
+            && (match functional_spec_verdict {
                 CoverageVerdict.Covered => true
                 CoverageVerdict.NoObligations
-                | CoverageVerdict.Uncovered
-                | CoverageVerdict.BudgetExhausted
-                | CoverageVerdict.Failed => false
+                    | CoverageVerdict.Uncovered
+                    | CoverageVerdict.BudgetExhausted
+                    | CoverageVerdict.Failed => false
         })
     )
-    where match functional_spec_verdict {
+        where match functional_spec_verdict {
         CoverageVerdict.Covered => functional_covered_flag
         CoverageVerdict.NoObligations
             | CoverageVerdict.Uncovered
@@ -937,8 +937,8 @@ impl PropertySolverKind {
 /// Deterministic per-property receipt endpoint (`S-3b`), Z3-locked against `Process` & `(Unproved, Some(ep))` mismatch.
 pub record PropertyEndpoint {
     pub root_id Text, pub fn_name Text, pub kind PropertyKind, pub proved_endpoint OptionalEndpoint, pub solver_kind PropertySolverKind
-    where proved_endpoint != OptionalEndpoint.Process
-    where (solver_kind == PropertySolverKind.Unproved) == (proved_endpoint == OptionalEndpoint.None)
+        where proved_endpoint != OptionalEndpoint.Process
+        where (solver_kind == PropertySolverKind.Unproved) == (proved_endpoint == OptionalEndpoint.None)
 }
 
 impl PropertyEndpoint {
@@ -1027,13 +1027,17 @@ impl PropertyEndpoint {
     }
     {
         let arr = json_as_array_strict(val) ?? return Err(KernelErr.new(InvalidFormat, "`property_endpoints` not array"))
-        var out List[PropertyEndpoint] = []; var seen List[Text] = []; var i = 0
+        var out List[PropertyEndpoint] = []
+        var seen List[Text] = []
+        var i = 0
         while i < arr.len() {
             let pe = PropertyEndpoint.from_json(arr[i])?
             if text_list_contains(seen, pe.root_id) {
                 return Err(KernelErr.new(DigestMismatch, "dup `root_id` `" ++ pe.root_id ++ "`"))
             }
-            seen.push(pe.root_id); out.push(pe); i = step_inc(i)
+            seen.push(pe.root_id)
+            out.push(pe)
+            i = step_inc(i)
         }
         Ok(out)
     }

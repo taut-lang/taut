@@ -288,8 +288,8 @@ impl McSpecExtractor {
     pub pure fn is_valid_mc_key(k Text) bool {
         k.match(
             "machine" | "name" | "case" | "init" | "events" | "step" | "fault_step" | "invariants" | "witnesses"
-            | "eventually" | "leads_to" | "weak_fair" | "wf" | "strong_fair" | "sf" | "max_states" | "max_depth"
-            | "deadlock_free" | "expect_violation" | "baseline" | "fault_action"
+                | "eventually" | "leads_to" | "weak_fair" | "wf" | "strong_fair" | "sf" | "max_states" | "max_depth"
+                | "deadlock_free" | "expect_violation" | "baseline" | "fault_action"
         )
     }
 
@@ -387,7 +387,7 @@ impl McSpecExtractor {
         if e.kind.tag() != syntax.ExprKind.ExInt.tag() {
             return Err(
                 "E0951: `" ++ key ++ "` in `@verify.model_check` must be a positive integer literal (>= 1), got `"
-                ++ self.expr_path_text(eid) ++ "`"
+                    ++ self.expr_path_text(eid) ++ "`"
             )
         }
         let s = e.text.trim()
@@ -406,7 +406,7 @@ impl McSpecExtractor {
             if ch < b'0' || ch > b'9' {
                 return Err(
                     "E0951: `" ++ key ++ "` in `@verify.model_check` must be a positive integer literal (>= 1), got `"
-                    ++ s ++ "`"
+                        ++ s ++ "`"
                 )
             }
             let digit = ch - b'0'
@@ -419,7 +419,7 @@ impl McSpecExtractor {
         if acc < 1 {
             return Err(
                 "E0951: `" ++ key ++ "` in `@verify.model_check` must be a positive integer literal (>= 1), got `"
-                ++ s ++ "`"
+                    ++ s ++ "`"
             )
         }
         Ok(acc)

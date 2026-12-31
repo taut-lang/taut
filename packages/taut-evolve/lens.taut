@@ -15,7 +15,7 @@ pub record AccountV1 {
     schema_tag    int
     id            int
     balance_cents int
-    where schema_tag == 1 && id >= 1 && balance_cents >= 0
+        where schema_tag == 1 && id >= 1 && balance_cents >= 0
 }
 
 /// Schema V2: adds `tier` (`0..=5`) and `flags` (`>= 0`) while retaining V1 fields.
@@ -25,7 +25,7 @@ pub record AccountV2 {
     balance_cents int
     tier          int
     flags         int
-    where schema_tag == 2 && id >= 1 && balance_cents >= 0 && tier >= 0 && tier <= 5 && flags >= 0
+        where schema_tag == 2 && id >= 1 && balance_cents >= 0 && tier >= 0 && tier <= 5 && flags >= 0
 }
 
 /// Schema V3: adds `region_code` (`>= 1`) and `audit_seq` (`>= 0`) while retaining V2 fields.
@@ -37,7 +37,7 @@ pub record AccountV3 {
     flags         int
     region_code   int
     audit_seq     int
-    where schema_tag == 3
+        where schema_tag == 3
         && id >= 1
         && balance_cents >= 0
         && tier >= 0
@@ -51,7 +51,7 @@ pub record AccountV3 {
 pub record AccountV2Archive {
     tier  int
     flags int
-    where tier >= 0 && tier <= 5 && flags >= 0
+        where tier >= 0 && tier <= 5 && flags >= 0
 }
 
 impl AccountV1 {
@@ -64,8 +64,8 @@ impl AccountV1 {
 
     pub pure fn equals(self, other AccountV1) bool
         ensures result == (self.schema_tag == other.schema_tag
-        && self.id == other.id
-        && self.balance_cents == other.balance_cents)
+            && self.id == other.id
+            && self.balance_cents == other.balance_cents)
     {
         self.schema_tag == other.schema_tag
             && self.id == other.id
@@ -85,10 +85,10 @@ impl AccountV2 {
 
     pub pure fn equals(self, other AccountV2) bool
         ensures result == (self.schema_tag == other.schema_tag
-        && self.id == other.id
-        && self.balance_cents == other.balance_cents
-        && self.tier == other.tier
-        && self.flags == other.flags)
+            && self.id == other.id
+            && self.balance_cents == other.balance_cents
+            && self.tier == other.tier
+            && self.flags == other.flags)
     {
         self.schema_tag == other.schema_tag
             && self.id == other.id
@@ -120,12 +120,12 @@ impl AccountV3 {
 
     pub pure fn equals(self, other AccountV3) bool
         ensures result == (self.schema_tag == other.schema_tag
-        && self.id == other.id
-        && self.balance_cents == other.balance_cents
-        && self.tier == other.tier
-        && self.flags == other.flags
-        && self.region_code == other.region_code
-        && self.audit_seq == other.audit_seq)
+            && self.id == other.id
+            && self.balance_cents == other.balance_cents
+            && self.tier == other.tier
+            && self.flags == other.flags
+            && self.region_code == other.region_code
+            && self.audit_seq == other.audit_seq)
     {
         self.schema_tag == other.schema_tag
             && self.id == other.id
@@ -145,7 +145,7 @@ impl AccountV3 {
 pub record AccountV2Lens {
     default_tier  int
     default_flags int
-    where default_tier >= 0 && default_tier <= 5 && default_flags >= 0
+        where default_tier >= 0 && default_tier <= 5 && default_flags >= 0
 }
 
 impl AccountV2Lens {
@@ -221,7 +221,7 @@ impl AccountV2Lens {
 pub record AccountV3Lens {
     default_region_code int
     default_audit_seq   int
-    where default_region_code >= 1 && default_audit_seq >= 0
+        where default_region_code >= 1 && default_audit_seq >= 0
 }
 
 impl AccountV3Lens {

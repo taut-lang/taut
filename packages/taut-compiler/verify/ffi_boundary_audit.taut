@@ -369,8 +369,8 @@ impl FfiAuditState {
     pure fn is_handle_ident(nm Text) bool {
         nm.match(
             "ptr" | "p" | "raw" | "handle" | "hdl" | "db" | "stmt" | "conn" | "ctx" | "fd" | "sock"
-            | "buf" | "buffer" | "str" | "cstr" | "path" | "sql" | "filename" | "cb" | "callback"
-            | "userdata" | "arg" | "out" | "err" | "session" | "client" | "stream"
+                | "buf" | "buffer" | "str" | "cstr" | "path" | "sql" | "filename" | "cb" | "callback"
+                | "userdata" | "arg" | "out" | "err" | "session" | "client" | "stream"
         )
             || nm.starts_with("pp_") || nm.starts_with("p_") || nm.ends_with("_ptr")
             || nm.ends_with("_handle") || nm.ends_with("_hdl") || nm.ends_with("_fd")
@@ -397,16 +397,16 @@ impl FfiAuditState {
     pure fn is_blocking_sym(nm Text) bool {
         nm.match(
             "sqlite3_open" | "sqlite3_open_v2" | "sqlite3_open16" | "sqlite3_close" | "sqlite3_close_v2"
-            | "sqlite3_exec" | "sqlite3_prepare" | "sqlite3_prepare_v2" | "sqlite3_prepare_v3"
-            | "sqlite3_step" | "sqlite3_finalize" | "sqlite3_backup_step"
-            | "PQconnectdb" | "PQconnectStart" | "PQexec" | "PQexecParams" | "PQprepare" | "PQfinish"
-            | "open" | "openat" | "close" | "read" | "write" | "pread" | "pwrite" | "fsync" | "fdatasync"
-            | "connect" | "accept" | "accept4" | "recv" | "send" | "recvfrom" | "sendto"
-            | "poll" | "ppoll" | "select" | "pselect" | "sleep" | "usleep" | "nanosleep"
-            | "getaddrinfo" | "gethostbyname" | "fopen" | "fread" | "fwrite" | "fclose" | "fflush"
-            | "fgets" | "fputs" | "system" | "popen" | "pclose" | "waitpid" | "wait" | "flock"
-            | "pthread_mutex_lock" | "pthread_cond_wait" | "pthread_join" | "sem_wait"
-            | "curl_easy_perform" | "SSL_read" | "SSL_write" | "SSL_connect"
+                | "sqlite3_exec" | "sqlite3_prepare" | "sqlite3_prepare_v2" | "sqlite3_prepare_v3"
+                | "sqlite3_step" | "sqlite3_finalize" | "sqlite3_backup_step"
+                | "PQconnectdb" | "PQconnectStart" | "PQexec" | "PQexecParams" | "PQprepare" | "PQfinish"
+                | "open" | "openat" | "close" | "read" | "write" | "pread" | "pwrite" | "fsync" | "fdatasync"
+                | "connect" | "accept" | "accept4" | "recv" | "send" | "recvfrom" | "sendto"
+                | "poll" | "ppoll" | "select" | "pselect" | "sleep" | "usleep" | "nanosleep"
+                | "getaddrinfo" | "gethostbyname" | "fopen" | "fread" | "fwrite" | "fclose" | "fflush"
+                | "fgets" | "fputs" | "system" | "popen" | "pclose" | "waitpid" | "wait" | "flock"
+                | "pthread_mutex_lock" | "pthread_cond_wait" | "pthread_join" | "sem_wait"
+                | "curl_easy_perform" | "SSL_read" | "SSL_write" | "SSL_connect"
         )
     }
 

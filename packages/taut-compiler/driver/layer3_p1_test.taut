@@ -195,7 +195,12 @@ fn test_p1_deliverable1_offline_taut_kernel_replay_on_real_theorem_irev_involuti
 
     // Control: ordinary non-DepKernel program MUST report `dep_kernel_certs == 0` (proving zero hardcoding!)
     let ord_src = "pub pure fn inc_safe(x int) int\n    requires x >= 0 && x <= 100\n    ensures result >= 1\n{\n    x + 1\n}\n"
-    let ord_p = match syntax.Parser.parse_source(ord_src) { Ok(p) => p, Err(_) => { assert false; return } }
+    let ord_p = match syntax.Parser.parse_source(ord_src) {
+        Ok(p) => p, Err(_) => {
+            assert false
+            return
+        }
+    }
     let ord_rep = tv.PureVerifier.check_parsed(ord_p, ord_src, false)
     testing.assert_true(ord_rep.ok && ord_rep.dep_kernel_certs == 0, "D1 ord control failed")
     let ord_rec = ReceiptEmitter.emit_parsed_receipt("ord.taut", ord_src, ord_p, ord_rep, false, false, false)
@@ -210,7 +215,12 @@ fn test_p1_deliverable1_offline_taut_kernel_replay_on_real_theorem_irev_involuti
         "ensures irev(irev(xs)) == IList.INil"
     )
     testing.assert_true(false_src != irev_src, "D1 NegA replace failed")
-    let false_p = match syntax.Parser.parse_source(false_src) { Ok(p) => p, Err(_) => { assert false; return } }
+    let false_p = match syntax.Parser.parse_source(false_src) {
+        Ok(p) => p, Err(_) => {
+            assert false
+            return
+        }
+    }
     let false_rep = tv.PureVerifier.check_parsed(false_p, false_src, false)
     testing.assert_true(!false_rep.ok, "D1 NegA false_rep unexpectedly ok")
     testing.assert_true(false_rep.dep_kernel_certs == 3, "D1 NegA certs!=3, got " ++ text.from_int(false_rep.dep_kernel_certs))
@@ -240,7 +250,12 @@ fn test_p1_deliverable1_offline_taut_kernel_replay_on_real_theorem_irev_involuti
         ""
     )
     testing.assert_true(missing_call_src != irev_src, "D1 NegB2 replace failed")
-    let mc_p = match syntax.Parser.parse_source(missing_call_src) { Ok(p) => p, Err(_) => { assert false; return } }
+    let mc_p = match syntax.Parser.parse_source(missing_call_src) {
+        Ok(p) => p, Err(_) => {
+            assert false
+            return
+        }
+    }
     let mc_rep = tv.PureVerifier.check_parsed(mc_p, missing_call_src, false)
     testing.assert_true(!mc_rep.ok, "D1 NegB2 mc_rep unexpectedly ok")
     testing.assert_true(mc_rep.dep_kernel_certs == 3, "D1 NegB2 certs!=3")
@@ -253,7 +268,12 @@ fn test_p1_deliverable2_cursor_local_proof_goals_shared_lsp_and_cli() {
     let uri = "file:///ws/theorem_irev.taut"
 
     // Query inside `theorem_irev_involutive`: Arm 1 (`IList.INil => {}`) vs Arm 2 (`IList.ICons(h, t) => ...`)
-    let thm_pos = match irev_src.find("pub pure fn theorem_irev_involutive") { Some(p) => p, None => { assert false; 0 } }
+    let thm_pos = match irev_src.find("pub pure fn theorem_irev_involutive") {
+        Some(p) => p, None => {
+            assert false
+            0
+        }
+    }
     let tail_src = irev_src[thm_pos..irev_src.len()]
     let (thm_start_line, _) = find_line_col_of(irev_src, "pub pure fn theorem_irev_involutive")
     let (nil_rel_line, nil_col) = find_line_col_of(tail_src, "IList.INil => {}")
@@ -514,7 +534,8 @@ fn test_p1_deliverable3_transitive_sorry_taint_across_modules_cold_warm_cache_an
     let r_warm1 = VerifyFineCache.check_parsed_cached_and_profiled(
         lib_b_dir ++ "/main.taut", "lib_b", bp_bad.source, exp_b, parsed_b, bp_bad.embeds, [], opts
     )
-    let rep_warm1 = r_warm1.report; let st_warm1 = r_warm1.stats
+    let rep_warm1 = r_warm1.report
+    let st_warm1 = r_warm1.stats
     assert !rep_warm1.ok
     assert rep_warm1.has_code(tv.DiagCode.E0751)
     assert rep_warm1.sorry_taint.is_direct("lemma_a")
@@ -545,7 +566,8 @@ fn test_p1_deliverable3_transitive_sorry_taint_across_modules_cold_warm_cache_an
     let r_warm2 = VerifyFineCache.check_parsed_cached_and_profiled(
         lib_b_dir ++ "/main.taut", "lib_b", bp_bad.source, exp_b, parsed_b, bp_bad.embeds, [], opts
     )
-    let rep_warm2 = r_warm2.report; let st_warm2 = r_warm2.stats
+    let rep_warm2 = r_warm2.report
+    let st_warm2 = r_warm2.stats
     testing.assert_true(!rep_warm2.ok, "D3 rep_warm2 unexpectedly ok")
     testing.assert_true(rep_warm2.has_code(tv.DiagCode.E0751), "D3 rep_warm2 missing E0751")
     testing.assert_true(!st_warm2.pkg_tautmeta_hit, "D3 rep_warm2 hit tautmeta")
@@ -570,7 +592,8 @@ fn test_p1_deliverable3_transitive_sorry_taint_across_modules_cold_warm_cache_an
     let r_cold = VerifyFineCache.check_parsed_cached_and_profiled(
         lib_b_dir ++ "/main.taut", "lib_b", bp_bad.source, exp_b, parsed_b, bp_bad.embeds, [], cold_opts
     )
-    let rep_cold = r_cold.report; let st_cold = r_cold.stats
+    let rep_cold = r_cold.report
+    let st_cold = r_cold.stats
     testing.assert_true(!rep_cold.ok, "D3 rep_cold unexpectedly ok")
     testing.assert_true(rep_cold.has_code(tv.DiagCode.E0751), "D3 rep_cold missing E0751")
     testing.assert_true(!st_cold.pkg_tautmeta_hit, "D3 rep_cold hit tautmeta")

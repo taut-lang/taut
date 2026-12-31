@@ -132,7 +132,7 @@ pure fn prove_ring_batch_take_wide_equiv(avail int, is_steal int, max_batch int,
     ensures result == true
 {
     taut_rt_core_ring_batch_take(avail, is_steal, max_batch, priv_count)
-    == ref_orig_ring_batch_take(avail, is_steal, max_batch, priv_count)
+        == ref_orig_ring_batch_take(avail, is_steal, max_batch, priv_count)
 }
 
 @mem.no_heap
@@ -144,7 +144,7 @@ pure fn prove_ring_batch_take_narrow_equiv(avail int, is_steal int, max_batch in
     ensures result == true
 {
     ref_narrow_ring_batch_take(avail, is_steal, max_batch, priv_count)
-    == taut_rt_core_ring_batch_take(avail, is_steal, max_batch, priv_count)
+        == taut_rt_core_ring_batch_take(avail, is_steal, max_batch, priv_count)
 }
 
 @mem.no_heap
@@ -189,7 +189,7 @@ pure fn prove_checked_alloc_bytes_equiv(header_bytes int, count int, elem_size i
     ensures result == true
 {
     taut_rt_core_checked_alloc_bytes(header_bytes, count, elem_size)
-    == ref_orig_checked_alloc_bytes(header_bytes, count, elem_size)
+        == ref_orig_checked_alloc_bytes(header_bytes, count, elem_size)
 }
 
 @mem.no_heap

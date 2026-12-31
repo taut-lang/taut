@@ -761,7 +761,7 @@ impl VerifierGoalEngine {
                 }
                 if ctx.active_calc_line > 0
                     && ((pc.kind == "calc" && pc.line == ctx.active_calc_line)
-                    || (pc.kind == "assert_by" && pc.calc_edges.len() > 0 && pc.line <= ctx.active_calc_line)) {
+                        || (pc.kind == "assert_by" && pc.calc_edges.len() > 0 && pc.line <= ctx.active_calc_line)) {
                     calc_edg = pc.calc_edges
                     if ctx.active_calc_edge_idx >= 0 && ctx.active_calc_edge_idx < pc.calc_edges.len() {
                         let ce = pc.calc_edges[ctx.active_calc_edge_idx]
@@ -836,7 +836,9 @@ impl VerifierGoalEngine {
                 }
                 if syntax.d85_split_imp(t).is_some() { out.push("intro(h)") }
                 if syntax.d85_split_binop(t, "==", false).is_some() {
-                    out.push("refl()"); out.push("omega()"); out.push("sym()")
+                    out.push("refl()")
+                    out.push("omega()")
+                    out.push("sym()")
                     if t.contains("+") || t.contains("*") {
                         out.push("induction(n)")
                         out.push("rewrite(ih)")
@@ -989,15 +991,31 @@ impl D85ProofScriptEngine {
             }
             D85TacticOp.D85Rewrite | D85TacticOp.D85RewriteBack => {
                 let is_rev = st.op.tag() == D85TacticOp.D85RewriteBack.tag()
-                var pat_l = ""; var pat_r = ""; var lparams List[Text] = []
+                var pat_l = ""
+                var pat_r = ""
+                var lparams List[Text] = []
                 match d85_find_hyp(g.hyps, a0) {
-                    Some(h) => match syntax.d85_split_binop(h.prop, "==", false) { Some((l, r)) => { pat_l = l; pat_r = r }, None => {} }
-                    None => match d85_find_lemma(lemmas, a0) { Some(lm) => { pat_l = lm.lhs; pat_r = lm.rhs; lparams = lm.params }, None => {} }
+                    Some(h) => match syntax.d85_split_binop(h.prop, "==", false) {
+                        Some((l, r)) => {
+                            pat_l = l
+                            pat_r = r
+                        },
+                        None => {}
+                    }
+                    None => match d85_find_lemma(lemmas, a0) {
+                        Some(lm) => {
+                            pat_l = lm.lhs
+                            pat_r = lm.rhs
+                            lparams = lm.params
+                        },
+                        None => {}
+                    }
                 }
                 if pat_l.is_empty() || pat_r.is_empty() {
                     return Err("`" ++ st.canonical_call_text() ++ "`: unknown equality hypothesis or lemma `" ++ a0 ++ "`")
                 }
-                let src_p = if is_rev { pat_r } else { pat_l }; let dst_p = if is_rev { pat_l } else { pat_r }
+                let src_p = if is_rev { pat_r } else { pat_l }
+                let dst_p = if is_rev { pat_l } else { pat_r }
                 let (gl, gr) = match syntax.d85_split_binop(g.target, "==", false) { Some(p) => p, None => { return Err("`" ++ st.canonical_call_text() ++ "` requires an equality goal") } }
                 match ptac_rewrite_term(gl, src_p, dst_p, lparams, 0) { Some(nl) => { return Ok([g.with_target(nl ++ " == " ++ ptac_peano_norm(gr, 0))]) }, None => {} }
                 match ptac_rewrite_term(gr, src_p, dst_p, lparams, 0) {
@@ -1015,7 +1033,8 @@ impl D85ProofScriptEngine {
             }
             D85TacticOp.D85Exact => {
                 let h = match d85_find_hyp(g.hyps, a0) { Some(v) => v, None => { return Err("`exact(" ++ a0 ++ ")`: unknown hypothesis `" ++ a0 ++ "`") } }
-                let hp = syntax.d85_strip_parens(h.prop); let gt = syntax.d85_strip_parens(g.target)
+                let hp = syntax.d85_strip_parens(h.prop)
+                let gt = syntax.d85_strip_parens(g.target)
                 var matched = hp == gt
                 if !matched {
                     match syntax.d85_split_binop(hp, "==", false) {
@@ -1030,7 +1049,8 @@ impl D85ProofScriptEngine {
                 if matched { Ok([]) } else { Err("`exact(" ++ a0 ++ ")`: hypothesis `" ++ h.prop ++ "` does not match goal `" ++ g.target ++ "`") }
             }
             D85TacticOp.D85Assumption => {
-                let gt = syntax.d85_strip_parens(g.target); var hi = 0
+                let gt = syntax.d85_strip_parens(g.target)
+                var hi = 0
                 while hi < g.hyps.len() {
                     if syntax.d85_strip_parens(g.hyps[hi].prop) == gt { return Ok([]) }
                     hi = v_inc(hi)
@@ -1086,7 +1106,10 @@ impl D85ProofScriptEngine {
                 if proved_h { Ok([cont_g]) } else { Ok([D85Subgoal { hyps = g.hyps, target = hprop, forall_vars = [], pending_hyps = g.pending_hyps, revealed_fns = g.revealed_fns }, cont_g]) }
             }
             D85TacticOp.D85Calc => {
-                let eff = g.effective_hyps(); var first_l = ""; var last_r = ""; var ci = 0
+                let eff = g.effective_hyps()
+                var first_l = ""
+                var last_r = ""
+                var ci = 0
                 while ci < st.args.len() {
                     let step_eq = syntax.d85_strip_parens(st.args[ci])
                     let (cl, cr) = match syntax.d85_split_binop(step_eq, "==", false) { Some(p) => p, None => { return Err("`calc(...)` equality chain failed verification") } }
@@ -1094,7 +1117,8 @@ impl D85ProofScriptEngine {
                     if ptac_simp_term(cl, 0) != ptac_simp_term(cr, 0) && !ptac_omega_proves(eff, step_eq) {
                         return Err("`calc(...)` equality chain failed verification")
                     }
-                    last_r = cr; ci = v_inc(ci)
+                    last_r = cr
+                    ci = v_inc(ci)
                 }
                 if first_l.is_empty() { return Err("`calc(...)` equality chain failed verification") }
                 let nh = d85_push_hyp(g.hyps, D85Hyp { name = "_calc", prop = first_l ++ " == " ++ last_r, kind = "eq" })

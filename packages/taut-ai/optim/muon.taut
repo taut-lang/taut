@@ -48,7 +48,7 @@ pub record MuonConfig {
     pub adam_beta1      f32
     pub adam_beta2      f32
     pub vector_fallback VectorFallback
-    where lr >= 0.0f32 && lr <= 10.0f32
+        where lr >= 0.0f32 && lr <= 10.0f32
         && momentum >= 0.0f32 && momentum < 1.0f32
         && ns_steps >= 1 && ns_steps <= 32
         && ns_a >= -100.0f32 && ns_a <= 100.0f32
@@ -734,25 +734,25 @@ pub record MuonState {
     ns_poly_b           List[f32]
     vec_m               List[f32]
     vec_v               List[f32]
-    where (max_rows <= MUON_MAX_MAT_DIM
-        && max_cols <= MUON_MAX_MAT_DIM
-        && max_elems <= 65536
-        && max_rank <= MUON_MAX_MAT_DIM
-        && max_rank <= max_rows
-        && max_rank <= max_cols
-        && gram_elems <= 65536
-        && matrix_pool_len <= MUON_MAX_POOL_ELEMS
-        && vector_len <= MUON_MAX_POOL_ELEMS
-        && step_count <= 1000000000)
+        where (max_rows <= MUON_MAX_MAT_DIM
+            && max_cols <= MUON_MAX_MAT_DIM
+            && max_elems <= 65536
+            && max_rank <= MUON_MAX_MAT_DIM
+            && max_rank <= max_rows
+            && max_rank <= max_cols
+            && gram_elems <= 65536
+            && matrix_pool_len <= MUON_MAX_POOL_ELEMS
+            && vector_len <= MUON_MAX_POOL_ELEMS
+            && step_count <= 1000000000)
         && (mat_mom.len() >= 1 && mat_mom.len() <= MUON_MAX_POOL_ELEMS
-        && mat_upd.len() >= 1 && mat_upd.len() <= 65536
-        && mat_ortho.len() >= 1 && mat_ortho.len() <= 65536
-        && ns_x.len() >= 1 && ns_x.len() <= 65536
-        && ns_x_next.len() >= 1 && ns_x_next.len() <= 65536)
+            && mat_upd.len() >= 1 && mat_upd.len() <= 65536
+            && mat_ortho.len() >= 1 && mat_ortho.len() <= 65536
+            && ns_x.len() >= 1 && ns_x.len() <= 65536
+            && ns_x_next.len() >= 1 && ns_x_next.len() <= 65536)
         && (ns_gram_a.len() >= 1 && ns_gram_a.len() <= 65536
-        && ns_poly_b.len() >= 1 && ns_poly_b.len() <= 65536
-        && vec_m.len() <= MUON_MAX_POOL_ELEMS
-        && vec_v.len() <= MUON_MAX_POOL_ELEMS)
+            && ns_poly_b.len() >= 1 && ns_poly_b.len() <= 65536
+            && vec_m.len() <= MUON_MAX_POOL_ELEMS
+            && vec_v.len() <= MUON_MAX_POOL_ELEMS)
 }
 
 impl MuonState {

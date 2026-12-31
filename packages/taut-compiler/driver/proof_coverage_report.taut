@@ -16,27 +16,27 @@ import taut_verify_pure as tv
 pure fn cov_is_pure_std_intrinsic_call(cname Text) bool {
     cname.match(
         "bytes_new" | "bytes_filled" | "bytes_zeroed" | "bytes_len" | "bytes_get" | "bytes_set"
-        | "bytes_push" | "bytes_append" | "bytes_append_range" | "bytes_push_text" | "bytes_clear"
-        | "bytes_equals" | "bytes_eq_range" | "bytes_eq_text_range" | "bytes_find_byte"
-        | "bytes_read_u16_be" | "bytes_read_u16_le" | "bytes_read_u32_be" | "bytes_read_u32_le"
-        | "bytes_read_u64_be" | "bytes_read_u64_le"
-        | "bytes_write_u16_be" | "bytes_write_u16_le" | "bytes_write_u32_be" | "bytes_write_u32_le"
-        | "bytes_write_u64_be" | "bytes_write_u64_le"
-        | "bytes_push_u16_be" | "bytes_push_u16_le" | "bytes_push_u32_be" | "bytes_push_u32_le"
-        | "bytes_push_u64_be" | "bytes_push_u64_le"
-        | "bytes_slice" | "bytes_to_text" | "text_to_bytes" | "bytes_to_hex" | "bytes_ptr"
-        | "bytes_slice_to_text" | "slice_len" | "slice_get"
-        | "list_filled" | "list_clear" | "list_pop_shrink" | "list_extend" | "push"
-        | "int_to_text" | "float_to_text" | "f32_to_text" | "byte_to_text" | "str_len" | "str_slice"
-        | "buf_new" | "buf_push_str" | "buf_push_text" | "buf_push_byte" | "buf_push_int"
-        | "buf_push_slice" | "buf_push_bytes_range" | "buf_push_line" | "buf_push_char" | "buf_finish"
-        | "weak_upgrade" | "weak_is_alive" | "frozen_new" | "frozen_is_immortal"
-        | "rc_freeze_immortal" | "rc_is_immortal"
-        | "wrapping_add" | "wrapping_sub" | "wrapping_mul" | "wrapping_neg"
-        | "saturating_add" | "saturating_sub" | "base64_encode" | "base64_decode" | "sha1_digest"
-        | "sha256_bytes" | "sha256_hex" | "popcnt" | "clz" | "ctz"
-        | "list_iter" | "zip_iter" | "map_iter" | "filter_iter" | "enumerate_iter" | "range_iter"
-        | "buf_push_u8_digits" | "map_mix_hash" | "simd_bytes_cmpeq_mask16" | "simd_bytes_cmplt_mask16"
+            | "bytes_push" | "bytes_append" | "bytes_append_range" | "bytes_push_text" | "bytes_clear"
+            | "bytes_equals" | "bytes_eq_range" | "bytes_eq_text_range" | "bytes_find_byte"
+            | "bytes_read_u16_be" | "bytes_read_u16_le" | "bytes_read_u32_be" | "bytes_read_u32_le"
+            | "bytes_read_u64_be" | "bytes_read_u64_le"
+            | "bytes_write_u16_be" | "bytes_write_u16_le" | "bytes_write_u32_be" | "bytes_write_u32_le"
+            | "bytes_write_u64_be" | "bytes_write_u64_le"
+            | "bytes_push_u16_be" | "bytes_push_u16_le" | "bytes_push_u32_be" | "bytes_push_u32_le"
+            | "bytes_push_u64_be" | "bytes_push_u64_le"
+            | "bytes_slice" | "bytes_to_text" | "text_to_bytes" | "bytes_to_hex" | "bytes_ptr"
+            | "bytes_slice_to_text" | "slice_len" | "slice_get"
+            | "list_filled" | "list_clear" | "list_pop_shrink" | "list_extend" | "push"
+            | "int_to_text" | "float_to_text" | "f32_to_text" | "byte_to_text" | "str_len" | "str_slice"
+            | "buf_new" | "buf_push_str" | "buf_push_text" | "buf_push_byte" | "buf_push_int"
+            | "buf_push_slice" | "buf_push_bytes_range" | "buf_push_line" | "buf_push_char" | "buf_finish"
+            | "weak_upgrade" | "weak_is_alive" | "frozen_new" | "frozen_is_immortal"
+            | "rc_freeze_immortal" | "rc_is_immortal"
+            | "wrapping_add" | "wrapping_sub" | "wrapping_mul" | "wrapping_neg"
+            | "saturating_add" | "saturating_sub" | "base64_encode" | "base64_decode" | "sha1_digest"
+            | "sha256_bytes" | "sha256_hex" | "popcnt" | "clz" | "ctz"
+            | "list_iter" | "zip_iter" | "map_iter" | "filter_iter" | "enumerate_iter" | "range_iter"
+            | "buf_push_u8_digits" | "map_mix_hash" | "simd_bytes_cmpeq_mask16" | "simd_bytes_cmplt_mask16"
     )
 }
 
@@ -45,33 +45,33 @@ pure fn cov_is_pure_std_intrinsic_call(cname Text) bool {
 pure fn cov_is_pure_stdlib_method_call(mname Text) bool {
     mname.match(
         "new" | "with_capacity" | "zeroed" | "empty" | "finish" | "from_int" | "from_float" | "from_f32"
-        | "from_byte" | "from_text" | "from_bytes" | "from_int_lit" | "from_bits" | "try_from" | "from"
-        | "to_text" | "to_bytes" | "to_float" | "to_int" | "to_hex" | "stringify" | "display" | "format"
-        | "len" | "is_empty" | "is_some" | "is_none" | "is_ok" | "is_err" | "raw" | "tag"
-        | "get" | "get_or" | "set" | "put" | "push" | "push_byte" | "push_char" | "push_int" | "push_slice"
-        | "push_bytes_range" | "push_line" | "push_text" | "append" | "clear" | "contains" | "has"
-        | "insert" | "remove" | "to_list" | "front" | "back" | "keys" | "values" | "iter"
-        | "keys_iter" | "values_iter" | "into_iter" | "is_valid" | "format_record" | "format_record_impl"
-        | "list_iter" | "zip_iter" | "map_iter" | "filter_iter" | "enumerate_iter" | "range_iter"
-        | "unlink_node" | "push_front_node" | "hash" | "serde_err"
-        | "unwrap_or" | "parse_int" | "parse_float" | "trim" | "trim_start" | "trim_end"
-        | "rotate_left" | "rotate_right" | "rotl" | "rotr" | "bswap" | "shift_mask" | "bit_or" | "bit_and"
-        | "bit_xor" | "bit_not" | "shl" | "shr" | "wrapping_add" | "wrapping_sub"
-        | "wrapping_mul" | "wrapping_neg" | "saturating_add" | "saturating_sub" | "saturating_mul"
-        | "min_value" | "max_value" | "zero" | "one" | "eq" | "ne" | "cmp" | "default" | "next" | "step"
-        | "unix_secs_to_datetime" | "format_rfc3339" | "weekday" | "escape_string"
-        | "serialize" | "deserialize" | "to_json" | "from_json" | "json_schema"
-        | "emit_int" | "emit_i8" | "emit_i16" | "emit_i32" | "emit_i64"
-        | "emit_u8" | "emit_u16" | "emit_u32" | "emit_u64" | "emit_isize" | "emit_usize"
-        | "emit_byte" | "emit_f32" | "emit_f64" | "emit_float" | "emit_bool"
-        | "emit_text" | "emit_bytes" | "emit_null"
-        | "begin_seq" | "seq_elem" | "end_seq" | "begin_record" | "record_field" | "end_record"
-        | "begin_map" | "map_key" | "map_val" | "end_map" | "begin_variant" | "end_variant"
-        | "expect_int" | "expect_i8" | "expect_i16" | "expect_i32" | "expect_i64"
-        | "expect_u8" | "expect_u16" | "expect_u32" | "expect_u64" | "expect_isize" | "expect_usize"
-        | "expect_byte" | "expect_f32" | "expect_f64" | "expect_float" | "expect_bool"
-        | "expect_text" | "expect_bytes" | "is_next_null" | "next_seq_elem" | "next_record_field"
-        | "next_map_key" | "object" | "array" | "null" | "as_ptr" | "addr" | "is_null"
+            | "from_byte" | "from_text" | "from_bytes" | "from_int_lit" | "from_bits" | "try_from" | "from"
+            | "to_text" | "to_bytes" | "to_float" | "to_int" | "to_hex" | "stringify" | "display" | "format"
+            | "len" | "is_empty" | "is_some" | "is_none" | "is_ok" | "is_err" | "raw" | "tag"
+            | "get" | "get_or" | "set" | "put" | "push" | "push_byte" | "push_char" | "push_int" | "push_slice"
+            | "push_bytes_range" | "push_line" | "push_text" | "append" | "clear" | "contains" | "has"
+            | "insert" | "remove" | "to_list" | "front" | "back" | "keys" | "values" | "iter"
+            | "keys_iter" | "values_iter" | "into_iter" | "is_valid" | "format_record" | "format_record_impl"
+            | "list_iter" | "zip_iter" | "map_iter" | "filter_iter" | "enumerate_iter" | "range_iter"
+            | "unlink_node" | "push_front_node" | "hash" | "serde_err"
+            | "unwrap_or" | "parse_int" | "parse_float" | "trim" | "trim_start" | "trim_end"
+            | "rotate_left" | "rotate_right" | "rotl" | "rotr" | "bswap" | "shift_mask" | "bit_or" | "bit_and"
+            | "bit_xor" | "bit_not" | "shl" | "shr" | "wrapping_add" | "wrapping_sub"
+            | "wrapping_mul" | "wrapping_neg" | "saturating_add" | "saturating_sub" | "saturating_mul"
+            | "min_value" | "max_value" | "zero" | "one" | "eq" | "ne" | "cmp" | "default" | "next" | "step"
+            | "unix_secs_to_datetime" | "format_rfc3339" | "weekday" | "escape_string"
+            | "serialize" | "deserialize" | "to_json" | "from_json" | "json_schema"
+            | "emit_int" | "emit_i8" | "emit_i16" | "emit_i32" | "emit_i64"
+            | "emit_u8" | "emit_u16" | "emit_u32" | "emit_u64" | "emit_isize" | "emit_usize"
+            | "emit_byte" | "emit_f32" | "emit_f64" | "emit_float" | "emit_bool"
+            | "emit_text" | "emit_bytes" | "emit_null"
+            | "begin_seq" | "seq_elem" | "end_seq" | "begin_record" | "record_field" | "end_record"
+            | "begin_map" | "map_key" | "map_val" | "end_map" | "begin_variant" | "end_variant"
+            | "expect_int" | "expect_i8" | "expect_i16" | "expect_i32" | "expect_i64"
+            | "expect_u8" | "expect_u16" | "expect_u32" | "expect_u64" | "expect_isize" | "expect_usize"
+            | "expect_byte" | "expect_f32" | "expect_f64" | "expect_float" | "expect_bool"
+            | "expect_text" | "expect_bytes" | "is_next_null" | "next_seq_elem" | "next_record_field"
+            | "next_map_key" | "object" | "array" | "null" | "as_ptr" | "addr" | "is_null"
     )
 }
 
@@ -293,7 +293,7 @@ pure fn cov_pure_deleg_expr(a sx.AstArena, eid sx.ExprId, pfns tv.StrIndex, d in
             if cov_pure_deleg_expr(a, ab, pfns, nd) || ab_ok_blk {
                 has_call_arm = true
             } else if !(cov_elit(a, ab, 0) || cov_path(a, ab, 0) || cov_acc(a, ab, 0) || cov_ctor(a, ab, pfns, 0)
-                || cov_pred(a, ab, pfns, 0) || cov_deleg_arg(a, ab, pfns, nd)) {
+                    || cov_pred(a, ab, pfns, 0) || cov_deleg_arg(a, ab, pfns, nd)) {
                 return false
             }
             i = d_inc(i)
@@ -380,8 +380,8 @@ pure fn cov_pure_deleg_stmts(
             if (allow_self_intrinsic_assign || allow_verified_while)
                 && st.assign_op.tag() == sx.AssignOpKind.AssignEq.tag()
                 && ((cov_path(a, st.lhs, 0) && (cov_deleg_call(a, st.expr, pfns, nd)
-                        || (cov_ident(a, st.lhs) == "self" && (cov_ctor(a, st.expr, pfns, 0) || cov_is_upper_ident(a, st.expr)))))
-                || (allow_self_intrinsic_assign && cov_ek_id(a, st.lhs, sx.ExprKind.ExIndex) && (cov_ctor(a, st.expr, pfns, 0) || cov_deleg_arg(a, st.expr, pfns, nd)))) {
+                            || (cov_ident(a, st.lhs) == "self" && (cov_ctor(a, st.expr, pfns, 0) || cov_is_upper_ident(a, st.expr)))))
+                    || (allow_self_intrinsic_assign && cov_ek_id(a, st.lhs, sx.ExprKind.ExIndex) && (cov_ctor(a, st.expr, pfns, 0) || cov_deleg_arg(a, st.expr, pfns, nd)))) {
                 saw_deleg_call = true
                 true
             } else if allow_verified_while && st.assign_op.match(sx.AssignOpKind.AssignAdd | sx.AssignOpKind.AssignSub)
@@ -397,10 +397,10 @@ pure fn cov_pure_deleg_stmts(
             } else if cov_ek_id(a, st.expr, sx.ExprKind.ExIf) {
                 match tv.arena_get_expr(a, st.expr) {
                     Some(ie) => (cov_pred(a, ie.cond, pfns, 0) || cov_deleg_call(a, ie.cond, pfns, nd)
-                        || (cov_ek_id(a, ie.cond, sx.ExprKind.ExUnary) && cov_deleg_arg(a, ie.cond, pfns, nd))
-                        || (allow_verified_while && cov_ek_id(a, ie.cond, sx.ExprKind.ExBinary) && match tv.arena_get_expr(a, ie.cond) {
+                            || (cov_ek_id(a, ie.cond, sx.ExprKind.ExUnary) && cov_deleg_arg(a, ie.cond, pfns, nd))
+                            || (allow_verified_while && cov_ek_id(a, ie.cond, sx.ExprKind.ExBinary) && match tv.arena_get_expr(a, ie.cond) {
                                 Some(ce) => ce.bin_op.is_comparison()
-                                && cov_deleg_arg(a, ce.lhs, pfns, nd) && cov_deleg_arg(a, ce.rhs, pfns, nd)
+                                    && cov_deleg_arg(a, ce.lhs, pfns, nd) && cov_deleg_arg(a, ce.rhs, pfns, nd)
                                 None => false
                     }))
                         && cov_pure_deleg_stmts(
@@ -413,16 +413,16 @@ pure fn cov_pure_deleg_stmts(
                         nd
                     )
                         && (!ie.rhs.is_some() || cov_pure_deleg_expr(a, ie.rhs, pfns, nd)
-                        || cov_elit(a, ie.rhs, 0) || cov_ctor(a, ie.rhs, pfns, 0)
-                        || cov_ek_id(a, ie.rhs, sx.ExprKind.ExIf))
+                            || cov_elit(a, ie.rhs, 0) || cov_ctor(a, ie.rhs, pfns, 0)
+                            || cov_ek_id(a, ie.rhs, sx.ExprKind.ExIf))
                     None => false
                 }
             } else {
                 (i == stmts.len() - 1 || st.kind.tag() == sx.StmtKind.StReturn.tag())
                     && (cov_path(a, st.expr, 0) || cov_ctor(a, st.expr, pfns, 0)
-                    || cov_elit(a, st.expr, 0) || cov_acc(a, st.expr, 0)
-                    || cov_ek_id(a, st.expr, sx.ExprKind.ExIndex)
-                    || cov_ek_id(a, st.expr, sx.ExprKind.ExTuple) || !st.expr.is_some())
+                        || cov_elit(a, st.expr, 0) || cov_acc(a, st.expr, 0)
+                        || cov_ek_id(a, st.expr, sx.ExprKind.ExIndex)
+                        || cov_ek_id(a, st.expr, sx.ExprKind.ExTuple) || !st.expr.is_some())
             }
         } else if st.kind.tag() == sx.StmtKind.StFor.tag() {
             if cov_pure_deleg_stmts(a, st.body, pfns, allow_self_intrinsic_assign, allow_verified_while, false, nd) {
@@ -915,8 +915,8 @@ pure fn cov_pub_transparent_ext(
         }
     }
     if !sc.has_loop && (cov_is_verified_pure_getter_or_eq(a, d, pfns)
-        || cov_is_early_return_checked_index_getter(a, d, pfns)
-        || cov_is_pure_record_tuple_ctor(a, d, pfns)) {
+            || cov_is_early_return_checked_index_getter(a, d, pfns)
+            || cov_is_pure_record_tuple_ctor(a, d, pfns)) {
         return Some("pure verified getter/eq")
     }
     if cov_pure_deleg_stmts(a, d.body, pfns, false, allow_while, true, 0) {
@@ -1086,8 +1086,8 @@ fn cov_collect_proved_fns_per_fn_seeded(
                                 if !ok && d.vis.tag() == sx.VisKind.VisPrivate.tag() && !vs.has_diag && vs.bad_cl == 0 {
                                     let is_rec_p = psc.has_io_or_rec || vs.is_rec_cycle
                                     if !psc.has_loop && !is_rec_p && (vs.synth_priv
-                                        || (!tv.attrs_has(d.attrs, "verify.opaque") && !has_io_p
-                                            && !psc.has_mut_io_rec && !vs.has_io)) {
+                                            || (!tv.attrs_has(d.attrs, "verify.opaque") && !has_io_p
+                                                && !psc.has_mut_io_rec && !vs.has_io)) {
                                         ok = true
                                     }
                                 }
@@ -1102,8 +1102,8 @@ fn cov_collect_proved_fns_per_fn_seeded(
                                         && (!is_rec || auto_recs_idx.get(d.name) >= 0)
                                     let pub_tr = d.vis.tag() != sx.VisKind.VisPrivate.tag() && !is_rec && (
                                         (!has_io_p && !vs.has_io && !psc.has_loop
-                                            && !psc.has_mut_io_rec && cov_pub_transparent(a, d, cur_pfns).is_some())
-                                        || cov_pub_transparent_ext(a, d, "", cur_pfns, has_io_p, vs, psc).is_some()
+                                                && !psc.has_mut_io_rec && cov_pub_transparent(a, d, cur_pfns).is_some())
+                                            || cov_pub_transparent_ext(a, d, "", cur_pfns, has_io_p, vs, psc).is_some()
                                     )
                                     if priv_ok || pub_tr { ok = true }
                                 }
@@ -1203,14 +1203,14 @@ fn cov_collect_proved_fns_per_fn_seeded(
                                                 && vs.bad_cl == 0 {
                                                 let is_rec_m = msc.has_io_or_rec || vs.is_rec_cycle
                                                 if !msc.has_loop && !is_rec_m && (vs.synth_priv
-                                                    || (!tv.attrs_has(md.attrs, "verify.opaque") && !has_io_p
-                                                        && !msc.has_mut_io_rec && !vs.has_io)) {
+                                                        || (!tv.attrs_has(md.attrs, "verify.opaque") && !has_io_p
+                                                            && !msc.has_mut_io_rec && !vs.has_io)) {
                                                     mok = true
                                                 }
                                             }
                                         }
                                         if !mok && (vs.has_diag || vs.bad_cl > 0
-                                            || tv.attrs_has(md.attrs, "verify.opaque")) {
+                                                || tv.attrs_has(md.attrs, "verify.opaque")) {
                                             dead_fn_idx.insert_if_absent(qn_tr, 1)
                                         } else {
                                             if !mok && md.is_pure {
@@ -1220,8 +1220,8 @@ fn cov_collect_proved_fns_per_fn_seeded(
                                                     && (!is_rec || auto_recs_idx.get(qn_dot) >= 0 || auto_recs_idx.get(md.name) >= 0)
                                                 let pub_tr = !is_rec && (
                                                     (!has_io_p && !vs.has_io && !msc.has_loop && !msc.has_mut_io_rec
-                                                        && cov_pub_transparent(a, md, cur_pfns).is_some())
-                                                    || cov_pub_transparent_ext(
+                                                            && cov_pub_transparent(a, md, cur_pfns).is_some())
+                                                        || cov_pub_transparent_ext(
                                                         a, md, d.name, cur_pfns, has_io_p, vs, msc
                                                     ).is_some()
                                                 )

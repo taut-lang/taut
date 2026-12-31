@@ -364,8 +364,8 @@ impl ComptimeContext {
         let chead = ct_canonical_prim_name(head)
         if chead.match(
             "Bool" | "Char" | "Int8" | "UInt8" | "Byte" | "Int16" | "UInt16" | "Float16" | "BFloat16" | "Int32"
-            | "UInt32" | "Float32" | "CInt" | "CUInt" | "Int" | "Int64" | "UInt64" | "Float" | "Float64" | "USize"
-            | "ISize" | "Ptr" | "MutPtr" | "CStr" | "CVoid"
+                | "UInt32" | "Float32" | "CInt" | "CUInt" | "Int" | "Int64" | "UInt64" | "Float" | "Float64" | "USize"
+                | "ISize" | "Ptr" | "MutPtr" | "CStr" | "CVoid"
         ) {
             return Ok(target_scalar_size_align(chead, self.target.ptr_bytes))
         }
@@ -982,7 +982,10 @@ impl ComptimeContext {
     pure fn has_type_alias(self, name Text) bool {
         let leaf = match name.rfind(".") { Some(dot) => name[ct_step_inc(dot)..name.len()], None => name }
         var i = self.alias_decls.len()
-        while i > 0 { i = ct_step_dec(i); if self.alias_decls[i].name == name || self.alias_decls[i].name == leaf { return true } }
+        while i > 0 {
+            i = ct_step_dec(i)
+            if self.alias_decls[i].name == name || self.alias_decls[i].name == leaf { return true }
+        }
         false
     }
 }

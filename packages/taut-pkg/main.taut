@@ -155,20 +155,20 @@ impl PkgCli {
                         } else if m.is_workspace_only() {
                             io.Console.println(
                                 "PASS: valid workspace manifest at `"
-                                ++ cfg.dir
-                                ++ "` ("
-                                ++ m.workspace_members.len().to_text()
-                                ++ " member(s))"
+                                    ++ cfg.dir
+                                    ++ "` ("
+                                    ++ m.workspace_members.len().to_text()
+                                    ++ " member(s))"
                             )
                         } else {
                             io.Console.println(
                                 "PASS: valid package `"
-                                ++ m.name
-                                ++ "` v"
-                                ++ m.version
-                                ++ " ("
-                                ++ m.dependencies.len().to_text()
-                                ++ " dep(s))"
+                                    ++ m.name
+                                    ++ "` v"
+                                    ++ m.version
+                                    ++ " ("
+                                    ++ m.dependencies.len().to_text()
+                                    ++ " dep(s))"
                             )
                         }
                         0
@@ -227,10 +227,10 @@ impl PkgCli {
                                 } else {
                                     io.Console.println(
                                         "Locked "
-                                        ++ lf.packages.len().to_text()
-                                        ++ " package(s) -> `"
-                                        ++ dst
-                                        ++ "`"
+                                            ++ lf.packages.len().to_text()
+                                            ++ " package(s) -> `"
+                                            ++ dst
+                                            ++ "`"
                                     )
                                 }
                                 0

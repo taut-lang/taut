@@ -414,8 +414,8 @@ pub pure fn caller() bool {
     // 1. Hover on `bounded_check` call site (line 20, col 6) MUST preserve ParamNode.where_expr & D-85 `==>` / `forall { ... }`
     let r_hov = srv.handle_message("{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"textDocument/hover\",\"params\":{\"textDocument\":{\"uri\":\"file:///ws/d85_specs.taut\"},\"position\":{\"line\":20,\"character\":6}}}")
     assert r_hov.len() == 1
-    assert r_hov[0].contains("x Int where ((0 <= self) && (self <= 1024))")
-    assert r_hov[0].contains("limit Int where (self > 0) = 64")
+    assert r_hov[0].contains("x int where ((0 <= self) && (self <= 1024))")
+    assert r_hov[0].contains("limit int where (self > 0) = 64")
     assert r_hov[0].contains("requires (x > 0) ==> (limit >= 1)")
     assert r_hov[0].contains("ensures forall i in 0..limit { (i < limit) }")
     assert !r_hov[0].contains("ExImplies") && !r_hov[0].contains("ExForall")
@@ -423,8 +423,8 @@ pub pure fn caller() bool {
     // 2. Signature help on 1st arg (line 20, col 19) & 2nd arg (line 20, col 23) preserves `where` constraints
     let r_sig0 = srv.handle_message("{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"textDocument/signatureHelp\",\"params\":{\"textDocument\":{\"uri\":\"file:///ws/d85_specs.taut\"},\"position\":{\"line\":20,\"character\":19}}}")
     assert r_sig0.len() == 1
-    assert r_sig0[0].contains("x Int where ((0 <= self) && (self <= 1024))")
-    assert r_sig0[0].contains("limit Int where (self > 0) = 64")
+    assert r_sig0[0].contains("x int where ((0 <= self) && (self <= 1024))")
+    assert r_sig0[0].contains("limit int where (self > 0) = 64")
     assert r_sig0[0].contains("\"activeParameter\":0")
 
     let r_sig1 = srv.handle_message("{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"textDocument/signatureHelp\",\"params\":{\"textDocument\":{\"uri\":\"file:///ws/d85_specs.taut\"},\"position\":{\"line\":20,\"character\":23}}}")
@@ -433,8 +433,8 @@ pub pure fn caller() bool {
     // 3. Formatting preserves ParamNode.where_expr & D-85 syntax cleanly
     let r_fmt = srv.handle_message("{\"jsonrpc\":\"2.0\",\"id\":5,\"method\":\"textDocument/formatting\",\"params\":{\"textDocument\":{\"uri\":\"file:///ws/d85_specs.taut\"}}}")
     assert r_fmt.len() == 1
-    assert r_fmt[0].contains("x Int where ((0 <= self) && (self <= 1024))")
-    assert r_fmt[0].contains("limit Int where (self > 0) = 64")
+    assert r_fmt[0].contains("x int where ((0 <= self) && (self <= 1024))")
+    assert r_fmt[0].contains("limit int where (self > 0) = 64")
 
     // 4. `taut/proofGoals` inside `bounded_check` (line 10, col 8) surfaces `param_where`, `requires` (`==>`),
     //    `ensures` (`forall { ... }`), `proof`, and `assert_by` goals!

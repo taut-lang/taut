@@ -1134,7 +1134,7 @@ impl Parser {
                     return Err(SyntaxError.new(
                             "E0459",
                             "quantifier colon binder `" ++ var_tok.text ++ ": Type` is retired (D-85); use `"
-                            ++ kw.text ++ " " ++ var_tok.text ++ " Type { ... }` instead",
+                                ++ kw.text ++ " " ++ var_tok.text ++ " Type { ... }` instead",
                             self.peek().span
                     ))
                 }
@@ -1196,7 +1196,7 @@ impl Parser {
             return Err(SyntaxError.new(
                     "E0459",
                     "quantifier colon body `: expr` is retired (D-85); use block form `"
-                    ++ kw.text ++ " ... { expr }` instead",
+                        ++ kw.text ++ " ... { expr }` instead",
                     self.peek().span
             ))
         } else if self.peek_non_nl().is_kind(TokKind.LBrace) {

@@ -439,7 +439,7 @@ pub pure fn validate_distinct_niche(
         return (false, 0, Some(Diag.new(
                     DiagCode.E0414,
                     "invalid `@layout.niche(" ++ text.from_int(np.niche_val) ++ ")` on `type " ++ d.name
-                    ++ "`: sentinel does not fit backing integer type `" ++ base_ty.name ++ "`",
+                        ++ "`: sentinel does not fit backing integer type `" ++ base_ty.name ++ "`",
                     "choose a fixed-width integer backing type and sentinel inside its range",
                     np.span
         )))
@@ -448,7 +448,7 @@ pub pure fn validate_distinct_niche(
         return (false, 0, Some(Diag.new(
                     DiagCode.E0414,
                     "invalid `@layout.niche(" ++ text.from_int(np.niche_val) ++ ")` on `type " ++ d.name
-                    ++ "`: missing `where` refinement excluding the niche sentinel",
+                        ++ "`: missing `where` refinement excluding the niche sentinel",
                     "add `where self != " ++ text.from_int(np.niche_val) ++ "` (or a range excluding it)",
                     np.span
         )))
@@ -458,14 +458,14 @@ pub pure fn validate_distinct_niche(
         Some(true) => (false, 0, Some(Diag.new(
                     DiagCode.E0414,
                     "invalid `@layout.niche(" ++ text.from_int(np.niche_val) ++ ")` on `type " ++ d.name
-                    ++ "`: sentinel satisfies the `where` predicate and overlaps valid values",
+                        ++ "`: sentinel satisfies the `where` predicate and overlaps valid values",
                     "choose a sentinel excluded by `where` (disjoint from all valid values of `" ++ d.name ++ "`)",
                     np.span
         )))
         None => (false, 0, Some(Diag.new(
                     DiagCode.E0414,
                     "failed to prove `@layout.niche(" ++ text.from_int(np.niche_val) ++ ")` on `type " ++ d.name
-                    ++ "` is excluded by its `where` predicate (fail-closed)",
+                        ++ "` is excluded by its `where` predicate (fail-closed)",
                     "write an explicit decidable `where` clause refuting `self == " ++ text.from_int(np.niche_val) ++ "`",
                     np.span
         )))
@@ -502,7 +502,7 @@ pub pure fn validate_enum_niche(
         return (false, 0, Some(Diag.new(
                     DiagCode.E0414,
                     "invalid `@layout.niche(" ++ text.from_int(np.niche_val) ++ ")` on enum `" ++ d.name
-                    ++ "`: sentinel out of `@ffi.repr(" ++ repr_nm ++ ")` range",
+                        ++ "`: sentinel out of `@ffi.repr(" ++ repr_nm ++ ")` range",
                     "choose a sentinel within `@ffi.repr(" ++ repr_nm ++ ")` not used by any variant",
                     np.span
         )))
@@ -513,7 +513,7 @@ pub pure fn validate_enum_niche(
             return (false, 0, Some(Diag.new(
                         DiagCode.E0414,
                         "invalid `@layout.niche(" ++ text.from_int(np.niche_val) ++ ")` on enum `" ++ d.name
-                        ++ "`: sentinel collides with a variant discriminant",
+                            ++ "`: sentinel collides with a variant discriminant",
                         "choose a sentinel value not used by any variant",
                         np.span
             )))
@@ -735,7 +735,7 @@ impl Resolver {
             self.add_diag(
                 DiagCode.E0414,
                 "`@layout.niche(...)` is only valid on refined nominal `type` or `@ffi.repr` unit `enum` declarations, not "
-                ++ kind_label ++ " `" ++ d.name ++ "`",
+                    ++ kind_label ++ " `" ++ d.name ++ "`",
                 "attach `@layout.niche(val)` to a `type Name = IntTy where ...` or `@ffi.repr(IntTy) enum Name` declaration",
                 d.span
             )

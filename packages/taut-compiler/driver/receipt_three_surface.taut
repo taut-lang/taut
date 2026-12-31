@@ -155,28 +155,54 @@ impl ThreeSurfaceReceiptResult {
         let b = text.TextBuilder.new()
         b.push("=== Three-Surface Verification Receipt (`taut-receipt-v2`) — ")
         b.push_line(target ++ " ===")
-        b.push("Overall Adequacy Verdict: "); b.push_line(self.overall_adequacy_verdict.label())
-        b.push("  [Surface A] Verifier Acceptance: verdict="); b.push(self.surface_a_verdict.label())
-        b.push(" all_green="); b.push(if self.surface_a_all_green { "true" } else { "false" })
-        b.push(" accepted="); b.push_int(self.surface_a_accepted); b.push("/"); b.push_int(self.surface_a_expected)
-        b.push(" failed="); b.push_int(self.surface_a_failed); b.push_line("")
-        b.push("  [Surface B] Obligation Binding: all_bound="); b.push(if self.surface_b_all_bound { "true" } else { "false" })
-        b.push(" obligations="); b.push_int(self.surface_b_obligations.len())
-        b.push(" spec_unchanged_since_lock="); b.push(if self.surface_b_spec_unchanged_since_lock { "true" } else { "false" })
-        b.push(" spec_adequacy_audited="); b.push_line(if self.surface_b_spec_adequacy_audited { "true" } else { "false" })
-        b.push("  [Surface C] Spec Adequacy: audited="); b.push(if self.surface_c_adequacy_audited { "true" } else { "false" })
-        b.push(" verdict="); b.push_line(self.surface_c_verdict.label())
+        b.push("Overall Adequacy Verdict: ")
+        b.push_line(self.overall_adequacy_verdict.label())
+        b.push("  [Surface A] Verifier Acceptance: verdict=")
+        b.push(self.surface_a_verdict.label())
+        b.push(" all_green=")
+        b.push(if self.surface_a_all_green { "true" } else { "false" })
+        b.push(" accepted=")
+        b.push_int(self.surface_a_accepted)
+        b.push("/")
+        b.push_int(self.surface_a_expected)
+        b.push(" failed=")
+        b.push_int(self.surface_a_failed)
+        b.push_line("")
+        b.push("  [Surface B] Obligation Binding: all_bound=")
+        b.push(if self.surface_b_all_bound { "true" } else { "false" })
+        b.push(" obligations=")
+        b.push_int(self.surface_b_obligations.len())
+        b.push(" spec_unchanged_since_lock=")
+        b.push(if self.surface_b_spec_unchanged_since_lock { "true" } else { "false" })
+        b.push(" spec_adequacy_audited=")
+        b.push_line(if self.surface_b_spec_adequacy_audited { "true" } else { "false" })
+        b.push("  [Surface C] Spec Adequacy: audited=")
+        b.push(if self.surface_c_adequacy_audited { "true" } else { "false" })
+        b.push(" verdict=")
+        b.push_line(self.surface_c_verdict.label())
         var ti = 0
         while ti < self.surface_c_targets.len() {
             let t = self.surface_c_targets[ti]
-            b.push("    target `"); b.push(t.program_symbol); b.push("`: "); b.push(t.adequacy_verdict.label())
-            b.push(" (mutants killed="); b.push_int(t.killed_mutants); b.push("/"); b.push_int(t.total_mutants)
-            b.push(", survived="); b.push_int(t.survived_mutants); b.push(", bypass_cex="); b.push_int(t.negative_witnesses.len())
+            b.push("    target `")
+            b.push(t.program_symbol)
+            b.push("`: ")
+            b.push(t.adequacy_verdict.label())
+            b.push(" (mutants killed=")
+            b.push_int(t.killed_mutants)
+            b.push("/")
+            b.push_int(t.total_mutants)
+            b.push(", survived=")
+            b.push_int(t.survived_mutants)
+            b.push(", bypass_cex=")
+            b.push_int(t.negative_witnesses.len())
             b.push_line(")")
             var ri = 0
             while ri < t.independent_requirements.len() {
                 let r = t.independent_requirements[ri]
-                b.push("      - ["); b.push(r.status.label()); b.push("] "); b.push(r.name)
+                b.push("      - [")
+                b.push(r.status.label())
+                b.push("] ")
+                b.push(r.name)
                 if !r.witness.is_empty() {
                     b.push(" :: ")
                     b.push(r.witness)
@@ -186,7 +212,8 @@ impl ThreeSurfaceReceiptResult {
             }
             var gi = 0
             while gi < t.unknown_gaps.len() {
-                b.push("      ? unknown_gap: "); b.push_line(t.unknown_gaps[gi])
+                b.push("      ? unknown_gap: ")
+                b.push_line(t.unknown_gaps[gi])
                 gi = d_inc(gi)
             }
             if t.missing_properties.len() > 0 {
@@ -972,8 +999,8 @@ impl ThreeSurfaceReceiptEmitter {
         let ok_status = res.audit_report.result.is_verified()
             && res.overall_adequacy_verdict.match(
             taut_kernel.SurfaceAdequacyVerdict.Adequate
-            | taut_kernel.SurfaceAdequacyVerdict.TautologyExempt
-            | taut_kernel.SurfaceAdequacyVerdict.NonApplicable
+                | taut_kernel.SurfaceAdequacyVerdict.TautologyExempt
+                | taut_kernel.SurfaceAdequacyVerdict.NonApplicable
         )
         if ok_status {
             PccCliResult.pass(human, res.receipt_json)

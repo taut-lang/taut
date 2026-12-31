@@ -26,8 +26,8 @@ pure fn law_expr_is_bool_shape(arena syntax.AstArena, eid syntax.ExprId) bool {
             if en.kind.tag() == syntax.ExprKind.ExBinary.tag() {
                 return en.bin_op.match(
                     syntax.BinOpKind.BinEq | syntax.BinOpKind.BinNe | syntax.BinOpKind.BinLt
-                    | syntax.BinOpKind.BinLe | syntax.BinOpKind.BinGt | syntax.BinOpKind.BinGe
-                    | syntax.BinOpKind.BinAnd | syntax.BinOpKind.BinOr
+                        | syntax.BinOpKind.BinLe | syntax.BinOpKind.BinGt | syntax.BinOpKind.BinGe
+                        | syntax.BinOpKind.BinAnd | syntax.BinOpKind.BinOr
                 )
             }
             false
@@ -66,7 +66,7 @@ pure fn collect_eq_guaranteed_fields_expr(
                             && rf.kind.tag() == syntax.ExprKind.ExField.tag()
                             && lf.text == rf.text
                             && ((expr_is_ident_named(arena, lf.lhs, p0) && expr_is_ident_named(arena, rf.lhs, p1))
-                            || (expr_is_ident_named(arena, lf.lhs, p1) && expr_is_ident_named(arena, rf.lhs, p0))) {
+                                || (expr_is_ident_named(arena, lf.lhs, p1) && expr_is_ident_named(arena, rf.lhs, p0))) {
                             if !list_has_text(fields, lf.text) {
                                 fields.push(lf.text)
                             }
@@ -86,7 +86,7 @@ pure fn collect_eq_guaranteed_fields_expr(
                         && rf.kind.tag() == syntax.ExprKind.ExField.tag()
                         && lf.text == rf.text
                         && ((expr_is_ident_named(arena, lf.lhs, p0) && expr_is_ident_named(arena, rf.lhs, p1))
-                        || (expr_is_ident_named(arena, lf.lhs, p1) && expr_is_ident_named(arena, rf.lhs, p0))) {
+                            || (expr_is_ident_named(arena, lf.lhs, p1) && expr_is_ident_named(arena, rf.lhs, p0))) {
                         if !list_has_text(fields, lf.text) {
                             fields.push(lf.text)
                         }
@@ -120,7 +120,7 @@ pure fn expr_is_conj_of_field_eqs(arena syntax.AstArena, eid syntax.ExprId, p0 T
                             && rf.kind.tag() == syntax.ExprKind.ExField.tag()
                             && lf.text == rf.text
                             && ((expr_is_ident_named(arena, lf.lhs, p0) && expr_is_ident_named(arena, rf.lhs, p1))
-                            || (expr_is_ident_named(arena, lf.lhs, p1) && expr_is_ident_named(arena, rf.lhs, p0)))
+                                || (expr_is_ident_named(arena, lf.lhs, p1) && expr_is_ident_named(arena, rf.lhs, p0)))
                     }
                     None => { return false }
                 }
@@ -136,7 +136,7 @@ pure fn expr_is_conj_of_field_eqs(arena syntax.AstArena, eid syntax.ExprId, p0 T
                         && rf.kind.tag() == syntax.ExprKind.ExField.tag()
                         && lf.text == rf.text
                         && ((expr_is_ident_named(arena, lf.lhs, p0) && expr_is_ident_named(arena, rf.lhs, p1))
-                        || (expr_is_ident_named(arena, lf.lhs, p1) && expr_is_ident_named(arena, rf.lhs, p0)))
+                            || (expr_is_ident_named(arena, lf.lhs, p1) && expr_is_ident_named(arena, rf.lhs, p0)))
                 }
                 None => { return false }
             }
@@ -535,7 +535,7 @@ impl L0Verifier {
                     self.add_diag(
                         DiagCode.E0411,
                         "impl `" ++ trait_nm ++ "` for `" ++ target_ty ++ "` fails `@verify.law " ++ law.name
-                        ++ "`: concrete `eq` lacks verifiable body",
+                            ++ "`: concrete `eq` lacks verifiable body",
                         "implement transitive `pure fn eq(self, other " ++ target_ty ++ ") Bool`",
                         impl_sp
                     )
@@ -600,7 +600,7 @@ impl L0Verifier {
                 self.add_diag(
                     code,
                     "impl `" ++ trait_nm ++ "` for `" ++ target_ty ++ "` violates `@verify.law " ++ law.name
-                    ++ "` (transitivity `x.eq(y) && y.eq(z) => x.eq(z)` failed: " ++ chk.detail ++ ")",
+                        ++ "` (transitivity `x.eq(y) && y.eq(z) => x.eq(z)` failed: " ++ chk.detail ++ ")",
                     "ensure `eq` defines a transitive equivalence relation",
                     impl_sp
                 )
@@ -610,7 +610,7 @@ impl L0Verifier {
                 self.add_diag(
                     DiagCode.E0411,
                     "impl `" ++ trait_nm ++ "` for `" ++ target_ty ++ "` fails `@verify.law " ++ law.name
-                    ++ "`: missing concrete `eq` implementation",
+                        ++ "`: missing concrete `eq` implementation",
                     "implement transitive `eq(self, other " ++ target_ty ++ ") Bool`",
                     impl_sp
                 )
@@ -640,7 +640,7 @@ impl L0Verifier {
                 self.add_diag(
                     DiagCode.E0411,
                     "impl `" ++ trait_nm ++ "` for `" ++ target_ty ++ "` fails `@verify.law " ++ law.name
-                    ++ "`: missing concrete `cmp` implementation",
+                        ++ "`: missing concrete `cmp` implementation",
                     "implement `cmp(self, other " ++ target_ty ++ ") Int` consistent with `eq`",
                     impl_sp
                 )
@@ -651,7 +651,7 @@ impl L0Verifier {
             self.add_diag(
                 DiagCode.E0411,
                 "impl `" ++ trait_nm ++ "` for `" ++ target_ty ++ "` fails `@verify.law " ++ law.name
-                ++ "`: concrete `cmp` lacks verifiable body",
+                    ++ "`: concrete `cmp` lacks verifiable body",
                 "implement `cmp(self, other " ++ target_ty ++ ") Int` consistent with `eq`",
                 impl_sp
             )
@@ -693,7 +693,7 @@ impl L0Verifier {
         self.add_diag(
             code,
             "impl `" ++ trait_nm ++ "` for `" ++ target_ty ++ "` violates `@verify.law " ++ law.name
-            ++ "` (`(x.cmp(y) == 0) == x.eq(y)` failed: " ++ chk.detail ++ ")",
+                ++ "` (`(x.cmp(y) == 0) == x.eq(y)` failed: " ++ chk.detail ++ ")",
             "ensure `cmp(x, y) == 0` holds iff `x.eq(y)` holds",
             impl_sp
         )
@@ -721,7 +721,7 @@ impl L0Verifier {
                 self.add_diag(
                     DiagCode.E0411,
                     "impl `" ++ trait_nm ++ "` for `" ++ target_ty ++ "` fails `@verify.law " ++ law.name
-                    ++ "`: missing concrete `cmp` implementation",
+                        ++ "`: missing concrete `cmp` implementation",
                     "implement transitive `cmp(self, other " ++ target_ty ++ ") Int`",
                     impl_sp
                 )
@@ -732,7 +732,7 @@ impl L0Verifier {
             self.add_diag(
                 DiagCode.E0411,
                 "impl `" ++ trait_nm ++ "` for `" ++ target_ty ++ "` fails `@verify.law " ++ law.name
-                ++ "`: concrete `cmp` lacks verifiable body",
+                    ++ "`: concrete `cmp` lacks verifiable body",
                 "implement transitive `cmp(self, other " ++ target_ty ++ ") Int`",
                 impl_sp
             )
@@ -780,7 +780,7 @@ impl L0Verifier {
         self.add_diag(
             code,
             "impl `" ++ trait_nm ++ "` for `" ++ target_ty ++ "` violates `@verify.law " ++ law.name
-            ++ "` (order transitivity `x.cmp(y) <= 0 && y.cmp(z) <= 0 => x.cmp(z) <= 0` failed: " ++ chk.detail ++ ")",
+                ++ "` (order transitivity `x.cmp(y) <= 0 && y.cmp(z) <= 0 => x.cmp(z) <= 0` failed: " ++ chk.detail ++ ")",
             "ensure `cmp` defines a transitive total order",
             impl_sp
         )
@@ -814,7 +814,7 @@ impl L0Verifier {
                 self.add_diag(
                     DiagCode.E0411,
                     "impl `" ++ trait_nm ++ "` for `" ++ target_ty ++ "` fails `@verify.law " ++ law.name
-                    ++ "`: missing concrete `hash` implementation",
+                        ++ "`: missing concrete `hash` implementation",
                     "implement `pure fn hash(self) NonNegative[Int]` consistent with `eq`",
                     impl_sp
                 )
@@ -825,7 +825,7 @@ impl L0Verifier {
             self.add_diag(
                 DiagCode.E0411,
                 "impl `" ++ trait_nm ++ "` for `" ++ target_ty ++ "` fails `@verify.law " ++ law.name
-                ++ "`: `hash` must be a concrete `pure` method",
+                    ++ "`: `hash` must be a concrete `pure` method",
                 "mark `hash` as `pure fn hash(self) NonNegative[Int]`",
                 impl_sp
             )
@@ -882,7 +882,7 @@ impl L0Verifier {
                     self.add_diag(
                         DiagCode.E0414,
                         "impl `" ++ trait_nm ++ "` for `" ++ target_ty ++ "` violates `@verify.law " ++ law.name
-                        ++ "`: `hash` passes `self` opaquely while `eq` does not equate all fields",
+                            ++ "`: `hash` passes `self` opaquely while `eq` does not equate all fields",
                         "ensure `hash` depends exclusively on fields equated by `eq`",
                         impl_sp
                     )
@@ -895,7 +895,7 @@ impl L0Verifier {
                         self.add_diag(
                             DiagCode.E0414,
                             "impl `" ++ trait_nm ++ "` for `" ++ target_ty ++ "` violates `@verify.law " ++ law.name
-                            ++ "`: `hash` reads field `" ++ rf ++ "` which is not equated by `eq`",
+                                ++ "`: `hash` reads field `" ++ rf ++ "` which is not equated by `eq`",
                             "only hash fields guaranteed equal when `x == y` holds",
                             impl_sp
                         )
@@ -922,7 +922,7 @@ impl L0Verifier {
                 self.add_diag(
                     DiagCode.E0411,
                     "impl `" ++ trait_nm ++ "` for `" ++ target_ty ++ "` fails `@verify.law " ++ law.name
-                    ++ "`: cannot prove `x == y => x.hash() == y.hash()`",
+                        ++ "`: cannot prove `x == y => x.hash() == y.hash()`",
                     "provide consistent `Eq` and pure `Hash` implementations",
                     impl_sp
                 )
@@ -963,7 +963,7 @@ impl L0Verifier {
             self.add_diag(
                 DiagCode.E0411,
                 "impl `" ++ trait_nm ++ "` for `" ++ target_ty ++ "` fails `@verify.law " ++ law.name
-                ++ "`: law has no verifiable proposition body (fail-closed)",
+                    ++ "`: law has no verifiable proposition body (fail-closed)",
                 "provide a verifiable `@verify.law` body expression",
                 impl_sp
             )
@@ -991,7 +991,7 @@ impl L0Verifier {
         self.add_diag(
             code,
             "impl `" ++ trait_nm ++ "` for `" ++ target_ty ++ "` violates `@verify.law " ++ law.name
-            ++ "` (" ++ chk.detail ++ ")",
+                ++ "` (" ++ chk.detail ++ ")",
             "ensure implementation satisfies trait `@verify.law " ++ law.name ++ "`",
             impl_sp
         )

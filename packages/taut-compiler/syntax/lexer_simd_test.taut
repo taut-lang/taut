@@ -19,7 +19,7 @@ fn assert_tokens_bit_exact(label Text, src Text) {
             if ts.len() != tc.len() {
                 io.println(
                     "TOKEN_LEN_MISMATCH [" ++ label ++ "]: simd=" ++ ts.len().to_text()
-                    ++ " scalar=" ++ tc.len().to_text()
+                        ++ " scalar=" ++ tc.len().to_text()
                 )
                 assert false
                 return
@@ -37,9 +37,9 @@ fn assert_tokens_bit_exact(label Text, src Text) {
                 {
                     io.println(
                         "TOKEN_DIFF [" ++ label ++ "] idx=" ++ i.to_text()
-                        ++ " simd=(" ++ a.kind.name() ++ "," ++ a.text ++ "," ++ a.span.line.to_text()
-                        ++ ":" ++ a.span.col.to_text() ++ ") scalar=(" ++ b.kind.name() ++ "," ++ b.text
-                        ++ "," ++ b.span.line.to_text() ++ ":" ++ b.span.col.to_text() ++ ")"
+                            ++ " simd=(" ++ a.kind.name() ++ "," ++ a.text ++ "," ++ a.span.line.to_text()
+                            ++ ":" ++ a.span.col.to_text() ++ ") scalar=(" ++ b.kind.name() ++ "," ++ b.text
+                            ++ "," ++ b.span.line.to_text() ++ ":" ++ b.span.col.to_text() ++ ")"
                     )
                     assert false
                     return

@@ -8,7 +8,7 @@ pub record BytesView {
     data Bytes
     off  int
     len  int
-    where off >= 0 && len >= 0 && off <= len(data) && len <= len(data) - off
+        where off >= 0 && len >= 0 && off <= len(data) && len <= len(data) - off
 }
 
 /// Creates a clamped zero-copy view `[off, off + length)` over `buf`.

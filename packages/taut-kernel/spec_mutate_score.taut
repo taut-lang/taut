@@ -32,7 +32,7 @@ pub record FnMutateSummary {
     pub score_pct     PctTenths
     pub strength      ContractStrength
     pub spec_strength SpecMutateStrength
-    where killed >= 0 && equivalent >= 0 && survived >= 0 && skipped >= 0 && unknown >= 0
+        where killed >= 0 && equivalent >= 0 && survived >= 0 && skipped >= 0 && unknown >= 0
 }
 
 pub record SpecMutateReport {
@@ -47,12 +47,12 @@ pub record SpecMutateReport {
     pub spec_strength  SpecMutateStrength
     pub functions      List[FnMutateSummary]
     pub outcomes       List[MutantOutcome]
-    where total_mutants >= 0 && killed >= 0 && equivalent >= 0 && survived >= 0 && skipped >= 0 && unknown >= 0
+        where total_mutants >= 0 && killed >= 0 && equivalent >= 0 && survived >= 0 && skipped >= 0 && unknown >= 0
 }
 
 pub record SpecMutateScorer {
     pub schema_version int
-    where schema_version >= 1
+        where schema_version >= 1
 }
 
 pure fn find_fn_idx(names List[Text], target Text) int {
@@ -358,7 +358,7 @@ impl SpecMutateReport {
                     KernelErr.new(
                         InvalidInput,
                         "require-strong-specs failed: `" ++ f.fn_name ++ "` has strength `"
-                        ++ f.spec_strength.label() ++ "`"
+                            ++ f.spec_strength.label() ++ "`"
                     )
                 )
             }

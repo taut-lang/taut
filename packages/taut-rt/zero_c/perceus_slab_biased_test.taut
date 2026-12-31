@@ -441,9 +441,9 @@ fn test_adversarial_16_thread_biased_rc_share_drop_stress() {
     let tids_raw = pal_heap_calloc(n_threads.wrapping_as(usize), 8usize)
     testing.assert_false(
         (marked_raw.as(usize)) == 0usize
-        || (unmarked_raw.as(usize)) == 0usize
-        || (args_raw.as(usize)) == 0usize
-        || (tids_raw.as(usize)) == 0usize,
+            || (unmarked_raw.as(usize)) == 0usize
+            || (args_raw.as(usize)) == 0usize
+            || (tids_raw.as(usize)) == 0usize,
         "alloc 16-thread stress tables",
     )
 

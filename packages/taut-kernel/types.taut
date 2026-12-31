@@ -188,7 +188,7 @@ pub record CheckResult {
     pub verdict CertVerdict
     pub checks  int
     pub error   Option[KernelErr]
-    where checks >= 0
+        where checks >= 0
 }
 
 impl CheckResult {

@@ -1363,7 +1363,7 @@ fn test_pure_parser_corpus_100pct_std_and_packages() {
     }
     io.println(
         "PURE_PARSER_CORPUS: " ++ text.from_int(ok_count) ++ "/" ++ text.from_int(total)
-        ++ " (std=" ++ text.from_int(std_count) ++ ", failed=" ++ text.from_int(fail_count) ++ ")"
+            ++ " (std=" ++ text.from_int(std_count) ++ ", failed=" ++ text.from_int(fail_count) ++ ")"
     )
     if fail_count != 0 {
         io.println("FIRST_FAIL: " ++ first_err)

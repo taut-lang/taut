@@ -77,7 +77,7 @@ impl ReceiptPropertyBuilder {
                     out,
                     seen_rids,
                     if !fs.has_safety_diag && !g_err
-                    && !rep.sorry_taint.is_tainted(fs.fn_name) { mk_p(rid, fs.fn_name, taut_kernel.PropertyKind.Safety, sep, sk) } else { taut_kernel.PropertyEndpoint.unproved(rid, fs.fn_name, taut_kernel.PropertyKind.Safety) }
+                        && !rep.sorry_taint.is_tainted(fs.fn_name) { mk_p(rid, fs.fn_name, taut_kernel.PropertyKind.Safety, sep, sk) } else { taut_kernel.PropertyEndpoint.unproved(rid, fs.fn_name, taut_kernel.PropertyKind.Safety) }
                 )
             }
             si = d_inc(si)
@@ -85,7 +85,8 @@ impl ReceiptPropertyBuilder {
         out
     }
     pub pure fn to_json_array(eps List[taut_kernel.PropertyEndpoint]) json.JsonValue {
-        var arr List[json.JsonValue] = []; var i = 0
+        var arr List[json.JsonValue] = []
+        var i = 0
         while i < eps.len() {
             arr.push(eps[i].to_json_value())
             i = d_inc(i)
@@ -154,7 +155,13 @@ impl ReceiptPropertyBuilder {
         end_ln int,
         off int
     ) FnVerifyStatus {
-        var ok_cl = 0; var bad_cl = 0; var refuted_cl = 0; var unsup_cl = 0; let lo = d_add(start_ln, off); let hi = d_add(end_ln, off); var i = 0
+        var ok_cl = 0
+        var bad_cl = 0
+        var refuted_cl = 0
+        var unsup_cl = 0
+        let lo = d_add(start_ln, off)
+        let hi = d_add(end_ln, off)
+        var i = 0
         let qn_is_qual = qn.contains(".")
         while i < rep.clause_outcomes.len() {
             let co = rep.clause_outcomes[i]
@@ -190,15 +197,17 @@ impl ReceiptPropertyBuilder {
                     has_refuted_diag = true
                 } else if dc.match(
                     taut_verify_pure.DiagCode.E0701 | taut_verify_pure.DiagCode.E0703
-                    | taut_verify_pure.DiagCode.E0763 | taut_verify_pure.DiagCode.E0821
-                    | taut_verify_pure.DiagCode.E0823
+                        | taut_verify_pure.DiagCode.E0763 | taut_verify_pure.DiagCode.E0821
+                        | taut_verify_pure.DiagCode.E0823
                 ) {
                     has_hard_safety_diag = true
                 }
             }
             di = d_inc(di)
         }
-        var synth_priv = false; var is_rec_cycle = false; var pi = 0
+        var synth_priv = false
+        var is_rec_cycle = false
+        var pi = 0
         while pi < rep.hir.private_summaries.len() {
             let ps = rep.hir.private_summaries[pi]
             if ps.qualified_name == qn || (ps.qualified_name.is_empty() && ps.fn_name == bare) {
@@ -270,7 +279,9 @@ pure fn next_ord(inout fns List[Text], inout cnts List[int], fnm Text) int {
         }
         i = d_inc(i)
     }
-    fns.push(fnm); cnts.push(1); 0
+    fns.push(fnm)
+    cnts.push(1)
+    0
 }
 pure fn next_ord_idx(inout fns taut_verify_pure.StrIndex, inout cnts List[int], fnm Text) int {
     let slot = fns.get(fnm)
@@ -490,8 +501,12 @@ impl CovVerifyIdx {
         end_ln int,
         off int
     ) FnVerifyStatus {
-        var ok_cl = 0; var bad_cl = 0; var refuted_cl = 0; var unsup_cl = 0
-        let lo = d_add(start_ln, off); let hi = d_add(end_ln, off)
+        var ok_cl = 0
+        var bad_cl = 0
+        var refuted_cl = 0
+        var unsup_cl = 0
+        let lo = d_add(start_ln, off)
+        let hi = d_add(end_ln, off)
         let is_dup_qn = self.dup_fn_names.get(qn) >= 0
         let qn_is_qual = qn.contains(".") && !is_dup_qn
         self.scan_clause_bucket(rep, qn, qn_is_qual, !is_dup_qn, lo, hi, ok_cl, bad_cl, refuted_cl, unsup_cl)
@@ -521,8 +536,8 @@ impl CovVerifyIdx {
                     has_refuted_diag = true
                 } else if dc.match(
                     taut_verify_pure.DiagCode.E0701 | taut_verify_pure.DiagCode.E0703
-                    | taut_verify_pure.DiagCode.E0763 | taut_verify_pure.DiagCode.E0821
-                    | taut_verify_pure.DiagCode.E0823
+                        | taut_verify_pure.DiagCode.E0763 | taut_verify_pure.DiagCode.E0821
+                        | taut_verify_pure.DiagCode.E0823
                 ) {
                     has_hard_safety_diag = true
                 }

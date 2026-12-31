@@ -14,7 +14,7 @@ pub record ComptimeTarget {
     pub pointer_width int
     pub endian        Text
     pub freestanding  bool
-    where (ptr_bytes == 4 || ptr_bytes == 8) && pointer_width == ptr_bytes * 8
+        where (ptr_bytes == 4 || ptr_bytes == 8) && pointer_width == ptr_bytes * 8
 }
 
 pub alias TargetProfile = ComptimeTarget
@@ -78,7 +78,7 @@ impl ComptimeTarget {
         }
         if norm.match(
             "aarch64-linux" | "arm64-linux" | "linux-arm64" | "linux-aarch64" | "aarch64-unknown-linux-gnu"
-            | "aarch64-unknown-linux-musl"
+                | "aarch64-unknown-linux-musl"
         ) {
             return Ok(ComptimeTarget.make64("aarch64-linux", "aarch64", "linux", false))
         }
@@ -90,7 +90,7 @@ impl ComptimeTarget {
         }
         if norm.match(
             "riscv64" | "riscv64-none" | "riscv64-freestanding" | "riscv64-unknown-none-elf"
-            | "riscv64gc-unknown-none-elf" | "riscv64imac-unknown-none-elf"
+                | "riscv64gc-unknown-none-elf" | "riscv64imac-unknown-none-elf"
         ) {
             return Ok(ComptimeTarget.make64("riscv64-none", "riscv64", "none", true))
         }
@@ -110,8 +110,8 @@ impl ComptimeTarget {
         // 32-bit bare-metal, MCU & Wasm32 targets (`ptr_bytes = 4`, `pointer_width = 32`)
         if norm.match(
             "riscv32" | "riscv32-none" | "riscv32imac" | "riscv32imc" | "riscv32i" | "riscv32-freestanding"
-            | "riscv32imac-unknown-none-elf" | "riscv32imc-unknown-none-elf" | "riscv32i-unknown-none-elf"
-            | "riscv32-unknown-none-elf"
+                | "riscv32imac-unknown-none-elf" | "riscv32imc-unknown-none-elf" | "riscv32i-unknown-none-elf"
+                | "riscv32-unknown-none-elf"
         ) {
             return Ok(ComptimeTarget.make32("riscv32-none", "riscv32", "none", true))
         }
@@ -120,8 +120,8 @@ impl ComptimeTarget {
         }
         if norm.match(
             "arm32" | "arm32-none" | "thumbv7m" | "thumbv7em" | "cortex-m4" | "cortex-m3" | "cortex-m0" | "cortex-m7"
-            | "armv7em" | "armv7m" | "thumbv7m-none-eabi" | "thumbv7em-none-eabi" | "thumbv7em-none-eabihf"
-            | "arm-none-eabi"
+                | "armv7em" | "armv7m" | "thumbv7m-none-eabi" | "thumbv7em-none-eabi" | "thumbv7em-none-eabihf"
+                | "arm-none-eabi"
         ) {
             return Ok(ComptimeTarget.make32("arm32-none", "arm32", "none", true))
         }
@@ -139,7 +139,7 @@ impl ComptimeTarget {
         }
         if norm.match(
             "x86-windows" | "windows-x86" | "i686-windows" | "windows-i686"
-            | "i686-pc-windows-msvc" | "i686-pc-windows-gnu"
+                | "i686-pc-windows-msvc" | "i686-pc-windows-gnu"
         ) {
             return Ok(ComptimeTarget.make32("x86-windows", "x86", "windows", false))
         }

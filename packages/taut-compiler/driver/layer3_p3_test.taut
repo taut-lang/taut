@@ -250,7 +250,7 @@ fn test_p3_d3_fin_n_and_replayable_omitted_match_branches_and_tamper_controls() 
     testing.assert_eq(rep.p3.omitted_witnesses.len(), 3, "expected 3 replayable impossibility witnesses")
     testing.assert_true(
         rep.p3.omitted_witnesses[0].replayed_ok && rep.p3.omitted_witnesses[1].replayed_ok
-        && rep.p3.omitted_witnesses[2].replayed_ok,
+            && rep.p3.omitted_witnesses[2].replayed_ok,
         "all 3 omitted-match impossibility witnesses must replay offline"
     )
     testing.assert_true(

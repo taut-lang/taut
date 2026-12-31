@@ -1,13 +1,10 @@
-// packages/taut-compiler/verify/l0_float_eval.taut
-// Milestone F1: IEEE-754 `FloatAgOblig`, `FloatValFact`, branch/requires float narrowing,
-// and sound abstract float expression/binop evaluation (`L0Verifier.eval_float_expr`).
+// packages/taut-compiler/verify/l0_float_eval.taut — IEEE-754 `FloatAgOblig`, `FloatValFact`,
+// branch/requires float narrowing & sound abstract float evaluation (`L0Verifier.eval_float_expr`).
 
 import std.text
 import taut_compiler.syntax
 
-// ============================================================================
 // 5. Float Type Obligations (`FloatAgOblig`) & Abstract Evaluation (`FloatValFact`)
-// ============================================================================
 
 pub record FloatAgOblig {
     pub active       bool
@@ -453,7 +450,7 @@ pure fn refine_env_float_cond(
     let raw_op = cn.bin_op.tag()
     if !cn.bin_op.match(
         syntax.BinOpKind.BinLt | syntax.BinOpKind.BinLe | syntax.BinOpKind.BinGt
-        | syntax.BinOpKind.BinGe | syntax.BinOpKind.BinEq | syntax.BinOpKind.BinNe
+            | syntax.BinOpKind.BinGe | syntax.BinOpKind.BinEq | syntax.BinOpKind.BinNe
     ) {
         return
     }
@@ -461,7 +458,7 @@ pure fn refine_env_float_cond(
     let rhs_e = resolve_subst_expr(arena, cn.rhs, eff_sn, eff_se)
     // IEEE-754 reflexivity: `x == x` (or `!(x != x)`) proves `NonNaN` ONLY — NEVER `Finite` (`+Inf == +Inf`)!
     if ((polarity && raw_op == syntax.BinOpKind.BinEq.tag())
-        || (!polarity && raw_op == syntax.BinOpKind.BinNe.tag()))
+            || (!polarity && raw_op == syntax.BinOpKind.BinNe.tag()))
         && expr_struct_eq_pure(arena, lhs_e, rhs_e, env, 0) {
         match resolve_subst_arr_key(arena, lhs_e, [], [], env, 0) {
             Some(vk) => { env.add_non_nan(vk) }
@@ -475,12 +472,12 @@ pure fn refine_env_float_cond(
     let has_flt_lit = match arena_get_expr(arena, lhs_e) {
         Some(n) => n.kind.tag() == syntax.ExprKind.ExFloat.tag()
             || (n.kind.tag() == syntax.ExprKind.ExUnary.tag() && n.un_op.tag() == syntax.UnOpKind.UnNeg.tag()
-            && match arena_get_expr(arena, n.lhs) { Some(i) => i.kind.tag() == syntax.ExprKind.ExFloat.tag(), None => false })
+                && match arena_get_expr(arena, n.lhs) { Some(i) => i.kind.tag() == syntax.ExprKind.ExFloat.tag(), None => false })
         None => false
     } || match arena_get_expr(arena, rhs_e) {
         Some(n) => n.kind.tag() == syntax.ExprKind.ExFloat.tag()
             || (n.kind.tag() == syntax.ExprKind.ExUnary.tag() && n.un_op.tag() == syntax.UnOpKind.UnNeg.tag()
-            && match arena_get_expr(arena, n.lhs) { Some(i) => i.kind.tag() == syntax.ExprKind.ExFloat.tag(), None => false })
+                && match arena_get_expr(arena, n.lhs) { Some(i) => i.kind.tag() == syntax.ExprKind.ExFloat.tag(), None => false })
         None => false
     }
     if !has_flt_lit {
@@ -616,13 +613,21 @@ pure fn refine_env_float_cond(
         }
     } else {
         if eff_op == syntax.BinOpKind.BinGe.tag() {
-            iv.has_lo = true; iv.lo = c_val.round_down(); iv.lo_inc = true
+            iv.has_lo = true
+            iv.lo = c_val.round_down()
+            iv.lo_inc = true
         } else if eff_op == syntax.BinOpKind.BinGt.tag() {
-            iv.has_lo = true; iv.lo = c_val.round_down(); iv.lo_inc = false
+            iv.has_lo = true
+            iv.lo = c_val.round_down()
+            iv.lo_inc = false
         } else if eff_op == syntax.BinOpKind.BinLe.tag() {
-            iv.has_hi = true; iv.hi = c_val.round_up(); iv.hi_inc = true
+            iv.has_hi = true
+            iv.hi = c_val.round_up()
+            iv.hi_inc = true
         } else if eff_op == syntax.BinOpKind.BinLt.tag() {
-            iv.has_hi = true; iv.hi = c_val.round_up(); iv.hi_inc = false
+            iv.has_hi = true
+            iv.hi = c_val.round_up()
+            iv.hi_inc = false
         } else if eff_op == syntax.BinOpKind.BinEq.tag() {
             iv = FloatInterval.point_dec(c_val)
         }
@@ -1065,8 +1070,10 @@ impl L0Verifier {
                         }
                     }
                     if !guard_ok {
-                        self.active_var_names = saved_m_vn; self.active_var_tys = saved_m_vt
-                        self.active_var_elems = saved_m_ve; self.active_var_tids = saved_m_vtid
+                        self.active_var_names = saved_m_vn
+                        self.active_var_tys = saved_m_vt
+                        self.active_var_elems = saved_m_ve
+                        self.active_var_tids = saved_m_vtid
                         return FloatValFact.unknown(target_fmt)
                     }
                     if !arm_env.is_unreachable() && !expr_diverges_all_paths(arena, arm.body, 0) {
@@ -1074,8 +1081,10 @@ impl L0Verifier {
                         acc = if !has_acc { af } else { acc.join(af) }
                         has_acc = true
                     }
-                    self.active_var_names = saved_m_vn; self.active_var_tys = saved_m_vt
-                    self.active_var_elems = saved_m_ve; self.active_var_tids = saved_m_vtid
+                    self.active_var_names = saved_m_vn
+                    self.active_var_tys = saved_m_vt
+                    self.active_var_elems = saved_m_ve
+                    self.active_var_tids = saved_m_vtid
                     ai = v_inc(ai)
                 }
                 if has_acc { acc } else { FloatValFact.unknown(target_fmt) }
@@ -1402,19 +1411,19 @@ pure fn call_is_known_non_inout(
 pure fn method_is_known_pure_observer(name Text, fidx L0FrameIndex) bool {
     if !name.match(
         "len" | "is_empty" | "is_some" | "is_none" | "is_ok" | "is_err"
-        | "raw" | "tag" | "as" | "wrapping_as"
-        | "byte_at" | "starts_with" | "ends_with" | "contains" | "slice"
-        | "from" | "try_from" | "from_tag" | "from_int"
-        | "is_zero" | "is_negative" | "is_positive" | "cmp" | "eq"
-        | "is_finite" | "is_nan" | "is_infinite"
-        | "to_int" | "to_text" | "abs" | "neg" | "add" | "sub" | "mul"
-        | "pow" | "div_rem" | "zero" | "one" | "trim" | "to_bytes"
-        | "push_int" | "push_line" | "finish"
-        | "as_str" | "as_int" | "as_bool" | "as_float" | "as_arr" | "as_obj"
-        | "get" | "get_str" | "get_int" | "get_bool" | "get_float" | "get_arr" | "get_obj"
-        | "is_null" | "is_str" | "is_int" | "is_bool" | "is_arr" | "is_obj"
-        | "keys" | "has" | "stringify" | "parse" | "object" | "array"
-        | "find" | "rfind" | "replace_all" | "lines" | "trim_start" | "trim_end" | "to_lower" | "to_upper"
+            | "raw" | "tag" | "as" | "wrapping_as"
+            | "byte_at" | "starts_with" | "ends_with" | "contains" | "slice"
+            | "from" | "try_from" | "from_tag" | "from_int"
+            | "is_zero" | "is_negative" | "is_positive" | "cmp" | "eq"
+            | "is_finite" | "is_nan" | "is_infinite"
+            | "to_int" | "to_text" | "abs" | "neg" | "add" | "sub" | "mul"
+            | "pow" | "div_rem" | "zero" | "one" | "trim" | "to_bytes"
+            | "push_int" | "push_line" | "finish"
+            | "as_str" | "as_int" | "as_bool" | "as_float" | "as_arr" | "as_obj"
+            | "get" | "get_str" | "get_int" | "get_bool" | "get_float" | "get_arr" | "get_obj"
+            | "is_null" | "is_str" | "is_int" | "is_bool" | "is_arr" | "is_obj"
+            | "keys" | "has" | "stringify" | "parse" | "object" | "array"
+            | "find" | "rfind" | "replace_all" | "lines" | "trim_start" | "trim_end" | "to_lower" | "to_upper"
     ) {
         return false
     }

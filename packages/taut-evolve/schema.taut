@@ -110,7 +110,7 @@ pub record CompatReport {
     from_version int
     to_version   int
     violations   List[CompatViolation]
-    where (!compatible || violations.len() == 0) && (compatible || violations.len() > 0)
+        where (!compatible || violations.len() == 0) && (compatible || violations.len() > 0)
 }
 
 // =========================================================================

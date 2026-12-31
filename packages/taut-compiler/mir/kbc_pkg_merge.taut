@@ -442,7 +442,10 @@ impl KbcPkgMerger {
         // 5. Emit merged `.kbc` v1 binary with patched `K_OP_CALL` / `K_OP_SYM_ADDR` indices
         var out = Bytes.with_capacity(1024)
         let magic = b"KBC"
-        out.push(magic[0]); out.push(magic[1]); out.push(magic[2]); out.push(0u8)
+        out.push(magic[0])
+        out.push(magic[1])
+        out.push(magic[2])
+        out.push(0u8)
         discard kbc_push_u32_le_checked(out, KBC_VERSION_VAL, "merged kbc version")?
         discard kbc_push_u32_le_checked(out, KBC_FLAG_EXT_META, "merged kbc flags")?
         discard kbc_push_u32_le_checked(out, ufns.len(), "merged kbc fn_count")?

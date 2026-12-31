@@ -1393,7 +1393,7 @@ fn test_v08_target32_metadata_and_pointer_width_layouts() {
     }
     testing.assert_true(
         t_rv32.arch == "riscv32" && t_rv32.os == "none" && t_rv32.ptr_bytes == 4 && t_rv32.pointer_width == 32
-        && t_rv32.endian == "little" && t_rv32.freestanding,
+            && t_rv32.endian == "little" && t_rv32.freestanding,
         "riscv32imac target metadata mismatch"
     )
 
@@ -1406,7 +1406,7 @@ fn test_v08_target32_metadata_and_pointer_width_layouts() {
     }
     testing.assert_true(
         t_m4.arch == "arm32" && t_m4.os == "none" && t_m4.ptr_bytes == 4 && t_m4.pointer_width == 32
-        && t_m4.endian == "little" && t_m4.freestanding,
+            && t_m4.endian == "little" && t_m4.freestanding,
         "thumbv7em target metadata mismatch"
     )
     testing.assert_true(ComptimeTarget.parse("cortex-m4").is_ok(), "cortex-m4 supported")
@@ -1431,7 +1431,7 @@ fn test_v08_target32_metadata_and_pointer_width_layouts() {
     }
     testing.assert_true(
         t_rv64.arch == "riscv64" && t_rv64.os == "none" && t_rv64.ptr_bytes == 8 && t_rv64.pointer_width == 64
-        && t_rv64.freestanding,
+            && t_rv64.freestanding,
         "riscv64-none 64-bit freestanding"
     )
 
@@ -1441,7 +1441,7 @@ fn test_v08_target32_metadata_and_pointer_width_layouts() {
     }
     testing.assert_true(
         t_mac.arch == "aarch64" && t_mac.os == "macos" && t_mac.ptr_bytes == 8 && t_mac.pointer_width == 64
-        && !t_mac.freestanding,
+            && !t_mac.freestanding,
         "aarch64-macos 64-bit hosted"
     )
     // All remaining 64-bit targets parse cleanly

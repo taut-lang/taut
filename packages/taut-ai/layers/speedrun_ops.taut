@@ -566,7 +566,7 @@ pub record RotaryEmbedding {
     table_len    Positive[int]
     cos_tab      List[f32]
     sin_tab      List[f32]
-    where max_pos <= MAX_ROPE_POS
+        where max_pos <= MAX_ROPE_POS
         && head_dim >= 2
         && head_dim <= MAX_HEAD_DIM
         && half_dim <= 128
@@ -934,7 +934,7 @@ pub record QkNorm {
     pub head_dim Positive[int]
     pub eps      f32
     inv_dim      f32
-    where head_dim <= MAX_NORM_DIM
+        where head_dim <= MAX_NORM_DIM
         && eps > 0.0f32
         && eps <= 1.0f32
         && inv_dim > 0.0f32

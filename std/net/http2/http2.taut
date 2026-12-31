@@ -201,7 +201,7 @@ pub record HpackTable {
     pub entries       List[H2Header]
     pub current_bytes types.NonNegative[int]
     pub max_bytes     types.NonNegative[int]
-    where current_bytes <= max_bytes
+        where current_bytes <= max_bytes
 }
 
 pub pure fn hpack_table_new(max_bytes types.NonNegative[int]) HpackTable

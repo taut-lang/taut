@@ -275,16 +275,16 @@ pub pure fn clamp_range(x int, lo int, hi int) int
     }
     io.println(
         "BENCH_4STAGE_FUNNEL: fn=" ++ bench.fn_name
-        ++ " mutants=" ++ text.from_int(bench.total_mutants)
-        ++ " | BEFORE(unfiltered): " ++ text.from_int(bench.baseline_us) ++ "us (lean_calls="
-        ++ text.from_int(bench.baseline_lean_calls) ++ ")"
-        ++ " | AFTER(cold): " ++ text.from_int(bench.funnel_cold_us) ++ "us (lean_calls="
-        ++ text.from_int(bench.funnel_cold_lean_calls) ++ ", concrete_kills="
-        ++ text.from_int(bench.concrete_kills) ++ ", speedup="
-        ++ text.from_int(bench.cold_speedup_x10 / 10) ++ "." ++ text.from_int(bench.cold_speedup_x10 % 10) ++ "x)"
-        ++ " | AFTER(warm): " ++ text.from_int(bench.funnel_warm_us) ++ "us (lean_calls="
-        ++ text.from_int(bench.funnel_warm_lean_calls) ++ ", speedup="
-        ++ text.from_int(bench.warm_speedup_x10 / 10) ++ "." ++ text.from_int(bench.warm_speedup_x10 % 10) ++ "x)"
+            ++ " mutants=" ++ text.from_int(bench.total_mutants)
+            ++ " | BEFORE(unfiltered): " ++ text.from_int(bench.baseline_us) ++ "us (lean_calls="
+            ++ text.from_int(bench.baseline_lean_calls) ++ ")"
+            ++ " | AFTER(cold): " ++ text.from_int(bench.funnel_cold_us) ++ "us (lean_calls="
+            ++ text.from_int(bench.funnel_cold_lean_calls) ++ ", concrete_kills="
+            ++ text.from_int(bench.concrete_kills) ++ ", speedup="
+            ++ text.from_int(bench.cold_speedup_x10 / 10) ++ "." ++ text.from_int(bench.cold_speedup_x10 % 10) ++ "x)"
+            ++ " | AFTER(warm): " ++ text.from_int(bench.funnel_warm_us) ++ "us (lean_calls="
+            ++ text.from_int(bench.funnel_warm_lean_calls) ++ ", speedup="
+            ++ text.from_int(bench.warm_speedup_x10 / 10) ++ "." ++ text.from_int(bench.warm_speedup_x10 % 10) ++ "x)"
     )
     assert bench.total_mutants >= 6
     assert bench.baseline_lean_calls >= 6
@@ -308,15 +308,15 @@ pub pure fn clamp_range(x int, lo int, hi int) int
     }
     io.println(
         "BENCH_4STAGE_FUNNEL_MULTI: fns=5 mutants=" ++ text.from_int(mbench.total_mutants)
-        ++ " | BEFORE(unfiltered): " ++ text.from_int(mbench.baseline_us) ++ "us (lean_calls="
-        ++ text.from_int(mbench.baseline_lean_calls) ++ ")"
-        ++ " | AFTER(cold): " ++ text.from_int(mbench.funnel_cold_us) ++ "us (lean_calls="
-        ++ text.from_int(mbench.funnel_cold_lean_calls) ++ ", concrete_kills="
-        ++ text.from_int(mbench.concrete_kills) ++ ", speedup="
-        ++ text.from_int(mbench.cold_speedup_x10 / 10) ++ "." ++ text.from_int(mbench.cold_speedup_x10 % 10) ++ "x)"
-        ++ " | AFTER(warm): " ++ text.from_int(mbench.funnel_warm_us) ++ "us (lean_calls="
-        ++ text.from_int(mbench.funnel_warm_lean_calls) ++ ", speedup="
-        ++ text.from_int(mbench.warm_speedup_x10 / 10) ++ "." ++ text.from_int(mbench.warm_speedup_x10 % 10) ++ "x)"
+            ++ " | BEFORE(unfiltered): " ++ text.from_int(mbench.baseline_us) ++ "us (lean_calls="
+            ++ text.from_int(mbench.baseline_lean_calls) ++ ")"
+            ++ " | AFTER(cold): " ++ text.from_int(mbench.funnel_cold_us) ++ "us (lean_calls="
+            ++ text.from_int(mbench.funnel_cold_lean_calls) ++ ", concrete_kills="
+            ++ text.from_int(mbench.concrete_kills) ++ ", speedup="
+            ++ text.from_int(mbench.cold_speedup_x10 / 10) ++ "." ++ text.from_int(mbench.cold_speedup_x10 % 10) ++ "x)"
+            ++ " | AFTER(warm): " ++ text.from_int(mbench.funnel_warm_us) ++ "us (lean_calls="
+            ++ text.from_int(mbench.funnel_warm_lean_calls) ++ ", speedup="
+            ++ text.from_int(mbench.warm_speedup_x10 / 10) ++ "." ++ text.from_int(mbench.warm_speedup_x10 % 10) ++ "x)"
     )
     assert mbench.total_mutants >= 20
     assert mbench.baseline_lean_calls >= 20

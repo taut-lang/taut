@@ -254,8 +254,8 @@ impl GraphCli {
 
         Ok(
             "PASS: Pure-Taut GPU Graph & Tile IR self-test ("
-            ++ vrep.verified_kernels.to_text()
-            ++ " tile kernels verified, QKV/SwiGLU/GQA+RoPE fused, MSL/CUDA/WGSL/GLSL/StableHLO OK)"
+                ++ vrep.verified_kernels.to_text()
+                ++ " tile kernels verified, QKV/SwiGLU/GQA+RoPE fused, MSL/CUDA/WGSL/GLSL/StableHLO OK)"
         )
     }
 

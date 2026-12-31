@@ -1364,13 +1364,13 @@ pure fn effect_clone_texts(src List[Text]) List[Text] {
 
 pure fn effect_is_allocating_method(mname Text) bool {
     mname.match("push" | "push_int" | "push_line" | "push_char" | "push_byte" | "push_text" | "append" | "concat"
-        | "clone" | "replace_all" | "split" | "slice" | "to_string" | "finish" | "insert" | "lines" | "to_bytes")
+            | "clone" | "replace_all" | "split" | "slice" | "to_string" | "finish" | "insert" | "lines" | "to_bytes")
 }
 pure fn effect_is_bigint_ty(h Text) bool { h == "BigInt" || h.ends_with(".BigInt") }
 pure fn effect_is_bigint_method(m Text) bool {
     m.match("zero" | "one" | "from" | "parse" | "is_zero" | "is_negative" | "is_positive" | "abs" | "neg"
-        | "cmp" | "eq" | "add" | "sub" | "mul" | "div_rem" | "div_checked" | "rem_checked" | "div" | "rem"
-        | "pow" | "to_int" | "to_text" | "display")
+            | "cmp" | "eq" | "add" | "sub" | "mul" | "div_rem" | "div_checked" | "rem_checked" | "div" | "rem"
+            | "pow" | "to_int" | "to_text" | "display")
 }
 
 pure fn effect_is_allocating_static_call(mname Text) bool {

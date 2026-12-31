@@ -53,9 +53,9 @@ impl AstEffectSummary {
 pure fn method_is_known_container_mutator(name Text) bool {
     name.match(
         "push" | "pop" | "clear" | "remove" | "insert" | "truncate" | "resize" | "drain"
-        | "extend" | "append_range" | "push_text" | "push_u32_le" | "push_u32_be"
-        | "set" | "swap" | "reverse" | "sort" | "push_byte" | "push_u16_le" | "push_u16_be"
-        | "push_u64_le" | "push_u64_be"
+            | "extend" | "append_range" | "push_text" | "push_u32_le" | "push_u32_be"
+            | "set" | "swap" | "reverse" | "sort" | "push_byte" | "push_u16_le" | "push_u16_be"
+            | "push_u64_le" | "push_u64_be"
     )
 }
 

@@ -102,9 +102,9 @@ impl CompilerPipeline {
             if opts.strict_coverage && !drv_rec.strict_gate_passed {
                 return Err(
                     "FAIL-CLOSED `--strict-coverage` rejected `" ++ path
-                    ++ "` before `--export-lean4` (safety=" ++ drv_rec.safety_lowering_verdict.label()
-                    ++ ", functional=" ++ drv_rec.functional_spec_verdict.label()
-                    ++ ", unspec_pub_fns=" ++ text.from_int(drv_rec.unspec_pub_fns.len()) ++ ")"
+                        ++ "` before `--export-lean4` (safety=" ++ drv_rec.safety_lowering_verdict.label()
+                        ++ ", functional=" ++ drv_rec.functional_spec_verdict.label()
+                        ++ ", unspec_pub_fns=" ++ text.from_int(drv_rec.unspec_pub_fns.len()) ++ ")"
                 )
             }
         }

@@ -166,19 +166,19 @@ impl CoherenceGuard {
     pure fn is_sealed_inherent_method_name(name Text) bool {
         name.match(
             "from_int_lit" | "from_float_lit" | "of_nat"
-            | "eq" | "ne" | "cmp" | "partial_cmp"
-            | "add" | "sub" | "mul" | "div" | "rem" | "neg"
-            | "bit_and" | "bit_or" | "bit_xor"
+                | "eq" | "ne" | "cmp" | "partial_cmp"
+                | "add" | "sub" | "mul" | "div" | "rem" | "neg"
+                | "bit_and" | "bit_or" | "bit_xor"
         )
     }
 
     pure fn is_sealed_math_const_name(name Text) bool {
         name.match(
             "INT8_MIN" | "INT8_MAX" | "INT16_MIN" | "INT16_MAX"
-            | "INT32_MIN" | "INT32_MAX" | "INT64_MIN" | "INT64_MAX"
-            | "I64_MIN" | "I64_MAX"
-            | "UINT8_MAX" | "UINT16_MAX" | "UINT32_MAX" | "UINT64_MAX" | "U64_MAX"
-            | "ISIZE_MIN" | "ISIZE_MAX" | "USIZE_MAX"
+                | "INT32_MIN" | "INT32_MAX" | "INT64_MIN" | "INT64_MAX"
+                | "I64_MIN" | "I64_MAX"
+                | "UINT8_MAX" | "UINT16_MAX" | "UINT32_MAX" | "UINT64_MAX" | "U64_MAX"
+                | "ISIZE_MIN" | "ISIZE_MAX" | "USIZE_MAX"
         )
     }
 
@@ -201,7 +201,7 @@ impl CoherenceGuard {
                 Some(d) => {
                     if d.name == nm
                         && (d.kind.tag() == syntax.DeclKind.DkRecord.tag()
-                        || d.kind.tag() == syntax.DeclKind.DkEnum.tag())
+                            || d.kind.tag() == syntax.DeclKind.DkEnum.tag())
                         && !d.is_ghost && !d.is_proof && !attrs_has(d.attrs, "proof.inductive") {
                         return true
                     }
@@ -295,10 +295,10 @@ impl CoherenceGuard {
                 diags.push(Diag.new(
                         DiagCode.E0506,
                         "anti-hijacking coherence guard (D-90): forbidden `impl " ++ tr_kind.label()
-                        ++ " for " ++ tgt_name ++ "` (" ++ tgt_kind.category_label()
-                        ++ " core arithmetic/equality/ordering/literal traits are globally sealed)",
+                            ++ " for " ++ tgt_name ++ "` (" ++ tgt_kind.category_label()
+                            ++ " core arithmetic/equality/ordering/literal traits are globally sealed)",
                         "wrap `" ++ tgt_name ++ "` in a nominal `type MyNum = " ++ tgt_name
-                        ++ "` or `record` before implementing `" ++ tr_kind.label() ++ "`",
+                            ++ "` or `record` before implementing `" ++ tr_kind.label() ++ "`",
                         d.span
                 ))
             }
@@ -314,7 +314,7 @@ impl CoherenceGuard {
                             diags.push(Diag.new(
                                     DiagCode.E0506,
                                     "anti-hijacking coherence guard (D-90): forbidden inherent override `"
-                                    ++ tgt_name ++ "." ++ md.name ++ "` on " ++ tgt_kind.category_label(),
+                                        ++ tgt_name ++ "." ++ md.name ++ "` on " ++ tgt_kind.category_label(),
                                     "built-in literal and arithmetic hooks cannot be redefined on `" ++ tgt_name ++ "`",
                                     md.span
                             ))
@@ -373,7 +373,7 @@ impl CoherenceGuard {
                                 diags.push(Diag.new(
                                         DiagCode.E0506,
                                         "anti-hijacking coherence guard (D-90): cannot shadow built-in mathematical constant `"
-                                        ++ st.name ++ "` inside `proof fn`",
+                                            ++ st.name ++ "` inside `proof fn`",
                                         "choose a distinct local proof binding name",
                                         st.span
                                 ))
@@ -422,7 +422,7 @@ impl CoherenceGuard {
                 diags.push(Diag.new(
                         DiagCode.E0506,
                         "anti-hijacking coherence guard (D-90): forbidden definition/shadowing of built-in literal coercion hook `"
-                        ++ d.name ++ "`",
+                            ++ d.name ++ "`",
                         "`from_int_lit` / `from_float_lit` may only be implemented inside `impl FromIntLit for UserRecord`",
                         d.span
                 ))
@@ -437,7 +437,7 @@ impl CoherenceGuard {
                 diags.push(Diag.new(
                         DiagCode.E0506,
                         "anti-hijacking coherence guard (D-90): forbidden shadowing of built-in mathematical limit constant `"
-                        ++ d.name ++ "`",
+                            ++ d.name ++ "`",
                         "built-in integer limit constants are sealed to prevent proof-context hijacking",
                         d.span
                 ))

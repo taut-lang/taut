@@ -240,7 +240,7 @@ pure fn expr_is_proven_int_in_env(
             syntax.ExprKind.ExField => match expr_arr_key(arena, eid) {
                 Some(k) => list_has_text(env.ext.int_scalar_vars, k)
                     || (!env.has_binding(key_root_ident(k)) && !list_has_text(env.ext.non_int_vars, k)
-                    && env.has_const_name(en.text))
+                        && env.has_const_name(en.text))
                 None => false
             }
             syntax.ExprKind.ExCall => extract_len_target_name(arena, eid).is_some()
@@ -250,11 +250,11 @@ pure fn expr_is_proven_int_in_env(
                 (en.text == "len" && en.args.len() == 0 && env_allows_builtin_len(arena, en.lhs, env))
                     || (en.text == "byte_at" && en.args.len() == 1)
                     || (en.text == "tag" && en.args.len() == 0
-                    && (resolve_repr_enum_variant_discr(arena, en.lhs, env).is_some()
-                        || expr_is_proven_int_in_env(arena, en.lhs, env, v_inc(depth))))
+                        && (resolve_repr_enum_variant_discr(arena, en.lhs, env).is_some()
+                            || expr_is_proven_int_in_env(arena, en.lhs, env, v_inc(depth))))
                     || (en.text == "raw" && en.args.len() == 0
-                    && env.allows_raw_identity(arena, en.lhs)
-                    && expr_is_proven_int_in_env(arena, en.lhs, env, v_inc(depth)))
+                        && env.allows_raw_identity(arena, en.lhs)
+                        && expr_is_proven_int_in_env(arena, en.lhs, env, v_inc(depth)))
             }
             syntax.ExprKind.ExIndex => match expr_arr_key_in_env(arena, en.lhs, env) {
                 Some(ak) => list_has_text(env.ext.int_elem_arrs, ak)
@@ -264,9 +264,9 @@ pure fn expr_is_proven_int_in_env(
                 && expr_is_proven_int_in_env(arena, en.lhs, env, v_inc(depth))
             syntax.ExprKind.ExBinary => en.bin_op.match(
                 syntax.BinOpKind.BinAdd | syntax.BinOpKind.BinSub | syntax.BinOpKind.BinMul
-                | syntax.BinOpKind.BinDiv | syntax.BinOpKind.BinRem
-                | syntax.BinOpKind.BinBitAnd | syntax.BinOpKind.BinBitOr | syntax.BinOpKind.BinBitXor
-                | syntax.BinOpKind.BinShl | syntax.BinOpKind.BinShr
+                    | syntax.BinOpKind.BinDiv | syntax.BinOpKind.BinRem
+                    | syntax.BinOpKind.BinBitAnd | syntax.BinOpKind.BinBitOr | syntax.BinOpKind.BinBitXor
+                    | syntax.BinOpKind.BinShl | syntax.BinOpKind.BinShr
             ) && expr_is_proven_int_in_env(arena, en.lhs, env, v_inc(depth))
                 && expr_is_proven_int_in_env(arena, en.rhs, env, v_inc(depth))
             syntax.ExprKind.ExOld => en.args.len() == 1
@@ -278,7 +278,7 @@ pure fn expr_is_proven_int_in_env(
                         let tn = canonical_prim_type_name(arena.types[tidx].name)
                         return tn.match(
                             "Int" | "Int64" | "Int32" | "Int16" | "Int8"
-                            | "UInt64" | "UInt32" | "UInt16" | "UInt8" | "Byte" | "USize" | "ISize"
+                                | "UInt64" | "UInt32" | "UInt16" | "UInt8" | "Byte" | "USize" | "ISize"
                         )
                     }
                 }
@@ -501,7 +501,7 @@ pure fn preserve_field_unit_inc_or_dec(
                                 let tnm = sl.terms[0].name
                                 let matches_f = tnm == fkey
                                     || (tnm == "old(" ++ fkey ++ ")"
-                                    && !pre_env.is_path_mutated(key_root_ident(fkey), fkey))
+                                        && !pre_env.is_path_mutated(key_root_ident(fkey), fkey))
                                 if matches_f && sl.const_val == -1 { is_dec = true }
                                 if matches_f && sl.const_val == 1 { is_inc = true }
                             }

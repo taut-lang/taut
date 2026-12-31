@@ -84,8 +84,8 @@ pure fn pkg_is_asset_file(fname Text) bool {
             None => false
             Some(ext) => ext.match(
                 "taut" | "c" | "h" | "cc" | "cpp" | "hpp" | "m" | "mm"
-                | "metal" | "wgsl" | "cu" | "cuh" | "glsl" | "vert" | "frag" | "comp"
-                | "py" | "pyi" | "ts" | "js"
+                    | "metal" | "wgsl" | "cu" | "cuh" | "glsl" | "vert" | "frag" | "comp"
+                    | "py" | "pyi" | "ts" | "js"
             )
         }
     }
@@ -431,22 +431,22 @@ impl Lockfile {
                     if act.sha256.to_ascii_lower() != locked.sha256.to_ascii_lower() {
                         issues.push(
                             "SHA-256 mismatch for package `"
-                            ++ locked.name
-                            ++ "` (locked="
-                            ++ locked.sha256
-                            ++ " vs actual="
-                            ++ act.sha256
-                            ++ ")"
+                                ++ locked.name
+                                ++ "` (locked="
+                                ++ locked.sha256
+                                ++ " vs actual="
+                                ++ act.sha256
+                                ++ ")"
                         )
                     } else if !locked.version.is_empty() && !act.version.is_empty() && act.version != locked.version {
                         issues.push(
                             "version mismatch for package `"
-                            ++ locked.name
-                            ++ "` (locked="
-                            ++ locked.version
-                            ++ " vs actual="
-                            ++ act.version
-                            ++ ")"
+                                ++ locked.name
+                                ++ "` (locked="
+                                ++ locked.version
+                                ++ " vs actual="
+                                ++ act.version
+                                ++ ")"
                         )
                     }
                     break

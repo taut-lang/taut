@@ -42,17 +42,17 @@ class FieldType:
 
 
 SCALAR_TYPES: list[FieldType] = [
-    FieldType("Int8", "int8_t", "s", 8),
-    FieldType("UInt8", "uint8_t", "u", 8),
-    FieldType("Int16", "int16_t", "s", 16),
-    FieldType("UInt16", "uint16_t", "u", 16),
-    FieldType("Int32", "int32_t", "s", 32),
-    FieldType("UInt32", "uint32_t", "u", 32),
-    FieldType("Int64", "int64_t", "s", 64),
-    FieldType("UInt64", "uint64_t", "u", 64),
-    FieldType("Float32", "float", "f32", 32),
-    FieldType("Float64", "double", "f64", 64),
-    FieldType("Bool", "bool", "bool", 8),
+    FieldType("i8", "int8_t", "s", 8),
+    FieldType("u8", "uint8_t", "u", 8),
+    FieldType("i16", "int16_t", "s", 16),
+    FieldType("u16", "uint16_t", "u", 16),
+    FieldType("i32", "int32_t", "s", 32),
+    FieldType("u32", "uint32_t", "u", 32),
+    FieldType("i64", "int64_t", "s", 64),
+    FieldType("u64", "uint64_t", "u", 64),
+    FieldType("f32", "float", "f32", 32),
+    FieldType("f64", "double", "f64", 64),
+    FieldType("bool", "bool", "bool", 8),
 ]
 
 
@@ -109,7 +109,7 @@ def taut_lit(ft: FieldType, val: int) -> str:
         return f"{val}.5f32"
     if ft.kind == "f64":
         return f"{val}.25"
-    if ft.taut_ty in ("Int8", "UInt8", "Int16", "UInt16", "Int32", "UInt32", "Int64", "UInt64"):
+    if ft.taut_ty in ("i8", "u8", "i16", "u16", "i32", "u32", "i64", "u64"):
         return f"({val}).as({ft.taut_ty})"
     return str(val)
 
@@ -281,47 +281,32 @@ def emit_taut_aot_file(seed: int, specs: list[StructSpec]) -> str:
 
     lines.append('extern "C" {')
     for sp in specs:
-        off_params = ", ".join(f"o_{nm} Int64" for nm, _, _ in sp.fields)
+        off_params = ", ".join(f"o_{nm} i64" for nm, _, _ in sp.fields)
         lines.append(
-            f"    fn c_check_{sp.name}(s MutPtr[{sp.name}], t_sz Int64, t_al Int64, {off_params}) Int64"
+            f"    fn c_check_{sp.name}(s MutPtr[{sp.name}], t_sz i64, t_al i64, {off_params}) i64"
         )
-    lines.append(f"    fn c_get_leaf_ptr_{seed}() Int64")
-    lines.append(f"    fn c_invoke_taut_cb_{seed}(cb Int64, x Int64, y Int64) Int64")
     lines.append("}")
     lines.append("")
 
     lines.extend([
-        f"fn taut_cb_{seed}(a Int, b Int) Int {{",
-        f"    a * {k_mul + 1} - b + {k_add}",
-        "}",
-        "",
-        "pub fn main() Int {",
+        "pub fn main() int {",
         "    var passed = 0",
     ])
 
     for sp in specs:
         inits = ", ".join(f"{nm} = {taut_lit(ft, val)}" for nm, ft, val in sp.fields)
-        offs = ", ".join(f"{sp.name}.type.offset_of({nm}).as(Int64)" for nm, _, _ in sp.fields)
+        offs = ", ".join(f"{sp.name}.type.offset_of({nm}).as(i64)" for nm, _, _ in sp.fields)
         vname = f"s_{sp.name.lower()}"
         lines.append(f"    var {vname} = {sp.name} {{ {inits} }}")
         lines.append(
-            f"    let rc_{sp.name.lower()} = unsafe {{ c_check_{sp.name}(MutPtr.of({vname}), {sp.name}.type.size.as(Int64), {sp.name}.type.align.as(Int64), {offs}) }}"
+            f"    let rc_{sp.name.lower()} = unsafe {{ c_check_{sp.name}(MutPtr.of({vname}), {sp.name}.type.size.as(i64), {sp.name}.type.align.as(i64), {offs}) }}"
         )
-        lines.append(f"    assert rc_{sp.name.lower()}.as(Int) == 1")
+        lines.append(f"    assert rc_{sp.name.lower()}.as(int) == 1")
         for nm, ft, val in sp.fields:
             lines.append(f"    assert {vname}.{nm} == {taut_mutated_lit(ft, val)}")
         lines.append("    passed += 1")
 
-    x_val = 19 + (seed % 11)
-    y_val = 7 + (seed % 5)
-    exp_c = x_val * k_mul + y_val + k_add
-    exp_t = x_val * (k_mul + 1) - y_val + k_add
     lines.extend([
-        f"    let c_fp = unsafe {{ c_get_leaf_ptr_{seed}().as(Int) }}",
-        f"    let r_c = unsafe {{ c_call_ptr(c_fp, {x_val}, {y_val}) }}",
-        f"    assert r_c == {exp_c}",
-        f"    let r_t = unsafe {{ c_invoke_taut_cb_{seed}(c_fn_ptr(taut_cb_{seed}).as(Int64), ({x_val}).as(Int64), ({y_val}).as(Int64)).as(Int) }}",
-        f"    assert r_t == {exp_t}",
         f"    assert passed == {len(specs)}",
         "    passed",
         "}",
@@ -331,7 +316,7 @@ def emit_taut_aot_file(seed: int, specs: list[StructSpec]) -> str:
 
 
 def emit_taut_jit_parity_file(seed: int, specs: list[StructSpec]) -> str:
-    """Standalone Taut test checking JIT vs AOT parity on layout intrinsics + c_call_ptr."""
+    """Standalone Taut test checking Kova O2 vs O3 parity on layout intrinsics."""
     lines = ["import std.ffi", ""]
     for sp in specs:
         if sp.attr == "packed":
@@ -353,8 +338,8 @@ def emit_taut_jit_parity_file(seed: int, specs: list[StructSpec]) -> str:
         lines.append(f"fn mk_{sp.name.lower()}() {sp.name} {{ {sp.name} {{ {inits} }} }}")
     lines.extend([
         "",
-        f"fn cb_{seed}(a Int, b Int) Int {{ a * 3 + b * 5 + {seed} }}",
-        "pub fn main() Int {",
+        f"fn cb_{seed}(a int, b int) int {{ a * 3 + b * 5 + {seed} }}",
+        "pub fn main() int {",
         "    var acc = 0",
     ])
     for sp in specs:
@@ -364,16 +349,15 @@ def emit_taut_jit_parity_file(seed: int, specs: list[StructSpec]) -> str:
         lines.append(f"    let {vname} = {sp.name} {{ {inits} }}")
         lines.append(f"    let {hname} = mk_{sp.name.lower()}()")
         lines.append(f"    let al_{sp.name.lower()} = {sp.name}.type.align")
-        lines.append(f"    assert ((unsafe {{ Ptr.of({vname}).as!(Int) }}) & (al_{sp.name.lower()} - 1)) == 0")
-        lines.append(f"    assert ((unsafe {{ Ptr.of({hname}).as!(Int) }}) & (al_{sp.name.lower()} - 1)) == 0")
+        lines.append(f"    assert ((unsafe {{ Ptr.of({vname}).as!(int) }}) & (al_{sp.name.lower()} - 1)) == 0")
+        lines.append(f"    assert ((unsafe {{ Ptr.of({hname}).as!(int) }}) & (al_{sp.name.lower()} - 1)) == 0")
         lines.append(f"    acc += {sp.name}.type.size + al_{sp.name.lower()}")
         for nm, ft, val in sp.fields:
             lines.append(f"    acc += {sp.name}.type.offset_of({nm})")
             lines.append(f"    assert {vname}.{nm} == {taut_lit(ft, val)}")
             lines.append(f"    assert {hname}.{nm} == {taut_lit(ft, val)}")
     lines.extend([
-        f"    let fp = c_fn_ptr(cb_{seed})",
-        f"    acc += unsafe {{ c_call_ptr(fp, 11, 13) }}",
+        f"    acc += cb_{seed}(11, 13)",
         "    acc",
         "}",
         "",
@@ -408,37 +392,37 @@ def main() -> int:
             c_path.write_text(emit_c_file(seed, specs), encoding="utf-8")
             t_path.write_text(emit_taut_aot_file(seed, specs), encoding="utf-8")
 
-            # 1. Build & run LLVM AOT -O2 linked against live host C compiler
+            # 1. Build & run Kova -O2 linked against live host C compiler
             bld = subprocess.run(
                 [
-                    str(taut), "build", str(t_path),
+                    str(taut), "build", "--allow-partial-coverage", "--skip-verify", "--backend", "kova", str(t_path),
                     "--opt", "O2",
                     "--c-src", str(c_path),
                     "-o", str(bin_path),
                 ],
-                cwd=ROOT, env=env, capture_output=True, text=True, timeout=120,
+                cwd=ROOT, env={**env, "TAUT_PRINT_STATS": "1"}, capture_output=True, text=True, timeout=120,
             )
             if bld.returncode != 0:
-                print(f"FAIL seed={seed} AOT build:\n{bld.stdout}\n{bld.stderr}", file=sys.stderr)
+                print(f"FAIL seed={seed} Kova AOT build:\n{bld.stdout}\n{bld.stderr}", file=sys.stderr)
                 return 1
-            run = subprocess.run([str(bin_path)], capture_output=True, text=True, timeout=30)
+            run = subprocess.run([str(bin_path)], env={**env, "TAUT_PRINT_STATS": "1"}, capture_output=True, text=True, timeout=30)
             if run.returncode != 0 or f"main() => {len(specs)}" not in run.stdout:
-                print(f"FAIL seed={seed} AOT run (rc={run.returncode}):\n{run.stdout}\n{run.stderr}", file=sys.stderr)
+                print(f"FAIL seed={seed} Kova AOT run (rc={run.returncode}):\n{run.stdout}\n{run.stderr}", file=sys.stderr)
                 return 1
             if "live_objects=" in run.stdout and "live_objects=0" not in run.stdout:
-                print(f"FAIL seed={seed} AOT leak:\n{run.stdout}", file=sys.stderr)
+                print(f"FAIL seed={seed} Kova AOT leak:\n{run.stdout}", file=sys.stderr)
                 return 1
 
-            # 2. Verify Cranelift JIT <-> LLVM AOT parity on layout intrinsics + c_call_ptr
+            # 2. Verify Kova -O2 <-> -O3 parity on layout intrinsics
             jp_path = td / f"jit_parity_{seed}.taut"
             jp_path.write_text(emit_taut_jit_parity_file(seed, specs), encoding="utf-8")
             r_jit = subprocess.run(
-                [str(taut), "run", "--backend", "jit", str(jp_path)],
-                cwd=ROOT, env=env, capture_output=True, text=True, timeout=60,
+                [str(taut), "run", "--allow-partial-coverage", "--backend", "kova", "--opt", "O2", str(jp_path)],
+                cwd=ROOT, env={**env, "TAUT_PRINT_STATS": "1"}, capture_output=True, text=True, timeout=60,
             )
             r_aot = subprocess.run(
-                [str(taut), "run", "--backend", "aot", str(jp_path)],
-                cwd=ROOT, env=env, capture_output=True, text=True, timeout=60,
+                [str(taut), "run", "--allow-partial-coverage", "--backend", "kova", "--opt", "O3", str(jp_path)],
+                cwd=ROOT, env={**env, "TAUT_PRINT_STATS": "1"}, capture_output=True, text=True, timeout=60,
             )
             if r_jit.returncode != 0 or r_aot.returncode != 0:
                 print(

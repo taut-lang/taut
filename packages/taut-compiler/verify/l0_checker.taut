@@ -542,21 +542,27 @@ impl L0Verifier {
                 match arena_get_decl(arena, prog.decls[ent.decl_idx]) {
                     Some(d) => if !ent.is_method {
                         if self.dep_prefix_end_line <= 0 || d.span.line > self.dep_prefix_end_line {
-                            self.active_self_ty = ""; self.verify_fn_decl(arena, d, types_idx)
+                            self.active_self_ty = ""
+                            self.verify_fn_decl(arena, d, types_idx)
                         }
                     } else if ent.method_idx >= 0 && ent.method_idx < d.methods.len() {
                         match arena_get_decl(arena, d.methods[ent.method_idx]) {
                             Some(md) => if self.dep_prefix_end_line <= 0 || md.span.line > self.dep_prefix_end_line {
-                                self.active_self_ty = d.name; self.enclosing_tparam_names = []; self.enclosing_tparam_bounds = []
+                                self.active_self_ty = d.name
+                                self.enclosing_tparam_names = []
+                                self.enclosing_tparam_bounds = []
                                 var eti = 0
                                 while eti < d.type_params.len() {
-                                    let tp = d.type_params[eti]; self.enclosing_tparam_names.push(tp)
+                                    let tp = d.type_params[eti]
+                                    self.enclosing_tparam_names.push(tp)
                                     let rb = extract_decl_tparam_bound(d, tp)
                                     self.enclosing_tparam_bounds.push(self.trait_state.registry.expand_bounds_text(rb))
                                     eti = v_inc(eti)
                                 }
                                 self.verify_fn_decl(arena, md, types_idx)
-                                self.enclosing_tparam_names = []; self.enclosing_tparam_bounds = []; self.active_self_ty = ""
+                                self.enclosing_tparam_names = []
+                                self.enclosing_tparam_bounds = []
+                                self.active_self_ty = ""
                             }
                             None => {}
                         }
@@ -1028,7 +1034,7 @@ impl L0Verifier {
             if fn_clean {
                 self.mark_verified_ensures(qualified_fn)
             } else if (self.diagnostics.len() > fn_diag_start
-                || self.clauses_refuted > fn_ref_start || self.clauses_unsupported > fn_unsup_start)
+                    || self.clauses_refuted > fn_ref_start || self.clauses_unsupported > fn_unsup_start)
                 && !self.has_failed_ensures(qualified_fn) {
                 self.mark_failed_ensures(qualified_fn)
                 self.failed_fn_spans.push(FailedFnSpanRec {

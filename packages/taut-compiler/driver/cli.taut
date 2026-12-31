@@ -113,11 +113,11 @@ impl TautcDriver {
             return Err("proof_bundle_gate_ok invariant failed")
         }
         if spec.ddc_status_from_evidence(spec.BootstrapEvidenceKind.EvUntested, true, true, true).tag()
-        != spec.DdcStatus.DdcUnchecked.tag()
+            != spec.DdcStatus.DdcUnchecked.tag()
             || spec.ddc_status_from_evidence(spec.BootstrapEvidenceKind.SameDriverDoubleBuild, true, true, true).tag()
-        != spec.DdcStatus.DdcSameDriverOnly.tag()
+            != spec.DdcStatus.DdcSameDriverOnly.tag()
             || spec.ddc_status_from_evidence(spec.BootstrapEvidenceKind.TrueS2ToS3Bootstrap, true, true, true).tag()
-        != spec.DdcStatus.DdcBitExact.tag() {
+            != spec.DdcStatus.DdcBitExact.tag() {
             return Err("ddc_status_from_evidence invariant failed")
         }
 
@@ -346,7 +346,7 @@ impl TautcDriver {
         }
         if cmd.match(
             spec.DriverCmd.CmdCheck | spec.DriverCmd.CmdBuild | spec.DriverCmd.CmdRun
-            | spec.DriverCmd.CmdTest | spec.DriverCmd.CmdVerifyProofs | spec.DriverCmd.CmdBootstrapCheck
+                | spec.DriverCmd.CmdTest | spec.DriverCmd.CmdVerifyProofs | spec.DriverCmd.CmdBootstrapCheck
         ) {
             match Z3SlotPool.resolve_limit(opts.z3_jobs) {
                 Ok(_) => {}
@@ -381,7 +381,7 @@ impl TautcDriver {
         if opts.use_daemon
             && cmd.match(
             spec.DriverCmd.CmdCheck | spec.DriverCmd.CmdBuild
-            | spec.DriverCmd.CmdRun | spec.DriverCmd.CmdTest
+                | spec.DriverCmd.CmdRun | spec.DriverCmd.CmdTest
         ) {
             match TautDaemon.try_send_request(argv, opts) {
                 Some(resp) => {
@@ -470,10 +470,10 @@ impl TautcDriver {
                             } else {
                                 io.println(
                                     "EMITTED VIEW INTERFACE: " ++ opts.emit_view_iface_path
-                                    ++ " (module=" ++ mf.module_name
-                                    ++ ", records=" ++ text.from_int(mf.records.len())
-                                    ++ ", fns=" ++ text.from_int(mf.fns.len())
-                                    ++ ", payload_sha256=" ++ mf.payload_sha256 ++ ")"
+                                        ++ " (module=" ++ mf.module_name
+                                        ++ ", records=" ++ text.from_int(mf.records.len())
+                                        ++ ", fns=" ++ text.from_int(mf.fns.len())
+                                        ++ ", payload_sha256=" ++ mf.payload_sha256 ++ ")"
                                 )
                             }
                             return 0
@@ -617,7 +617,7 @@ impl TautcDriver {
                                     Err(e) => {
                                         io.eprintln(
                                             "error: failed to write proof coverage `"
-                                            ++ opts.proof_coverage_out ++ "`: " ++ e.message()
+                                                ++ opts.proof_coverage_out ++ "`: " ++ e.message()
                                         )
                                         return 1
                                     }
@@ -659,10 +659,10 @@ impl TautcDriver {
                                 io.println(summary.format_human())
                                 io.println(
                                     "EXPORTED LEAN4: " ++ exp.out_dir
-                                    ++ " (obligations=" ++ text.from_int(exp.obligation_count)
-                                    ++ ", frames=" ++ text.from_int(exp.frame_theorem_count)
-                                    ++ ", contracts=" ++ text.from_int(exp.contract_theorem_count)
-                                    ++ ", manifest_sha256=" ++ exp.manifest_sha256 ++ ")"
+                                        ++ " (obligations=" ++ text.from_int(exp.obligation_count)
+                                        ++ ", frames=" ++ text.from_int(exp.frame_theorem_count)
+                                        ++ ", contracts=" ++ text.from_int(exp.contract_theorem_count)
+                                        ++ ", manifest_sha256=" ++ exp.manifest_sha256 ++ ")"
                                 )
                             }
                             0
@@ -928,7 +928,7 @@ impl TautcDriver {
                         } else {
                             io.println(
                                 "EMIT-SIG OK: " ++ opts.out_path ++ " (src=" ++ text.from_int(rep.source_bytes)
-                                ++ "B -> sig=" ++ text.from_int(rep.sig_bytes) ++ "B)"
+                                    ++ "B -> sig=" ++ text.from_int(rep.sig_bytes) ++ "B)"
                             )
                         }
                         0

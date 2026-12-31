@@ -861,8 +861,8 @@ pure fn is_scalar_int_type_head(head Text, types TypeTable) bool {
     let ch = canonical_prim_type_name(head)
     if ch.match(
         "Int" | "Int64" | "ISize" | "Int8" | "Int16" | "Int32"
-        | "UInt8" | "Byte" | "UInt16" | "UInt32" | "UInt64" | "USize" | "Char"
-        | "Positive" | "NonNegative" | "NonZero"
+            | "UInt8" | "Byte" | "UInt16" | "UInt32" | "UInt64" | "USize" | "Char"
+            | "Positive" | "NonNegative" | "NonZero"
     ) {
         return true
     }

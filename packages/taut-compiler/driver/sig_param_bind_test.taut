@@ -69,14 +69,14 @@ pub pure fn take_f32(m Matrix[3, 4]) int {
     }
     let sig_v1 = rep_v1.sig_text
     testing.assert_true(!sig_v1.contains("secret_impl"), ".taut.sig must strip function bodies")
-    testing.assert_true(sig_v1.contains("Matrix[M Int, N Int, DType = Float32]"), "sig preserves Matrix generic default: " ++ sig_v1)
-    testing.assert_true(sig_v1.contains("MatrixKW[M Int, N Int, *, DType = Float32]"), "sig preserves generic `, *,`: " ++ sig_v1)
-    testing.assert_true(sig_v1.contains("Tensor[...Shape Int, DType = Float32]"), "sig preserves generic variadic + default: " ++ sig_v1)
-    testing.assert_true(sig_v1.contains("impl[M Int, N Int, DType = Float32] Matrix[M, N, DType]"), "sig preserves generic impl header order: " ++ sig_v1)
-    testing.assert_true(sig_v1.contains("run_eff[...effect Es](*, mode Int)"), "sig preserves variadic effect pack & leading `*`: " ++ sig_v1)
-    testing.assert_true(sig_v1.contains("scale(a Int, *, factor Int = 2)"), "sig preserves fn `, *,` + default: " ++ sig_v1)
-    testing.assert_true(sig_v1.contains("dep_pos(x Positive[Int], y Positive[Int] = x)"), "sig preserves dependent default: " ++ sig_v1)
-    testing.assert_true(sig_v1.contains("sum_var(...xs Int, offset Int = 0)"), "sig preserves fn variadic + post-pack default: " ++ sig_v1)
+    testing.assert_true(sig_v1.contains("Matrix[M int, N int, DType = f32]"), "sig preserves Matrix generic default: " ++ sig_v1)
+    testing.assert_true(sig_v1.contains("MatrixKW[M int, N int, *, DType = f32]"), "sig preserves generic `, *,`: " ++ sig_v1)
+    testing.assert_true(sig_v1.contains("Tensor[...Shape int, DType = f32]"), "sig preserves generic variadic + default: " ++ sig_v1)
+    testing.assert_true(sig_v1.contains("impl[M int, N int, DType = f32] Matrix[M, N, DType]"), "sig preserves generic impl header order: " ++ sig_v1)
+    testing.assert_true(sig_v1.contains("run_eff[...effect Es](*, mode int)"), "sig preserves variadic effect pack & leading `*`: " ++ sig_v1)
+    testing.assert_true(sig_v1.contains("scale(a int, *, factor int = 2)"), "sig preserves fn `, *,` + default: " ++ sig_v1)
+    testing.assert_true(sig_v1.contains("dep_pos(x Positive[int], y Positive[int] = x)"), "sig preserves dependent default: " ++ sig_v1)
+    testing.assert_true(sig_v1.contains("sum_var(...xs int, offset int = 0)"), "sig preserves fn variadic + post-pack default: " ++ sig_v1)
 
     // Reparse `.taut.sig` losslessly and verify AST flags (`named_only`, `is_var`/`is_variadic`, `has_def`)
     match SigEmitter.parse_sig(sig_v1) {

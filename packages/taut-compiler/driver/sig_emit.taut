@@ -531,7 +531,7 @@ impl SigEmitter {
             let d = arena.decls[i]
             if d.name == type_name && d.kind.match(
                 syntax.DeclKind.DkRecord | syntax.DeclKind.DkEnum | syntax.DeclKind.DkUnion
-                | syntax.DeclKind.DkTypeAlias
+                    | syntax.DeclKind.DkTypeAlias
             ) {
                 return d.vis.tag() != syntax.VisKind.VisPub.tag()
             }

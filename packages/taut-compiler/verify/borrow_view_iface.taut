@@ -278,8 +278,8 @@ impl ViewInterfaceManifest {
         if !expected_artifact_sha256.is_empty() && art_sha != expected_artifact_sha256 {
             return Err(
                 "stale view interface for module `" ++ mod_name
-                ++ "`: artifact_sha256 mismatch (interface=" ++ art_sha
-                ++ ", expected=" ++ expected_artifact_sha256 ++ ")"
+                    ++ "`: artifact_sha256 mismatch (interface=" ++ art_sha
+                    ++ ", expected=" ++ expected_artifact_sha256 ++ ")"
             )
         }
         var recs List[ViewRecordIface] = []
@@ -362,8 +362,8 @@ impl ViewInterfaceManifest {
         if recomputed != claimed_sha {
             return Err(
                 "tampered view interface for module `" ++ mod_name
-                ++ "`: payload_sha256 mismatch (claimed=" ++ claimed_sha
-                ++ ", recomputed=" ++ recomputed ++ ")"
+                    ++ "`: payload_sha256 mismatch (claimed=" ++ claimed_sha
+                    ++ ", recomputed=" ++ recomputed ++ ")"
             )
         }
         Ok(ViewInterfaceManifest {
@@ -389,7 +389,12 @@ pure fn view_iface_compute_payload_sha256_impl(
     fns List[ViewFnIface]
 ) Text {
     let b = text.TextBuilder.new()
-    b.push(format); b.push("|"); b.push(module_name); b.push("|"); b.push(artifact_sha256); b.push("|R:")
+    b.push(format)
+    b.push("|")
+    b.push(module_name)
+    b.push("|")
+    b.push(artifact_sha256)
+    b.push("|R:")
     var ri = 0
     while ri < len(records) {
         let r = records[ri]
@@ -406,7 +411,8 @@ pure fn view_iface_compute_payload_sha256_impl(
         var fi_r = 0
         while fi_r < len(r.field_names) {
             if fi_r > 0 { b.push(",") }
-            b.push(r.field_names[fi_r]); b.push(":")
+            b.push(r.field_names[fi_r])
+            b.push(":")
             if fi_r < len(r.field_tys) { b.push(r.field_tys[fi_r]) }
             fi_r = v_inc(fi_r)
         }
@@ -417,7 +423,8 @@ pure fn view_iface_compute_payload_sha256_impl(
     var eui = 0
     while eui < len(enums) {
         let eu = enums[eui]
-        b.push(eu.name); b.push(":")
+        b.push(eu.name)
+        b.push(":")
         var evi = 0
         while evi < len(eu.variants) {
             if evi > 0 { b.push(",") }
@@ -431,14 +438,23 @@ pure fn view_iface_compute_payload_sha256_impl(
     var fi = 0
     while fi < len(fns) {
         let f = fns[fi]
-        b.push(f.owner_type); b.push("."); b.push(f.name); b.push("|"); b.push(f.ret_ty)
+        b.push(f.owner_type)
+        b.push(".")
+        b.push(f.name)
+        b.push("|")
+        b.push(f.ret_ty)
         b.push(if f.ret_is_view { "|1|" } else { "|0|" })
-        b.push(f.origin_kind.label()); b.push("|"); b.push(f.borrows_param); b.push("|")
-        b.push_int(f.borrows_param_idx); b.push("|P:")
+        b.push(f.origin_kind.label())
+        b.push("|")
+        b.push(f.borrows_param)
+        b.push("|")
+        b.push_int(f.borrows_param_idx)
+        b.push("|P:")
         var pi = 0
         while pi < len(f.param_names) {
             if pi > 0 { b.push(",") }
-            b.push(f.param_names[pi]); b.push(":")
+            b.push(f.param_names[pi])
+            b.push(":")
             if pi < len(f.param_tys) { b.push(f.param_tys[pi]) }
             b.push(":")
             if pi < len(f.param_is_view) && f.param_is_view[pi] { b.push("V") } else { b.push("O") }

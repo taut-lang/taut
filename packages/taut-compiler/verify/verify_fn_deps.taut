@@ -144,14 +144,14 @@ impl FnDepAnalyzer {
     pure fn is_builtin_type_head(nm Text) bool {
         canonical_prim_type_name(nm).match(
             "Int" | "Int8" | "Int16" | "Int32" | "Int64" | "UInt8" | "Byte"
-            | "UInt16" | "UInt32" | "UInt64" | "ISize" | "USize"
-            | "Float" | "Float32" | "Float64" | "Float16" | "BFloat16"
-            | "Bool" | "Char" | "Text" | "Bytes" | "Unit" | "Any" | "Self"
-            | "List" | "Map" | "Option" | "Result"
-            | "NonNegative" | "Positive" | "NonZero" | "Finite" | "UnitInterval"
-            | "GhostSeq" | "GhostMap" | "GhostSet" | "GhostMultiset"
-            | "Wrapping" | "Saturating" | "ModInt"
-            | "Nat" | "MathInt" | "Rat" | "Real" | "Prop"
+                | "UInt16" | "UInt32" | "UInt64" | "ISize" | "USize"
+                | "Float" | "Float32" | "Float64" | "Float16" | "BFloat16"
+                | "Bool" | "Char" | "Text" | "Bytes" | "Unit" | "Any" | "Self"
+                | "List" | "Map" | "Option" | "Result"
+                | "NonNegative" | "Positive" | "NonZero" | "Finite" | "UnitInterval"
+                | "GhostSeq" | "GhostMap" | "GhostSet" | "GhostMultiset"
+                | "Wrapping" | "Saturating" | "ModInt"
+                | "Nat" | "MathInt" | "Rat" | "Real" | "Prop"
         )
     }
 
@@ -343,7 +343,7 @@ impl FnDepAnalyzer {
                                 FnDepAnalyzer.push_unique_sorted_text(out_callees, cal.text)
                             } else if !cal.text.match(
                                 "len" | "Some" | "None" | "Ok" | "Err" | "print" | "println"
-                                | "eprint" | "eprintln" | "panic" | "unreachable" | "old" | "reveal"
+                                    | "eprint" | "eprintln" | "panic" | "unreachable" | "old" | "reveal"
                             ) {
                                 // Indirect / higher-order / parameter function call -> fail-closed!
                                 has_dyn = true
@@ -722,15 +722,22 @@ impl FnDepAnalyzer {
         let is_pub = d.vis.tag() == syntax.VisKind.VisPub.tag()
         let is_opaque = attrs_has(d.attrs, "verify.opaque")
         let b = text.TextBuilder.new()
-        b.push("fn_iface_v2|name="); b.push(qualified_fn)
-        b.push("|vis="); b.push(if is_pub { "pub" } else { "priv" })
-        b.push("|pure="); b.push(if d.is_pure { "1" } else { "0" })
-        b.push("|opaque="); b.push(if is_opaque { "1" } else { "0" })
-        b.push("|ghost="); b.push(if d.is_ghost { "1" } else { "0" })
-        b.push("|unsafe="); b.push(if d.is_unsafe { "1" } else { "0" })
+        b.push("fn_iface_v2|name=")
+        b.push(qualified_fn)
+        b.push("|vis=")
+        b.push(if is_pub { "pub" } else { "priv" })
+        b.push("|pure=")
+        b.push(if d.is_pure { "1" } else { "0" })
+        b.push("|opaque=")
+        b.push(if is_opaque { "1" } else { "0" })
+        b.push("|ghost=")
+        b.push(if d.is_ghost { "1" } else { "0" })
+        b.push("|unsafe=")
+        b.push(if d.is_unsafe { "1" } else { "0" })
         var ai = 0
         while ai < d.attrs.len() {
-            b.push("|@"); b.push(d.attrs[ai].path)
+            b.push("|@")
+            b.push(d.attrs[ai].path)
             let asrc = FnDepAnalyzer.safe_span_slice(src, d.attrs[ai].span)
             if !asrc.is_empty() {
                 b.push("(")
@@ -741,7 +748,8 @@ impl FnDepAnalyzer {
         }
         var tpi = 0
         while tpi < d.type_params.len() {
-            b.push("|tp="); b.push(d.type_params[tpi])
+            b.push("|tp=")
+            b.push(d.type_params[tpi])
             if tpi < d.type_param_bounds.len() {
                 b.push(":")
                 b.push(d.type_param_bounds[tpi])
@@ -751,7 +759,8 @@ impl FnDepAnalyzer {
         var pi = 0
         while pi < d.params.len() {
             let p = d.params[pi]
-            b.push("|p="); b.push(p.name)
+            b.push("|p=")
+            b.push(p.name)
             b.push(if p.is_inout { ":inout:" } else { ":" })
             if p.ty.is_some() {
                 let tidx = p.ty.raw() - 1
@@ -795,7 +804,9 @@ impl FnDepAnalyzer {
         var ci = 0
         while ci < d.clauses.len() {
             let ck = if ci < d.clause_kinds.len() { d.clause_kinds[ci] } else { "clause" }
-            b.push("|"); b.push(ck); b.push("=")
+            b.push("|")
+            b.push(ck)
+            b.push("=")
             match arena_get_expr(arena, d.clauses[ci]) {
                 Some(ce) => b.push(FnDepAnalyzer.safe_span_slice(src, ce.span))
                 None => {}
@@ -804,9 +815,12 @@ impl FnDepAnalyzer {
         }
         match FrameAnalyzer.find_summary(frames, qualified_fn) {
             Some(fs) => {
-                b.push("|frame="); b.push_int(fs.digest.wrapping_as(int))
-                b.push("|ro="); b.push(if fs.is_readonly { "1" } else { "0" })
-                b.push("|rn="); b.push(if fs.is_readnone { "1" } else { "0" })
+                b.push("|frame=")
+                b.push_int(fs.digest.wrapping_as(int))
+                b.push("|ro=")
+                b.push(if fs.is_readonly { "1" } else { "0" })
+                b.push("|rn=")
+                b.push(if fs.is_readnone { "1" } else { "0" })
             }
             None => {}
         }
@@ -816,7 +830,8 @@ impl FnDepAnalyzer {
         b.push(if SorryTaintAnalyzer.decl_has_direct_sorry(arena, d) { "1" } else { "0" })
         // Soundness: transparent `pure` functions and non-pub helpers expose their body to callers!
         if !is_opaque && (d.is_pure || !is_pub) {
-            b.push("|body="); b.push(own_body_text)
+            b.push("|body=")
+            b.push(own_body_text)
         }
         b.finish()
     }

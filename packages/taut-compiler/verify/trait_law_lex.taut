@@ -214,7 +214,7 @@ pure fn extract_lex_exists_info(arena syntax.AstArena, eid syntax.ExprId) Option
                 && ix2.kind.tag() == syntax.ExprKind.ExIndex.tag()
                 && expr_is_ident_named(arena, ix1.rhs, jv) && expr_is_ident_named(arena, ix2.rhs, jv)
                 && ((expr_is_ident_named(arena, ix1.lhs, arr_a) && expr_is_ident_named(arena, ix2.lhs, arr_b))
-                || (expr_is_ident_named(arena, ix1.lhs, arr_b) && expr_is_ident_named(arena, ix2.lhs, arr_a)))
+                    || (expr_is_ident_named(arena, ix1.lhs, arr_b) && expr_is_ident_named(arena, ix2.lhs, arr_a)))
             None => false
         }
         None => false
@@ -466,7 +466,7 @@ pure fn expr_is_ident_pair_eq(arena syntax.AstArena, eid syntax.ExprId, a Text, 
     match arena_get_expr(arena, eid) {
         Some(n) => n.kind.tag() == syntax.ExprKind.ExBinary.tag() && n.bin_op.tag() == syntax.BinOpKind.BinEq.tag()
             && ((expr_is_ident_named(arena, n.lhs, a) && expr_is_ident_named(arena, n.rhs, b))
-            || (expr_is_ident_named(arena, n.lhs, b) && expr_is_ident_named(arena, n.rhs, a)))
+                || (expr_is_ident_named(arena, n.lhs, b) && expr_is_ident_named(arena, n.rhs, a)))
         None => false
     }
 }

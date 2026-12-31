@@ -132,7 +132,8 @@ impl FnSummaryAnalyzer {
         while ri < n && ri < len(is_rec_flags) {
             let stamp = v_inc(ri)
             var queue List[int] = [ri]
-            var qh = 0; let max_q = v_inc(len(out_adj))
+            var qh = 0
+            let max_q = v_inc(len(out_adj))
             var found_cyc = false
             while qh < len(queue) && qh < max_q && !found_cyc {
                 let cur = queue[qh]
@@ -169,7 +170,8 @@ impl FnSummaryAnalyzer {
             if rem_deps[rqi] == 0 { ready_q.push(rqi) }
             rqi = v_inc(rqi)
         }
-        var rqh = 0; let max_rq = v_inc(n)
+        var rqh = 0
+        let max_rq = v_inc(n)
         while rqh < len(ready_q) && rqh < max_rq {
             let idx = ready_q[rqh]
             rqh = v_inc(rqh)

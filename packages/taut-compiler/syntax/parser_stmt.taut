@@ -400,10 +400,10 @@ impl Parser {
         let is_plain_end = k.tag() == TokKind.Semi.tag() || k.tag() == TokKind.RBrace.tag()
             || k.tag() == TokKind.Eof.tag() || k.tag() == TokKind.DocComment.tag()
             || (k.tag() == TokKind.Newline.tag()
-            && !self.allow_newline_before_binop(self.peek_non_nl().kind)
-            && !self.peek_non_nl().is_kind(TokKind.Dot)
-            && !self.peek_non_nl().is_kind(TokKind.QuestionQuestion)
-            && !self.peek_non_nl().is_kind(TokKind.Implies))
+                && !self.allow_newline_before_binop(self.peek_non_nl().kind)
+                && !self.peek_non_nl().is_kind(TokKind.Dot)
+                && !self.peek_non_nl().is_kind(TokKind.QuestionQuestion)
+                && !self.peek_non_nl().is_kind(TokKind.Implies))
         if is_plain_end {
             let nid = self.arena.alloc_node_id()
             var node = StmtNode.make(nid, StmtKind.StExpr, "", start_sp)
@@ -510,8 +510,8 @@ impl Parser {
             || nxt.is_kind(TokKind.KwTrue)
             || nxt.is_kind(TokKind.KwFalse)
             || (nxt.is_kind(TokKind.Ident)
-            && (n1.is_kind(TokKind.LBrace) || n1.is_kind(TokKind.LParen) || n1.is_kind(TokKind.Dot)
-                || n1.is_kind(TokKind.Pipe) || n1.is_kind(TokKind.At)))
+                && (n1.is_kind(TokKind.LBrace) || n1.is_kind(TokKind.LParen) || n1.is_kind(TokKind.Dot)
+                    || n1.is_kind(TokKind.Pipe) || n1.is_kind(TokKind.At)))
         if is_complex_pat {
             return self.parse_let_complex_pat(kind, kw.span)
         }
@@ -849,7 +849,7 @@ pub record D85TacticPolicy {
 pub pure fn d85_is_zero_arg_tactic(name Text) bool {
     name.match(
         "assumption" | "split" | "left" | "right" | "sym" | "refl" | "rfl"
-        | "omega" | "simp" | "bv" | "trivial" | "contradiction" | "sorry"
+            | "omega" | "simp" | "bv" | "trivial" | "contradiction" | "sorry"
     )
 }
 
@@ -857,7 +857,7 @@ pub pure fn d85_is_zero_arg_tactic(name Text) bool {
 pub pure fn d85_is_arg_tactic(name Text) bool {
     name.match(
         "intro" | "intros" | "induction" | "cases" | "rewrite" | "rw"
-        | "rewrite_back" | "rw_rev" | "apply" | "exact" | "have" | "calc" | "reveal"
+            | "rewrite_back" | "rw_rev" | "apply" | "exact" | "have" | "calc" | "reveal"
     )
 }
 
@@ -928,7 +928,8 @@ pub pure fn d85_parse_raw_tactic_lines(raw Text) List[(Text, List[Text])]
 /// Formats a single `(tactic_name, args)` pair into canonical `D-85` call syntax (`intro(n)`, `refl()`).
 pub pure fn d85_format_canonical_call(head Text, args List[Text]) Text {
     let b = text.TextBuilder.new()
-    b.push(head); b.push("(")
+    b.push(head)
+    b.push("(")
     var i = 0
     while i < args.len() {
         if i > 0 { b.push(", ") }
@@ -989,7 +990,8 @@ impl D85TacticPolicy {
         }
         var i = 0
         while i < st.body.len() {
-            let sid = st.body[i]; let sidx = sid.raw() - 1
+            let sid = st.body[i]
+            let sidx = sid.raw() - 1
             if sid.is_some() && sidx >= 0 && sidx < arena.stmts.len() {
                 let inner = arena.stmts[sidx]
                 if inner.kind.tag() == StmtKind.StExpr.tag() && inner.expr.is_some() {
@@ -1005,7 +1007,8 @@ impl D85TacticPolicy {
                     self.check_proof_block(arena, inner, errs, step_inc(depth))
                 } else if inner.kind.tag() == StmtKind.StAssert.tag() && inner.name != "assert_block"
                     && inner.body.len() > 0 {
-                    let bsid = inner.body[0]; let bidx = bsid.raw() - 1
+                    let bsid = inner.body[0]
+                    let bidx = bsid.raw() - 1
                     if bsid.is_some() && bidx >= 0 && bidx < arena.stmts.len()
                         && arena.stmts[bidx].kind.tag() == StmtKind.StProof.tag() {
                         self.check_proof_block(arena, arena.stmts[bidx], errs, step_inc(depth))
@@ -1042,7 +1045,8 @@ impl D85TacticPolicy {
         if depth > 32 { return }
         var i = 0
         while i < stmts.len() {
-            let sid = stmts[i]; let sidx = sid.raw() - 1
+            let sid = stmts[i]
+            let sidx = sid.raw() - 1
             if sid.is_some() && sidx >= 0 && sidx < arena.stmts.len() {
                 let st = arena.stmts[sidx]
                 match st.kind {
@@ -1072,7 +1076,8 @@ impl D85TacticPolicy {
         if !self.strict_call_syntax { return errs }
         var di = 0
         while di < prog.decls.len() {
-            let did = prog.decls[di]; let didx = did.raw() - 1
+            let did = prog.decls[di]
+            let didx = did.raw() - 1
             if did.is_some() && didx >= 0 && didx < arena.decls.len() {
                 let d = arena.decls[didx]
                 if d.kind.tag() == DeclKind.DkFn.tag() {
@@ -1085,7 +1090,8 @@ impl D85TacticPolicy {
                 else if d.kind.tag() == DeclKind.DkImpl.tag() || d.kind.tag() == DeclKind.DkTrait.tag() {
                     var mi = 0
                     while mi < d.methods.len() {
-                        let mdid = d.methods[mi]; let midx = mdid.raw() - 1
+                        let mdid = d.methods[mi]
+                        let midx = mdid.raw() - 1
                         if mdid.is_some() && midx >= 0 && midx < arena.decls.len() {
                             let md = arena.decls[midx]
                             self.check_flat_proof_fn_stmts(arena, md, errs)

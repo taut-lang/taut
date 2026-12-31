@@ -192,7 +192,8 @@ pure fn mir_elim_single_pred_block_params(inout f MirFunc) {
                         let pv = f.blocks[tbi].params[k].val
                         let av = ptm.args[k]
                         if !pv.is_some() || !av.is_some() || pv.raw() >= cap || pv.raw() == av.raw() {
-                            ok_args = false; break
+                            ok_args = false
+                            break
                         }
                         k = mir_inc(k)
                     }
@@ -234,7 +235,8 @@ pure fn mir_sroa_pod_records(m MirModule, inout f MirFunc) {
         var i0 = 0
         while i0 < f.blocks[b0].insts.len() {
             if f.blocks[b0].insts[i0].op.tag() == MirOpKind.OpAllocRecord.tag() {
-                has_alloc = true; break
+                has_alloc = true
+                break
             }
             i0 = mir_inc(i0)
         }
@@ -708,12 +710,12 @@ pure fn mir_peephole_f32x4_ops(inout f MirFunc) {
                                 } else { break }
                             } else if jins.op.match(
                                 MirOpKind.OpCall | MirOpKind.OpCallIndirect | MirOpKind.OpListGet
-                                | MirOpKind.OpListSet | MirOpKind.OpListPush | MirOpKind.OpCowEnsureUnique
+                                    | MirOpKind.OpListSet | MirOpKind.OpListPush | MirOpKind.OpCowEnsureUnique
                             ) {
                                 break
                             } else if jins.op.tag() == MirOpKind.OpIntrin.tag()
                                 && (jins.imm_int == MirIntrinKind.MiSimdF32x4Load.tag().as(int)
-                                || jins.imm_int == MirIntrinKind.MiSimdF32x4Store.tag().as(int)) {
+                                    || jins.imm_int == MirIntrinKind.MiSimdF32x4Store.tag().as(int)) {
                                 break
                             }
                             j = mir_inc(j)
@@ -744,7 +746,7 @@ pure fn mir_peephole_f32x4_ops(inout f MirFunc) {
             // Mark constant-lane `0..3` `Lane` extracts and `Float32 -> Int32` truncs non-trapping for DCE
             if ins.op.tag() == MirOpKind.OpIntrin.tag() && ins.args.len() == 2
                 && (ins.imm_int == MirIntrinKind.MiSimdF32x4Lane.tag().as(int)
-                || ins.imm_int == MirIntrinKind.MiSimdI32x4Lane.tag().as(int))
+                    || ins.imm_int == MirIntrinKind.MiSimdI32x4Lane.tag().as(int))
                 && vec_bool_at(const_has, ins.args[1].raw()) {
                 let lv_c = vec_int_at(const_vals, ins.args[1].raw(), -1)
                 if lv_c >= 0 && lv_c < 4 { ins.proved_safe = true }
@@ -766,7 +768,8 @@ pure fn mir_peephole_f32x4_ops(inout f MirFunc) {
                         true, ins.cow_guard
                     )
                 )
-                i = mir_inc(i); continue
+                i = mir_inc(i)
+                continue
             }
             if ins.op.tag() == MirOpKind.OpIntrin.tag()
                 && ins.imm_int == MirIntrinKind.MiSimdI32x4New.tag().as(int) && ins.args.len() == 4 {
@@ -806,7 +809,9 @@ pure fn mir_peephole_f32x4_ops(inout f MirFunc) {
                             [src_v], false, MirCowGuard.CgNone
                         )
                     )
-                    changed = true; i = mir_inc(i); continue
+                    changed = true
+                    i = mir_inc(i)
+                    continue
                 }
             }
             if ins.op.tag() == MirOpKind.OpIntrin.tag()
@@ -858,7 +863,9 @@ pure fn mir_peephole_f32x4_ops(inout f MirFunc) {
                             [src_b], false, MirCowGuard.CgNone
                         )
                     )
-                    changed = true; i = mir_inc(i); continue
+                    changed = true
+                    i = mir_inc(i)
+                    continue
                 }
                 // Pattern 5: `Float32x4.new(xs[base], xs[base+1], xs[base+2], xs[base+3])` -> `MiSimdF32x4Load(xs, base)`
                 var ld_arr = MirValId.none()
@@ -880,7 +887,8 @@ pure fn mir_peephole_f32x4_ops(inout f MirFunc) {
                                     if bv.is_some() && off == q {
                                         if g_ii < ld_min_ii { ld_min_ii = g_ii }
                                         if q == 0 {
-                                            ld_arr = gi.a0; ld_base = bv
+                                            ld_arr = gi.a0
+                                            ld_base = bv
                                         } else if !mir_f32_lists_same_identity(f, ld_arr, gi.a0, def_b, def_i)
                                             || !mir_same_local_or_val(f, ld_base, bv, def_b, def_i) {
                                             ok_ld = false
@@ -918,12 +926,16 @@ pure fn mir_peephole_f32x4_ops(inout f MirFunc) {
                                 [ld_arr, ld_base], true, MirCowGuard.CgNone
                             )
                         )
-                        changed = true; i = mir_inc(i); continue
+                        changed = true
+                        i = mir_inc(i)
+                        continue
                     }
                 }
                 // Pattern 4: `Float32x4.new(MiF32SelectGt(a_q, b_q, t_q, f_q))`
-                var ga List[MirValId] = []; var gb List[MirValId] = []
-                var gt List[MirValId] = []; var gf List[MirValId] = []
+                var ga List[MirValId] = []
+                var gb List[MirValId] = []
+                var gt List[MirValId] = []
+                var gf List[MirValId] = []
                 var ok_sel = true
                 q = 0
                 while q < 4 && ok_sel {
@@ -933,7 +945,10 @@ pure fn mir_peephole_f32x4_ops(inout f MirFunc) {
                             if si.op.tag() == MirOpKind.OpIntrin.tag()
                                 && si.imm_int == MirIntrinKind.MiF32SelectGt.tag().as(int)
                                 && si.args.len() == 4 {
-                                ga.push(si.args[0]); gb.push(si.args[1]); gt.push(si.args[2]); gf.push(si.args[3])
+                                ga.push(si.args[0])
+                                gb.push(si.args[1])
+                                gt.push(si.args[2])
+                                gf.push(si.args[3])
                             } else { ok_sel = false }
                         }
                         None => { ok_sel = false }
@@ -958,7 +973,9 @@ pure fn mir_peephole_f32x4_ops(inout f MirFunc) {
                                 [va, vb, vt, vf], false, MirCowGuard.CgNone
                             )
                         )
-                        changed = true; i = mir_inc(i); continue
+                        changed = true
+                        i = mir_inc(i)
+                        continue
                     }
                 }
             }

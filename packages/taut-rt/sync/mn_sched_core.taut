@@ -680,7 +680,10 @@ fn mn_sched_enqueue_task(desc SyncAddr, t TaskPtr, m SyncAddr) TaskPtr {
                     unsafe { discard atomic_fetch_add_raw(static_addr(g_ext_runnable), 1, 2) }
                 }
                 unsafe { taut_os_mu_unlock(ext_mu) }
-                if ok != 0 { pushed = 1 } else { spill = prev; pushed = 1 }
+                if ok != 0 { pushed = 1 } else {
+                    spill = prev
+                    pushed = 1
+                }
             }
         } else {
             m.offset(M_OFF_P).wr(0)
@@ -710,7 +713,7 @@ fn mn_sched_enqueue_task(desc SyncAddr, t TaskPtr, m SyncAddr) TaskPtr {
         let slp = unsafe { atomic_load_raw(desc.offset(DESC_SLEEPING_PTR).rd().as(MutPtr[int]), 1) }
         if slp >= nw
             || (!used_main_rn && slp > 0 && ((wake_seq & 63) == 0)
-            && unsafe { atomic_load_raw(desc.offset(DESC_SPINNING_PTR).rd().as(MutPtr[int]), 0) } == 0) {
+                && unsafe { atomic_load_raw(desc.offset(DESC_SPINNING_PTR).rd().as(MutPtr[int]), 0) } == 0) {
             rt_sched_wake_one_sleeper_abi()
         }
     }

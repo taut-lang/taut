@@ -29,8 +29,10 @@ pub fn k_q8_0_gemm_mma(w List[u16], x List[f16], inout out List[f32], p GpuParam
     let blk_end = blk_start + bps
     let sg_m = sg * 16
 
-    gpu_mma_zero(0); gpu_mma_zero(1)
-    gpu_mma_zero(2); gpu_mma_zero(3)
+    gpu_mma_zero(0)
+    gpu_mma_zero(1)
+    gpu_mma_zero(2)
+    gpu_mma_zero(3)
 
     let b_row = tid >> 3
     let b_q = (tid & 7) << 1
@@ -91,8 +93,10 @@ pub fn k_q8_0_gemm_mma(w List[u16], x List[f16], inout out List[f32], p GpuParam
                 gpu_mma_load_a(1, sa, ((sg_m + 8) << 5) + kk, 32, 0)
                 gpu_mma_load_b(0, sb, kk, 32, 1)
                 gpu_mma_load_b(1, sb, 256 + kk, 32, 1)
-                gpu_mma_mad(0, 0, 0); gpu_mma_mad(1, 0, 1)
-                gpu_mma_mad(2, 1, 0); gpu_mma_mad(3, 1, 1)
+                gpu_mma_mad(0, 0, 0)
+                gpu_mma_mad(1, 0, 1)
+                gpu_mma_mad(2, 1, 0)
+                gpu_mma_mad(3, 1, 1)
                 kk += 8
             }
         }
@@ -157,8 +161,10 @@ pub fn k_q8_0_gemm_batch_mma(w List[u16], x List[f16], inout out List[f32], p Gp
     let sg_n = sg * 16
     let has_hi_m = (m_dim - m0) > 8
 
-    gpu_mma_zero(0); gpu_mma_zero(1)
-    gpu_mma_zero(2); gpu_mma_zero(3)
+    gpu_mma_zero(0)
+    gpu_mma_zero(1)
+    gpu_mma_zero(2)
+    gpu_mma_zero(3)
 
     let a_row = tid >> 3
     let a_col = (tid & 7) << 2
@@ -288,8 +294,10 @@ pub fn k_q4_0_gemm_batch_mma(w List[u16], x List[f16], inout out List[f32], p Gp
     let sg_n = sg * 16
     let has_hi_m = (m_dim - m0) > 8
 
-    gpu_mma_zero(0); gpu_mma_zero(1)
-    gpu_mma_zero(2); gpu_mma_zero(3)
+    gpu_mma_zero(0)
+    gpu_mma_zero(1)
+    gpu_mma_zero(2)
+    gpu_mma_zero(3)
 
     let a_row = tid >> 3
     let a_col = (tid & 7) << 2
@@ -423,8 +431,10 @@ pub fn k_q4_1_gemm_batch_mma(w List[u16], x List[f16], inout out List[f32], p Gp
     let sg_n = sg * 16
     let has_hi_m = (m_dim - m0) > 8
 
-    gpu_mma_zero(0); gpu_mma_zero(1)
-    gpu_mma_zero(2); gpu_mma_zero(3)
+    gpu_mma_zero(0)
+    gpu_mma_zero(1)
+    gpu_mma_zero(2)
+    gpu_mma_zero(3)
 
     let a_row = tid >> 3
     let a_col = (tid & 7) << 2

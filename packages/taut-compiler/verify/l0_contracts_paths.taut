@@ -731,8 +731,10 @@ impl L0Verifier {
             }
             match src_opt {
                 Some(sk) => if sk != bname {
-                    benv.add_rel_le(bname, sk, 0); benv.add_rel_le(sk, bname, 0)
-                    benv.add_local_rel_le(bname, sk, 0); benv.add_local_rel_le(sk, bname, 0)
+                    benv.add_rel_le(bname, sk, 0)
+                    benv.add_rel_le(sk, bname, 0)
+                    benv.add_local_rel_le(bname, sk, 0)
+                    benv.add_local_rel_le(sk, bname, 0)
                 }
                 None => {}
             }
@@ -1200,7 +1202,7 @@ impl L0Verifier {
                                                                 )
                                                             }
                                                             if (op == syntax.BinOpKind.BinLe.tag()
-                                                                || op == syntax.BinOpKind.BinLt.tag()) && c <= 0 {
+                                                                    || op == syntax.BinOpKind.BinLt.tag()) && c <= 0 {
                                                                 return AtomicCheckRes.proved(
                                                                     ProofTier.TierL0Interval,
                                                                     "linear inequality monotonically preserved",
@@ -1208,7 +1210,7 @@ impl L0Verifier {
                                                                 )
                                                             }
                                                             if (op == syntax.BinOpKind.BinGe.tag()
-                                                                || op == syntax.BinOpKind.BinGt.tag()) && c >= 0 {
+                                                                    || op == syntax.BinOpKind.BinGt.tag()) && c >= 0 {
                                                                 return AtomicCheckRes.proved(
                                                                     ProofTier.TierL0Interval,
                                                                     "linear inequality monotonically preserved",

@@ -44,7 +44,7 @@ pub record Linear {
     pub out_features Dim
     pub weight       Parameter
     pub bias         Parameter
-    where weight.rows == in_features && weight.cols == out_features && bias.rows == 1 && bias.cols == out_features
+        where weight.rows == in_features && weight.cols == out_features && bias.rows == 1 && bias.cols == out_features
 }
 
 impl Linear {
@@ -93,7 +93,7 @@ pub record SelfAttention {
     wk      Linear
     wv      Linear
     wo      Linear
-    where wq.in_features == d_model && wq.out_features == d_model && wk.in_features == d_model
+        where wq.in_features == d_model && wq.out_features == d_model && wk.in_features == d_model
         && wk.out_features == d_model && wv.in_features == d_model && wv.out_features == d_model
         && wo.in_features == d_model && wo.out_features == d_model
 }
@@ -161,7 +161,7 @@ pub record TransformerEncoderLayer {
     pub attn            SelfAttention
     pub ff1             Linear
     pub ff2             Linear
-    where attn.d_model == d_model && ff1.in_features == d_model && ff1.out_features == dim_feedforward
+        where attn.d_model == d_model && ff1.in_features == d_model && ff1.out_features == dim_feedforward
         && ff2.in_features == dim_feedforward && ff2.out_features == d_model
 }
 
@@ -213,7 +213,7 @@ pub record MixedPrecisionLinear {
     bias         Parameter
     weight_f16   Mutex[List[f16]]
     bias_f16     Mutex[List[f16]]
-    where weight.rows == in_features && weight.cols == out_features && bias.rows == 1 && bias.cols == out_features
+        where weight.rows == in_features && weight.cols == out_features && bias.rows == 1 && bias.cols == out_features
 }
 
 impl MixedPrecisionLinear {

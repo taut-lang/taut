@@ -336,7 +336,7 @@ pure fn freeze_check_fn_sig_and_body(
         let p = d.params[pi]
         let is_implicit_self = is_method && p.name == "self"
         if !is_implicit_self && (freeze_type_is_inferred_or_missing(arena, p.ty)
-            || freeze_type_contains_inferred(arena, p.ty, 0)) {
+                || freeze_type_contains_inferred(arena, p.ty, 0)) {
             freeze_add_violation(
                 FreezeRuleKind.Rule1ExplicitParamRetTypes, sev, qual_name,
                 "parameter `" ++ p.name ++ "` lacks an explicit concrete type annotation",

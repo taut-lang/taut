@@ -20,9 +20,9 @@ pub record Deque[T] {
     cap      types.NonNegative[int]
     /// Minimum initial power-of-2 capacity when lazily materializing `buf`
     init_cap types.Positive[int]
-    where len(buf) == cap
-    where count <= cap
-    where cap == 0 || head < cap
+        where len(buf) == cap
+        where count <= cap
+        where cap == 0 || head < cap
 }
 
 @cold

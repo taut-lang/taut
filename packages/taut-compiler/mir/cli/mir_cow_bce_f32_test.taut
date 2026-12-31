@@ -2051,7 +2051,7 @@ pub fn main() int {
     let (rc2, out2) = run_kbc_native_opt("opt13w3_pos_o2", kbc_o2, "-O2")
     if rc0 != 0 || rc2 != 0 || out0 != out2 {
         io.println("FAIL opt13w3_pos parity rc0=" ++ text.from_int(rc0) ++ " rc2=" ++ text.from_int(rc2)
-            ++ " out0=" ++ out0 ++ " out2=" ++ out2)
+                ++ " out0=" ++ out0 ++ " out2=" ++ out2)
         assert false
     }
 }
@@ -2181,7 +2181,7 @@ pub fn main() int {
     let (rc2, out2) = run_kbc_native_opt("opt13w3_neg_o2", kbc_o2, "-O2")
     if rc0 != 0 || rc2 != 0 || out0 != out2 {
         io.println("FAIL opt13w3_neg parity rc0=" ++ text.from_int(rc0) ++ " rc2=" ++ text.from_int(rc2)
-            ++ " out0=" ++ out0 ++ " out2=" ++ out2)
+                ++ " out0=" ++ out0 ++ " out2=" ++ out2)
         assert false
     }
 
@@ -2596,12 +2596,12 @@ pub fn main() int {
         || !mdump.contains("ov128_pre:") {
         io.println(
             "W4 MIR MISSING: sel=" ++ (if mdump.contains("MiSimdF32x4SelectGt") { "1" } else { "0" })
-            ++ " to_i32=" ++ (if mdump.contains("MiSimdF32x4ToI32") { "1" } else { "0" })
-            ++ " i32_add=" ++ (if mdump.contains("MiSimdI32x4Add") { "1" } else { "0" })
-            ++ " bits=" ++ (if mdump.contains("MiSimdI32x4ToF32Bits") { "1" } else { "0" })
-            ++ " rmax=" ++ (if mdump.contains("MiSimdF32x4ReduceMaxGt") { "1" } else { "0" })
-            ++ " dvec=" ++ (if mdump.contains("dvec_body(") { "1" } else { "0" })
-            ++ " ov128=" ++ (if mdump.contains("ov128_pre:") { "1" } else { "0" })
+                ++ " to_i32=" ++ (if mdump.contains("MiSimdF32x4ToI32") { "1" } else { "0" })
+                ++ " i32_add=" ++ (if mdump.contains("MiSimdI32x4Add") { "1" } else { "0" })
+                ++ " bits=" ++ (if mdump.contains("MiSimdI32x4ToF32Bits") { "1" } else { "0" })
+                ++ " rmax=" ++ (if mdump.contains("MiSimdF32x4ReduceMaxGt") { "1" } else { "0" })
+                ++ " dvec=" ++ (if mdump.contains("dvec_body(") { "1" } else { "0" })
+                ++ " ov128=" ++ (if mdump.contains("ov128_pre:") { "1" } else { "0" })
         )
         assert false
     }
@@ -2665,7 +2665,7 @@ pub fn main() int {
     let (rc2, out2) = run_kbc_native_opt("opt13w4_pos_o2", kbc_o2_e0, "-O2")
     if rc0 != 0 || rc2 != 0 || out0 != out2 {
         io.println("FAIL opt13w4_pos parity rc0=" ++ text.from_int(rc0) ++ " rc2=" ++ text.from_int(rc2)
-            ++ " out0=" ++ out0 ++ " out2=" ++ out2)
+                ++ " out0=" ++ out0 ++ " out2=" ++ out2)
         assert false
     }
 
@@ -2824,7 +2824,7 @@ pub fn main() int {
     let (rc2, out2) = run_kbc_native_opt("opt13w4_neg_o2", kbc_o2, "-O2")
     if rc0 != 0 || rc2 != 0 || out0 != out2 {
         io.println("FAIL opt13w4_neg parity rc0=" ++ text.from_int(rc0) ++ " rc2=" ++ text.from_int(rc2)
-            ++ " out0=" ++ out0 ++ " out2=" ++ out2)
+                ++ " out0=" ++ out0 ++ " out2=" ++ out2)
         assert false
     }
 

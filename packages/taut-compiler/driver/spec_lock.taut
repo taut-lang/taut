@@ -71,11 +71,16 @@ impl SpecLockEntry {
     pub pure fn canonical_payload(self) Text {
         let b = text.TextBuilder.new()
         b.push("spec-entry-v1|")
-        b.push(self.kind); b.push("|")
-        b.push(self.name); b.push("|")
-        b.push(self.vis); b.push("|")
-        b.push(self.modifiers); b.push("|")
-        b.push(self.params); b.push("->")
+        b.push(self.kind)
+        b.push("|")
+        b.push(self.name)
+        b.push("|")
+        b.push(self.vis)
+        b.push("|")
+        b.push(self.modifiers)
+        b.push("|")
+        b.push(self.params)
+        b.push("->")
         b.push(self.ret_ty)
         SpecLockEntry.push_list(b, "|attrs=", self.attrs)
         SpecLockEntry.push_list(b, "|req=", self.requires_c)
@@ -83,9 +88,12 @@ impl SpecLockEntry {
         SpecLockEntry.push_list(b, "|inv=", self.invariants_c)
         SpecLockEntry.push_list(b, "|dec=", self.decreases_c)
         SpecLockEntry.push_list(b, "|whr=", self.where_c)
-        b.push("|allow="); b.push_int(self.allow_count)
-        b.push("|assume="); b.push_int(self.assume_count)
-        b.push("|unsafe="); b.push_int(self.unsafe_count)
+        b.push("|allow=")
+        b.push_int(self.allow_count)
+        b.push("|assume=")
+        b.push_int(self.assume_count)
+        b.push("|unsafe=")
+        b.push_int(self.unsafe_count)
         b.finish()
     }
 
@@ -385,7 +393,8 @@ impl SpecLockFile {
             while i < a.args.len() {
                 if i > 0 { b.push(",") }
                 if i < a.arg_names.len() && !a.arg_names[i].is_empty() {
-                    b.push(a.arg_names[i]); b.push("=")
+                    b.push(a.arg_names[i])
+                    b.push("=")
                 }
                 b.push(SpecLockFile.fmt_norm_expr(arena, a.args[i]))
                 i = d_inc(i)

@@ -556,8 +556,8 @@ impl DepResolver {
                     LoaderErrKind.ErrManifest,
                     norm_root,
                     "missing git dependency `" ++ dep.name ++ "` (`" ++ dep.git
-                    ++ "`): not cached at `" ++ expected
-                    ++ "` (run `taut pkg sync` or vendor into `.taut/deps/" ++ dep.name ++ "`)"
+                        ++ "`): not cached at `" ++ expected
+                        ++ "` (run `taut pkg sync` or vendor into `.taut/deps/" ++ dep.name ++ "`)"
                 )
             )
         }
@@ -605,7 +605,7 @@ impl DepResolver {
                     LoaderErrKind.ErrManifest,
                     norm_root,
                     "missing registry dependency `" ++ dep.name ++ "` (`" ++ dep.version
-                    ++ "`): not cached in `" ++ cache_reg ++ "`"
+                        ++ "`): not cached in `" ++ cache_reg ++ "`"
                 )
             )
         }

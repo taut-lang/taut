@@ -425,7 +425,7 @@ impl L0Verifier {
             || (ok_under.is_empty() && ty.kind.match(TyKind.TyInt | TyKind.TyInt64))
         let ok_is_int_arr = ty.kind.tag() == TyKind.TyBytes.tag()
             || (ty.kind.tag() == TyKind.TyList.tag() && ty.elem.raw() > 0
-            && is_scalar_int_type_head(types.get(ty.elem).name, types))
+                && is_scalar_int_type_head(types.get(ty.elem).name, types))
         let ok_is_non_int = ty.kind.is_float_scalar()
         arm_env.record_var_type_tags(nm, ok_is_int, ok_is_i64, ok_is_int_arr, ok_is_non_int)
         self.seed_nominal_var_facts(arena, nm, ty.name, arm_env, types)
@@ -490,8 +490,8 @@ impl L0Verifier {
                 self.add_diag(
                     DiagCode.E0411,
                     "`" ++ from_tname ++ ".from(...)` violates `@layout.niche(" ++ text.from_int(di.niche_val)
-                    ++ ")` exclusion: argument " ++ arg_iv.format() ++ " may equal niche sentinel "
-                    ++ text.from_int(di.niche_val),
+                        ++ ")` exclusion: argument " ++ arg_iv.format() ++ " may equal niche sentinel "
+                        ++ text.from_int(di.niche_val),
                     "prove `arg != " ++ text.from_int(di.niche_val) ++ "` or use `" ++ from_tname ++ ".try_from(arg)`",
                     sp
                 )
@@ -546,7 +546,7 @@ impl L0Verifier {
                         self.add_diag(
                             DiagCode.E0411,
                             "`" ++ from_tname ++ ".from(...)` refinement `self != " ++ text.from_int(k)
-                            ++ "` unproved for " ++ arg_iv.format(),
+                                ++ "` unproved for " ++ arg_iv.format(),
                             "prove `arg != " ++ text.from_int(k) ++ "` or use `" ++ from_tname ++ ".try_from(arg)`",
                             sp
                         )
@@ -580,9 +580,9 @@ impl L0Verifier {
                         self.add_diag(
                             DiagCode.E0411,
                             "`" ++ from_tname ++ ".from(...)` alignment refinement (mod "
-                            ++ text.from_int(mod_d) ++ " == 0) unproved",
+                                ++ text.from_int(mod_d) ++ " == 0) unproved",
                             "prove alignment before calling `" ++ from_tname ++ ".from(...)` or use `"
-                            ++ from_tname ++ ".try_from(...)`",
+                                ++ from_tname ++ ".try_from(...)`",
                             sp
                         )
                     }
@@ -795,7 +795,7 @@ impl L0Verifier {
         }
         let is_none_pat = (pn.kind.tag() == syntax.PatKind.PatIdent.tag() && pn.name == "None")
             || (pn.kind.tag() == syntax.PatKind.PatVariant.tag()
-            && scope_pat_short_variant(pn.name) == "None" && pn.sub_pats.len() == 0)
+                && scope_pat_short_variant(pn.name) == "None" && pn.sub_pats.len() == 0)
         let is_some_pat = pn.kind.tag() == syntax.PatKind.PatVariant.tag()
             && scope_pat_short_variant(pn.name) == "Some" && pn.sub_pats.len() == 1
         if !is_none_pat && !is_some_pat {

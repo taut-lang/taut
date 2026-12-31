@@ -110,10 +110,10 @@ impl TargetDepAnalyzer {
         let leaf = canonical_prim_type_name(TargetDepAnalyzer.leaf_ident(raw))
         leaf.match(
             "ISize" | "USize" | "CLong" | "CULong" | "CSize" | "CSSize"
-            | "CInt" | "CUInt" | "CShort" | "CUShort" | "CChar" | "CSChar" | "CUChar"
-            | "CIntPtr" | "CUIntPtr" | "Ptr" | "MutPtr" | "CStr" | "CVoid" | "RawPtr"
-            | "TargetProfile" | "ComptimeTarget"
-            | "Float32x4" | "Float32x8" | "Float64x2" | "Float64x4" | "Int32x4" | "Int64x2" | "Int64x4" | "UInt8x16" | "V128"
+                | "CInt" | "CUInt" | "CShort" | "CUShort" | "CChar" | "CSChar" | "CUChar"
+                | "CIntPtr" | "CUIntPtr" | "Ptr" | "MutPtr" | "CStr" | "CVoid" | "RawPtr"
+                | "TargetProfile" | "ComptimeTarget"
+                | "Float32x4" | "Float32x8" | "Float64x2" | "Float64x4" | "Int32x4" | "Int64x2" | "Int64x4" | "UInt8x16" | "V128"
         )
     }
 
@@ -126,9 +126,9 @@ impl TargetDepAnalyzer {
         let leaf = TargetDepAnalyzer.leaf_ident(raw)
         if leaf.match(
             "size_of" | "align_of" | "offset_of" | "bit_size_of" | "mem_size_of" | "mem_align_of"
-            | "c_sizeof" | "c_alignof" | "target_info" | "target_os" | "target_arch"
-            | "target_pointer_width" | "target_ptr_bytes" | "target_endian" | "target_is_freestanding"
-            | "cfg" | "syscall" | "inline_asm" | "asm"
+                | "c_sizeof" | "c_alignof" | "target_info" | "target_os" | "target_arch"
+                | "target_pointer_width" | "target_ptr_bytes" | "target_endian" | "target_is_freestanding"
+                | "cfg" | "syscall" | "inline_asm" | "asm"
         ) {
             return true
         }
@@ -146,8 +146,8 @@ impl TargetDepAnalyzer {
                 rep.add_reason("attr:@" ++ p)
             } else if p.match(
                 "ffi.packed" | "ffi.align" | "ffi.link" | "ffi.c_src" | "ffi.export"
-                | "embed" | "embed_file" | "mem.align" | "mem.packed"
-                | "codegen.link_section" | "codegen.naked"
+                    | "embed" | "embed_file" | "mem.align" | "mem.packed"
+                    | "codegen.link_section" | "codegen.naked"
             ) {
                 rep.add_reason("attr:@" ++ p)
             } else if p == "ffi.repr" {
@@ -390,7 +390,7 @@ pure fn target_dep_normalize_triple_impl(raw Text) Text {
     if norm.match("x86_64-macos" | "macos-x86_64" | "x86_64-apple-darwin") { return "x86_64-macos" }
     if norm.match(
         "aarch64-linux" | "arm64-linux" | "linux-arm64" | "linux-aarch64"
-        | "aarch64-unknown-linux-gnu" | "aarch64-unknown-linux-musl"
+            | "aarch64-unknown-linux-gnu" | "aarch64-unknown-linux-musl"
     ) { return "aarch64-linux" }
     if norm.match("x86_64-linux" | "linux-x86_64" | "x86_64-unknown-linux-gnu" | "x86_64-unknown-linux-musl") {
         return "x86_64-linux"
@@ -400,12 +400,12 @@ pure fn target_dep_normalize_triple_impl(raw Text) Text {
     }
     if norm.match(
         "aarch64-windows" | "arm64-windows" | "windows-arm64" | "windows-aarch64"
-        | "aarch64-pc-windows-msvc"
+            | "aarch64-pc-windows-msvc"
     ) { return "aarch64-windows" }
     if norm.match("x86-linux" | "linux-x86" | "i686-linux" | "i686-unknown-linux-gnu") { return "x86-linux" }
     if norm.match(
         "x86-windows" | "windows-x86" | "i686-windows" | "windows-i686"
-        | "i686-pc-windows-msvc" | "i686-pc-windows-gnu"
+            | "i686-pc-windows-msvc" | "i686-pc-windows-gnu"
     ) { return "x86-windows" }
     if norm.match("wasm32" | "wasm32-unknown-unknown" | "wasm32-freestanding") { return "wasm32" }
     if norm.match("wasm32-wasi" | "wasm32-wasip1" | "wasm32-wasip2") { return "wasm32-wasi" }

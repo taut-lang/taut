@@ -797,7 +797,7 @@ impl LeanImportChecker {
             diags.push(Diag.new(
                     DiagCode.E0201,
                     "arity mismatch calling imported Lean theorem `" ++ thm.lean_name ++ "`: expected "
-                    ++ text.from_int(thm.param_names.len()) ++ " argument(s), got " ++ text.from_int(args.len()),
+                        ++ text.from_int(thm.param_names.len()) ++ " argument(s), got " ++ text.from_int(args.len()),
                     "pass the exact arguments declared by `" ++ thm.taut_sig ++ "`",
                     sp
             ))
@@ -812,8 +812,8 @@ impl LeanImportChecker {
                         diags.push(Diag.new(
                                 DiagCode.E0201,
                                 "type mismatch for argument #" ++ text.from_int(v_inc(ai))
-                                ++ " (`" ++ thm.param_names[ai] ++ "`) of imported Lean theorem `" ++ thm.lean_name
-                                ++ "`: expected `" ++ exp_ty ++ "`, got `" ++ aty.display_name() ++ "`",
+                                    ++ " (`" ++ thm.param_names[ai] ++ "`) of imported Lean theorem `" ++ thm.lean_name
+                                    ++ "`: expected `" ++ exp_ty ++ "`, got `" ++ aty.display_name() ++ "`",
                                 "match the parameter types of `" ++ thm.taut_sig ++ "`",
                                 sp
                         ))
@@ -1107,7 +1107,7 @@ impl L0Verifier {
         if thm.param_names.len() != cargs.len() {
             return Err(
                 "imported Lean theorem `" ++ thm.lean_name ++ "` arity mismatch (expected "
-                ++ text.from_int(thm.param_names.len()) ++ ", got " ++ text.from_int(cargs.len()) ++ ")"
+                    ++ text.from_int(thm.param_names.len()) ++ ", got " ++ text.from_int(cargs.len()) ++ ")"
             )
         }
         var pnames List[Text] = []
@@ -1121,7 +1121,7 @@ impl L0Verifier {
             if pi < thm.param_ty_names.len() && !lean_ty_compatible(thm.param_ty_names[pi], aty) {
                 return Err(
                     "type mismatch for argument `" ++ thm.param_names[pi] ++ "` of imported Lean theorem `"
-                    ++ thm.lean_name ++ "`: expected `" ++ thm.param_ty_names[pi] ++ "`, got `" ++ aty.display_name() ++ "`"
+                        ++ thm.lean_name ++ "`: expected `" ++ thm.param_ty_names[pi] ++ "`, got `" ++ aty.display_name() ++ "`"
                 )
             }
             let pn = thm.param_names[pi]
@@ -1151,7 +1151,7 @@ impl L0Verifier {
                 self.hir_expr_tys = saved_htys
                 return Err(
                     "imported Lean theorem `" ++ thm.lean_name ++ "` precondition `"
-                    ++ syntax.SyntaxFmt.expr_to_text(thm.sig_arena, thm.req_exprs[ri]) ++ "` not proved at call site"
+                        ++ syntax.SyntaxFmt.expr_to_text(thm.sig_arena, thm.req_exprs[ri]) ++ "` not proved at call site"
                 )
             }
             ri = v_inc(ri)

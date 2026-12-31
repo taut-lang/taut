@@ -560,8 +560,8 @@ impl JobserverPool {
             if elapsed >= lim_ms {
                 return Err(
                     "error: timed out waiting for jobserver token (" ++ kind.label() ++ ") after "
-                    ++ text.from_int(elapsed) ++ "ms (TAUT_MAX_JOBS="
-                    ++ text.from_int(self.max_jobs.raw()) ++ ", dir=`" ++ self.dir ++ "`)"
+                        ++ text.from_int(elapsed) ++ "ms (TAUT_MAX_JOBS="
+                        ++ text.from_int(self.max_jobs.raw()) ++ ", dir=`" ++ self.dir ++ "`)"
                 )
             }
             sync.sleep_ms(backoff)

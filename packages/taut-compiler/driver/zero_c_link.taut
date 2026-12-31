@@ -114,7 +114,8 @@ impl ZeroCRuntimeLinker {
         b.push(target)
         b.push(":")
         b.push(opt_str)
-        b.push("|taut="); b.push(ZeroCRuntimeLinker.find_taut_bin())
+        b.push("|taut=")
+        b.push(ZeroCRuntimeLinker.find_taut_bin())
         let toml_p = loader.PathUtil.join(zero_c_dir, "taut.toml")
         if fs.is_file(toml_p) {
             match fs.read(toml_p) {
@@ -202,10 +203,10 @@ impl ZeroCRuntimeLinker {
                 if norm.starts_with("taut_") || norm.starts_with("kova_taut_") {
                     return Err(
                         "FAIL-CLOSED Zero-C11 audit: unexpected runtime undef `"
-                        ++ lines[i].trim()
-                        ++ "` in `"
-                        ++ label
-                        ++ "`"
+                            ++ lines[i].trim()
+                            ++ "` in `"
+                            ++ label
+                            ++ "`"
                     )
                 }
             }
@@ -291,10 +292,10 @@ impl ZeroCRuntimeLinker {
                 remove_temp_dir_best_effort(work_dir)
                 return Err(
                     "Zero-C11 Kova runtime build failed (exit="
-                    ++ text.from_int(res.exit_code)
-                    ++ "):\n"
-                    ++ res.stderr
-                    ++ res.stdout
+                        ++ text.from_int(res.exit_code)
+                        ++ "):\n"
+                        ++ res.stderr
+                        ++ res.stdout
                 )
             }
             match ZeroCRuntimeLinker.audit_zero_c_undefs(tmp_obj) {

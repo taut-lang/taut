@@ -1015,7 +1015,7 @@ impl ComptimeExpander {
                         || (d.kind.tag() == syntax.DeclKind.DkRecord.tag() && d.is_comptime)
                         || (d.kind.tag() == syntax.DeclKind.DkFn.tag() && d.is_comptime)
                         || (d.kind.tag() == syntax.DeclKind.DkImpl.tag()
-                        && ctx.is_comptime_record_exact(cur_mod5.pkg_name, d.name))
+                            && ctx.is_comptime_record_exact(cur_mod5.pkg_name, d.name))
                     if is_erased {
                         cur_mod5.erased_comptime_decls.push(did)
                     } else {

@@ -1,0 +1,83 @@
+name: 'Setup Linux S1 Pure-Taut Compiler (Linked Against Host/Container glibc)'
+description: 'Download the single-object S1 compiler artifact (`tautc_s1.o`) built by `bootstrap-s1-linux`, SHA-256 verify it, and link `target/release/taut` + `target/release/tautc` natively against the active Linux host/container glibc.'
+author: 'Taut Language'
+
+inputs:
+  artifact-name:
+    description: 'Artifact name uploaded by `bootstrap-s1-linux`.'
+    required: false
+    default: 'tautc-s1-linux-x86_64-obj'
+  use-repo-std:
+    description: 'Export `TAUT_STD_DIR=$GITHUB_WORKSPACE/std`.'
+    required: false
+    default: 'true'
+
+outputs:
+  taut-bin:
+    description: 'Absolute path to the linked S1 `target/release/taut` executable.'
+    value: ${{ steps.link.outputs.taut_bin }}
+  tautc-bin:
+    description: 'Absolute path to the linked S1 `target/release/tautc` executable.'
+    value: ${{ steps.link.outputs.tautc_bin }}
+  std-dir:
+    description: 'Resolved `TAUT_STD_DIR`.'
+    value: ${{ steps.link.outputs.std_dir }}
+  s1-sha256:
+    description: 'Verified 64-char SHA-256 digest of `tautc_s1.o`.'
+    value: ${{ steps.link.outputs.s1_sha256 }}
+  s1-cache-key:
+    description: 'Short 16-char deterministic S1 cache key for downstream `TAUT_CACHE_DIR` scoping.'
+    value: ${{ steps.link.outputs.s1_cache_key }}
+
+runs:
+  using: 'composite'
+  steps:
+    - name: Download S1 object artifact (`tautc_s1.o`)
+      uses: actions/download-artifact@v4
+      with:
+        name: ${{ inputs.artifact-name }}
+        path: ${{ runner.temp }}/s1-artifact
+
+    - name: SHA-256 verify & link S1 `taut` + `tautc` against local glibc
+      id: link
+      shell: bash
+      env:
+        USE_REPO_STD: ${{ inputs.use-repo-std }}
+      run: |
+        set -euo pipefail
+        ART_DIR="${RUNNER_TEMP}/s1-artifact"
+        (cd "${ART_DIR}" && sha256sum -c tautc_s1.o.sha256)
+        S1_SHA="$(awk '{print $1}' "${ART_DIR}/tautc_s1.o.sha256")"
+        S1_KEY="${S1_SHA:0:16}"
+
+        CC_BIN="$(command -v clang || command -v cc || command -v gcc || true)"
+        if [ -z "${CC_BIN}" ]; then
+          echo "ERROR: no C linker (clang/cc/gcc) found in PATH to link tautc_s1.o" >&2
+          exit 1
+        fi
+
+        REL_DIR="${GITHUB_WORKSPACE}/target/release"
+        mkdir -p "${REL_DIR}"
+        "${CC_BIN}" -O2 "${ART_DIR}/tautc_s1.o" -lm -lpthread -ldl -o "${REL_DIR}/taut"
+        cp "${REL_DIR}/taut" "${REL_DIR}/tautc"
+        chmod +x "${REL_DIR}/taut" "${REL_DIR}/tautc"
+
+        STD_DIR="${GITHUB_WORKSPACE}/std"
+        echo "${REL_DIR}" >> "${GITHUB_PATH}"
+        {
+          echo "TAUT_BIN=${REL_DIR}/taut"
+          echo "TAUT=${REL_DIR}/taut"
+          echo "TAUT_STAGE0_BIN=${REL_DIR}/taut"
+          if [ "${USE_REPO_STD}" = "true" ]; then
+            echo "TAUT_STD_DIR=${STD_DIR}"
+          fi
+        } >> "${GITHUB_ENV}"
+        {
+          echo "taut_bin=${REL_DIR}/taut"
+          echo "tautc_bin=${REL_DIR}/tautc"
+          echo "std_dir=${STD_DIR}"
+          echo "s1_sha256=${S1_SHA}"
+          echo "s1_cache_key=${S1_KEY}"
+        } >> "${GITHUB_OUTPUT}"
+
+        TAUT_STD_DIR="${STD_DIR}" "${REL_DIR}/taut" --version

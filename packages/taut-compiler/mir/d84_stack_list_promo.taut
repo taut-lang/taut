@@ -230,7 +230,7 @@ pure fn mir_audit_stack_list_cow_and_load_uses(
             // Check uses of `is_cow_v` (MUST be strictly ListSet/ListGet/ListLen/RcInc/RcDec; NEVER Push/Pop/Call/Store!)
             if a0r >= 0 && a0r < is_cow_v.len() && is_cow_v[a0r] {
                 if !ins.op.match(MirOpKind.OpListSet | MirOpKind.OpListGet | MirOpKind.OpListLen
-                    | MirOpKind.OpRcInc | MirOpKind.OpRcDec) {
+                        | MirOpKind.OpRcInc | MirOpKind.OpRcDec) {
                     return false
                 }
             }
@@ -248,7 +248,7 @@ pure fn mir_audit_stack_list_cow_and_load_uses(
                     return false
                 }
                 if has_cow && (a0r >= load_bb.len() || a0r >= load_ii.len()
-                    || !mir_load_unmutated_until(blk, load_bb[a0r], load_ii[a0r], bi, ii)) {
+                        || !mir_load_unmutated_until(blk, load_bb[a0r], load_ii[a0r], bi, ii)) {
                     return false
                 }
             }
@@ -260,7 +260,7 @@ pure fn mir_audit_stack_list_cow_and_load_uses(
                         return false
                     }
                     if has_cow && (ar >= load_bb.len() || ar >= load_ii.len()
-                        || !mir_load_unmutated_until(blk, load_bb[ar], load_ii[ar], bi, ii)) {
+                            || !mir_load_unmutated_until(blk, load_bb[ar], load_ii[ar], bi, ii)) {
                         return false
                     }
                 }
@@ -915,7 +915,7 @@ pure fn mir_field_clean_from_cow_to_call(
             let start_i = if bi == def_b { mir_inc(def_i) } else { 0 }
             let end_i = if bi == call_bi && !call_cyc { call_ii } else { blk.insts.len() }
             if (bi != call_bi || call_cyc) && (mir_term_uses_flag(blk.term, fld_addrs)
-                || mir_term_mentions_val(blk.term, ur) || mir_term_mentions_val(blk.term, uf)) {
+                    || mir_term_mentions_val(blk.term, ur) || mir_term_mentions_val(blk.term, uf)) {
                 return false
             }
             var ii = start_i
@@ -932,8 +932,8 @@ pure fn mir_field_clean_from_cow_to_call(
                 }
                 if ins.a0.raw() == ur && ins.imm_int == foff
                     && (ins.op.tag() == MirOpKind.OpFieldSet.tag()
-                    || (ins.op.tag() == MirOpKind.OpFieldGet.tag()
-                        && (!ins.dst.is_some() || !mir_val_readonly_before_calls_in_blk(f, bi, ins.dst.raw(), ii)))) {
+                        || (ins.op.tag() == MirOpKind.OpFieldGet.tag()
+                            && (!ins.dst.is_some() || !mir_val_readonly_before_calls_in_blk(f, bi, ins.dst.raw(), ii)))) {
                     return false
                 }
                 if ins.a1.raw() == uf || ins.a1.raw() == ur { return false }
@@ -1093,7 +1093,7 @@ impl MirModule {
                 var pi = 0
                 while pi < f.unique_inout_params.len() {
                     if f.unique_inout_params[pi] && (pi >= f.params.len() || !f.params[pi].is_inout
-                        || !mir_fn_inout_param_stays_unique(self, f, pi, 0)) {
+                            || !mir_fn_inout_param_stays_unique(self, f, pi, 0)) {
                         return Err("SSA error in `" ++ f.name ++ "`: invalid unique_inout param")
                     }
                     pi = mir_inc(pi)

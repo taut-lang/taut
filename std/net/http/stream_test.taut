@@ -39,8 +39,8 @@ fn test_http_stream_loopback_post_and_sse_lines() {
                     let has_body = req.contains("ping-body")
                     let ok_tag = if has_hdr && has_body { "ok" } else { "bad" }
                     let resp = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\ndata: "
-                    ++ ok_tag
-                    ++ "\r\ndata: line2\n"
+                        ++ ok_tag
+                        ++ "\r\ndata: line2\n"
                     discard conn.write_text(resp)
                     conn.close()
                     1

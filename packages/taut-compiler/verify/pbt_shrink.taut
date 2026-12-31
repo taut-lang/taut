@@ -836,7 +836,7 @@ impl PbtShrinkRunner {
             let co = out_cos[i]
             if co.status.tag() == ClauseStatus.Unsupported.tag()
                 && (co.kind.tag() == ClauseKind.ClauseEnsures.tag()
-                || co.kind.tag() == ClauseKind.ClauseAssert.tag()) {
+                    || co.kind.tag() == ClauseKind.ClauseAssert.tag()) {
                 let res = PbtShrinkRunner.run_for_obligation(
                     parsed, src, rep.hir.types, co.fn_name, co.kind, co.line, seed, target_path
                 )
@@ -878,8 +878,8 @@ impl PbtShrinkRunner {
                             out_diags.push(Diag {
                                     code = DiagCode.E0414
                                     message = "PBT shrunk counterexample disproves `" ++ res.predicate ++ "` on `"
-                                    ++ co.fn_name ++ "` (" ++ text.from_int(res.shrink_steps)
-                                    ++ " shrink steps): " ++ res.bindings ++ " => result = " ++ res.return_val
+                                        ++ co.fn_name ++ "` (" ++ text.from_int(res.shrink_steps)
+                                        ++ " shrink steps): " ++ res.bindings ++ " => result = " ++ res.return_val
                                     hint = res.replay_cmd
                                     line = res.line
                                     col = 1

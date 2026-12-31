@@ -380,7 +380,7 @@ impl AstLowerer {
                         let ln = self.arena.exprs[lidx]
                         let may_alg = ln.kind.match(
                             syntax.ExprKind.ExUnary | syntax.ExprKind.ExBinary | syntax.ExprKind.ExMethodCall
-                            | syntax.ExprKind.ExCall
+                                | syntax.ExprKind.ExCall
                         )
                         if !may_alg {
                             return Ok(None)
@@ -1349,7 +1349,10 @@ impl AstLowerer {
                 var found_decl = false
                 var di = 0
                 while di < len(fnames) {
-                    if fnames[di] == an { found_decl = true; break }
+                    if fnames[di] == an {
+                        found_decl = true
+                        break
+                    }
                     di = mir_inc(di)
                 }
                 if !found_decl { return Err("unknown field `" ++ an ++ "` in record literal `" ++ rname ++ "`") }

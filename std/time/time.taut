@@ -434,7 +434,7 @@ impl DateTime {
 
     pub pure fn diff_secs(self, other DateTime) int
         ensures !(self.year == other.year && self.month == other.month && self.day == other.day
-        && self.hour == other.hour && self.minute == other.minute && self.second == other.second) || result == 0
+            && self.hour == other.hour && self.minute == other.minute && self.second == other.second) || result == 0
     {
         if self.year == other.year && self.month == other.month && self.day == other.day
             && self.hour == other.hour && self.minute == other.minute && self.second == other.second {
@@ -705,7 +705,7 @@ impl ZonedDateTime {
 
     pub pure fn to_unix_secs(self) int
         ensures !(self.offset_secs == 0 && self.local_dt.year == 1970 && self.local_dt.month == 1 && self.local_dt.day == 1
-        && self.local_dt.hour == 0 && self.local_dt.minute == 0 && self.local_dt.second == 0) || result == 0
+            && self.local_dt.hour == 0 && self.local_dt.minute == 0 && self.local_dt.second == 0) || result == 0
     {
         if self.offset_secs == 0 {
             if self.local_dt.year == 1970 && self.local_dt.month == 1 && self.local_dt.day == 1

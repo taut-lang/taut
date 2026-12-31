@@ -423,8 +423,12 @@ impl L0Verifier {
                     var d85_detail = ""
                     if d85_op.tag() == D85TacticOp.D85Sym.tag() {
                         if !is_eq_goal { return Err("`sym()` requires an equality goal `lhs == rhs`") }
-                        let te = ls.cur_lhs_euf; ls.cur_lhs_euf = ls.cur_rhs_euf; ls.cur_rhs_euf = te
-                        let tt = ls.cur_lhs_txt; ls.cur_lhs_txt = ls.cur_rhs_txt; ls.cur_rhs_txt = tt
+                        let te = ls.cur_lhs_euf
+                        ls.cur_lhs_euf = ls.cur_rhs_euf
+                        ls.cur_rhs_euf = te
+                        let tt = ls.cur_lhs_txt
+                        ls.cur_lhs_txt = ls.cur_rhs_txt
+                        ls.cur_rhs_txt = tt
                         ls.saw_rw_or_lemma = true
                         ls.cur_goal_txt = ls.cur_lhs_txt ++ " == " ++ ls.cur_rhs_txt
                         d85_detail = "applied equality symmetry"
@@ -432,7 +436,7 @@ impl L0Verifier {
                         if cargs.len() < 1 { return Err("`exact(...)` requires 1 argument") }
                         let eq = self.p2_resolve_rw_arg(arena, cargs[0], bctx, types)?
                         if !is_eq_goal || !((eq.lhs_euf == ls.cur_lhs_euf && eq.rhs_euf == ls.cur_rhs_euf)
-                            || (eq.lhs_euf == ls.cur_rhs_euf && eq.rhs_euf == ls.cur_lhs_euf)) {
+                                || (eq.lhs_euf == ls.cur_rhs_euf && eq.rhs_euf == ls.cur_lhs_euf)) {
                             return Err("`exact(...)` hypothesis does not match goal `" ++ before_goal ++ "`")
                         }
                         bctx.push_dep(eq.dep_name)
@@ -516,7 +520,8 @@ impl L0Verifier {
                         let hpred = cargs[1]
                         var h_steps List[KernelStepSpec] = []
                         if self.p2_try_omega(arena, hpred, bctx, types, h_steps, 0).is_err() {
-                            let prev_sup = self.suppress_diags; self.suppress_diags = true
+                            let prev_sup = self.suppress_diags
+                            self.suppress_diags = true
                             let hr = self.verify_pred_expr(
                                 arena, hpred, true, bctx.env, syntax.ExprId.none(), Interval.top(), false, types, 0
                             )
@@ -537,7 +542,8 @@ impl L0Verifier {
                         match arena_get_expr(arena, hpred) {
                             Some(he) => if he.kind.tag() == syntax.ExprKind.ExBinary.tag()
                                 && he.bin_op.tag() == syntax.BinOpKind.BinEq.tag() {
-                                let le = p2_expr_to_euf(arena, he.lhs, 0); let re = p2_expr_to_euf(arena, he.rhs, 0)
+                                let le = p2_expr_to_euf(arena, he.lhs, 0)
+                                let re = p2_expr_to_euf(arena, he.rhs, 0)
                                 bctx.eqs.push(ProofEqFact {
                                         name = hnm, lhs_eid = he.lhs, rhs_eid = he.rhs,
                                         lhs_text = syntax.SyntaxFmt.expr_to_text(arena, he.lhs),
@@ -887,7 +893,7 @@ pub record D85VerifiedFnVerdict {
 impl D85VerifiedFnVerdict {
     pub pure fn is_sound_complete_discharge(self) bool
         ensures !result || (self.script_ok && self.remaining_goals == 0 && !self.used_sorry
-        && self.steps_executed > 0 && self.policy_clean && !self.has_block_failure)
+            && self.steps_executed > 0 && self.policy_clean && !self.has_block_failure)
     {
         if self.fn_name.is_empty() { return false }
         if !self.script_ok { return false }
@@ -975,8 +981,12 @@ impl D85ProofScriptEngine {
                 })
             }
             ProofFnBodyKind.PfbWrappedProofBlock => {
-                var blk_cnt = 0; var any_fail = false; var any_sorry = false
-                var max_rem = 0; var tot_steps = 0; var si = 0
+                var blk_cnt = 0
+                var any_fail = false
+                var any_sorry = false
+                var max_rem = 0
+                var tot_steps = 0
+                var si = 0
                 while si < d.body.len() {
                     match arena_get_stmt(arena, d.body[si]) {
                         Some(st) => if st.kind.tag() == syntax.StmtKind.StProof.tag() && st.label != "calc" {
@@ -1015,8 +1025,12 @@ impl D85ProofScriptEngine {
             ProofFnBodyKind.PfbStructuralBody => {}
             ProofFnBodyKind.PfbNonProof => {
                 let elig = D85ProofScriptEngine.non_proof_fn_eligible_for_bridge(arena, d)
-                var blk_cnt = 0; var any_fail = false; var any_sorry = false
-                var max_rem = 0; var tot_steps = 0; var si = 0
+                var blk_cnt = 0
+                var any_fail = false
+                var any_sorry = false
+                var max_rem = 0
+                var tot_steps = 0
+                var si = 0
                 while si < d.body.len() {
                     match arena_get_stmt(arena, d.body[si]) {
                         Some(st) => if st.kind.tag() == syntax.StmtKind.StProof.tag() && st.label != "calc" {

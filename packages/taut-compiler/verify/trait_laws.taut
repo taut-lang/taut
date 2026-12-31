@@ -546,15 +546,15 @@ pure fn classify_trait_law_decl(arena syntax.AstArena, md syntax.DeclNode) Trait
                     if en.kind.tag() == syntax.ExprKind.ExBinary.tag()
                         && en.bin_op.tag() == syntax.BinOpKind.BinEq.tag() {
                         if (expr_is_eq_call_pair(arena, en.lhs, p0, p1)
-                            && expr_is_eq_call_pair(arena, en.rhs, p1, p0))
+                                && expr_is_eq_call_pair(arena, en.rhs, p1, p0))
                             || (expr_is_eq_call_pair(arena, en.lhs, p1, p0)
-                            && expr_is_eq_call_pair(arena, en.rhs, p0, p1)) {
+                                && expr_is_eq_call_pair(arena, en.rhs, p0, p1)) {
                             return TraitLawKind.TlEqSym
                         }
                         if (expr_is_cmp_zero(arena, en.lhs, p0, p1)
-                            && expr_is_eq_call_pair(arena, en.rhs, p0, p1))
+                                && expr_is_eq_call_pair(arena, en.rhs, p0, p1))
                             || (expr_is_eq_call_pair(arena, en.lhs, p0, p1)
-                            && expr_is_cmp_zero(arena, en.rhs, p0, p1)) {
+                                && expr_is_cmp_zero(arena, en.rhs, p0, p1)) {
                             return TraitLawKind.TlCmpEq
                         }
                     }
@@ -569,7 +569,7 @@ pure fn classify_trait_law_decl(arena syntax.AstArena, md syntax.DeclNode) Trait
             }
             let cons = split_law_implication(arena, pe, ants) ?? pe
             if len(ants) == 1 && (expr_is_eq_call_pair(arena, ants[0], p0, p1)
-                || expr_is_eq_call_pair(arena, ants[0], p1, p0)) {
+                    || expr_is_eq_call_pair(arena, ants[0], p1, p0)) {
                 if expr_is_hash_eq_pair(arena, cons, p0, p1) || expr_is_hash_eq_pair(arena, cons, p1, p0) {
                     return TraitLawKind.TlHashEq
                 }
@@ -591,16 +591,16 @@ pure fn classify_trait_law_decl(arena syntax.AstArena, md syntax.DeclNode) Trait
             let cons = split_law_implication(arena, pe, ants) ?? pe
             if len(ants) == 2 {
                 let eq_ant = (expr_is_eq_call_pair(arena, ants[0], p0, p1)
-                    && expr_is_eq_call_pair(arena, ants[1], p1, p2))
+                        && expr_is_eq_call_pair(arena, ants[1], p1, p2))
                     || (expr_is_eq_call_pair(arena, ants[1], p0, p1)
-                    && expr_is_eq_call_pair(arena, ants[0], p1, p2))
+                        && expr_is_eq_call_pair(arena, ants[0], p1, p2))
                 if eq_ant && expr_is_eq_call_pair(arena, cons, p0, p2) {
                     return TraitLawKind.TlEqTrans
                 }
                 let ord_ant = (expr_is_cmp_le_pair(arena, ants[0], p0, p1)
-                    && expr_is_cmp_le_pair(arena, ants[1], p1, p2))
+                        && expr_is_cmp_le_pair(arena, ants[1], p1, p2))
                     || (expr_is_cmp_le_pair(arena, ants[1], p0, p1)
-                    && expr_is_cmp_le_pair(arena, ants[0], p1, p2))
+                        && expr_is_cmp_le_pair(arena, ants[0], p1, p2))
                 if ord_ant && expr_is_cmp_le_pair(arena, cons, p0, p2) {
                     return TraitLawKind.TlOrdTrans
                 }

@@ -27,12 +27,12 @@ pub record Store[T] {
     count         int
     epoch         int
     max_gen       int
-    where count >= 0
-    where len(items) == count
-    where len(dense_to_slot) == count
-    where len(sparse) == len(gens)
-    where epoch >= 1
-    where max_gen >= epoch
+        where count >= 0
+        where len(items) == count
+        where len(dense_to_slot) == count
+        where len(sparse) == len(gens)
+        where epoch >= 1
+        where max_gen >= epoch
 }
 
 impl[T] Store[T] {

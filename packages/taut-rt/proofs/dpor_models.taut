@@ -42,11 +42,11 @@ pub record RcImmortalState {
     pub ever_immortal bool
     pub uaf_count int
     pub double_free_count int
-    where 0 <= alloc_state && alloc_state <= 3
-    where 0 <= rc && rc <= 2
-    where 0 <= freelist_len && freelist_len <= freelist_cap && freelist_cap <= 1
-    where 0 <= uaf_count && uaf_count <= 2
-    where 0 <= double_free_count && double_free_count <= 2
+        where 0 <= alloc_state && alloc_state <= 3
+        where 0 <= rc && rc <= 2
+        where 0 <= freelist_len && freelist_len <= freelist_cap && freelist_cap <= 1
+        where 0 <= uaf_count && uaf_count <= 2
+        where 0 <= double_free_count && double_free_count <= 2
 }
 
 pub pure fn init_rc_safe() RcImmortalState {
@@ -194,9 +194,9 @@ pub record MutexFutexState {
     pub lock_owner int
     pub woken1 bool
     pub woken2 bool
-    where 0 <= t1 && t1 <= 2
-    where 0 <= t2 && t2 <= 2
-    where 0 <= lock_owner && lock_owner <= 2
+        where 0 <= t1 && t1 <= 2
+        where 0 <= t2 && t2 <= 2
+        where 0 <= lock_owner && lock_owner <= 2
 }
 
 pub pure fn init_mutex_safe() MutexFutexState {
@@ -314,13 +314,13 @@ pub record ChanSelectState {
     pub expected_seq int
     pub sel_state int
     pub fifo_ok bool
-    where 0 <= len_a && len_a <= 2
-    where 0 <= a0 && a0 <= 3
-    where 0 <= a1 && a1 <= 3
-    where 0 <= len_b && len_b <= 1
-    where 1 <= next_seq && next_seq <= 3
-    where 1 <= expected_seq && expected_seq <= 3
-    where 0 <= sel_state && sel_state <= 2
+        where 0 <= len_a && len_a <= 2
+        where 0 <= a0 && a0 <= 3
+        where 0 <= a1 && a1 <= 3
+        where 0 <= len_b && len_b <= 1
+        where 1 <= next_seq && next_seq <= 3
+        where 1 <= expected_seq && expected_seq <= 3
+        where 0 <= sel_state && sel_state <= 2
 }
 
 pub pure fn init_chan_select_safe() ChanSelectState {
@@ -443,11 +443,11 @@ pub record TaskSchedState {
     pub exec_count int
     pub joiner_state int
     pub leaked_slots int
-    where 0 <= task_loc && task_loc <= 5
-    where 0 <= task_refcount && task_refcount <= 2
-    where 0 <= exec_count && exec_count <= 2
-    where 0 <= joiner_state && joiner_state <= 3
-    where 0 <= leaked_slots && leaked_slots <= 2
+        where 0 <= task_loc && task_loc <= 5
+        where 0 <= task_refcount && task_refcount <= 2
+        where 0 <= exec_count && exec_count <= 2
+        where 0 <= joiner_state && joiner_state <= 3
+        where 0 <= leaked_slots && leaked_slots <= 2
 }
 
 pub pure fn init_task_sched_safe() TaskSchedState {
@@ -559,8 +559,8 @@ pub record ReactorState {
     pub dispatch_active bool
     pub event_ready bool
     pub uaf_count int
-    where 0 <= fd_state && fd_state <= 3
-    where 0 <= uaf_count && uaf_count <= 2
+        where 0 <= fd_state && fd_state <= 3
+        where 0 <= uaf_count && uaf_count <= 2
 }
 
 pub pure fn init_reactor_safe() ReactorState {
@@ -647,12 +647,12 @@ pub record AsyncPreemptHelperState {
     pub preempts_counted int
     pub spurious_yields int
     pub done bool
-    where 0 <= runner && runner <= 3
-    where 0 <= p_flag && p_flag <= 1
-    where 0 <= budget && budget <= 2
-    where 0 <= polls_done && polls_done <= 4
-    where 0 <= preempts_counted && preempts_counted <= 6
-    where 0 <= spurious_yields && spurious_yields <= 4
+        where 0 <= runner && runner <= 3
+        where 0 <= p_flag && p_flag <= 1
+        where 0 <= budget && budget <= 2
+        where 0 <= polls_done && polls_done <= 4
+        where 0 <= preempts_counted && preempts_counted <= 6
+        where 0 <= spurious_yields && spurious_yields <= 4
 }
 
 pub pure fn init_preempt_helper_safe() AsyncPreemptHelperState {

@@ -15,7 +15,7 @@ pub alias UnitFloat     = UnitInterval[float]
 pub record SliceRange {
     pub start NonNegative[int]
     pub end   NonNegative[int]
-    where start <= end
+        where start <= end
 }
 
 @mem.no_heap

@@ -165,7 +165,7 @@ impl MirModule {
                 if ins.dst.is_some()
                     && ins.op.match(
                     MirOpKind.OpAllocRecord | MirOpKind.OpEnumNew | MirOpKind.OpDynPack
-                    | MirOpKind.OpClosureNew | MirOpKind.OpListFilled | MirOpKind.OpListNew
+                        | MirOpKind.OpClosureNew | MirOpKind.OpListFilled | MirOpKind.OpListNew
                 ) {
                     let dr = ins.dst.raw()
                     let is_p = dr >= 0 && dr < promo.len() && promo[dr]

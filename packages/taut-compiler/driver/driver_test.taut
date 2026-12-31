@@ -727,8 +727,18 @@ fn test_t3a_fail_closed_receipt_emission_and_kernel_roundtrip() {
         false
     )
     assert rp1.receipt_json != rp2.receipt_json
-    let jp1 = match json.JsonValue.parse(rp1.receipt_json) { Ok(v) => v, Err(_) => { assert false; json.JNull } }
-    let jp2 = match json.JsonValue.parse(rp2.receipt_json) { Ok(v) => v, Err(_) => { assert false; json.JNull } }
+    let jp1 = match json.JsonValue.parse(rp1.receipt_json) {
+        Ok(v) => v, Err(_) => {
+            assert false
+            json.JNull
+        }
+    }
+    let jp2 = match json.JsonValue.parse(rp2.receipt_json) {
+        Ok(v) => v, Err(_) => {
+            assert false
+            json.JNull
+        }
+    }
     assert jp1.get_str("spec_surface_sha256") != jp2.get_str("spec_surface_sha256")
     assert jp1.get_str("receipt_sha256") != jp2.get_str("receipt_sha256")
 
@@ -750,8 +760,18 @@ fn test_t3a_fail_closed_receipt_emission_and_kernel_roundtrip() {
         true,
         false
     )
-    let jc1 = match json.JsonValue.parse(rc1.receipt_json) { Ok(v) => v, Err(_) => { assert false; json.JNull } }
-    let jc2 = match json.JsonValue.parse(rc2.receipt_json) { Ok(v) => v, Err(_) => { assert false; json.JNull } }
+    let jc1 = match json.JsonValue.parse(rc1.receipt_json) {
+        Ok(v) => v, Err(_) => {
+            assert false
+            json.JNull
+        }
+    }
+    let jc2 = match json.JsonValue.parse(rc2.receipt_json) {
+        Ok(v) => v, Err(_) => {
+            assert false
+            json.JNull
+        }
+    }
     assert jc1.get_str("spec_surface_sha256") != jc2.get_str("spec_surface_sha256")
     assert jc1.get_str("receipt_sha256") != jc2.get_str("receipt_sha256")
 
@@ -773,8 +793,18 @@ fn test_t3a_fail_closed_receipt_emission_and_kernel_roundtrip() {
         false,
         false
     )
-    let jh1 = match json.JsonValue.parse(rh1.receipt_json) { Ok(v) => v, Err(_) => { assert false; json.JNull } }
-    let jh2 = match json.JsonValue.parse(rh2.receipt_json) { Ok(v) => v, Err(_) => { assert false; json.JNull } }
+    let jh1 = match json.JsonValue.parse(rh1.receipt_json) {
+        Ok(v) => v, Err(_) => {
+            assert false
+            json.JNull
+        }
+    }
+    let jh2 = match json.JsonValue.parse(rh2.receipt_json) {
+        Ok(v) => v, Err(_) => {
+            assert false
+            json.JNull
+        }
+    }
     assert jh1.get_str("spec_surface_sha256") != jh2.get_str("spec_surface_sha256")
     assert jh1.get_str("receipt_sha256") != jh2.get_str("receipt_sha256")
 
@@ -828,8 +858,18 @@ fn test_t3a_fail_closed_receipt_emission_and_kernel_roundtrip() {
     assert r_pd1.verdict == taut_kernel.ReceiptVerdict.ProvedWithAssumptions
     assert r_pd1.receipt_json.contains("\"unsafe_block\"") && r_pd1.receipt_json.contains("\"Run.get\"")
     assert aud.audit_json_strict(r_pd1.receipt_json).status() == taut_kernel.AuditStatus.Verified
-    let jpd1 = match json.JsonValue.parse(r_pd1.receipt_json) { Ok(v) => v, Err(_) => { assert false; json.JNull } }
-    let jpd2 = match json.JsonValue.parse(r_pd2.receipt_json) { Ok(v) => v, Err(_) => { assert false; json.JNull } }
+    let jpd1 = match json.JsonValue.parse(r_pd1.receipt_json) {
+        Ok(v) => v, Err(_) => {
+            assert false
+            json.JNull
+        }
+    }
+    let jpd2 = match json.JsonValue.parse(r_pd2.receipt_json) {
+        Ok(v) => v, Err(_) => {
+            assert false
+            json.JNull
+        }
+    }
     assert jpd1.get_str("spec_surface_sha256") != jpd2.get_str("spec_surface_sha256")
 
     //        (2) Concrete receiver `probe(x X)` using inherited trait default `unsafe { foreign() }` MUST include
@@ -859,8 +899,18 @@ fn test_t3a_fail_closed_receipt_emission_and_kernel_roundtrip() {
     assert r_inh1.receipt_json.contains("\"foreign\"")
     assert r_inh1.receipt_json.contains("\"transitive\":true")
     assert aud.audit_json_strict(r_inh1.receipt_json).status() == taut_kernel.AuditStatus.Verified
-    let jinh1 = match json.JsonValue.parse(r_inh1.receipt_json) { Ok(v) => v, Err(_) => { assert false; json.JNull } }
-    let jinh2 = match json.JsonValue.parse(r_inh2.receipt_json) { Ok(v) => v, Err(_) => { assert false; json.JNull } }
+    let jinh1 = match json.JsonValue.parse(r_inh1.receipt_json) {
+        Ok(v) => v, Err(_) => {
+            assert false
+            json.JNull
+        }
+    }
+    let jinh2 = match json.JsonValue.parse(r_inh2.receipt_json) {
+        Ok(v) => v, Err(_) => {
+            assert false
+            json.JNull
+        }
+    }
     assert jinh1.get_str("spec_surface_sha256") != jinh2.get_str("spec_surface_sha256")
     assert jinh1.get_str("receipt_sha256") != jinh2.get_str("receipt_sha256")
 
@@ -1203,7 +1253,7 @@ pub fn main() int {
     while li < 257 {
         let lp = lim_dir ++ "/m_" ++ text.from_int(li) ++ ".taut"
         let lsrc = if li + 1 < 257 {
-            "import \"./m_" ++ text.from_int(li + 1) ++ ".taut\"\npub pure fn f_" ++ text.from_int(li) ++ "() Int { "
+            "import \"./m_" ++ text.from_int(li + 1) ++ ".taut\"\npub pure fn f_" ++ text.from_int(li) ++ "() int { "
                 ++ text.from_int(li) ++ " }\n"
         } else {
             "pub pure fn f_256() int { 256 }\n"
@@ -2061,7 +2111,8 @@ fn test_arch1b_watchdog_cli_flags_and_driver_advisory() {
     opts_fast.coverage_policy = CoveragePolicy.PartialAllowed
     opts_fast.no_cache = true
     let r_fast = VerifyFineCache.check_file_with_policy_and_profile(fast_f, opts_fast)
-    let s_fast = r_fast.summary; let st_fast = r_fast.stats
+    let s_fast = r_fast.summary
+    let st_fast = r_fast.stats
     assert s_fast.ok
     assert st_fast.watchdog_flagged_fns == 0
     assert !st_fast.watchdog_budget_exceeded
@@ -2079,7 +2130,9 @@ fn test_arch1b_watchdog_cli_flags_and_driver_advisory() {
     opts_wd.no_cache = true
     opts_wd.z3_rlimit = 200000
     let r_hard = VerifyFineCache.check_file_with_policy_and_profile(hard_f, opts_wd)
-    let s_hard = r_hard.summary; let warn_hard = r_hard.warn; let st_hard = r_hard.stats
+    let s_hard = r_hard.summary
+    let warn_hard = r_hard.warn
+    let st_hard = r_hard.stats
     assert !s_hard.ok
     assert st_hard.watchdog_flagged_fns >= 1
     assert st_hard.watchdog_advisory.contains("[verify-watchdog] ADVISORY:")
@@ -2093,7 +2146,9 @@ fn test_arch1b_watchdog_cli_flags_and_driver_advisory() {
     var opts_off = opts_wd
     opts_off.watchdog_enabled = false
     let r_off = VerifyFineCache.check_file_with_policy_and_profile(hard_f, opts_off)
-    let s_off = r_off.summary; let warn_off = r_off.warn; let st_off = r_off.stats
+    let s_off = r_off.summary
+    let warn_off = r_off.warn
+    let st_off = r_off.stats
     assert !s_off.ok
     assert st_off.watchdog_flagged_fns == 0
     assert st_off.watchdog_advisory.is_empty()
@@ -2236,11 +2291,11 @@ fn test_def288_windows_and_16kb_link_rsp_response_file() {
     assert LinkRspHelper.escape_rsp_arg("-O2") == "-O2"
     assert LinkRspHelper.escape_rsp_arg("") == "\"\""
     assert LinkRspHelper.escape_rsp_arg("C:\\Program Files\\My App\\cgu_0.o")
-    == "\"C:\\\\Program Files\\\\My App\\\\cgu_0.o\""
+        == "\"C:\\\\Program Files\\\\My App\\\\cgu_0.o\""
     assert LinkRspHelper.escape_rsp_arg("C:\\dir with space\\")
-    == "\"C:\\\\dir with space\\\\\""
+        == "\"C:\\\\dir with space\\\\\""
     assert LinkRspHelper.escape_rsp_arg("-DMSG=\"hi there\"")
-    == "\"-DMSG=\\\"hi there\\\"\""
+        == "\"-DMSG=\\\"hi there\\\"\""
     assert LinkRspHelper.escape_rsp_arg("a'b") == "\"a'b\""
     assert LinkRspHelper.escape_rsp_arg("@nested.rsp") == "\"@nested.rsp\""
 
@@ -2854,7 +2909,10 @@ pub pure fn use_it() int { TranslateConfig.arm64().bits }
 """
     let parsed_sh = match syntax.Parser.parse_source(shadow_src) {
         Ok(p) => p
-        Err(_) => { assert false; return }
+        Err(_) => {
+            assert false
+            return
+        }
     }
     let bidx = collect_file_bound_names_index(parsed_sh.arena, parsed_sh.program)
     assert bidx.get("arm64") < 0 && bidx.get("TranslateConfig") >= 0 && bidx.get("use_it") >= 0

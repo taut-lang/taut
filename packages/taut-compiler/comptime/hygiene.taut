@@ -792,7 +792,7 @@ impl Hygienizer {
         var ai = 0
         while ai < len(e.args) {
             let is_qdom = (e.kind.tag() == syntax.ExprKind.ExForall.tag()
-                || e.kind.tag() == syntax.ExprKind.ExExists.tag())
+                    || e.kind.tag() == syntax.ExprKind.ExExists.tag())
                 && ai < len(e.arg_names) && e.arg_names[ai].ends_with(" in")
             if is_qdom {
                 nargs.push(Hygienizer.subst_params_expr(arena, e.args[ai], pnames, pargs, ct_step_inc(depth))?)

@@ -249,7 +249,7 @@ impl SkillCmd {
             if !topic.is_valid() {
                 return Err(
                     "unknown skill topic `" ++ raw_topic ++ "`; available topics: "
-                    ++ SkillCmd.available_topics_csv()
+                        ++ SkillCmd.available_topics_csv()
                 )
             }
         }
@@ -566,7 +566,7 @@ impl SkillCmd {
                         && callee.text.match("size_of" | "align_of" | "offset_of" | "type_name") {
                         return Some(
                             "warning[W0455]: deprecated procedural `" ++ callee.text
-                            ++ "` (use `T.type.{size, align, name, offset_of(field)}`)"
+                                ++ "` (use `T.type.{size, align, name, offset_of(field)}`)"
                         )
                     }
                     if callee.kind.tag() == syntax.ExprKind.ExIndex.tag() && callee.lhs.is_some() {
@@ -577,7 +577,7 @@ impl SkillCmd {
                                 && base_e.text.match("size_of" | "align_of" | "offset_of" | "type_name") {
                                 return Some(
                                     "warning[W0455]: deprecated procedural `" ++ base_e.text
-                                    ++ "` (use `T.type.{size, align, name, offset_of(field)}`)"
+                                        ++ "` (use `T.type.{size, align, name, offset_of(field)}`)"
                                 )
                             }
                         }
@@ -615,12 +615,12 @@ impl SkillCmd {
                 let d0 = rep.diagnostics[0]
                 return Some(
                     "verify error[" ++ d0.code.code_str() ++ "] line " ++ text.from_int(d0.line)
-                    ++ ": " ++ d0.message
+                        ++ ": " ++ d0.message
                 )
             }
             return Some(
                 "verify failed: clauses_refuted=" ++ text.from_int(rep.clauses_refuted)
-                ++ ", clauses_unsupported=" ++ text.from_int(rep.clauses_unsupported)
+                    ++ ", clauses_unsupported=" ++ text.from_int(rep.clauses_unsupported)
             )
         }
         if rep.warnings.len() > 0 {

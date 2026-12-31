@@ -351,7 +351,7 @@ impl Parser {
 pub pure fn d85_is_proof_only_tactic(name Text) bool {
     name.match(
         "intro" | "intros" | "induction" | "rewrite" | "rewrite_back" | "rw_rev"
-        | "refl" | "rfl" | "omega" | "simp" | "trivial" | "contradiction" | "assumption"
+            | "refl" | "rfl" | "omega" | "simp" | "trivial" | "contradiction" | "assumption"
     )
 }
 
@@ -461,7 +461,8 @@ impl D85TacticPolicy {
         if !self.strict_call_syntax || !d.is_proof { return }
         var i = 0
         while i < d.body.len() {
-            let sid = d.body[i]; let sidx = sid.raw() - 1
+            let sid = d.body[i]
+            let sidx = sid.raw() - 1
             if sid.is_some() && sidx >= 0 && sidx < arena.stmts.len() {
                 let st = arena.stmts[sidx]
                 if st.kind.tag() == StmtKind.StExpr.tag() && st.expr.is_some() {

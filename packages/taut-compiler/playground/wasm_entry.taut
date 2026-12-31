@@ -6,6 +6,7 @@
 
 /// Wasm32 export: checks Taut source and returns Playground JSON response.
 /// `strict_overflow != 0` enables `--strict-overflow` (`E0412`) checks.
+@ffi.export
 pub pure fn playground_check_json(src Text, strict_overflow int) Text
     ensures src.len() >= 1 => result.len() >= 1
 {
@@ -14,6 +15,7 @@ pub pure fn playground_check_json(src Text, strict_overflow int) Text
 }
 
 /// Wasm32 export: formats Taut source via `taut_compiler.syntax.SyntaxFmt`.
+@ffi.export
 pub pure fn playground_format(src Text) Text
     ensures src.len() == 0 => result.len() == 0
 {
@@ -25,11 +27,13 @@ pub pure fn playground_format(src Text) Text
 }
 
 /// Wasm32 export: formats Taut source and returns Playground JSON (`{ ok, action: "format", formatted }`).
+@ffi.export
 pub pure fn playground_format_json(src Text) Text {
     PlaygroundEngine.format_json(src)
 }
 
 /// Wasm32 export: lowers & verifies SSA MIR + Perceus RC, returning Playground JSON.
+@ffi.export
 pub pure fn playground_mir_json(src Text) Text
     ensures src.len() >= 1 => result.len() >= 1
 {
@@ -38,6 +42,7 @@ pub pure fn playground_mir_json(src Text) Text
 }
 
 /// Wasm32 export: unified JSON request dispatcher (`info` / `check` / `format` / `mir` / `presets`).
+@ffi.export
 pub pure fn playground_exec_json(req_json Text) Text
     ensures req_json.len() >= 1 => result.len() >= 1
 {
@@ -46,18 +51,21 @@ pub pure fn playground_exec_json(req_json Text) Text
 }
 
 /// Wasm32 export: returns playground engine info JSON (`action = "info"`).
+@ffi.export
 pub pure fn playground_info_json() Text {
     PlaygroundEngine.info_json()
 }
 
 /// Wasm32 export: returns the canonical Web Playground preset count (`13`).
+@ffi.export
 pub pure fn playground_preset_count() int {
     PlaygroundEngine.preset_count()
 }
 
-/// Freestanding self-check entrypoint executable under BOTH Node.js V8 and `wasmvm-kova`
-/// (`wasmvm-kova run --export main ...` returns `0` iff all positive & fail-closed checks pass).
-pub pure fn main() int {
+/// Freestanding self-check core callable from both Wasm32 `main()` and native `@test` harnesses.
+pub pure fn playground_self_check() int
+    ensures result >= 0 && result <= 5
+{
     if playground_preset_count() != 13 {
         return 1
     }
@@ -83,4 +91,10 @@ pub pure fn main() int {
         return 5
     }
     0
+}
+
+/// Freestanding self-check entrypoint executable under BOTH Node.js V8 and `wasmvm-kova`
+/// (`wasmvm-kova run --export main ...` returns `0` iff all positive & fail-closed checks pass).
+pub pure fn main() int {
+    playground_self_check()
 }

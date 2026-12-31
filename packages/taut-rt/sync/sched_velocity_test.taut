@@ -43,9 +43,9 @@ pub record UnifiedDoneWaiterState {
     pub lost_wakeup           bool
     pub early_return          bool
     pub leaked_slot           bool
-    where 0 <= task_state && task_state <= 4
-    where 0 <= joiner_pc && joiner_pc <= 2
-    where 0 <= wakes_sent && wakes_sent <= 2
+        where 0 <= task_state && task_state <= 4
+        where 0 <= joiner_pc && joiner_pc <= 2
+        where 0 <= wakes_sent && wakes_sent <= 2
 }
 
 pub pure fn init_unified_safe() UnifiedDoneWaiterState {
@@ -250,7 +250,7 @@ pub record RunnextDirectChainState {
     pub glob_served         bool
     pub stolen_once         bool
     pub double_exec         bool
-    where 0 <= chain_hops && chain_hops <= 4
+        where 0 <= chain_hops && chain_hops <= 4
 }
 
 pub pure fn init_direct_chain_safe() RunnextDirectChainState {

@@ -1050,17 +1050,26 @@ impl ReceiptCanonicalizer {
     }
 
     pure fn canon_property_endpoints(val json.JsonValue) Result[Text, KernelErr] {
-        let eps = PropertyEndpoint.parse_list(val)?; var b = text.TextBuilder.new(); b.push_byte(91); var i = 0
+        let eps = PropertyEndpoint.parse_list(val)?
+        var b = text.TextBuilder.new()
+        b.push_byte(91)
+        var i = 0
         while i < eps.len() {
             if i > 0 { b.push_byte(44) }
-            let e = eps[i]; b.push_byte(123)
-            serde_push_key(b, "root_id", true); serde_push_str(b, e.root_id)
-            serde_push_key(b, "fn_name", false); serde_push_str(b, e.fn_name)
-            serde_push_key(b, "kind", false); serde_push_str(b, e.kind.label())
+            let e = eps[i]
+            b.push_byte(123)
+            serde_push_key(b, "root_id", true)
+            serde_push_str(b, e.root_id)
+            serde_push_key(b, "fn_name", false)
+            serde_push_str(b, e.fn_name)
+            serde_push_key(b, "kind", false)
+            serde_push_str(b, e.kind.label())
             serde_push_key(b, "proved_endpoint", false)
             match e.endpoint_option() { Some(ep) => serde_push_str(b, ep.label()), None => { b.push("null") } }
-            serde_push_key(b, "solver_kind", false); serde_push_str(b, e.solver_kind.label())
-            b.push_byte(125); i = step_inc(i)
+            serde_push_key(b, "solver_kind", false)
+            serde_push_str(b, e.solver_kind.label())
+            b.push_byte(125)
+            i = step_inc(i)
         }
         b.push_byte(93)
         Ok(b.finish())

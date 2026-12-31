@@ -668,7 +668,7 @@ record MiniSeqModel {
     vec_w        List[f32]
     vec_g        List[f32]
     opt          optim.MuonState
-    where mat_w.len() == MAT_TOTAL && mat_g.len() == MAT_TOTAL
+        where mat_w.len() == MAT_TOTAL && mat_g.len() == MAT_TOTAL
         && vec_w.len() == VEC_TOTAL && vec_g.len() == VEC_TOTAL
         && rope.max_pos >= SEQ_N && rope.head_dim == HDIM_N
         && qkn.head_dim == HDIM_N && rms16.head_dim == MODEL_D

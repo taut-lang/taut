@@ -829,8 +829,8 @@ pure fn build_enum_contract_kernel_steps_json(
     }
     discard ret_lean_ty
     Ok("[{\"rule\":\"resolution_unsat\",\"clauses\":"
-        ++ cnf_int_matrix_to_json(cls)
-        ++ ",\"rup_lemmas\":[[]]}]")
+            ++ cnf_int_matrix_to_json(cls)
+            ++ ",\"rup_lemmas\":[[]]}]")
 }
 
 /// Emits O(1) non-splitting tactics for multi-parameter or large-enum theorems (preventing O(N^2)/O(N^3)

@@ -54,7 +54,8 @@ impl L0Verifier {
             }
             ri = v_inc(ri)
         }
-        var lri = 0; let n_lrl = body_env.ext.local_rel_le.len()
+        var lri = 0
+        let n_lrl = body_env.ext.local_rel_le.len()
         while lri < n_lrl && lri < body_env.ext.local_rel_le.len() {
             let rb = body_env.ext.local_rel_le[lri]
             let r_iv = body_env.get(rb.rhs)

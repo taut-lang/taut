@@ -386,7 +386,7 @@ impl Parser {
                 })
             } else if (self.at(TokKind.KwTrue) || self.at(TokKind.KwFalse))
                 && (self.peek_ahead_non_nl(1).is_kind(TokKind.Comma)
-                || self.peek_ahead_non_nl(1).is_kind(TokKind.RBracket)) {
+                    || self.peek_ahead_non_nl(1).is_kind(TokKind.RBracket)) {
                 let btok = self.bump()
                 let cnid = self.arena.alloc_node_id()
                 let ctid = self.arena.alloc_type(TypeNode.make(cnid, TypeKind.TyNamed, btok.text, btok.span))
@@ -705,11 +705,11 @@ impl Parser {
     pure fn is_const_generic_type_name(name Text) bool {
         name.match(
             "Int" | "Int8" | "Int16" | "Int32" | "Int64" | "ISize"
-            | "UInt8" | "Byte" | "UInt16" | "UInt32" | "UInt64" | "USize"
-            | "Bool" | "Char" | "Text"
-            | "int" | "i8" | "i16" | "i32" | "i64" | "isize"
-            | "u8" | "byte" | "u16" | "u32" | "u64" | "usize"
-            | "bool" | "char"
+                | "UInt8" | "Byte" | "UInt16" | "UInt32" | "UInt64" | "USize"
+                | "Bool" | "Char" | "Text"
+                | "int" | "i8" | "i16" | "i32" | "i64" | "isize"
+                | "u8" | "byte" | "u16" | "u32" | "u64" | "usize"
+                | "bool" | "char"
         )
     }
 

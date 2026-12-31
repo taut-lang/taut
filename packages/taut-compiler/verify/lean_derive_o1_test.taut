@@ -37,12 +37,12 @@ pure fn verify_build_op64_wide20_source() Text {
     tb.push("}\n\n")
     tb.push(
         "pub pure fn trans_op(x Op64, y Op64, z Op64) bool\n"
-        ++ "    requires x == y\n"
-        ++ "    requires y == z\n"
-        ++ "    ensures result == true\n"
-        ++ "{\n"
-        ++ "    x == z\n"
-        ++ "}\n"
+            ++ "    requires x == y\n"
+            ++ "    requires y == z\n"
+            ++ "    ensures result == true\n"
+            ++ "{\n"
+            ++ "    x == z\n"
+            ++ "}\n"
     )
     tb.finish()
 }

@@ -237,10 +237,10 @@ pub fn sort_list_weak(inout a List[int])
 
     io.println(
         "BENCH_SORTING: case1=" ++ r1.strength().label() ++ "(weak=" ++ text.from_int(r1.survived_weak_spec)
-        ++ ",ms=" ++ text.from_int(r1.elapsed_ms) ++ ") | case2=" ++ r2.strength().label()
-        ++ "(weak=" ++ text.from_int(r2.survived_weak_spec) ++ ",ms=" ++ text.from_int(r2.elapsed_ms)
-        ++ ") | case3=" ++ r3.strength().label() ++ "(kill=" ++ text.from_int(r3.effective_kill_pct)
-        ++ "%,equiv=" ++ text.from_int(r3.equivalent) ++ ",ms=" ++ text.from_int(r3.elapsed_ms) ++ ")"
+            ++ ",ms=" ++ text.from_int(r1.elapsed_ms) ++ ") | case2=" ++ r2.strength().label()
+            ++ "(weak=" ++ text.from_int(r2.survived_weak_spec) ++ ",ms=" ++ text.from_int(r2.elapsed_ms)
+            ++ ") | case3=" ++ r3.strength().label() ++ "(kill=" ++ text.from_int(r3.effective_kill_pct)
+            ++ "%,equiv=" ++ text.from_int(r3.equivalent) ++ ",ms=" ++ text.from_int(r3.elapsed_ms) ++ ")"
     )
 }
 
@@ -364,9 +364,9 @@ pub pure fn max_u8(a u8, b u8) u8
 
     io.println(
         "BENCH_FAST_MUTATE_4FN: mutants=" ++ text.from_int(cold_muts)
-        ++ " concrete_kills=" ++ text.from_int(cold_ckills)
-        ++ " lean_batch_calls=" ++ text.from_int(cold_lean)
-        ++ " cold_ms=" ++ text.from_int(cold_ms) ++ " warm_ms=0"
+            ++ " concrete_kills=" ++ text.from_int(cold_ckills)
+            ++ " lean_batch_calls=" ++ text.from_int(cold_lean)
+            ++ " cold_ms=" ++ text.from_int(cold_ms) ++ " warm_ms=0"
     )
     remove_temp_dir_best_effort(tmp_dir)
 }
@@ -479,7 +479,12 @@ pub pure fn double_nonneg(x int) int
 
     // Negative 6: tampered lockfile JSON MUST FAIL CLOSED with `E0795`!
     assert fs.write(src_path, orig_src).is_ok()
-    let raw_lock = match fs.read(lock_path) { Ok(s) => s, Err(_) => { assert false; "" } }
+    let raw_lock = match fs.read(lock_path) {
+        Ok(s) => s, Err(_) => {
+            assert false
+            ""
+        }
+    }
     let bad_lock = loader.PathUtil.join(tmp_dir, "tampered.lock.json")
     assert fs.write(bad_lock, raw_lock.replace_all("\"clamp\"", "\"clamped\"")).is_ok()
     let r_n6 = SpecLockEngine.verify_lock(src_path, bad_lock, CompileOptions.default())
@@ -557,11 +562,11 @@ impl Vault {
     }
     let sig = srep.sig_text
     assert sig.contains("import std.ffi")
-    assert sig.contains("pub const MAX_SLOTS Int = 64")
+    assert sig.contains("pub const MAX_SLOTS int = 64")
     assert !sig.contains("SECRET_INTERNAL")
-    assert sig.contains("pub type SlotId = Int where ")
-    assert sig.contains("@ffi.repr(UInt8)") && sig.contains("pub enum OpMode")
-    assert sig.contains("@linear") && sig.contains("pub record Vault") && sig.contains("pub balance Int")
+    assert sig.contains("pub type SlotId = int where ")
+    assert sig.contains("@ffi.repr(u8)") && sig.contains("pub enum OpMode")
+    assert sig.contains("@linear") && sig.contains("pub record Vault") && sig.contains("pub balance int")
     assert !sig.contains("secret_key")
     assert !sig.contains("PrivateHelper")
     assert !sig.contains("private_math")
@@ -604,10 +609,10 @@ impl Vault {
         tot_sig_t = d_add(tot_sig_t, r.approx_sig_tokens)
         io.println(
             "BENCH_EMIT_SIG: " ++ bench_files[bi]
-            ++ " bytes=" ++ text.from_int(r.source_bytes) ++ "->" ++ text.from_int(r.sig_bytes)
-            ++ " (" ++ text.from_int(r.byte_ratio_x100 / 100) ++ "." ++ text.from_int(r.byte_ratio_x100 % 100) ++ "x)"
-            ++ " tokens=" ++ text.from_int(r.approx_src_tokens) ++ "->" ++ text.from_int(r.approx_sig_tokens)
-            ++ " (" ++ text.from_int(r.token_ratio_x100 / 100) ++ "." ++ text.from_int(r.token_ratio_x100 % 100) ++ "x)"
+                ++ " bytes=" ++ text.from_int(r.source_bytes) ++ "->" ++ text.from_int(r.sig_bytes)
+                ++ " (" ++ text.from_int(r.byte_ratio_x100 / 100) ++ "." ++ text.from_int(r.byte_ratio_x100 % 100) ++ "x)"
+                ++ " tokens=" ++ text.from_int(r.approx_src_tokens) ++ "->" ++ text.from_int(r.approx_sig_tokens)
+                ++ " (" ++ text.from_int(r.token_ratio_x100 / 100) ++ "." ++ text.from_int(r.token_ratio_x100 % 100) ++ "x)"
         )
         bi = d_inc(bi)
     }
@@ -615,9 +620,9 @@ impl Vault {
     let agg_t_x100 = if tot_sig_t > 0 { (tot_src_t * 100) / tot_sig_t } else { 0 }
     io.println(
         "BENCH_EMIT_SIG_TOTAL: bytes=" ++ text.from_int(tot_src_b) ++ "->" ++ text.from_int(tot_sig_b)
-        ++ " (" ++ text.from_int(agg_b_x100 / 100) ++ "." ++ text.from_int(agg_b_x100 % 100) ++ "x)"
-        ++ " tokens=" ++ text.from_int(tot_src_t) ++ "->" ++ text.from_int(tot_sig_t)
-        ++ " (" ++ text.from_int(agg_t_x100 / 100) ++ "." ++ text.from_int(agg_t_x100 % 100) ++ "x)"
+            ++ " (" ++ text.from_int(agg_b_x100 / 100) ++ "." ++ text.from_int(agg_b_x100 % 100) ++ "x)"
+            ++ " tokens=" ++ text.from_int(tot_src_t) ++ "->" ++ text.from_int(tot_sig_t)
+            ++ " (" ++ text.from_int(agg_t_x100 / 100) ++ "." ++ text.from_int(agg_t_x100 % 100) ++ "x)"
     )
     // Target: >= 5x compression across real compiler & kernel modules!
     assert agg_b_x100 >= 500
@@ -723,15 +728,15 @@ pub pure fn split_ratio(amount int, denom int) int
     let ai_mut_toks = SigEmitter.approx_tokens(mr_ai.json_body)
     io.println(
         "BENCH_AI_JSON_PCC: human_bytes=" ++ text.from_int(vr_h.stderr.len())
-        ++ "(toks=" ++ text.from_int(h_pcc_toks) ++ ") full_json_bytes=" ++ text.from_int(vr_h.json_body.len())
-        ++ "(toks=" ++ text.from_int(j_pcc_toks) ++ ") ai_json_bytes=" ++ text.from_int(vr_ai.json_body.len())
-        ++ "(toks=" ++ text.from_int(ai_pcc_toks) ++ ")"
+            ++ "(toks=" ++ text.from_int(h_pcc_toks) ++ ") full_json_bytes=" ++ text.from_int(vr_h.json_body.len())
+            ++ "(toks=" ++ text.from_int(j_pcc_toks) ++ ") ai_json_bytes=" ++ text.from_int(vr_ai.json_body.len())
+            ++ "(toks=" ++ text.from_int(ai_pcc_toks) ++ ")"
     )
     io.println(
         "BENCH_AI_JSON_MUT: human_bytes=" ++ text.from_int(mr_h.stderr.len())
-        ++ "(toks=" ++ text.from_int(h_mut_toks) ++ ") full_json_bytes=" ++ text.from_int(mr_h.json_body.len())
-        ++ "(toks=" ++ text.from_int(j_mut_toks) ++ ") ai_json_bytes=" ++ text.from_int(mr_ai.json_body.len())
-        ++ "(toks=" ++ text.from_int(ai_mut_toks) ++ ")"
+            ++ "(toks=" ++ text.from_int(h_mut_toks) ++ ") full_json_bytes=" ++ text.from_int(mr_h.json_body.len())
+            ++ "(toks=" ++ text.from_int(j_mut_toks) ++ ") ai_json_bytes=" ++ text.from_int(mr_ai.json_body.len())
+            ++ "(toks=" ++ text.from_int(ai_mut_toks) ++ ")"
     )
     assert vr_ai.json_body.len() < vr_h.json_body.len()
     assert mr_ai.json_body.len() < mr_h.json_body.len()
@@ -763,7 +768,7 @@ fn test_pcc_split_fn_body_handles_braces_in_strings_and_comments() {
     while i < len(muts) {
         let (mid, _, msrc) = muts[i]
         // Every mutant must preserve the trailing function intact and parse cleanly!
-        assert msrc.contains("fn tail_sentinel() Int { 42 }")
+        assert msrc.contains("fn tail_sentinel() int { 42 }")
         assert syntax.Parser.parse_source(msrc).is_ok()
         if mid == "arith_add_to_sub" {
             found_arith = true

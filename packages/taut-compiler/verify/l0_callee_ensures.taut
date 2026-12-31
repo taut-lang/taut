@@ -560,7 +560,8 @@ impl L0Verifier {
                                 Some((pre_n, pre_e, post_n0, post_e0)) => {
                                     var post_n = post_n0
                                     var post_e = post_e0
-                                    post_n.push(ok_var); post_e.push(syntax.ExprId.none())
+                                    post_n.push(ok_var)
+                                    post_e.push(syntax.ExprId.none())
                                     if helper_decl_requires_satisfied(arena, md, pre_n, pre_e, pre_env)
                                         && clause_safe_for_post_subst(arena, ok_body, md, post_n) {
                                         refine_env_from_cond_subst(
@@ -1052,7 +1053,7 @@ impl L0Verifier {
                     let s2 = "#len:" ++ a2
                     let eq_ok = a1 == a2 || ens_eval_env.proves_arrs_eq_len(a1, a2)
                     if eq_ok && (op_tag == syntax.BinOpKind.BinEq.tag() || op_tag == syntax.BinOpKind.BinLe.tag()
-                        || op_tag == syntax.BinOpKind.BinGe.tag()) {
+                            || op_tag == syntax.BinOpKind.BinGe.tag()) {
                         return Some(AtomicCheckRes.proved(ProofTier.TierL0Interval, "container len equality proved", false))
                     }
                     if op_tag == syntax.BinOpKind.BinLe.tag() {
@@ -1170,14 +1171,16 @@ impl L0Verifier {
                             let pnm = md.params[pi].name
                             if has_self && pi == 0 && pnm == "self" {
                                 if expr_is_pure_subst_arg(arena, recv_eid, raw_env, 0) {
-                                    pnames.push("self"); pexprs.push(recv_eid)
+                                    pnames.push("self")
+                                    pexprs.push(recv_eid)
                                 }
                             } else if ai < args.len() {
                                 if expr_is_pure_subst_arg(arena, args[ai], raw_env, 0)
                                     || (!self.expr_mentions_mutated_param(arena, args[ai], raw_env)
-                                    && !self.expr_has_any_mutated_var(arena, args[ai], raw_env)
-                                    && expr_struct_eq_pure(arena, args[ai], args[ai], raw_env, 0)) {
-                                    pnames.push(pnm); pexprs.push(args[ai])
+                                        && !self.expr_has_any_mutated_var(arena, args[ai], raw_env)
+                                        && expr_struct_eq_pure(arena, args[ai], args[ai], raw_env, 0)) {
+                                    pnames.push(pnm)
+                                    pexprs.push(args[ai])
                                 }
                                 ai = v_inc(ai)
                             }

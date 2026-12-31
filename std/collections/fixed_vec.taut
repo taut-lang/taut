@@ -14,8 +14,8 @@ pub record FixedVec[T] {
     count    types.NonNegative[int]
     max_cap  types.NonNegative[int]
     reserved bool
-    where count <= max_cap
-    where len(buf) == count
+        where count <= max_cap
+        where len(buf) == count
 }
 
 @inline

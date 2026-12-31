@@ -22,7 +22,7 @@ pub record EvolveCliResult {
     exit_code   int
     json_output Text
     text_output Text
-    where exit_code >= 0 && exit_code <= 2 && (!ok || exit_code == 0) && (ok || exit_code > 0)
+        where exit_code >= 0 && exit_code <= 2 && (!ok || exit_code == 0) && (ok || exit_code > 0)
 }
 
 /// Pure OOP CLI controller for `packages/taut-evolve`.

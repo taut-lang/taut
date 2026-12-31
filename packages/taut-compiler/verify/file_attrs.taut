@@ -265,8 +265,8 @@ impl FileAttrNormalizer {
                             diags.push(Diag.new(
                                     DiagCode.E0701,
                                     "inner `@mem.max_stack(" ++ text.from_int(m) ++ ")` on `" ++ item_name
-                                    ++ "` weakens enclosing `@file`/`impl` budget `mem.max_stack("
-                                    ++ text.from_int(enc_stack) ++ ")` (D-88 requires monotonic M <= N)",
+                                        ++ "` weakens enclosing `@file`/`impl` budget `mem.max_stack("
+                                        ++ text.from_int(enc_stack) ++ ")` (D-88 requires monotonic M <= N)",
                                     "reduce inner stack budget to <= " ++ text.from_int(enc_stack),
                                     a.span
                             ))
@@ -291,7 +291,7 @@ impl FileAttrNormalizer {
                             diags.push(Diag.new(
                                     DiagCode.E0701,
                                     "cannot opt out of enclosing `@file`/`impl` restriction via `@allow("
-                                    ++ ae.text ++ ")` on `" ++ item_name ++ "` (D-88 monotonicity)",
+                                        ++ ae.text ++ ")` on `" ++ item_name ++ "` (D-88 monotonicity)",
                                     "move heap/CoW/checked code into a separate file without the file-level restriction",
                                     a.span
                             ))
@@ -313,7 +313,7 @@ impl FileAttrNormalizer {
                 var ai = 0
                 while ai < cand.args.len() {
                     if syntax.SyntaxFmt.expr_to_text(arena, attrs[i].args[ai])
-                    != syntax.SyntaxFmt.expr_to_text(arena, cand.args[ai]) {
+                        != syntax.SyntaxFmt.expr_to_text(arena, cand.args[ai]) {
                         same = false
                         break
                     }

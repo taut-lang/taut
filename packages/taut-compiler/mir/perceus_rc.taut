@@ -212,7 +212,7 @@ impl PerceusPlanner {
                 let bpv = sblk.params[sbpi].val.raw()
                 if bpv >= 0 && bpv < cap
                     && (sblk.params[sbpi].ty.name == "TextBuilder"
-                    || (sblk.params[sbpi].ty.kind.tag() == MirTypeKind.MtPtr.tag() && !sblk.params[sbpi].ty.is_v128())) {
+                        || (sblk.params[sbpi].ty.kind.tag() == MirTypeKind.MtPtr.tag() && !sblk.params[sbpi].ty.is_v128())) {
                     is_interior_mut_val[bpv] = true
                 }
                 sbpi = mir_inc(sbpi)
@@ -225,7 +225,7 @@ impl PerceusPlanner {
                     if sdv >= 0 && sdv < cap {
                         if sins.op.tag() == MirOpKind.OpCowEnsureUnique.tag()
                             || (sins.op.tag() == MirOpKind.OpLocalLoad.tag()
-                            && f.local_is_unique_inout(sins.local_id.raw())) {
+                                && f.local_is_unique_inout(sins.local_id.raw())) {
                             is_cow_unique[sdv] = true
                         }
                         if sins.ty.name == "TextBuilder"

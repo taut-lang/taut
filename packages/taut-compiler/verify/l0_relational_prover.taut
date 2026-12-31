@@ -380,7 +380,7 @@ pure fn try_reduce_bilinear_pair(inout cur LinExpr, env L0Env) bool {
             let can_bound_b = !ia_iv.empty && ia_iv.lo >= 0 && !ib_iv.empty
                 && ib_iv.hi < VERIFY_I64_MAX && ib_iv.hi > VERIFY_I64_MIN
             let prefer_b = can_bound_b && (!can_bound_a
-                || (lin_has_neg_term(cur, ia) && !lin_has_neg_term(cur, ib)))
+                    || (lin_has_neg_term(cur, ia) && !lin_has_neg_term(cur, ib)))
             if prefer_b {
                 match v_checked_mul(ti.coeff, ib_iv.hi) {
                     Some(sc) => match cur.add(lin_single_term(ti.name, wrapping { 0 - ti.coeff })) {
@@ -666,7 +666,7 @@ pure fn prove_relational_contract_cmp(
     }
     let is_eq = op_tag == syntax.BinOpKind.BinEq.tag()
     if is_eq && (prove_var_eq_const_div_rel(arena, lhs, rhs, env)
-        || prove_var_eq_const_div_rel(arena, rhs, lhs, env)) {
+            || prove_var_eq_const_div_rel(arena, rhs, lhs, env)) {
         return Some(AtomicCheckRes.proved(ProofTier.TierL0Interval, "Euclidean div_fact equality proved", false))
     }
     let is_le = op_tag == syntax.BinOpKind.BinLe.tag()

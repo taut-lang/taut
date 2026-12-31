@@ -542,7 +542,7 @@ impl McSpecJitEngine {
                 violation = None
                 reason = Some(
                     "max_depth limit (" ++ text.from_int(dlim)
-                    ++ ") exceeded before exhausting reachable state space"
+                        ++ ") exceeded before exhausting reachable state space"
                 )
             }
         }
@@ -559,7 +559,7 @@ impl McSpecJitEngine {
                 violation = None
                 reason = Some(
                     "max_states limit (" ++ text.from_int(spec.max_states)
-                    ++ ") reached before exhausting reachable state space"
+                        ++ ") reached before exhausting reachable state space"
                 )
             }
         }

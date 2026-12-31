@@ -931,7 +931,8 @@ impl AstLowerer {
                                 let cv_s = self.emit_const_binding(cb)
                                 let eq_s = self.fresh_val(MirType.bool_ty())
                                 var cmp_s = MirInst.make(eq_s, MirOpKind.OpTextEq, MirType.bool_ty())
-                                cmp_s.a0 = scrut; cmp_s.a1 = cv_s
+                                cmp_s.a0 = scrut
+                                cmp_s.a1 = cv_s
                                 self.emit_inst(cmp_s)
                                 return Ok(eq_s)
                             }
@@ -940,7 +941,8 @@ impl AstLowerer {
                                 let cmp_ty_b = if sty.kind.is_int() { sty } else { MirType.int64() }
                                 let eq_b = self.fresh_val(MirType.bool_ty())
                                 var ins_b = MirInst.make_int_cmp(eq_b, MirOpKind.OpEq, cmp_ty_b)
-                                ins_b.a0 = scrut; ins_b.a1 = cv_b
+                                ins_b.a0 = scrut
+                                ins_b.a1 = cv_b
                                 self.emit_inst(ins_b)
                                 return Ok(eq_b)
                             }
@@ -949,14 +951,16 @@ impl AstLowerer {
                                 let cv_i = self.emit_const_int_typed(cb.val, cmp_ty_i)
                                 let eq_i = self.fresh_val(MirType.bool_ty())
                                 var ins_i = MirInst.make_int_cmp(eq_i, MirOpKind.OpEq, cmp_ty_i)
-                                ins_i.a0 = scrut; ins_i.a1 = cv_i
+                                ins_i.a0 = scrut
+                                ins_i.a1 = cv_i
                                 self.emit_inst(ins_i)
                                 return Ok(eq_i)
                             }
                             let cv_c = self.emit_const_binding(cb)
                             let eq_c = self.fresh_val(MirType.bool_ty())
                             var ins_c = MirInst.make(eq_c, MirOpKind.OpEq, MirType.bool_ty())
-                            ins_c.a0 = scrut; ins_c.a1 = cv_c
+                            ins_c.a0 = scrut
+                            ins_c.a1 = cv_c
                             self.emit_inst(ins_c)
                             return Ok(eq_c)
                         }

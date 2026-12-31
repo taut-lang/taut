@@ -20,10 +20,10 @@ pub record LruCache[K ops.Hash + ops.Eq, V] {
     tail      int
     cap       types.Positive[int]
     count     types.NonNegative[int]
-    where count <= cap
-    where len(keys) == len(vals)
-    where len(prev) == len(keys)
-    where len(next) == len(keys)
+        where count <= cap
+        where len(keys) == len(vals)
+        where len(prev) == len(keys)
+        where len(next) == len(keys)
 }
 
 impl[K ops.Hash + ops.Eq, V] LruCache[K, V] {

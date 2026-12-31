@@ -93,7 +93,7 @@ pure fn mir_is_valid_section_name(sec Text, is_code bool) bool {
     }
     if sec.match(
         ".symtab" | ".strtab" | ".shstrtab" | ".dynamic" | ".dynsym" | ".dynstr" | ".rela.text" | ".rel.text"
-        | ".rela.rodata" | ".rel.rodata" | ".rela.data" | ".rel.data"
+            | ".rela.rodata" | ".rel.rodata" | ".rela.data" | ".rel.data"
     ) {
         return false
     }
@@ -113,10 +113,10 @@ pure fn mir_is_valid_section_name(sec Text, is_code bool) bool {
 pure fn mir_is_freestanding_intrinsic(name Text) bool {
     if name.match(
         "__mir_mmio_write8" | "__mir_mmio_write32" | "__mir_mmio_write64"
-        | "__mir_mmio_read8" | "__mir_mmio_read32" | "__mir_mmio_read64"
-        | "__mir_ptr_read8" | "__mir_ptr_read32" | "__mir_ptr_read64"
-        | "__mir_ptr_write8" | "__mir_ptr_write32" | "__mir_ptr_write64"
-        | "__mir_ptr_add" | "__mir_unit_enum_at"
+            | "__mir_mmio_read8" | "__mir_mmio_read32" | "__mir_mmio_read64"
+            | "__mir_ptr_read8" | "__mir_ptr_read32" | "__mir_ptr_read64"
+            | "__mir_ptr_write8" | "__mir_ptr_write32" | "__mir_ptr_write64"
+            | "__mir_ptr_add" | "__mir_unit_enum_at"
     ) {
         return true
     }
@@ -564,10 +564,10 @@ pure fn kbc_append_hosted_blobs_and_trailers(
 pure fn mir_is_forbidden_freestanding_sym(name Text) bool {
     if name.match(
         "malloc" | "calloc" | "realloc" | "free" | "aligned_alloc" | "posix_memalign" | "printf" | "fprintf"
-        | "sprintf" | "snprintf" | "puts" | "putchar" | "strlen" | "strcmp" | "strtod" | "memcpy" | "memmove"
-        | "memset" | "fopen" | "fclose" | "fread" | "fwrite" | "fseek" | "ftell" | "read" | "write" | "open"
-        | "close" | "pipe" | "fork" | "dup2" | "execvp" | "waitpid" | "_exit" | "exit" | "abort" | "getenv"
-        | "getcwd" | "opendir" | "readdir" | "closedir" | "mkdir" | "unlink" | "gettimeofday"
+            | "sprintf" | "snprintf" | "puts" | "putchar" | "strlen" | "strcmp" | "strtod" | "memcpy" | "memmove"
+            | "memset" | "fopen" | "fclose" | "fread" | "fwrite" | "fseek" | "ftell" | "read" | "write" | "open"
+            | "close" | "pipe" | "fork" | "dup2" | "execvp" | "waitpid" | "_exit" | "exit" | "abort" | "getenv"
+            | "getcwd" | "opendir" | "readdir" | "closedir" | "mkdir" | "unlink" | "gettimeofday"
     ) {
         return true
     }
@@ -616,7 +616,7 @@ impl MirModule {
         }
         if mir_canonical_prim_name(key).match(
             "Unit" | "Int" | "Int8" | "UInt8" | "Byte" | "Int16" | "UInt16" | "Int32" | "UInt32" | "Int64" | "UInt64" | "ISize"
-            | "USize" | "Bool" | "Char" | "Float" | "Float32" | "Float64" | "Float16" | "BFloat16" | "Ptr"
+                | "USize" | "Bool" | "Char" | "Float" | "Float32" | "Float64" | "Float16" | "BFloat16" | "Ptr"
         ) {
             return true
         }

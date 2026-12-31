@@ -211,10 +211,10 @@ impl ZeroLegacyPrimGuard {
         let rep = lp.canonical_replacement()
         let msg = if lp.tag() == LegacyPrimKind.LpInt.tag() {
             "retired legacy primitive `Int` in runtime " ++ ctx_desc
-            ++ " (D-90 zero-legacy): use lowercase `int` for 64-bit machine integers; `Int` is reserved for unbounded mathematical integers in `proof`/`ghost`/`SpecView` contexts"
+                ++ " (D-90 zero-legacy): use lowercase `int` for 64-bit machine integers; `Int` is reserved for unbounded mathematical integers in `proof`/`ghost`/`SpecView` contexts"
         } else {
             "retired legacy PascalCase machine primitive `" ++ leg ++ "` in " ++ ctx_desc
-            ++ " (D-90 zero-legacy): use canonical lowercase `" ++ rep ++ "`"
+                ++ " (D-90 zero-legacy): use canonical lowercase `" ++ rep ++ "`"
         }
         let hint = "replace `" ++ leg ++ "` with `" ++ rep ++ "`"
         diags.push(Diag.new(DiagCode.E0460, msg, hint, sp))

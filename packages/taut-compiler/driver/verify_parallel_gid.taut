@@ -470,10 +470,10 @@ impl VerifyParallelGidRunner {
                 let fstatus = if freeze_rep.parallel_safe { "CLEAN (8/8 rules)" } else { "VIOLATIONS (" ++ text.from_int(freeze_rep.violations.len()) ++ ")" }
                 io.println(
                     "  parallel-gid: symbols=" ++ text.from_int(gid_table.entries.len())
-                    ++ ", overflow_arena=" ++ text.from_int(gid_table.arena.lists.len())
-                    ++ ", digest=" ++ gid_table.digest_hex
-                    ++ ", jobs=" ++ text.from_int(n_jobs)
-                    ++ ", freeze=" ++ fstatus
+                        ++ ", overflow_arena=" ++ text.from_int(gid_table.arena.lists.len())
+                        ++ ", digest=" ++ gid_table.digest_hex
+                        ++ ", jobs=" ++ text.from_int(n_jobs)
+                        ++ ", freeze=" ++ fstatus
                 )
                 if !freeze_rep.parallel_safe {
                     io.println("  " ++ freeze_rep.format_human())

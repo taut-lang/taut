@@ -267,7 +267,7 @@ impl AstLowerer {
         let Some(blob) = self.find_embed_blob_for_const(d.name, rel_p) else {
             return Err(
                 "error[E0908]: unresolved `@embed(\"" ++ rel_p ++ "\")` for `" ++ d.name
-                ++ "` — static asset bytes were not loaded into MIR lowerer"
+                    ++ "` — static asset bytes were not loaded into MIR lowerer"
             )
         }
         let blob_sym = "__taut_embed_" ++ d.name
@@ -804,7 +804,7 @@ impl MirModule {
                     while ii < blk.insts.len() {
                         let ins = blk.insts[ii]
                         if (ins.op.tag() == MirOpKind.OpCall.tag() || ins.op.tag() == MirOpKind.OpFnAddr.tag()
-                            || ins.op.tag() == MirOpKind.OpClosureNew.tag())
+                                || ins.op.tag() == MirOpKind.OpClosureNew.tag())
                             && ins.imm_int >= 0 && ins.imm_int < live.len() && !live[ins.imm_int] {
                             live[ins.imm_int] = true
                             queue.push(ins.imm_int)
@@ -861,7 +861,7 @@ impl MirModule {
                 while ii < blk.insts.len() {
                     var ins = blk.insts[ii]
                     if (ins.op.tag() == MirOpKind.OpCall.tag() || ins.op.tag() == MirOpKind.OpFnAddr.tag()
-                        || ins.op.tag() == MirOpKind.OpClosureNew.tag())
+                            || ins.op.tag() == MirOpKind.OpClosureNew.tag())
                         && ins.imm_int >= 0 && ins.imm_int < fn_remap.len() {
                         let old_c = ins.imm_int
                         ins.imm_int = fn_remap[old_c]

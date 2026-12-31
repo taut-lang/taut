@@ -738,7 +738,7 @@ pub fn trait_reader_spancursor_ok(inout buf Bytes, inout dst MutSpan[u8]) int
     testing.assert_true(
         r_pos_tr.ok,
         "POS: impl Reader for SpanCursor + sc.read + sc.reset + ASAP buf.push MUST PASS: "
-        ++ PureVerifier.format_human(r_pos_tr)
+            ++ PureVerifier.format_human(r_pos_tr)
     )
 
     // 3. Negative: `SpanCursor.reset()` MUST NOT claim to reset to underlying buffer index 0 -> E0411!

@@ -239,6 +239,18 @@ pub enum ProofTier {
     TierDepKernel      = 3
 }
 
+impl ProofTier {
+    @deny(wildcard_match)
+    pub pure fn name(self) Text {
+        match self {
+            TierL0Interval => "TierL0Interval"
+            TierKernelFarkas => "TierKernelFarkas"
+            TierKernelBvBounds => "TierKernelBvBounds"
+            TierDepKernel => "TierDepKernel"
+        }
+    }
+}
+
 @ffi.repr(u8)
 @derive(Eq)
 pub enum SymKind {
@@ -773,11 +785,11 @@ impl TypeTable {
         let cname = canonical_prim_type_name(name)
         if cname.match(
             "Int" | "Int8" | "Int16" | "Int32" | "Int64" | "UInt8" | "Byte" | "UInt16" | "UInt32" | "UInt64"
-            | "ISize" | "USize" | "Float" | "Float32" | "Float64" | "Float16" | "BFloat16" | "Bool" | "Char"
-            | "Text" | "Bytes" | "Unit" | "List" | "Map" | "Set" | "Option" | "Result" | "Ptr" | "MutPtr" | "CStr" | "CVoid"
-            | "AtomicInt" | "Mutex" | "Channel" | "Float32x4" | "Float32x8" | "Float64x2" | "Float64x4" | "Int32x4" | "Int64x2" | "Int64x4" | "UInt8x16" | "V128"
-            | "GhostSeq" | "GhostMap" | "GhostSet" | "GhostMultiset" | "Wrapping" | "Saturating" | "ModInt"
-            | "Nat" | "MathInt" | "Rat" | "Real" | "Prop"
+                | "ISize" | "USize" | "Float" | "Float32" | "Float64" | "Float16" | "BFloat16" | "Bool" | "Char"
+                | "Text" | "Bytes" | "Unit" | "List" | "Map" | "Set" | "Option" | "Result" | "Ptr" | "MutPtr" | "CStr" | "CVoid"
+                | "AtomicInt" | "Mutex" | "Channel" | "Float32x4" | "Float32x8" | "Float64x2" | "Float64x4" | "Int32x4" | "Int64x2" | "Int64x4" | "UInt8x16" | "V128"
+                | "GhostSeq" | "GhostMap" | "GhostSet" | "GhostMultiset" | "Wrapping" | "Saturating" | "ModInt"
+                | "Nat" | "MathInt" | "Rat" | "Real" | "Prop"
         ) {
             return true
         }
@@ -988,7 +1000,10 @@ pub record FnSafetySummary {
 
 impl FnSafetySummary {
     pure fn from_slices(fn_name Text, proofs List[ProofEntry], p0 int, diags List[Diag], d0 int) FnSafetySummary {
-        var has_sp = false; var best_tier = ProofTier.TierL0Interval; var best_r = 0; var pi = if p0 < 0 { 0 } else { p0 }
+        var has_sp = false
+        var best_tier = ProofTier.TierL0Interval
+        var best_r = 0
+        var pi = if p0 < 0 { 0 } else { p0 }
         while pi < proofs.len() {
             let p = proofs[pi]
             if !p.detail.contains("contract") && !p.detail.contains("ensures") {
@@ -1001,7 +1016,9 @@ impl FnSafetySummary {
             }
             pi = v_inc(pi)
         }
-        var has_d = false; var has_sd = false; var di = if d0 < 0 { 0 } else { d0 }
+        var has_d = false
+        var has_sd = false
+        var di = if d0 < 0 { 0 } else { d0 }
         while di < diags.len() {
             has_d = true
             if diags[di].code.code_str().match("E0410" | "E0412" | "E0413" | "E0821" | "E0763") { has_sd = true }

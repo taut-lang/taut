@@ -198,8 +198,8 @@ impl Resolver {
                     self.add_diag(
                         DiagCode.E0205,
                         "argument `" ++ param_name ++ "` of `" ++ callee_name ++ "` expects `"
-                        ++ self.types.get(elem_ty).display_name() ++ "`, found `"
-                        ++ self.types.get(arg_tys[ai]).display_name() ++ "`",
+                            ++ self.types.get(elem_ty).display_name() ++ "`, found `"
+                            ++ self.types.get(arg_tys[ai]).display_name() ++ "`",
                         "",
                         sp
                     )
@@ -336,8 +336,8 @@ impl Resolver {
                     self.add_diag(
                         DiagCode.E0205,
                         "argument `" ++ param_names[pi] ++ "` of `" ++ callee_name ++ "` expects `"
-                        ++ self.types.get(param_tys[pi]).display_name() ++ "`, found `"
-                        ++ self.types.get(arg_tys[sl.arg_index]).display_name() ++ "`",
+                            ++ self.types.get(param_tys[pi]).display_name() ++ "`, found `"
+                            ++ self.types.get(arg_tys[sl.arg_index]).display_name() ++ "`",
                         "",
                         sp
                     )
@@ -522,7 +522,7 @@ impl Resolver {
             if method_name == "lane_u64" && argc == 1 {
                 rty_opt = Some(self.types.lookup_named_type("UInt64"))
             } else if (method_name.match("and" | "or" | "xor" | "aes_enc" | "aes_enc_last" | "aes_dec" | "aes_dec_last")
-                && argc == 1) || (method_name == "aes_imc" && argc == 0) {
+                    && argc == 1) || (method_name == "aes_imc" && argc == 0) {
                 rty_opt = Some(recv_id)
             }
         }
@@ -591,7 +591,7 @@ impl Resolver {
         let scrut_owns_short = scrut_t.kind.tag() == TyKind.TyEnum.tag()
             && self.enum_has_variant(scrut_t.name, short_v)
             && (qual_prefix.is_empty() || qual_prefix == scrut_t.name
-            || qual_prefix.ends_with("." ++ scrut_t.name))
+                || qual_prefix.ends_with("." ++ scrut_t.name))
         let is_builtin_res = !scrut_owns_short && (short_v == "Ok" || short_v == "Err")
             && (qual_prefix.is_empty() || qual_prefix == "Result" || qual_prefix.ends_with(".Result"))
         let is_builtin_opt = !scrut_owns_short && (short_v == "Some" || short_v == "None")
@@ -618,7 +618,7 @@ impl Resolver {
                     self.add_diag(
                         DiagCode.E0205,
                         "constant pattern `" ++ pn.name ++ "` of type `" ++ self.types.get(cty).display_name()
-                        ++ "` cannot match scrutinee type `" ++ scrut_t.display_name() ++ "`",
+                            ++ "` cannot match scrutinee type `" ++ scrut_t.display_name() ++ "`",
                         "",
                         sp
                     )
@@ -703,8 +703,8 @@ impl Resolver {
         }
         if is_range_idx
             && (tgt_t.kind.tag() == TyKind.TyList.tag()
-            || tgt_t.kind.tag() == TyKind.TyBytes.tag()
-            || tgt_t.kind.tag() == TyKind.TyText.tag()) {
+                || tgt_t.kind.tag() == TyKind.TyBytes.tag()
+                || tgt_t.kind.tag() == TyKind.TyText.tag()) {
             tgt_id
         } else if tgt_t.kind.tag() == TyKind.TyList.tag() {
             tgt_t.elem

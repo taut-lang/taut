@@ -1064,7 +1064,8 @@ impl DepTautMetaCache {
             var si = 0
             while si < dsb.exp_spans.len() {
                 if loader.PathUtil.file_name(dsb.exp_spans[si].path) == base_pf {
-                    found = si; break
+                    found = si
+                    break
                 }
                 si = d_inc(si)
             }

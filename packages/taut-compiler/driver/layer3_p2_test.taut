@@ -43,7 +43,7 @@ fn test_p2_theorem1_real_adt_list_reversal_calc_offline_kernel_replay_and_failin
     let thm1_src = "import std.proof\n\n"
         ++ "pub enum IList {\n"
         ++ "    INil\n"
-        ++ "    ICons(Int, IList)\n"
+        ++ "    ICons(int, IList)\n"
         ++ "}\n\n"
         ++ "pub pure fn iappend(xs IList, ys IList) IList {\n"
         ++ "    match xs {\n"
@@ -148,7 +148,12 @@ fn test_p2_theorem1_real_adt_list_reversal_calc_offline_kernel_replay_and_failin
     )
     testing.assert_true(bad_thm1 != thm1_src, "Thm1 NEG replace failed")
     let (bad_edge_line, _) = p2_find_line_col(bad_thm1, "== iappend(irev(IList.ICons(h, IList.INil)), t) : rfl()")
-    let bad_p = match syntax.Parser.parse_source(bad_thm1) { Ok(p) => p, Err(_) => { assert false; return } }
+    let bad_p = match syntax.Parser.parse_source(bad_thm1) {
+        Ok(p) => p, Err(_) => {
+            assert false
+            return
+        }
+    }
     let bad_rep = tv.PureVerifier.check_parsed(bad_p, bad_thm1, false)
     testing.assert_true(!bad_rep.ok && bad_rep.has_code(tv.DiagCode.E0751), "Thm1 NEG broken edge #2 MUST fail E0751")
     var found_exact_edge = false
@@ -247,7 +252,12 @@ fn test_p2_theorem2_algebraic_calc_opaque_reveal_omega_bv_offline_replay() {
         ++ "    assert ((m & 7) & 248) == 0 by { bv() }\n"
         ++ "    true\n"
         ++ "}\n"
-    let clean_p = match syntax.Parser.parse_source(clean_thm) { Ok(p) => p, Err(_) => { assert false; return } }
+    let clean_p = match syntax.Parser.parse_source(clean_thm) {
+        Ok(p) => p, Err(_) => {
+            assert false
+            return
+        }
+    }
     let clean_rep = tv.PureVerifier.check_parsed(clean_p, clean_thm, false)
     testing.assert_true(clean_rep.ok && clean_rep.proof_step_replayed == 2, "Thm2 clean failed")
     let clean_rec = ReceiptEmitter.emit_parsed_receipt(
@@ -285,7 +295,12 @@ fn test_p2_theorem2_algebraic_calc_opaque_reveal_omega_bv_offline_replay() {
 
     // Control: ordinary non-proof function has `proof_step_certs: 0` (never hardcoded!)
     let ord_src = "pub pure fn add1(x int) int requires x >= 0 && x <= 10 ensures result >= 1 { x + 1 }\n"
-    let ord_p = match syntax.Parser.parse_source(ord_src) { Ok(p) => p, Err(_) => { assert false; return } }
+    let ord_p = match syntax.Parser.parse_source(ord_src) {
+        Ok(p) => p, Err(_) => {
+            assert false
+            return
+        }
+    }
     let ord_rep = tv.PureVerifier.check_parsed(ord_p, ord_src, false)
     let ord_rec = ReceiptEmitter.emit_parsed_receipt("ord.taut", ord_src, ord_p, ord_rep, false, false, false)
     testing.assert_true(ord_rec.receipt_json.contains("\"proof_step_certs\":0"), "Thm2 control proof_step_certs!=0")
@@ -493,7 +508,13 @@ fn test_p2_zero_byte_runtime_erasure_and_ordinary_calc_ident_compilation() {
         ++ "    leaf_calc_sorry(x)\n"
         ++ "}\n"
     discard fs.write(src_path, sorry_src)
-    let p_sorry = match syntax.Parser.parse_source(sorry_src) { Ok(p) => p, Err(_) => { remove_temp_dir_best_effort(tmp_dir); assert false; return } }
+    let p_sorry = match syntax.Parser.parse_source(sorry_src) {
+        Ok(p) => p, Err(_) => {
+            remove_temp_dir_best_effort(tmp_dir)
+            assert false
+            return
+        }
+    }
     var copts = CompileOptions.default()
     copts.cache_dir = cache_dir
     let r_cold = VerifyFineCache.check_parsed_cached_and_profiled(

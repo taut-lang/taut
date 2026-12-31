@@ -538,8 +538,8 @@ pure fn check_dyn_expr(
                                 diags.push(Diag.new(
                                         DiagCode.E0202,
                                         "method `" ++ rty.name ++ "." ++ en.text ++ "` expects "
-                                        ++ text.from_int(tinfo.methods[smi].param_count)
-                                        ++ " argument(s), got " ++ text.from_int(en.args.len()),
+                                            ++ text.from_int(tinfo.methods[smi].param_count)
+                                            ++ " argument(s), got " ++ text.from_int(en.args.len()),
                                         "",
                                         en.span
                                 ))

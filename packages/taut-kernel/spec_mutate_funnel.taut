@@ -25,8 +25,8 @@ pub const SPEC_MUTATE_FUNNEL_VERSION Text = "spec-mutate-funnel-v2"
 pure fn is_structured_stmt_word(w Text) bool {
     w.match(
         "let" | "var" | "if" | "else" | "while" | "for" | "match" | "return"
-        | "assert" | "assume" | "break" | "continue" | "ghost" | "proof"
-        | "invariant" | "decreases" | "reveal" | "by"
+            | "assert" | "assume" | "break" | "continue" | "ghost" | "proof"
+            | "invariant" | "decreases" | "reveal" | "by"
     )
 }
 
@@ -430,7 +430,7 @@ impl ScopedFnTarget {
 
 pub record FunnelScoper {
     pub version int
-    where version >= 1
+        where version >= 1
 }
 
 impl FunnelScoper {
@@ -516,7 +516,7 @@ pub record ConcreteProbeResult {
     pub kind    ConcreteProbeKind
     pub witness Option[ConcreteWitness]
     pub probes  int
-    where probes >= 0
+        where probes >= 0
 }
 
 impl ConcreteProbeResult {
@@ -550,7 +550,7 @@ impl ConcreteProbeResult {
 /// Pure sorting / vector specification helpers for Stage-2 concrete bank checks.
 pub record ConcreteBoundaryBank {
     pub schema_version int
-    where schema_version >= 1
+        where schema_version >= 1
 }
 
 impl ConcreteBoundaryBank {
@@ -824,13 +824,13 @@ pub record Stage3BatchItem {
     pub mutant_idx int
     pub op         MutationOpKind
     pub desc       Text
-    where mutant_idx >= 0
+        where mutant_idx >= 0
 }
 
 pub record Stage3BatchPlan {
     pub items       List[Stage3BatchItem]
     pub invocations int
-    where invocations >= 0
+        where invocations >= 0
 }
 
 impl Stage3BatchPlan {
@@ -944,7 +944,7 @@ pub record FunnelFnVerdict {
     pub cache_hit             bool
     pub strength              SpecMutateStrength
     pub seal_sha256           Text
-    where total_mutants >= 0 && killed >= 0 && equivalent >= 0 && survived_weak >= 0
+        where total_mutants >= 0 && killed >= 0 && equivalent >= 0 && survived_weak >= 0
         && unknown_fail_closed >= 0 && stage2_concrete_kills >= 0 && stage2_witnesses >= 0
         && stage3_batch_calls >= 0 && stage3_batch_items >= 0
 }
@@ -1022,7 +1022,7 @@ impl FunnelFnVerdict {
                 KernelErr.new(
                     InvalidInput,
                     "require-strong-specs failed for `" ++ self.fn_name ++ "`: strength="
-                    ++ self.strength.label()
+                        ++ self.strength.label()
                 )
             )
         }
@@ -1053,7 +1053,7 @@ pub record FunnelMemoCache {
     hit_cnt         int
     miss_cnt        int
     corrupt_cnt     int
-    where hit_cnt >= 0 && miss_cnt >= 0 && corrupt_cnt >= 0
+        where hit_cnt >= 0 && miss_cnt >= 0 && corrupt_cnt >= 0
 }
 
 impl FunnelMemoCache {
@@ -1151,7 +1151,7 @@ impl FunnelMemoCache {
 pub record SpecMutateFunnel {
     pub max_mutants_per_fn int
     pub mutator_version    Text
-    where max_mutants_per_fn >= 1
+        where max_mutants_per_fn >= 1
 }
 
 impl SpecMutateFunnel {

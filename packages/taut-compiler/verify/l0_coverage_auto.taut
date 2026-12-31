@@ -482,7 +482,7 @@ impl L0Verifier {
         match arena_get_expr(arena, cond_eid) {
             Some(cn) => if cn.kind.tag() == syntax.ExprKind.ExBinary.tag()
                 && ((cond_pol && cn.bin_op.tag() == syntax.BinOpKind.BinOr.tag())
-                || (!cond_pol && cn.bin_op.tag() == syntax.BinOpKind.BinAnd.tag())) {
+                    || (!cond_pol && cn.bin_op.tag() == syntax.BinOpKind.BinAnd.tag())) {
                 let r1 = self.refine_and_verify_cmp_pair(
                     arena, cn.lhs, cond_pol, lhs_eid, rhs_eid, op_tag, env, ret_eid, ret_iv, allow_result, types, v_inc(depth)
                 )
@@ -495,7 +495,8 @@ impl L0Verifier {
         }
         var c_env = env.clone_env()
         refine_env_from_cond_subst(arena, cond_eid, cond_pol, [], [], self.active_var_names, [], c_env, 0)
-        refine_nonneg_sum_eq_zero(arena, cond_eid, cond_pol, c_env); c_env.check_local_rel_le_contradiction()
+        refine_nonneg_sum_eq_zero(arena, cond_eid, cond_pol, c_env)
+        c_env.check_local_rel_le_contradiction()
         if c_env.is_unreachable() {
             return AtomicCheckRes.proved(ProofTier.TierL0Interval, "unreachable if-contract branch", false)
         }
@@ -966,7 +967,7 @@ impl L0Verifier {
         match arena_get_expr(arena, cond_eid) {
             Some(cn) => if cn.kind.tag() == syntax.ExprKind.ExBinary.tag()
                 && ((cond_pol && cn.bin_op.tag() == syntax.BinOpKind.BinOr.tag())
-                || (!cond_pol && cn.bin_op.tag() == syntax.BinOpKind.BinAnd.tag())) {
+                    || (!cond_pol && cn.bin_op.tag() == syntax.BinOpKind.BinAnd.tag())) {
                 let r1 = self.sym_exec_tail_cond_split(
                     arena,
                     cn.lhs,
@@ -1073,7 +1074,7 @@ pure fn expr_mut_len_rec_precise(
             var ai = 0
             while ai < en.arms.len() {
                 if (en.arms[ai].guard.is_some()
-                    && expr_mut_len_rec_precise(a, en.arms[ai].guard, arr, rt, fs, nio, hio, nd))
+                        && expr_mut_len_rec_precise(a, en.arms[ai].guard, arr, rt, fs, nio, hio, nd))
                     || expr_mut_len_rec_precise(a, en.arms[ai].body, arr, rt, fs, nio, hio, nd) {
                     return true
                 }

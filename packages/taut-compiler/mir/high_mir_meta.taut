@@ -1103,7 +1103,8 @@ pure fn mir_collect_unique_inout_candidates(m MirModule) List[bool] {
                 if g.params[pi].is_inout {
                     let clid = mir_find_inout_local_for_param(g, g.params[pi].name)
                     if clid >= 0 && mir_fn_has_cow_on_inout_local(g, clid) {
-                        cand_callees[cfi] = true; break
+                        cand_callees[cfi] = true
+                        break
                     }
                 }
                 pi = mir_inc(pi)

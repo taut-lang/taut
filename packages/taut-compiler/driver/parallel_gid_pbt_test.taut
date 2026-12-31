@@ -125,7 +125,12 @@ pub pure fn identity_gen[A, B, C, D, E](x int) int {
     x
 }
 """
-    let p_clean = match syntax.Parser.parse_source(clean_src) { Ok(p) => p, Err(_) => { assert false; return } }
+    let p_clean = match syntax.Parser.parse_source(clean_src) {
+        Ok(p) => p, Err(_) => {
+            assert false
+            return
+        }
+    }
     let rep_clean = tv.ParallelFreezeChecker.check_parallel_freeze_rules(p_clean.arena, p_clean.program, true)
     assert rep_clean.parallel_safe
     assert rep_clean.violations.len() == 0
@@ -138,49 +143,89 @@ pub pure fn identity_gen[A, B, C, D, E](x int) int {
 
     // Negative Rule 1: inferred `_` in parameter / return signature
     let n1_src = "pub pure fn bad_sig(x _) int { 0 }\n"
-    let p1 = match syntax.Parser.parse_source(n1_src) { Ok(p) => p, Err(_) => { assert false; return } }
+    let p1 = match syntax.Parser.parse_source(n1_src) {
+        Ok(p) => p, Err(_) => {
+            assert false
+            return
+        }
+    }
     let r1 = tv.ParallelFreezeChecker.check_parallel_freeze_rules(p1.arena, p1.program, true)
     assert !r1.parallel_safe && r1.count_for_rule(tv.FreezeRuleKind.Rule1ExplicitParamRetTypes) >= 1
 
     // Negative Rule 2: untyped top-level `const` / inferred record field
     let n2_src = "pub record BadRec { pub x _ }\npub const UNTYPED = 7\n"
-    let p2 = match syntax.Parser.parse_source(n2_src) { Ok(p) => p, Err(_) => { assert false; return } }
+    let p2 = match syntax.Parser.parse_source(n2_src) {
+        Ok(p) => p, Err(_) => {
+            assert false
+            return
+        }
+    }
     let r2 = tv.ParallelFreezeChecker.check_parallel_freeze_rules(p2.arena, p2.program, true)
     assert !r2.parallel_safe && r2.count_for_rule(tv.FreezeRuleKind.Rule2KnownTypeLayouts) >= 2
 
     // Negative Rule 3: duplicate generic type parameter breaking closed generics
     let n3_src = "pub pure fn dup_gen[T, T](x int) int { x }\n"
-    let p3 = match syntax.Parser.parse_source(n3_src) { Ok(p) => p, Err(_) => { assert false; return } }
+    let p3 = match syntax.Parser.parse_source(n3_src) {
+        Ok(p) => p, Err(_) => {
+            assert false
+            return
+        }
+    }
     let r3 = tv.ParallelFreezeChecker.check_parallel_freeze_rules(p3.arena, p3.program, true)
     assert !r3.parallel_safe && r3.count_for_rule(tv.FreezeRuleKind.Rule3ClosedGenericBounds) >= 1
 
     // Negative Rule 4: duplicate overloaded top-level function name breaking single-name dispatch
     let n4_src = "pub pure fn dup(x int) int { x }\npub pure fn dup(x bool) bool { x }\n"
-    let p4 = match syntax.Parser.parse_source(n4_src) { Ok(p) => p, Err(_) => { assert false; return } }
+    let p4 = match syntax.Parser.parse_source(n4_src) {
+        Ok(p) => p, Err(_) => {
+            assert false
+            return
+        }
+    }
     let r4 = tv.ParallelFreezeChecker.check_parallel_freeze_rules(p4.arena, p4.program, true)
     assert !r4.parallel_safe && r4.count_for_rule(tv.FreezeRuleKind.Rule4SingleNameDispatch) >= 1
 
     // Negative Rule 5: cast expression with inferred `_` target type
     let n5_src = "pub pure fn bad_cast(x int) int { x.as(_) }\n"
-    let p5 = match syntax.Parser.parse_source(n5_src) { Ok(p) => p, Err(_) => { assert false; return } }
+    let p5 = match syntax.Parser.parse_source(n5_src) {
+        Ok(p) => p, Err(_) => {
+            assert false
+            return
+        }
+    }
     let r5 = tv.ParallelFreezeChecker.check_parallel_freeze_rules(p5.arena, p5.program, true)
     assert !r5.parallel_safe && r5.count_for_rule(tv.FreezeRuleKind.Rule5ExplicitCasts) >= 1
 
     // Negative Rule 6: orphan `impl Drop for ForeignType` violating type-owned drop
     let n6_src = "impl Drop for ForeignHandle {\n    pub fn drop(inout self) {}\n}\n"
-    let p6 = match syntax.Parser.parse_source(n6_src) { Ok(p) => p, Err(_) => { assert false; return } }
+    let p6 = match syntax.Parser.parse_source(n6_src) {
+        Ok(p) => p, Err(_) => {
+            assert false
+            return
+        }
+    }
     let r6 = tv.ParallelFreezeChecker.check_parallel_freeze_rules(p6.arena, p6.program, true)
     assert !r6.parallel_safe && r6.count_for_rule(tv.FreezeRuleKind.Rule6TypeOwnedDrop) >= 1
 
     // Negative Rule 7: unexpanded macro declaration / call remaining post-freeze
     let n7_src = "macro m(x) { quote expr { unquote(x) } }\npub pure fn f(a int) int { m!(a) }\n"
-    let p7 = match syntax.Parser.parse_source(n7_src) { Ok(p) => p, Err(_) => { assert false; return } }
+    let p7 = match syntax.Parser.parse_source(n7_src) {
+        Ok(p) => p, Err(_) => {
+            assert false
+            return
+        }
+    }
     let r7 = tv.ParallelFreezeChecker.check_parallel_freeze_rules(p7.arena, p7.program, true)
     assert !r7.parallel_safe && r7.count_for_rule(tv.FreezeRuleKind.Rule7PreResolvedMacros) >= 2
 
     // Negative Rule 8: nested top-level/global declaration inside function body (`StDecl`)
     let n8_src = "pub pure fn outer(x int) int {\n    fn inner_decl(y int) int { y }\n    x\n}\n"
-    let p8 = match syntax.Parser.parse_source(n8_src) { Ok(p) => p, Err(_) => { assert false; return } }
+    let p8 = match syntax.Parser.parse_source(n8_src) {
+        Ok(p) => p, Err(_) => {
+            assert false
+            return
+        }
+    }
     let r8 = tv.ParallelFreezeChecker.check_parallel_freeze_rules(p8.arena, p8.program, true)
     assert !r8.parallel_safe && r8.count_for_rule(tv.FreezeRuleKind.Rule8NoBodyGlobalDecls) >= 1
 }
@@ -217,7 +262,12 @@ pub pure fn f5(x int) int requires x >= 0 && x <= 100 ensures result >= 0 && res
 pub pure fn f6(x int) int requires x >= 0 && x <= 100 ensures result >= 0 && result <= 107 { f5(x) + 1 }
 pub pure fn f7(x int) int requires x >= 0 && x <= 100 ensures result >= 0 && result <= 108 { f6(x) + 1 }
 """
-    let parsed = match syntax.Parser.parse_source(src) { Ok(p) => p, Err(_) => { assert false; return } }
+    let parsed = match syntax.Parser.parse_source(src) {
+        Ok(p) => p, Err(_) => {
+            assert false
+            return
+        }
+    }
     let vo = tv.VerifyOptions.default()
     let o1 = VerifyParallelGidRunner.verify_sharded_with_gid_and_pbt(
         parsed, src, vo, "bench.mod", 1, false, 42, "bench.taut"
@@ -274,7 +324,12 @@ pub pure fn merge_ranges(a Range, b Range) Range
     Range { lo = lo, hi = hi }
 }
 """
-    let pr = match syntax.Parser.parse_source(range_src) { Ok(p) => p, Err(_) => { assert false; return } }
+    let pr = match syntax.Parser.parse_source(range_src) {
+        Ok(p) => p, Err(_) => {
+            assert false
+            return
+        }
+    }
     let or1 = VerifyParallelGidRunner.verify_sharded_with_gid_and_pbt(
         pr, range_src, tv.VerifyOptions.default(), "range_demo", 1, true, 42, "range_demo.taut"
     )
@@ -309,7 +364,12 @@ pub pure fn merge_ranges(a Range, b Range) Range
     }
 }
 """
-    let po = match syntax.Parser.parse_source(offbyone_src) { Ok(p) => p, Err(_) => { assert false; return } }
+    let po = match syntax.Parser.parse_source(offbyone_src) {
+        Ok(p) => p, Err(_) => {
+            assert false
+            return
+        }
+    }
     let oo = VerifyParallelGidRunner.verify_sharded_with_gid_and_pbt(
         po, offbyone_src, tv.VerifyOptions.default(), "offbyone", 1, true, 7, "offbyone.taut"
     )
@@ -333,7 +393,12 @@ pub pure fn merge_ranges(a Range, b Range) Range
     d * d
 }
 """
-    let pb = match syntax.Parser.parse_source(rare_bug_src) { Ok(p) => p, Err(_) => { assert false; return } }
+    let pb = match syntax.Parser.parse_source(rare_bug_src) {
+        Ok(p) => p, Err(_) => {
+            assert false
+            return
+        }
+    }
     let base_rare = tv.PureVerifier.check_parsed_with_options(pb, rare_bug_src, tv.VerifyOptions.default())
     assert !base_rare.ok && base_rare.has_code(tv.DiagCode.E0411)
     let proved_before = base_rare.clauses_proved

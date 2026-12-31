@@ -177,7 +177,7 @@ fn test_receipt_canonical_layers_endpoints_and_clean_verdict_guards() {
     //    whitespace duplicate, and incompatible `role` MUST fail closed!
     testing.assert_true(
         aud.audit_json(mk_sealed_receipt_obj([front.set("endpoint", json.JStr("process"))]).stringify()).status()
-        == AuditStatus.Tampered,
+            == AuditStatus.Tampered,
         "frontend_smt cannot claim process endpoint"
     )
     let kova_proc = front.set("layer", json.JStr("kova_mir_kir_tv")).set("endpoint", json.JStr("process"))
@@ -187,22 +187,22 @@ fn test_receipt_canonical_layers_endpoints_and_clean_verdict_guards() {
     )
     testing.assert_true(
         aud.audit_json(mk_sealed_receipt_obj([front.set("layer", json.JStr("unknown"))]).stringify()).status()
-        == AuditStatus.Rejected,
+            == AuditStatus.Rejected,
         "unknown layer name must fail closed"
     )
     testing.assert_true(
         aud.audit_json(mk_sealed_receipt_obj([front.set("layer", json.JStr("FRONTEND_SMT"))]).stringify()).status()
-        == AuditStatus.Rejected,
+            == AuditStatus.Rejected,
         "non-canonical uppercase layer name must fail closed"
     )
     testing.assert_true(
         aud.audit_json(mk_sealed_receipt_obj([front, front.set("layer", json.JStr("frontend_smt "))]).stringify()).status()
-        == AuditStatus.Tampered,
+            == AuditStatus.Tampered,
         "whitespace-padded duplicate layer must fail closed"
     )
     testing.assert_true(
         aud.audit_json(mk_sealed_receipt_obj([front.set("role", json.JStr("lowering_tv"))]).stringify()).status()
-        == AuditStatus.Tampered,
+            == AuditStatus.Tampered,
         "incompatible explicit layer role must fail closed"
     )
 
@@ -295,18 +295,18 @@ fn test_receipt_strict_json_lean_metrics_and_unified_endpoints() {
     .set("axiom_policy_compliance", json.JStr("COMPLIANT"))
     testing.assert_true(
         aud.audit_json(mk_sealed_receipt_obj([lean_ok.set("lean_metrics", lm_zero)]).stringify()).status()
-        == AuditStatus.Tampered,
+            == AuditStatus.Tampered,
         "0/1 replayed proof roots claiming COVERED must fail closed"
     )
     testing.assert_true(
         aud.audit_json(mk_sealed_receipt_obj([lean_ok.set("lean_metrics", json.JsonValue.object())]).stringify()).status()
-        == AuditStatus.Rejected,
+            == AuditStatus.Rejected,
         "empty lean_metrics object must fail closed"
     )
     let lm_neg = lm_zero.set("proof_term_replayed_roots", json.JInt(1)).set("source_tactic_open_goals", json.JInt(-1))
     testing.assert_true(
         aud.audit_json(mk_sealed_receipt_obj([lean_ok.set("lean_metrics", lm_neg)]).stringify()).status()
-        == AuditStatus.Rejected,
+            == AuditStatus.Rejected,
         "negative lean_metrics count must fail closed"
     )
     let dis_ax = lean_ok
@@ -600,7 +600,8 @@ pure fn s3b_p(rid Text, fnm Text, k PropertyKind, ep ProofEndpoint, sk PropertyS
     match PropertyEndpoint.try_new(rid, fnm, k, Some(ep), sk) { Ok(p) => p, Err(_) => PropertyEndpoint.unproved("err", "err", k) }
 }
 pure fn s3b_seal(ls List[json.JsonValue], eps List[PropertyEndpoint]) Text {
-    var arr List[json.JsonValue] = []; var i = 0
+    var arr List[json.JsonValue] = []
+    var i = 0
     while i < eps.len() {
         arr.push(eps[i].to_json_value())
         i = step_inc(i)
@@ -609,9 +610,12 @@ pure fn s3b_seal(ls List[json.JsonValue], eps List[PropertyEndpoint]) Text {
 }
 @test
 fn test_s3b_per_property_root_id_endpoints_seals_and_tampering() {
-    let aud = ReceiptAuditor.new(); let front = mk_front_layer()
+    let aud = ReceiptAuditor.new()
+    let front = mk_front_layer()
     let obj_l = json.JsonValue.object().set("layer", json.JStr("machine_code_leaf_tv")).set("endpoint", json.JStr("object")).set("expected_obligations", json.JInt(1)).set("generated_obligations", json.JInt(1)).set("verified_obligations", json.JInt(1)).set("verdict", json.JStr("COVERED"))
-    let pk_s = PropertyKind.Safety; let pk_f = PropertyKind.FunctionalSpec; let pk_r = PropertyKind.Frame
+    let pk_s = PropertyKind.Safety
+    let pk_f = PropertyKind.FunctionalSpec
+    let pk_r = PropertyKind.Frame
     let pe_x = s3b_p("fn_x::safety::arith_bounds", "fn_x", pk_s, ProofEndpoint.Object, PropertySolverKind.KovaTv)
     let pe_y = s3b_p("fn_y::ensures::0", "fn_y", pk_f, ProofEndpoint.Hir, PropertySolverKind.Lean4)
     let pe_z = s3b_p("fn_z::frame::acct", "fn_z", pk_r, ProofEndpoint.Hir, PropertySolverKind.L0Interval)

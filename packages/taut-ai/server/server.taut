@@ -243,8 +243,8 @@ pub fn serve_main() int {
     }
     let port = net_tcp_local_port(lfd)
     io.println("[taut-llm-server] Pure-Taut GPU Server ready on http://127.0.0.1:" ++ text.from_int(port)
-        ++ " | device=" ++ model.device_name() ++ " | arch=" ++ model.arch()
-        ++ " | layers=" ++ text.from_int(model.n_layers()))
+            ++ " | device=" ++ model.device_name() ++ " | arch=" ++ model.arch()
+            ++ " | layers=" ++ text.from_int(model.n_layers()))
 
     var req_count = 0
     var total_toks = 0

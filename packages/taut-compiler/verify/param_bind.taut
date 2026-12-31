@@ -190,8 +190,8 @@ impl Resolver {
                             self.add_diag(
                                 DiagCode.E0205,
                                 "default value for parameter `" ++ p.name ++ "` of `" ++ d.name
-                                ++ "` expects `" ++ self.types.get(pty).display_name()
-                                ++ "`, found `" ++ self.types.get(def_ty).display_name() ++ "`",
+                                    ++ "` expects `" ++ self.types.get(pty).display_name()
+                                    ++ "`, found `" ++ self.types.get(def_ty).display_name() ++ "`",
                                 "",
                                 p.span
                             )

@@ -9,9 +9,9 @@ window.TAUT_PRESETS = [
     source: `// Pillar 1: Refinement Types & L0 Fast-Path Verification
 // Try changing \`remaining(42)\` to \`remaining(120)\` and click Check!
 
-pub alias Percent = Int where 0 <= self && self <= 100
+pub alias Percent = int where 0 <= self && self <= 100
 
-pub pure fn clamp_percent(x Int) Percent {
+pub pure fn clamp_percent(x int) Percent {
     if x < 0 { 0 } else if x > 100 { 100 } else { x }
 }
 
@@ -19,7 +19,7 @@ pub pure fn remaining(used Percent) Percent {
     100 - used
 }
 
-pub fn main() Int {
+pub fn main() int {
     let used Percent = clamp_percent(42)
     let left Percent = remaining(used)
     print(left)
@@ -36,18 +36,18 @@ pub fn main() Int {
     source: `// Dependent Record Invariants & Parity Algebra (100% L0 in-browser!)
 // Try changing \`year = 2024\` to \`year = 2023\` (non-leap Feb 29) and click Check!
 
-pub alias Odd  = Int64 where self % 2 != 0
-pub alias Even = Int64 where self % 2 == 0
+pub alias Odd  = i64 where self % 2 != 0
+pub alias Even = i64 where self % 2 == 0
 
 pub pure fn add_odds(a Odd, b Odd) Even {
     a + b
 }
 
-pub pure fn is_leap_year(y Int) Bool {
+pub pure fn is_leap_year(y int) bool {
     (y % 4 == 0 && y % 100 != 0) || (y % 400 == 0)
 }
 
-pub pure fn days_in_month(y Int, m Int where 1 <= self && self <= 12) Int
+pub pure fn days_in_month(y int, m int where 1 <= self && self <= 12) int
     ensures 28 <= result && result <= 31
 {
     match m {
@@ -58,16 +58,16 @@ pub pure fn days_in_month(y Int, m Int where 1 <= self && self <= 12) Int
 }
 
 pub record Date {
-    year  Int where 1 <= self && self <= 9999
-    month Int where 1 <= self && self <= 12
-    day   Int where 1 <= self && self <= days_in_month(year, month)
+    year  int where 1 <= self && self <= 9999
+    month int where 1 <= self && self <= 12
+    day   int where 1 <= self && self <= days_in_month(year, month)
 }
 
 pub fn valid_leap() Date {
     Date { year = 2024, month = 2, day = 29 }
 }
 
-pub fn main() Int {
+pub fn main() int {
     let d Date = valid_leap()
     let sum Even = add_odds(3, 5)
     print(d.day)
@@ -434,15 +434,15 @@ pub fn main() int {
 // Write ordinary, readable code — add \`where\`, \`ghost\`, or \`@verify.model_check\` only where invariants matter.
 
 pub enum OrderEvent {
-    AddItem(Int)
-    ApplyCoupon(Int)
+    AddItem(int)
+    ApplyCoupon(int)
     Close
 }
 
 pub record Cart {
-    subtotal Int
-    discount Int
-    closed Bool
+    subtotal int
+    discount int
+    closed bool
 }
 
 pub pure fn apply_event(cart Cart, ev OrderEvent) Cart {
@@ -456,7 +456,7 @@ pub pure fn apply_event(cart Cart, ev OrderEvent) Cart {
     }
 }
 
-pub fn main() Int {
+pub fn main() int {
     var c = Cart { subtotal = 0, discount = 0, closed = false }
     c = apply_event(c, AddItem(120))
     c = apply_event(c, AddItem(80))
@@ -555,13 +555,13 @@ pub fn main() int {
     }
     assert matched_bonus == 2
     // Range & \`@\` patterns + labeled \`'find: while true\` + nested in-place mutation
-    let cls = match b'7'.as(Int) {
+    let cls = match b'7'.as(int) {
         b'0'..=b'9' => 1
         n @ 100..=110 => n - 90
         _ => 0
     }
     assert cls == 1
-    var mat List[List[Int]] = [[1, 2], [3, 4]]
+    var mat List[List[int]] = [[1, 2], [3, 4]]
     mat[0].push(5)
     mat[0][1] += 10
     assert mat[0] == [1, 12, 5]
@@ -623,16 +623,16 @@ pub fn main() int {
     cloned.clear()
     assert cloned.is_empty()
 
-    // Bidirectional narrow-float \`Float32\` literals + binary endian append/read + f-string specs
-    var f32_acc Float32 = 0.0
+    // Bidirectional narrow-float \`f32\` literals + binary endian append/read + f-string specs
+    var f32_acc f32 = 0.0
     f32_acc += 1.5
     assert f32_acc == 1.5
     var raw = Bytes.new(8)
     raw.push_u32_le(1069547520) // 1.5f32
-    let bits = raw.read_u32_le(0).as(Int)
-    let f = Float32.from_bits(bits).as(Float)
-    let sum_f = f + Float.parse_lossy("2.5")
-    let total = sum_f.as!(Int) + PRIME_LUT[2] // 4 + 5 = 9
+    let bits = raw.read_u32_le(0).as(int)
+    let f = f32.from_bits(bits).as(float)
+    let sum_f = f + float.parse_lossy("2.5")
+    let total = sum_f.as!(int) + PRIME_LUT[2] // 4 + 5 = 9
 
     print(f"{updated.display()} hex=0x{ptag:04x} picked={picked}/{fallback} comb={comb_opt}/{comb_list} enum={enum_sum} pop={pop_sum} slice={head_bytes.to_text()}/{cloned_text}/{tail_name} sum={sum_f:.2f}")
     total
@@ -650,14 +650,14 @@ pub fn main() int {
 // both are caught at compile time inside WebAssembly with ZERO Z3!
 
 pub record Inventory {
-    avail    Int
-    reserved Int
-    total    Int
+    avail    int
+    reserved int
+    total    int
     where avail >= 0 && reserved >= 0 && avail + reserved == total
 }
 
 impl Inventory {
-    pub fn reserve(inout self, qty Int)
+    pub fn reserve(inout self, qty int)
         requires qty > 0 && qty <= self.avail
         ensures self.reserved == old(self.reserved) + qty
         ensures self.avail == old(self.avail) - qty
@@ -666,7 +666,7 @@ impl Inventory {
         self.reserved += qty
     }
 
-    pub fn try_reserve(inout self, qty Int) Bool
+    pub fn try_reserve(inout self, qty int) bool
         requires qty > 0
     {
         if qty <= self.avail {
@@ -679,23 +679,23 @@ impl Inventory {
     }
 }
 
-@linear pub record Tx { id Int }
-@linear pub record FailedTx { id Int }
+@linear pub record Tx { id int }
+@linear pub record FailedTx { id int }
 pub enum TxStep { Continue(Tx), Failed(FailedTx) }
 
 impl Tx {
-    pub fn begin(id Int) Tx { Tx { id } }
-    pub fn exec(self, ok Bool) TxStep {
+    pub fn begin(id int) Tx { Tx { id } }
+    pub fn exec(self, ok bool) TxStep {
         if ok { TxStep.Continue(self) } else { TxStep.Failed(FailedTx { id = self.id }) }
     }
-    pub fn commit(self) Int { self.id }
+    pub fn commit(self) int { self.id }
 }
 
 impl FailedTx {
-    pub fn rollback(self) Int { -1 }
+    pub fn rollback(self) int { -1 }
 }
 
-pub fn run_tx(ok Bool) Int {
+pub fn run_tx(ok bool) int {
     let tx = Tx.begin(7)
     match tx.exec(ok) {
         TxStep.Continue(next) => next.commit()
@@ -703,7 +703,7 @@ pub fn run_tx(ok Bool) Int {
     }
 }
 
-pub fn main() Int {
+pub fn main() int {
     var inv = Inventory { avail = 500, reserved = 0, total = 500 }
     inv.reserve(120)
     let ok2 = inv.try_reserve(80)

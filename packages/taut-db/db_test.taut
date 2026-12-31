@@ -382,13 +382,23 @@ fn test_postgres_all_15_oids_binary_and_text_codecs() {
     }
 
     // 1. BOOL
-    let b_bin = match pg_encode_value_binary(PgValue.PgBool(true)) { Some(b) => b None => { assert false; Bytes.new(0) } }
+    let b_bin = match pg_encode_value_binary(PgValue.PgBool(true)) {
+        Some(b) => b None => {
+            assert false
+            Bytes.new(0)
+        }
+    }
     assert b_bin.len() == 1 && b_bin[0] == 1u8
     assert match pg_decode_value_binary(PgOid.OidBool, b_bin) { Ok(PgValue.PgBool(v)) => v _ => false }
     assert match pg_decode_value_text(PgOid.OidBool, "f") { Ok(PgValue.PgBool(v)) => !v _ => false }
 
     // 2. BYTEA (with embedded NUL)
-    let ba_bin = match pg_encode_value_binary(PgValue.PgBytea(raw_bin)) { Some(b) => b None => { assert false; Bytes.new(0) } }
+    let ba_bin = match pg_encode_value_binary(PgValue.PgBytea(raw_bin)) {
+        Some(b) => b None => {
+            assert false
+            Bytes.new(0)
+        }
+    }
     assert match pg_decode_value_binary(PgOid.OidBytea, ba_bin) {
         Ok(PgValue.PgBytea(got)) => got.len() == 4 && got[0] == 0xDEu8 && got[1] == 0x00u8 && got[3] == 0xBEu8
         _ => false
@@ -401,29 +411,59 @@ fn test_postgres_all_15_oids_binary_and_text_codecs() {
     }
 
     // 3. INT2 / INT4 / INT8 (negative values test two's-complement big-endian round-trip!)
-    let i2_bin = match pg_encode_value_binary(PgValue.PgInt2(-1234i16)) { Some(b) => b None => { assert false; Bytes.new(0) } }
+    let i2_bin = match pg_encode_value_binary(PgValue.PgInt2(-1234i16)) {
+        Some(b) => b None => {
+            assert false
+            Bytes.new(0)
+        }
+    }
     assert match pg_decode_value_binary(PgOid.OidInt2, i2_bin) { Ok(PgValue.PgInt2(v)) => v == -1234i16 _ => false }
     assert match pg_decode_value_text(PgOid.OidInt2, "-1234") { Ok(PgValue.PgInt2(v)) => v == -1234i16 _ => false }
 
-    let i4_bin = match pg_encode_value_binary(PgValue.PgInt4(-987654i32)) { Some(b) => b None => { assert false; Bytes.new(0) } }
+    let i4_bin = match pg_encode_value_binary(PgValue.PgInt4(-987654i32)) {
+        Some(b) => b None => {
+            assert false
+            Bytes.new(0)
+        }
+    }
     assert match pg_decode_value_binary(PgOid.OidInt4, i4_bin) { Ok(PgValue.PgInt4(v)) => v == -987654i32 _ => false }
     assert match pg_decode_value_text(PgOid.OidInt4, "-987654") { Ok(PgValue.PgInt4(v)) => v == -987654i32 _ => false }
 
-    let i8_bin = match pg_encode_value_binary(PgValue.PgInt8(-123456789012345)) { Some(b) => b None => { assert false; Bytes.new(0) } }
+    let i8_bin = match pg_encode_value_binary(PgValue.PgInt8(-123456789012345)) {
+        Some(b) => b None => {
+            assert false
+            Bytes.new(0)
+        }
+    }
     assert match pg_decode_value_binary(PgOid.OidInt8, i8_bin) { Ok(PgValue.PgInt8(v)) => v == -123456789012345 _ => false }
     assert match pg_decode_value_text(PgOid.OidInt8, "-123456789012345") { Ok(PgValue.PgInt8(v)) => v == -123456789012345 _ => false }
 
     // 4. FLOAT4 / FLOAT8
     let f4_val f32 = 3.5
-    let f4_bin = match pg_encode_value_binary(PgValue.PgFloat4(f4_val)) { Some(b) => b None => { assert false; Bytes.new(0) } }
+    let f4_bin = match pg_encode_value_binary(PgValue.PgFloat4(f4_val)) {
+        Some(b) => b None => {
+            assert false
+            Bytes.new(0)
+        }
+    }
     assert match pg_decode_value_binary(PgOid.OidFloat4, f4_bin) { Ok(PgValue.PgFloat4(v)) => v == f4_val _ => false }
-    let f8_bin = match pg_encode_value_binary(PgValue.PgFloat8(-42.25)) { Some(b) => b None => { assert false; Bytes.new(0) } }
+    let f8_bin = match pg_encode_value_binary(PgValue.PgFloat8(-42.25)) {
+        Some(b) => b None => {
+            assert false
+            Bytes.new(0)
+        }
+    }
     assert match pg_decode_value_binary(PgOid.OidFloat8, f8_bin) { Ok(PgValue.PgFloat8(v)) => v == -42.25 _ => false }
 
     // 5. TEXT / VARCHAR / JSON / JSONB (JSONB binary has 0x01 version header!)
     assert match pg_decode_value_binary(PgOid.OidVarchar, text_to_bytes("abc")) { Ok(PgValue.PgText(s)) => s == "abc" _ => false }
     assert match pg_decode_value_binary(PgOid.OidJson, text_to_bytes("{\"k\":1}")) { Ok(PgValue.PgJson(s)) => s == "{\"k\":1}" _ => false }
-    let jb_bin = match pg_encode_value_binary(PgValue.PgJsonb("{\"ok\":true}")) { Some(b) => b None => { assert false; Bytes.new(0) } }
+    let jb_bin = match pg_encode_value_binary(PgValue.PgJsonb("{\"ok\":true}")) {
+        Some(b) => b None => {
+            assert false
+            Bytes.new(0)
+        }
+    }
     assert jb_bin[0] == 1u8
     assert match pg_decode_value_binary(PgOid.OidJsonb, jb_bin) { Ok(PgValue.PgJsonb(s)) => s == "{\"ok\":true}" _ => false }
     // Bad JSONB version byte (2u8) rejected fail-closed!
@@ -434,14 +474,34 @@ fn test_postgres_all_15_oids_binary_and_text_codecs() {
     assert match pg_decode_value_binary(PgOid.OidJsonb, bad_jb) { Err(_) => true Ok(_) => false }
 
     // 6. DATE / TIMESTAMP / TIMESTAMPTZ / UUID
-    let d_pg = match pg_parse_date("2026-12-16") { Ok(d) => d Err(_) => { assert false; 0i32 } }
+    let d_pg = match pg_parse_date("2026-12-16") {
+        Ok(d) => d Err(_) => {
+            assert false
+            0i32
+        }
+    }
     assert pg_format_date(d_pg) == "2026-12-16"
-    let d_bin = match pg_encode_value_binary(PgValue.PgDate(d_pg)) { Some(b) => b None => { assert false; Bytes.new(0) } }
+    let d_bin = match pg_encode_value_binary(PgValue.PgDate(d_pg)) {
+        Some(b) => b None => {
+            assert false
+            Bytes.new(0)
+        }
+    }
     assert match pg_decode_value_binary(PgOid.OidDate, d_bin) { Ok(PgValue.PgDate(v)) => v == d_pg _ => false }
 
-    let ts_bin = match pg_encode_value_binary(PgValue.PgTimestamp(850752000000000)) { Some(b) => b None => { assert false; Bytes.new(0) } }
+    let ts_bin = match pg_encode_value_binary(PgValue.PgTimestamp(850752000000000)) {
+        Some(b) => b None => {
+            assert false
+            Bytes.new(0)
+        }
+    }
     assert match pg_decode_value_binary(PgOid.OidTimestamp, ts_bin) { Ok(PgValue.PgTimestamp(v)) => v == 850752000000000 _ => false }
-    let tstz_bin = match pg_encode_value_binary(PgValue.PgTimestamptz(850752000000001)) { Some(b) => b None => { assert false; Bytes.new(0) } }
+    let tstz_bin = match pg_encode_value_binary(PgValue.PgTimestamptz(850752000000001)) {
+        Some(b) => b None => {
+            assert false
+            Bytes.new(0)
+        }
+    }
     assert match pg_decode_value_binary(PgOid.OidTimestamptz, tstz_bin) { Ok(PgValue.PgTimestamptz(v)) => v == 850752000000001 _ => false }
 
     // PG-4: Standard PostgreSQL text TIMESTAMP / TIMESTAMPTZ decoder + encoder round-trip
@@ -468,7 +528,12 @@ fn test_postgres_all_15_oids_binary_and_text_codecs() {
     // Numeric fallback still accepted
     assert match pg_decode_value_text(PgOid.OidTimestamp, "850752000000000") { Ok(PgValue.PgTimestamp(v)) => v == 850752000000000 _ => false }
 
-    let u_bin = match pg_encode_value_binary(PgValue.PgUuid(uuid_raw)) { Some(b) => b None => { assert false; Bytes.new(0) } }
+    let u_bin = match pg_encode_value_binary(PgValue.PgUuid(uuid_raw)) {
+        Some(b) => b None => {
+            assert false
+            Bytes.new(0)
+        }
+    }
     assert u_bin.len() == 16
     assert match pg_decode_value_binary(PgOid.OidUuid, u_bin) {
         Ok(PgValue.PgUuid(got)) => got.len() == 16 && got[0] == 0x55u8 && got[15] == 0x00u8
@@ -979,7 +1044,7 @@ fn test_db_pool_contention_timeout_health_eviction_and_linear_lease() {
     let cfg = PoolConfig.new(PoolCapacity.from(2), AcquireTimeoutMs.from(500))
     let pool = DbPool[int].new(
         cfg,
-        || { Ok(next_id.fetch_add(1, sync.ORDER_SEQ_CST) + 1) },
+            || { Ok(next_id.fetch_add(1, sync.ORDER_SEQ_CST) + 1) },
         |id| id != poison_id.load(sync.ORDER_ACQUIRE),
         |_id| {
             discard closed_cnt.fetch_add(1, sync.ORDER_SEQ_CST)
@@ -1103,7 +1168,7 @@ fn test_db_pool_r1_p1_reentrant_health_check_and_slow_factory_timeout() {
     let pool_box Channel[DbPool[int]] = chan_bounded(1)
     let p1 = DbPool[int].new(
         p_cfg,
-        || { Ok(id_gen.fetch_add(1, sync.ORDER_SEQ_CST) + 1) },
+            || { Ok(id_gen.fetch_add(1, sync.ORDER_SEQ_CST) + 1) },
         |cid| {
             match pool_box.try_recv() {
                 Some(live_pool) => {
@@ -1157,7 +1222,7 @@ fn test_db_pool_r1_p1_reentrant_health_check_and_slow_factory_timeout() {
     let late_closed = AtomicInt.new(0)
     let p2 = DbPool[int].new(
         PoolConfig.new(PoolCapacity.from(1), AcquireTimeoutMs.from(20)),
-        || {
+            || {
             sync.sleep_ms(55)
             Ok(777)
         },

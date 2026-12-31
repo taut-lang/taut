@@ -318,9 +318,9 @@ impl L0Verifier {
             syntax.ExprKind.ExBinary => {
                 if !en.bin_op.match(
                     syntax.BinOpKind.BinAdd | syntax.BinOpKind.BinSub | syntax.BinOpKind.BinMul
-                    | syntax.BinOpKind.BinDiv | syntax.BinOpKind.BinRem
-                    | syntax.BinOpKind.BinBitAnd | syntax.BinOpKind.BinBitOr | syntax.BinOpKind.BinBitXor
-                    | syntax.BinOpKind.BinShl | syntax.BinOpKind.BinShr
+                        | syntax.BinOpKind.BinDiv | syntax.BinOpKind.BinRem
+                        | syntax.BinOpKind.BinBitAnd | syntax.BinOpKind.BinBitOr | syntax.BinOpKind.BinBitXor
+                        | syntax.BinOpKind.BinShl | syntax.BinOpKind.BinShr
                 ) {
                     return ""
                 }
@@ -848,9 +848,9 @@ impl L0Verifier {
         if en.kind.tag() == syntax.ExprKind.ExBinary.tag() {
             if en.bin_op.match(
                 syntax.BinOpKind.BinAdd | syntax.BinOpKind.BinSub | syntax.BinOpKind.BinMul
-                | syntax.BinOpKind.BinDiv | syntax.BinOpKind.BinRem
-                | syntax.BinOpKind.BinBitAnd | syntax.BinOpKind.BinBitOr | syntax.BinOpKind.BinBitXor
-                | syntax.BinOpKind.BinShl | syntax.BinOpKind.BinShr
+                    | syntax.BinOpKind.BinDiv | syntax.BinOpKind.BinRem
+                    | syntax.BinOpKind.BinBitAnd | syntax.BinOpKind.BinBitOr | syntax.BinOpKind.BinBitXor
+                    | syntax.BinOpKind.BinShl | syntax.BinOpKind.BinShr
             ) {
                 let ltid = self.infer_l0_ty_id_binds(arena, en.lhs, types, bind_names, bind_tys, v_inc(depth))
                 let rtid = self.infer_l0_ty_id_binds(arena, en.rhs, types, bind_names, bind_tys, v_inc(depth))
@@ -872,7 +872,7 @@ impl L0Verifier {
                 }
             } else if en.bin_op.match(
                 syntax.BinOpKind.BinLt | syntax.BinOpKind.BinLe | syntax.BinOpKind.BinGt | syntax.BinOpKind.BinGe
-                | syntax.BinOpKind.BinEq | syntax.BinOpKind.BinNe | syntax.BinOpKind.BinAnd | syntax.BinOpKind.BinOr
+                    | syntax.BinOpKind.BinEq | syntax.BinOpKind.BinNe | syntax.BinOpKind.BinAnd | syntax.BinOpKind.BinOr
             ) {
                 return types.ty_bool()
             }
@@ -1194,7 +1194,7 @@ impl L0Verifier {
                 Some(ln) => {
                     if ln.kind.tag() == syntax.ExprKind.ExMethodCall.tag()
                         && ((ln.text == "to_int" && ln.args.len() == 0)
-                        || ln.text.match("as_int" | "get_int" | "get_int_opt")) {
+                            || ln.text.match("as_int" | "get_int" | "get_int_opt")) {
                         let rt = types.get(
                             self.infer_l0_ty_id_binds(arena, ln.lhs, types, bind_names, bind_tys, v_inc(depth))
                         ).name
@@ -1274,7 +1274,8 @@ pure fn text_contains_word(s Text, word Text) bool {
     if slen <= 0 || word.is_empty() {
         return false
     }
-    var i = 0; var steps = 0
+    var i = 0
+    var steps = 0
     while i >= 0 && i < slen && steps < slen {
         steps = v_inc(steps)
         if is_ascii_ident_byte(s.byte_at(i)) {

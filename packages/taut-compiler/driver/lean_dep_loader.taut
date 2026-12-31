@@ -380,7 +380,7 @@ impl LeanDepDiskLoader {
             if has_lean && !has_std_proof {
                 return Err(
                     "error[E0750] " ++ lf.path ++ ": `import " ++ lean_raw
-                    ++ "` requires `import std.proof` in the same file"
+                        ++ "` requires `import std.proof` in the same file"
                 )
             }
             Ok(true)

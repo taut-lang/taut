@@ -60,7 +60,7 @@ pub record ClusterUpgradeState {
     allow_premature_cutover    bool
     allow_split_brain          bool
     allow_post_commit_rollback bool
-    where 0 <= phase && phase <= 3
+        where 0 <= phase && phase <= 3
         && 1 <= epoch && epoch <= 2
         && 1 <= last_committed_epoch && last_committed_epoch <= 2
         && 1 <= write_wire_ver && write_wire_ver <= 2
@@ -151,8 +151,8 @@ impl ClusterUpgradeState {
 
     pub pure fn all_nodes_can_decode_active_wire(self) bool
         ensures result == (self.write_wire_ver <= self.n0_ver
-        && self.write_wire_ver <= self.n1_ver
-        && self.write_wire_ver <= self.n2_ver)
+            && self.write_wire_ver <= self.n1_ver
+            && self.write_wire_ver <= self.n2_ver)
     {
         node_can_decode_wire(self.n0_ver, self.write_wire_ver)
             && node_can_decode_wire(self.n1_ver, self.write_wire_ver)
@@ -597,11 +597,11 @@ pub pure fn inv_monotonic_after_commit(s ClusterUpgradeState) bool
 {
     if !s.rollback_after_commit_bug
         && (!s.committed || (s.epoch >= 2
-            && s.epoch >= s.last_committed_epoch
-            && s.write_wire_ver == 2
-            && s.n0_ver == 2
-            && s.n1_ver == 2
-            && s.n2_ver == 2))
+                && s.epoch >= s.last_committed_epoch
+                && s.write_wire_ver == 2
+                && s.n0_ver == 2
+                && s.n1_ver == 2
+                && s.n2_ver == 2))
     {
         true
     } else {
@@ -740,7 +740,7 @@ pub record BackfillUpgradeState {
     stale_read_bug      bool
     allow_early_contract bool
     allow_stale_canary  bool
-    where 0 <= phase && phase <= 3
+        where 0 <= phase && phase <= 3
         && 1 <= v1_rows && v1_rows <= 2
         && 0 <= v2_rows && v2_rows <= 2
 }

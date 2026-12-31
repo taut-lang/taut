@@ -446,10 +446,10 @@ fn test_spec_jit_live_multithousand_state_benchmark_and_parity() {
     let ref_sps = (rep.states_explored * 1000000) / ref_us
     io.println(
         "[BENCH] Grid3D(4096 states, " ++ text.from_int(rep.transitions_explored) ++ " trans): "
-        ++ "Spec-JIT exec=" ++ text.from_int(jit_us) ++ "us (compile=" ++ text.from_int(rep.jit_compile_us) ++ "us, "
-        ++ text.from_int(jit_sps) ++ " st/s) | "
-        ++ "FlatBytecode=" ++ text.from_int(bc_us) ++ "us (" ++ text.from_int(bc_sps) ++ " st/s) | "
-        ++ "RefInterp=" ++ text.from_int(ref_us) ++ "us (" ++ text.from_int(ref_sps) ++ " st/s) | "
-        ++ "sha256=" ++ rep.state_space_sha256
+            ++ "Spec-JIT exec=" ++ text.from_int(jit_us) ++ "us (compile=" ++ text.from_int(rep.jit_compile_us) ++ "us, "
+            ++ text.from_int(jit_sps) ++ " st/s) | "
+            ++ "FlatBytecode=" ++ text.from_int(bc_us) ++ "us (" ++ text.from_int(bc_sps) ++ " st/s) | "
+            ++ "RefInterp=" ++ text.from_int(ref_us) ++ "us (" ++ text.from_int(ref_sps) ++ " st/s) | "
+            ++ "sha256=" ++ rep.state_space_sha256
     )
 }

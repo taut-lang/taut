@@ -129,7 +129,7 @@ pub record FragVerifySummary {
     pub theorems_checked   int
     pub axioms_checked     int
     pub transitive_axioms  List[Text]
-    where decls_checked >= 0 && inductives_checked >= 0 && defs_checked >= 0
+        where decls_checked >= 0 && inductives_checked >= 0 && defs_checked >= 0
         && theorems_checked >= 0 && axioms_checked >= 0
 }
 
@@ -278,11 +278,11 @@ impl FragBatchReport {
         if self.is_dir {
             b.push(
                 "taut-kernel verify-fragment [" ++ CIC_FRAGMENT_FORMAT ++ "] "
-                ++ text.from_int(self.total) ++ " fixture(s): "
-                ++ text.from_int(self.accepted) ++ " ACCEPTED, "
-                ++ text.from_int(self.rejected) ++ " REJECTED | parity="
-                ++ text.from_int(self.parity_matched) ++ "/" ++ text.from_int(self.total)
-                ++ (if self.all_parity_ok() { " PASS\n" } else { " FAIL\n" })
+                    ++ text.from_int(self.total) ++ " fixture(s): "
+                    ++ text.from_int(self.accepted) ++ " ACCEPTED, "
+                    ++ text.from_int(self.rejected) ++ " REJECTED | parity="
+                    ++ text.from_int(self.parity_matched) ++ "/" ++ text.from_int(self.total)
+                    ++ (if self.all_parity_ok() { " PASS\n" } else { " FAIL\n" })
             )
         }
         var i = 0
@@ -602,7 +602,7 @@ pure fn frag_reject_reflexive_or_nested_field(
                     return Err(FragError.new(
                             FragErrKind.FragOutOfFragment,
                             "reflexive (higher-order recursive) inductive `" ++ ind_name
-                            ++ "` is outside taut-cic-fragment-v1"
+                                ++ "` is outside taut-cic-fragment-v1"
                     ))
                 }
             }
@@ -620,7 +620,7 @@ pure fn frag_reject_reflexive_or_nested_field(
                             return Err(FragError.new(
                                     FragErrKind.FragOutOfFragment,
                                     "nested inductive `" ++ ind_name ++ "` under `" ++ hnm
-                                    ++ "` is outside taut-cic-fragment-v1"
+                                        ++ "` is outside taut-cic-fragment-v1"
                             ))
                         }
                     }

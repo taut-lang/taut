@@ -48,18 +48,18 @@ pure fn build_e2e_op64_wide20_source() Text {
     while f <= 19 {
         tb.push("    pub f")
         tb.push_int(f)
-        tb.push(" Int\n")
+        tb.push(" int\n")
         f = d_inc(f)
     }
     tb.push("}\n\n")
     tb.push(
         "pub pure fn trans_op(x Op64, y Op64, z Op64) bool\n"
-        ++ "    requires x == y\n"
-        ++ "    requires y == z\n"
-        ++ "    ensures result == true\n"
-        ++ "{\n"
-        ++ "    x == z\n"
-        ++ "}\n"
+            ++ "    requires x == y\n"
+            ++ "    requires y == z\n"
+            ++ "    ensures result == true\n"
+            ++ "{\n"
+            ++ "    x == z\n"
+            ++ "}\n"
     )
     tb.finish()
 }

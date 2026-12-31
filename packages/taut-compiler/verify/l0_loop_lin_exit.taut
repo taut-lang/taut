@@ -498,8 +498,8 @@ pub pure fn is_pure_val_intrinsic_name(callee_nm Text, has_inout List[Text]) boo
 {
     let ok = !sorted_text_contains(has_inout, callee_nm) && callee_nm.match(
         "push" | "bytes_push" | "bytes_len" | "bytes_get" | "byte_at" | "slice_len" | "slice_get"
-        | "str_len" | "str_slice" | "list_filled" | "list_pop_shrink" | "list_clear" | "list_extend"
-        | "wrapping_add" | "wrapping_sub" | "wrapping_mul" | "wrapping_neg"
+            | "str_len" | "str_slice" | "list_filled" | "list_pop_shrink" | "list_clear" | "list_extend"
+            | "wrapping_add" | "wrapping_sub" | "wrapping_mul" | "wrapping_neg"
     )
     if callee_nm.len() == 0 { false } else { ok }
 }
@@ -706,7 +706,7 @@ pure fn seed_if_branch_linear_rel_le(
     }
     let en = match arena_get_expr(arena, eff_eid) { Some(n) => n, None => { return } }
     let is_one_arg_call = (en.kind.tag() == syntax.ExprKind.ExCall.tag()
-        || en.kind.tag() == syntax.ExprKind.ExMethodCall.tag()) && en.args.len() == 1
+            || en.kind.tag() == syntax.ExprKind.ExMethodCall.tag()) && en.args.len() == 1
     if !is_one_arg_call || en.args.len() != 1 { return }
     let fn_nm = if en.kind.tag() == syntax.ExprKind.ExMethodCall.tag() {
         en.text
@@ -804,7 +804,10 @@ pure fn seed_record_field_len_lin_facts(
         var acc = LinExpr.constant(f.const_val)
         var ti = 0
         while ti < f.terms.len() {
-            let tn = if f.terms[ti].name == src_lk { hit = true; dst_lk } else { f.terms[ti].name }
+            let tn = if f.terms[ti].name == src_lk {
+                hit = true
+                dst_lk
+            } else { f.terms[ti].name }
             match acc.add(LinExpr { const_val = 0, terms = [LinTerm { name = tn, coeff = f.terms[ti].coeff }] }) {
                 Some(next) => { acc = next }
                 None => {

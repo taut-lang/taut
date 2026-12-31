@@ -92,7 +92,7 @@ pub record FieldLayout {
     offset int
     size   int
     align  int
-    where offset >= 0 && size >= 0 && align >= 1 && (align == 1 || align == 2 || align == 4 || align == 8)
+        where offset >= 0 && size >= 0 && align >= 1 && (align == 1 || align == 2 || align == 4 || align == 8)
 }
 
 /// Computed C-ABI byte layout for a complete struct.
@@ -100,7 +100,7 @@ pub record StructLayout {
     size   int
     align  int
     fields List[FieldLayout]
-    where size >= 0 && align >= 1 && (align == 1 || align == 2 || align == 4 || align == 8)
+        where size >= 0 && align >= 1 && (align == 1 || align == 2 || align == 4 || align == 8)
 }
 
 // =========================================================================

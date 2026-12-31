@@ -1033,11 +1033,13 @@ impl FrameAnalyzer {
             iter = v_inc(iter)
         }
         if !converged {
-            var si = 0; let n_s = len(self.summaries)
+            var si = 0
+            let n_s = len(self.summaries)
             while si < n_s && si < len(self.summaries) {
                 self.summaries[si].reads_global = true
                 self.summaries[si].writes_global = true
-                var pi = 0; let n_sp = len(self.summaries[si].params)
+                var pi = 0
+                let n_sp = len(self.summaries[si].params)
                 while pi < n_sp && pi < len(self.summaries[si].params) {
                     discard self.summaries[si].params[pi].reads.set_all()
                     if self.summaries[si].params[pi].is_inout {
@@ -1049,7 +1051,8 @@ impl FrameAnalyzer {
                 si = v_inc(si)
             }
         }
-        var si = 0; let n_s2 = len(self.summaries)
+        var si = 0
+        let n_s2 = len(self.summaries)
         while si < n_s2 && si < len(self.summaries) && si < len(self.fns) {
             self.summaries[si].finalize(self.fns[si].param_tys)
             si = v_inc(si)

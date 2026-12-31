@@ -274,37 +274,37 @@ impl McDiffEquivOracle {
         if flat_out.verdict.tag() != ref_out.verdict.tag() {
             return Some(
                 "verdict mismatch: flat=" ++ flat_out.verdict.label()
-                ++ " vs interp=" ++ ref_out.verdict.label()
+                    ++ " vs interp=" ++ ref_out.verdict.label()
             )
         }
         if flat_out.graph.states_explored != ref_out.graph.states_explored {
             return Some(
                 "states_explored mismatch: flat=" ++ text.from_int(flat_out.graph.states_explored)
-                ++ " vs interp=" ++ text.from_int(ref_out.graph.states_explored)
+                    ++ " vs interp=" ++ text.from_int(ref_out.graph.states_explored)
             )
         }
         if flat_out.graph.transitions_explored != ref_out.graph.transitions_explored {
             return Some(
                 "transitions_explored mismatch: flat=" ++ text.from_int(flat_out.graph.transitions_explored)
-                ++ " vs interp=" ++ text.from_int(ref_out.graph.transitions_explored)
+                    ++ " vs interp=" ++ text.from_int(ref_out.graph.transitions_explored)
             )
         }
         if flat_out.graph.max_depth_reached != ref_out.graph.max_depth_reached {
             return Some(
                 "max_depth_reached mismatch: flat=" ++ text.from_int(flat_out.graph.max_depth_reached)
-                ++ " vs interp=" ++ text.from_int(ref_out.graph.max_depth_reached)
+                    ++ " vs interp=" ++ text.from_int(ref_out.graph.max_depth_reached)
             )
         }
         if flat_out.graph.dedup_hits != ref_out.graph.dedup_hits {
             return Some(
                 "dedup_hits mismatch: flat=" ++ text.from_int(flat_out.graph.dedup_hits)
-                ++ " vs interp=" ++ text.from_int(ref_out.graph.dedup_hits)
+                    ++ " vs interp=" ++ text.from_int(ref_out.graph.dedup_hits)
             )
         }
         if flat_out.graph.deadlock_states != ref_out.graph.deadlock_states {
             return Some(
                 "deadlock_states mismatch: flat=" ++ text.from_int(flat_out.graph.deadlock_states)
-                ++ " vs interp=" ++ text.from_int(ref_out.graph.deadlock_states)
+                    ++ " vs interp=" ++ text.from_int(ref_out.graph.deadlock_states)
             )
         }
         let flat_sha = flat_out.graph.compute_state_space_sha256()
@@ -344,8 +344,8 @@ impl McDiffEquivOracle {
                             if vf.states_formatted[si] != vr.states_formatted[si] {
                                 return Some(
                                     "counterexample formatted state mismatch at step " ++ text.from_int(si)
-                                    ++ ": flat=`" ++ vf.states_formatted[si]
-                                    ++ "` vs interp=`" ++ vr.states_formatted[si] ++ "`"
+                                        ++ ": flat=`" ++ vf.states_formatted[si]
+                                        ++ "` vs interp=`" ++ vr.states_formatted[si] ++ "`"
                                 )
                             }
                             si = si + 1

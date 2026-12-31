@@ -545,8 +545,8 @@ impl ApiEntry {
             params = []
             ret_ty = ""
             guarantees = ApiGuarantees.empty()
-            requires = []
-            ensures = []
+                requires = []
+                ensures = []
             is_linear = false
             is_ghost = false
             is_packed = false

@@ -411,16 +411,16 @@ impl GraphModule {
                     if sa.cols.raw() != sb.rows.raw() {
                         return Err(
                             "matmul shape mismatch on `"
-                            ++ nd.out_name
-                            ++ "`: ["
-                            ++ sa.rows.raw().to_text()
-                            ++ ","
-                            ++ sa.cols.raw().to_text()
-                            ++ "] @ ["
-                            ++ sb.rows.raw().to_text()
-                            ++ ","
-                            ++ sb.cols.raw().to_text()
-                            ++ "]"
+                                ++ nd.out_name
+                                ++ "`: ["
+                                ++ sa.rows.raw().to_text()
+                                ++ ","
+                                ++ sa.cols.raw().to_text()
+                                ++ "] @ ["
+                                ++ sb.rows.raw().to_text()
+                                ++ ","
+                                ++ sb.cols.raw().to_text()
+                                ++ "]"
                         )
                     }
                     TensorShape.row_major(sa.rows.raw(), sb.cols.raw(), sa.dtype)?
@@ -440,14 +440,14 @@ impl GraphModule {
                     if sw.cols.raw() != sx.cols.raw() || sw.rows.raw() != 1 {
                         return Err(
                             "norm weight shape mismatch on `"
-                            ++ nd.out_name
-                            ++ "`: expected [1,"
-                            ++ sx.cols.raw().to_text()
-                            ++ "], got ["
-                            ++ sw.rows.raw().to_text()
-                            ++ ","
-                            ++ sw.cols.raw().to_text()
-                            ++ "]"
+                                ++ nd.out_name
+                                ++ "`: expected [1,"
+                                ++ sx.cols.raw().to_text()
+                                ++ "], got ["
+                                ++ sw.rows.raw().to_text()
+                                ++ ","
+                                ++ sw.cols.raw().to_text()
+                                ++ "]"
                         )
                     }
                     sx
@@ -484,9 +484,9 @@ impl GraphModule {
                     if sq.cols.raw() % sk.cols.raw() != 0 {
                         return Err(
                             "gqa_attention q_dim "
-                            ++ sq.cols.raw().to_text()
-                            ++ " is not divisible by kv_dim "
-                            ++ sk.cols.raw().to_text()
+                                ++ sq.cols.raw().to_text()
+                                ++ " is not divisible by kv_dim "
+                                ++ sk.cols.raw().to_text()
                         )
                     }
                     if sk.cols.raw() <= 65536 {
@@ -583,11 +583,11 @@ impl GraphModule {
                     if nd.slice_start < 0 || nd.slice_end <= nd.slice_start || nd.slice_end > dim_len {
                         return Err(
                             "slice ["
-                            ++ nd.slice_start.to_text()
-                            ++ ".."
-                            ++ nd.slice_end.to_text()
-                            ++ ") out of bounds for dim "
-                            ++ dim_len.to_text()
+                                ++ nd.slice_start.to_text()
+                                ++ ".."
+                                ++ nd.slice_end.to_text()
+                                ++ ") out of bounds for dim "
+                                ++ dim_len.to_text()
                         )
                     }
                     let span = nd.slice_end - nd.slice_start

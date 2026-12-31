@@ -258,9 +258,9 @@ pub pure fn canonical_prim_type_name(name Text) Text {
 pub pure fn is_d90_lowercase_prim_name(name Text) bool {
     name.match(
         "int" | "i8" | "i16" | "i32" | "i64" | "isize"
-        | "u8" | "byte" | "u16" | "u32" | "u64" | "usize"
-        | "float" | "f16" | "bf16" | "f32" | "f64"
-        | "bool" | "char"
+            | "u8" | "byte" | "u16" | "u32" | "u64" | "usize"
+            | "float" | "f16" | "bf16" | "f32" | "f64"
+            | "bool" | "char"
     )
 }
 
@@ -288,8 +288,8 @@ impl MathMachineBarrierChecker {
                 Some(d) => {
                     if is_builtin_math_ghost_name(d.name)
                         && (d.kind.tag() == syntax.DeclKind.DkRecord.tag()
-                        || d.kind.tag() == syntax.DeclKind.DkEnum.tag()
-                        || d.kind.tag() == syntax.DeclKind.DkTypeAlias.tag())
+                            || d.kind.tag() == syntax.DeclKind.DkEnum.tag()
+                            || d.kind.tag() == syntax.DeclKind.DkTypeAlias.tag())
                         && !d.is_ghost && !d.is_proof && !attrs_has(d.attrs, "proof.inductive") {
                         if !list_has_text(out, d.name) {
                             out.push(d.name)
@@ -391,9 +391,9 @@ impl MathMachineBarrierChecker {
                                 diags.push(Diag.new(
                                         DiagCode.E0703,
                                         "0-byte mathematical ghost type `" ++ ann_mg
-                                        ++ "` cannot be bound in runtime variable `" ++ st.name ++ "` (D-90 Rule 4)",
+                                            ++ "` cannot be bound in runtime variable `" ++ st.name ++ "` (D-90 Rule 4)",
                                         "move `" ++ st.name
-                                        ++ "` inside a `ghost { ... }` / `proof { ... }` block or use a machine scalar (`int`, `u64`, `f64`)",
+                                            ++ "` inside a `ghost { ... }` / `proof { ... }` block or use a machine scalar (`int`, `u64`, `f64`)",
                                         st.span
                                 ))
                                 if !st.name.is_empty() && !list_has_text(cur_mvars, st.name) {
@@ -409,7 +409,7 @@ impl MathMachineBarrierChecker {
                                 diags.push(Diag.new(
                                         DiagCode.E0703,
                                         "mathematical ghost value cannot flow into runtime binding `" ++ st.name
-                                        ++ "` (D-90 Rule 4)",
+                                            ++ "` (D-90 Rule 4)",
                                         "keep `Nat`/`MathInt`/`Rat`/`Real`/`Prop` strictly inside `ghost`/`proof`/contract contexts",
                                         st.span
                                 ))
@@ -681,7 +681,7 @@ impl MathMachineBarrierChecker {
             diags.push(Diag.new(
                     DiagCode.E0703,
                     "runtime function `" ++ d.name ++ "` cannot return 0-byte mathematical ghost type `" ++ rmg
-                    ++ "` (D-90 Rule 4)",
+                        ++ "` (D-90 Rule 4)",
                     "mark `" ++ d.name ++ "` as `ghost fn` or `proof fn`, or return a machine scalar (`int`, `u64`, `f64`)",
                     d.span
             ))
@@ -696,7 +696,7 @@ impl MathMachineBarrierChecker {
                 diags.push(Diag.new(
                         DiagCode.E0703,
                         "runtime function `" ++ d.name ++ "` cannot take 0-byte mathematical ghost parameter `"
-                        ++ pm.name ++ " " ++ pmg ++ "` (D-90 Rule 4)",
+                            ++ pm.name ++ " " ++ pmg ++ "` (D-90 Rule 4)",
                         "mark `" ++ d.name ++ "` as `ghost fn` / `proof fn` or accept a bounded machine scalar",
                         pm.span
                 ))
@@ -771,8 +771,8 @@ impl MathMachineBarrierChecker {
                                     diags.push(Diag.new(
                                             DiagCode.E0703,
                                             "runtime enum `" ++ d.name ++ "." ++ v.name
-                                            ++ "` cannot carry 0-byte mathematical ghost payload `" ++ pmg
-                                            ++ "` (D-90 Rule 4)",
+                                                ++ "` cannot carry 0-byte mathematical ghost payload `" ++ pmg
+                                                ++ "` (D-90 Rule 4)",
                                             "mark the enum `ghost enum` or store a bounded machine scalar",
                                             v.span
                                     ))
@@ -792,8 +792,8 @@ impl MathMachineBarrierChecker {
                                         diags.push(Diag.new(
                                                 DiagCode.E0703,
                                                 "runtime enum `" ++ d.name ++ "." ++ v.name ++ "` field `" ++ vf.name
-                                                ++ "` cannot hold 0-byte mathematical ghost type `" ++ fmg
-                                                ++ "` (D-90 Rule 4)",
+                                                    ++ "` cannot hold 0-byte mathematical ghost type `" ++ fmg
+                                                    ++ "` (D-90 Rule 4)",
                                                 "mark field `ghost` or mark enum `ghost enum`",
                                                 vf.span
                                         ))
@@ -818,8 +818,8 @@ impl MathMachineBarrierChecker {
                                     diags.push(Diag.new(
                                             DiagCode.E0703,
                                             "runtime record `" ++ d.name ++ "` field `" ++ f.name
-                                            ++ "` cannot hold 0-byte mathematical ghost type `" ++ fmg
-                                            ++ "` (D-90 Rule 4)",
+                                                ++ "` cannot hold 0-byte mathematical ghost type `" ++ fmg
+                                                ++ "` (D-90 Rule 4)",
                                             "mark field `ghost " ++ f.name ++ " " ++ fmg ++ "` or mark record `ghost record`",
                                             f.span
                                     ))
@@ -864,8 +864,8 @@ impl Ty {
 pure fn is_d90_no_heap_prim_name(name Text) bool {
     canonical_prim_type_name(name).match(
         "Int" | "Int8" | "Int16" | "Int32" | "Int64" | "ISize" | "UInt8" | "UInt16" | "UInt32" | "UInt64"
-        | "USize" | "Byte" | "Bool" | "Char" | "Float" | "Float32" | "Float64" | "Float16" | "BFloat16"
-        | "Unit" | "Ptr" | "MutPtr" | "CStr" | "CVoid"
+            | "USize" | "Byte" | "Bool" | "Char" | "Float" | "Float32" | "Float64" | "Float16" | "BFloat16"
+            | "Unit" | "Ptr" | "MutPtr" | "CStr" | "CVoid"
     )
 }
 
@@ -945,8 +945,8 @@ impl Resolver {
                 }
                 if et_mg.tag() == MathGhostKind.MgReal.tag()
                     && (at_mg.tag() == MathGhostKind.MgNat.tag()
-                    || at_mg.tag() == MathGhostKind.MgMathInt.tag()
-                    || at_mg.tag() == MathGhostKind.MgRat.tag()) {
+                        || at_mg.tag() == MathGhostKind.MgMathInt.tag()
+                        || at_mg.tag() == MathGhostKind.MgRat.tag()) {
                     return true
                 }
             }
@@ -987,7 +987,7 @@ impl Resolver {
             || (rt_mg && (lt_mg || lt_info.is_int_scalar() || lhs_is_nonneg_lit))
         math_cmp_ok || (self.has_std_proof && (
                 (l_enum && lt_info.name == "Nat" && ((r_enum && rt_info.name == "Nat") || rhs_is_nonneg_lit))
-                || (r_enum && rt_info.name == "Nat" && ((l_enum && lt_info.name == "Nat") || lhs_is_nonneg_lit))
+                    || (r_enum && rt_info.name == "Nat" && ((l_enum && lt_info.name == "Nat") || lhs_is_nonneg_lit))
         ))
     }
 
@@ -1014,17 +1014,17 @@ impl Resolver {
         let rt_mg = rt_is_rec && is_builtin_math_ghost_name(rt_info.name)
         if is_math_arith_op
             && ((lt_nat && (rt_nat || rhs_is_unsuffixed_lit || rt_info.is_unsigned_int()))
-            || (rt_nat && (lt_nat || lhs_is_unsuffixed_lit || lt_info.is_unsigned_int()))) {
+                || (rt_nat && (lt_nat || lhs_is_unsuffixed_lit || lt_info.is_unsigned_int()))) {
             return self.types.lookup_named_type("Nat")
         }
         if is_math_arith_op
             && ((lt_mi && (rt_mi || rt_nat || rt_info.is_int_scalar() || rhs_is_unsuffixed_lit))
-            || (rt_mi && (lt_mi || lt_nat || lt_info.is_int_scalar() || lhs_is_unsuffixed_lit))) {
+                || (rt_mi && (lt_mi || lt_nat || lt_info.is_int_scalar() || lhs_is_unsuffixed_lit))) {
             return self.types.lookup_named_type("MathInt")
         }
         if is_math_arith_op
             && ((lt_rr && (rt_mg || rt_info.is_int_scalar() || rt_info.kind.is_float_scalar()))
-            || (rt_rr && (lt_mg || lt_info.is_int_scalar() || lt_info.kind.is_float_scalar()))) {
+                || (rt_rr && (lt_mg || lt_info.is_int_scalar() || lt_info.kind.is_float_scalar()))) {
             return self.types.lookup_named_type(if lt_info.name == "Real" || rt_info.name == "Real" { "Real" } else { "Rat" })
         }
         SemTypeId.from(0)

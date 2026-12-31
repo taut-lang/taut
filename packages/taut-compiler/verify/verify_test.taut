@@ -4393,7 +4393,8 @@ pub fn test_d82_slice2_container_view_list_bytes_map_and_lean4_export() {
     var ni = 0
     while ni < neg_e0414.len() {
         let rn = PureVerifier.check_source(neg_e0414[ni], false)
-        testing.assert_true(!rn.ok && rn.has_code(DiagCode.E0414), "D-82 S2 negative must refute with E0414"); ni = v_inc(ni)
+        testing.assert_true(!rn.ok && rn.has_code(DiagCode.E0414), "D-82 S2 negative must refute with E0414")
+        ni = v_inc(ni)
     }
     let neg_fc = [
         "pub fn f(inout xs List[int], c bool, a int, b int) ensures xs[old(len(xs))] == a { if c { xs.push(a) } else { xs.push(b) } }",
@@ -4403,7 +4404,8 @@ pub fn test_d82_slice2_container_view_list_bytes_map_and_lean4_export() {
     ni = 0
     while ni < neg_fc.len() {
         let rn = PureVerifier.check_source(neg_fc[ni], false)
-        testing.assert_true(!rn.ok && rn.clauses_proved == 0, "D-82 S2 unguarded negative must fail closed"); ni = v_inc(ni)
+        testing.assert_true(!rn.ok && rn.clauses_proved == 0, "D-82 S2 unguarded negative must fail closed")
+        ni = v_inc(ni)
     }
 
     // 4. Faithful `ensures`-to-Lean4 export: 2x push exports `+ (2 : Int)`, untranslatable/buggy fail closed (`Err`)!
@@ -7006,7 +7008,12 @@ pub pure fn color_code(c Color) int {
 """
     let r_pd = PureVerifier.check_source(pos_deny, false)
     testing.assert_true(r_pd.ok, "D-88 POS2: exhaustive match with @file(deny(wildcard_match)) must pass")
-    let parsed_pd = match syntax.Parser.parse_source(pos_deny) { Ok(p) => p, Err(_) => { testing.assert_true(false, "parse"); return } }
+    let parsed_pd = match syntax.Parser.parse_source(pos_deny) {
+        Ok(p) => p, Err(_) => {
+            testing.assert_true(false, "parse")
+            return
+        }
+    }
     let (norm_pd, nd_pd) = FileAttrNormalizer.normalize_parsed(parsed_pd)
     testing.assert_true(nd_pd.len() == 0, "D-88 POS2a: normalize_parsed produces 0 diags")
     let w_pd = collect_legacy_wrapping_warnings(norm_pd.arena, norm_pd.program)

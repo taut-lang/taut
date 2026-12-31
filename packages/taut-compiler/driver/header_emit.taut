@@ -171,7 +171,7 @@ impl CHeaderEmitter {
                 let arg = CHeaderEmitter.attr_first_arg_text(arena, attrs[i])
                 if arg.match(
                     "Int8" | "Int16" | "Int32" | "Int64" | "Int" | "UInt8" | "UInt16" | "UInt32" | "UInt64"
-                    | "i8" | "i16" | "i32" | "i64" | "int" | "u8" | "byte" | "u16" | "u32" | "u64"
+                        | "i8" | "i16" | "i32" | "i64" | "int" | "u8" | "byte" | "u16" | "u32" | "u64"
                 ) {
                     return arg
                 }

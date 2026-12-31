@@ -230,8 +230,8 @@ fn test_scheme_a_smt_and_lean4_parity_all_five_container_types() {
                     testing.assert_true(bd.spec_lean.contains("((xs).length : Int)"), "Lean4 term ((xs).length : Int) for " ++ ty_str)
                     testing.assert_true(
                         bd.obligations.len() == 1 && bp.obligations.len() == 1
-                        && bd.obligations[0].kernel_steps_json == bp.obligations[0].kernel_steps_json
-                        && bd.obligations[0].kernel_steps_json.contains("\"farkas_unsat\""),
+                            && bd.obligations[0].kernel_steps_json == bp.obligations[0].kernel_steps_json
+                            && bd.obligations[0].kernel_steps_json.contains("\"farkas_unsat\""),
                         "Lean4 Farkas kernel cert parity for " ++ ty_str
                     )
                     if is_fixed {
@@ -260,7 +260,7 @@ fn test_scheme_a_smt_and_lean4_parity_all_five_container_types() {
                 testing.assert_true(bd.spec_lean == bp.spec_lean, "[Int; 8] exact Lean4 parity")
                 testing.assert_true(
                     bd.obligations.len() == 1
-                    && bd.obligations[0].kernel_steps_json == bp.obligations[0].kernel_steps_json,
+                        && bd.obligations[0].kernel_steps_json == bp.obligations[0].kernel_steps_json,
                     "[Int; 8] exact Farkas cert parity"
                 )
             }

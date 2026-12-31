@@ -321,7 +321,7 @@ impl L0Verifier {
             if !l_nn || !r_nn {
                 return Err(
                     "IEEE-754 float equality `" ++ l_txt ++ " == " ++ r_txt
-                    ++ "` is NOT reflexive (`NaN == NaN` is false, D-80); require `!x.is_nan()` or `Finite[Float]`"
+                        ++ "` is NOT reflexive (`NaN == NaN` is false, D-80); require `!x.is_nan()` or `Finite[Float]`"
                 )
             }
         }
@@ -330,7 +330,7 @@ impl L0Verifier {
         if l_nr || r_nr {
             return Err(
                 "equality `" ++ l_txt ++ " == " ++ r_txt
-                ++ "` is not reflexive for IEEE-754 Float (`NaN == NaN` is false) or non-`Eq` `PartialEq` type (D-80)"
+                    ++ "` is not reflexive for IEEE-754 Float (`NaN == NaN` is false) or non-`Eq` `PartialEq` type (D-80)"
             )
         }
         Ok(true)
@@ -1106,8 +1106,8 @@ impl L0Verifier {
         }
         Err(
             "`bv()` could not build a bitvector bounds certificate for `"
-            ++ syntax.SyntaxFmt.expr_to_text(arena, lhs_eid) ++ " == "
-            ++ syntax.SyntaxFmt.expr_to_text(arena, rhs_eid) ++ "`"
+                ++ syntax.SyntaxFmt.expr_to_text(arena, lhs_eid) ++ " == "
+                ++ syntax.SyntaxFmt.expr_to_text(arena, rhs_eid) ++ "`"
         )
     }
 
@@ -1180,7 +1180,7 @@ impl L0Verifier {
                 if rchk.status.tag() != ClauseStatus.Proved.tag() {
                     return Err(
                         "lemma `" ++ cname ++ "` precondition `"
-                        ++ syntax.SyntaxFmt.expr_to_text(arena, fd.clauses[ci]) ++ "` not proved at call site"
+                            ++ syntax.SyntaxFmt.expr_to_text(arena, fd.clauses[ci]) ++ "` not proved at call site"
                     )
                 }
             }

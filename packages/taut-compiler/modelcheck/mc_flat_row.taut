@@ -497,7 +497,7 @@ impl FlatStateLayout {
                 }
                 if leaf.match(
                     "Text" | "Bytes" | "Float" | "Float32" | "Float64" | "Float16" | "BFloat16"
-                    | "float" | "f32" | "f64" | "f16" | "bf16" | "List" | "Map" | "Set" | "Option" | "Result"
+                        | "float" | "f32" | "f64" | "f16" | "bf16" | "List" | "Map" | "Set" | "Option" | "Result"
                 ) {
                     return Err(FlatIneligibleReason.IrDynamicHeapField)
                 }

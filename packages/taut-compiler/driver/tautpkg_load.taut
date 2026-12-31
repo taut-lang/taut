@@ -599,14 +599,14 @@ impl TautPkgStdManager {
                 } else {
                     io.println(
                         "TAUTPKG v" ++ text.from_int(h.policy.abi_ver.raw())
-                        ++ " OK: " ++ h.pkg_name
-                        ++ " (target=" ++ h.policy.target_triple
-                        ++ ", opt=" ++ h.policy.opt_level.cli_name()
-                        ++ ", proof=" ++ h.proof_status.label()
-                        ++ ", syms=" ++ text.from_int(b.pub_sigs.symbol_table.len())
-                        ++ ", kbc=" ++ text.from_int(b.kbc_obj.kbc_bytes.len()) ++ "B"
-                        ++ ", obj=" ++ text.from_int(b.kbc_obj.obj_bytes.len()) ++ "B"
-                        ++ ", deps=" ++ text.from_int(b.dep_manifest.deps.len()) ++ ")"
+                            ++ " OK: " ++ h.pkg_name
+                            ++ " (target=" ++ h.policy.target_triple
+                            ++ ", opt=" ++ h.policy.opt_level.cli_name()
+                            ++ ", proof=" ++ h.proof_status.label()
+                            ++ ", syms=" ++ text.from_int(b.pub_sigs.symbol_table.len())
+                            ++ ", kbc=" ++ text.from_int(b.kbc_obj.kbc_bytes.len()) ++ "B"
+                            ++ ", obj=" ++ text.from_int(b.kbc_obj.obj_bytes.len()) ++ "B"
+                            ++ ", deps=" ++ text.from_int(b.dep_manifest.deps.len()) ++ ")"
                     )
                 }
                 0
@@ -679,15 +679,18 @@ impl TautPkgStdManager {
             } else if a == "--std" {
                 let ni = d_inc(i)
                 if ni >= args.len() { return Err("error: `--std` requires <dir>") }
-                i = ni; std_ov = args[ni]
+                i = ni
+                std_ov = args[ni]
             } else if a.match("--out-dir" | "--tautpkg-dir" | "-o") {
                 let ni = d_inc(i)
                 if ni >= args.len() { return Err("error: `" ++ a ++ "` requires <dir>") }
-                i = ni; out_dir = args[ni]
+                i = ni
+                out_dir = args[ni]
             } else if a == "--cache-dir" {
                 let ni = d_inc(i)
                 if ni >= args.len() { return Err("error: `--cache-dir` requires <dir>") }
-                i = ni; opts.cache_dir = args[ni]
+                i = ni
+                opts.cache_dir = args[ni]
             } else if a == "--opt" {
                 let ni = d_inc(i)
                 if ni >= args.len() { return Err("error: `--opt` requires <level>") }
@@ -699,7 +702,8 @@ impl TautPkgStdManager {
             } else if a == "--target" {
                 let ni = d_inc(i)
                 if ni >= args.len() { return Err("error: `--target` requires <triple>") }
-                i = ni; opts.target_override = args[ni]
+                i = ni
+                opts.target_override = args[ni]
             } else if a == "--jobs" || a == "-j" {
                 let ni = d_inc(i)
                 if ni >= args.len() { return Err("error: `" ++ a ++ "` requires <N>") }

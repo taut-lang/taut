@@ -775,7 +775,7 @@ impl SafetyChecker {
         let recv_is_lin_ghost = self.expr_is_linear_ghost_token(arena, en.lhs, hir, env)
         let recv_lin_ghost_method_ok = recv_is_lin_ghost && match m_opt {
             Some(m) => !m_is_ghost && (types.get(m.ret_ty).kind.tag() == TyKind.TyUnit.tag()
-                || self.is_linear_ghost_record(m.ret_ty, types))
+                    || self.is_linear_ghost_record(m.ret_ty, types))
             None => false
         }
         var bad_g = (recv_g && !recv_lin_ghost_method_ok) || m_is_ghost
@@ -1028,7 +1028,7 @@ impl NoCowChecker {
             if rst.is_shared() || (callee_nc && !rst.is_unique() && env.is_cow_var(recv_root)) {
                 self.add_e0860(
                     "potential CoW clone on shared value `" ++ recv_root ++ "` inside `@mem.no_cow` via `."
-                    ++ en.text ++ "(...)`",
+                        ++ en.text ++ "(...)`",
                     "ensure `" ++ recv_root ++ "` is uniquely owned or passed as `inout` with zero live aliases",
                     en.span
                 )
@@ -1040,7 +1040,7 @@ impl NoCowChecker {
                 if !aroot.is_empty() && aroot == recv_root && env.is_cow_var(recv_root) {
                     self.add_e0860(
                         "potential CoW clone: `" ++ recv_root ++ "` aliased between receiver and argument of `."
-                        ++ en.text ++ "(...)` inside `@mem.no_cow`",
+                            ++ en.text ++ "(...)` inside `@mem.no_cow`",
                         "avoid passing the mutated receiver as an argument in the same call",
                         en.span
                     )
@@ -1114,7 +1114,7 @@ impl NoCowChecker {
                         let lbl = if aroot.is_empty() { "temporary expression" } else { "`" ++ aroot ++ "`" }
                         self.add_e0860(
                             "potential CoW clone: cannot pass shared/aliased " ++ lbl ++ " to `inout` parameter `"
-                            ++ callee.param_names[pi] ++ "` of `@mem.no_cow` callee `" ++ callee.fn_name ++ "`",
+                                ++ callee.param_names[pi] ++ "` of `@mem.no_cow` callee `" ++ callee.fn_name ++ "`",
                             "pass a uniquely owned local or `inout` variable with zero live aliases",
                             en.span
                         )
@@ -1125,7 +1125,7 @@ impl NoCowChecker {
                             if oj != arg_idx && nocow_expr_root(arena, en.args[oj]) == aroot {
                                 self.add_e0860(
                                     "potential CoW clone: `" ++ aroot ++ "` aliased across multiple arguments to `"
-                                    ++ callee.fn_name ++ "`",
+                                        ++ callee.fn_name ++ "`",
                                     "do not pass the same collection twice when one parameter is `inout`",
                                     en.span
                                 )
@@ -1191,7 +1191,7 @@ pure fn nocow_find_arg_for_param(en syntax.ExprNode, pname Text, pos int) int {
 pure fn nocow_is_builtin_cow_head(name Text) bool {
     name.match(
         "List" | "Bytes" | "Text" | "Map" | "Set" | "TextBuilder" | "BitVec" | "Store"
-        | "LruCache" | "FixedVec" | "ByteBuf" | "String" | "Vec" | "HashMap" | "HashSet"
+            | "LruCache" | "FixedVec" | "ByteBuf" | "String" | "Vec" | "HashMap" | "HashSet"
     )
 }
 
@@ -1200,8 +1200,8 @@ pure fn nocow_named_ty_is_cow(name Text, types TypeTable, depth int) bool {
     if nocow_is_builtin_cow_head(name) { return true }
     if canonical_prim_type_name(name).match(
         "Int" | "Int8" | "Int16" | "Int32" | "Int64" | "UInt8" | "Byte" | "UInt16" | "UInt32" | "UInt64"
-        | "Float" | "Float32" | "Float64" | "Float16" | "BFloat16" | "Bool" | "Char" | "Unit" | "USize" | "ISize"
-        | "Span" | "MutSpan" | "BytesView" | "StrView"
+            | "Float" | "Float32" | "Float64" | "Float16" | "BFloat16" | "Bool" | "Char" | "Unit" | "USize" | "ISize"
+            | "Span" | "MutSpan" | "BytesView" | "StrView"
     ) { return false }
     match types.find_distinct(name) {
         Some(di) => {
@@ -1301,17 +1301,17 @@ pure fn nocow_is_fresh_ctor_fn(cname Text) bool {
 pure fn nocow_is_mutating_method(mname Text) bool {
     mname.match(
         "push" | "pop" | "set" | "clear" | "insert" | "remove" | "delete" | "append" | "extend"
-        | "reserve" | "resize" | "truncate" | "swap" | "reverse" | "sort" | "push_byte" | "push_str"
-        | "push_int" | "push_line" | "write_byte" | "write_bytes" | "put" | "set_byte" | "set_u32_le"
-        | "set_u64_le" | "fill" | "drain" | "retain" | "splice" | "append_text" | "push_text"
-        | "append_range" | "set_bit" | "clear_bit" | "toggle" | "push_bit" | "set_dense"
+            | "reserve" | "resize" | "truncate" | "swap" | "reverse" | "sort" | "push_byte" | "push_str"
+            | "push_int" | "push_line" | "write_byte" | "write_bytes" | "put" | "set_byte" | "set_u32_le"
+            | "set_u64_le" | "fill" | "drain" | "retain" | "splice" | "append_text" | "push_text"
+            | "append_range" | "set_bit" | "clear_bit" | "toggle" | "push_bit" | "set_dense"
     )
 }
 
 pure fn nocow_is_proc_mutator(cname Text) bool {
     cname.match(
         "push" | "pop" | "bytes_set" | "bytes_push" | "bytes_append" | "bytes_append_range"
-        | "bytes_push_text" | "bytes_clear"
+            | "bytes_push_text" | "bytes_clear"
     )
 }
 

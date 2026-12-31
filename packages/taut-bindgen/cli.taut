@@ -35,7 +35,7 @@ pub record BindgenCliResult {
     exit_code int
     artifacts List[GeneratedArtifact]
     message   Text
-    where exit_code >= 0 && exit_code <= 2 && (!ok || exit_code == 0) && (ok || exit_code > 0)
+        where exit_code >= 0 && exit_code <= 2 && (!ok || exit_code == 0) && (ok || exit_code > 0)
 }
 
 /// Pure OOP CLI controller for `packages/taut-bindgen`.

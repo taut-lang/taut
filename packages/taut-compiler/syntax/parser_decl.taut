@@ -172,7 +172,7 @@ impl Parser {
             let n1 = self.peek_ahead_non_nl(1)
             if tok.is_kind(TokKind.KwComptime)
                 && (n1.is_kind(TokKind.LBrace) || n1.is_kind(TokKind.KwIf) || n1.is_kind(TokKind.KwFor)
-                || n1.is_kind(TokKind.KwMatch)) {
+                    || n1.is_kind(TokKind.KwMatch)) {
                 return false
             }
             if (tok.is_kind(TokKind.KwPure) || tok.is_kind(TokKind.KwAsync))
@@ -537,7 +537,7 @@ impl Parser {
         if tok.is_kind(TokKind.Ident) && tok.text == "alias"
             && self.peek_ahead_non_nl(1).is_kind(TokKind.Ident)
             && (self.peek_ahead_non_nl(2).is_kind(TokKind.Eq)
-            || self.peek_ahead_non_nl(2).is_kind(TokKind.LBracket)) {
+                || self.peek_ahead_non_nl(2).is_kind(TokKind.LBracket)) {
             let did = self.parse_type_alias(vis, attrs, true, start_sp)?
             return Ok(self.attach_decl_doc(did, item_doc))
         }

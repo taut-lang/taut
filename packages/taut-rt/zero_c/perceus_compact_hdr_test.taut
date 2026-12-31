@@ -650,8 +650,8 @@ fn test_compact_hdr16_16_thread_concurrent_mark_shared_and_foreign_drop_stress()
     let tids_raw = pal_heap_calloc(n_threads.wrapping_as(usize), 8usize)
     testing.assert_false(
         (shared_raw.as(usize)) == 0usize
-        || (args_raw.as(usize)) == 0usize
-        || (tids_raw.as(usize)) == 0usize,
+            || (args_raw.as(usize)) == 0usize
+            || (tids_raw.as(usize)) == 0usize,
         "alloc 16-thread compact stress tables",
     )
 

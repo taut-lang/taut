@@ -90,8 +90,8 @@ pub pure fn mir_mangle_canonical_sym(mod_path Text, sym_name Text) Text
 pub pure fn mir_is_builtin_std_qual(qual Text) bool {
     qual.match(
         "text" | "math" | "io" | "fs" | "env" | "process" | "vmem" | "json" | "crypto" | "os" | "testing" | "time"
-        | "net" | "bytes" | "ffi" | "verify" | "simd" | "types" | "alloc" | "mem" | "sync" | "atomic"
-        | "path" | "collections"
+            | "net" | "bytes" | "ffi" | "verify" | "simd" | "types" | "alloc" | "mem" | "sync" | "atomic"
+            | "path" | "collections"
     )
 }
 
@@ -108,10 +108,10 @@ pub pure fn mir_is_refinement_wrapper(tname Text) bool
 pure fn mir_is_builtin_type_name(name Text) bool {
     mir_canonical_prim_name(name).match(
         "Int" | "Int8" | "Int16" | "Int32" | "Int64" | "ISize" | "UInt8" | "UInt16" | "UInt32" | "UInt64"
-        | "USize" | "Byte" | "Bool" | "Char" | "Float" | "Float32" | "Float64" | "Float16" | "BFloat16" | "Text"
-        | "CStr" | "Bytes" | "TextBuilder" | "List" | "Map" | "Set" | "Path" | "Option" | "Result" | "Instant" | "Env"
-        | "Args" | "Process" | "JsonValue" | "Crypto" | "V128" | "Float32x4" | "Float64x2" | "Int32x4"
-        | "Int64x2" | "UInt8x16" | "RawPtr" | "Ptr" | "MutPtr" | "Span" | "MutSpan" | "CVoid" | "CChar" | "CInt"
+            | "USize" | "Byte" | "Bool" | "Char" | "Float" | "Float32" | "Float64" | "Float16" | "BFloat16" | "Text"
+            | "CStr" | "Bytes" | "TextBuilder" | "List" | "Map" | "Set" | "Path" | "Option" | "Result" | "Instant" | "Env"
+            | "Args" | "Process" | "JsonValue" | "Crypto" | "V128" | "Float32x4" | "Float64x2" | "Int32x4"
+            | "Int64x2" | "UInt8x16" | "RawPtr" | "Ptr" | "MutPtr" | "Span" | "MutSpan" | "CVoid" | "CChar" | "CInt"
     )
 }
 
@@ -133,7 +133,7 @@ impl AstLowerer {
             }
             return Err(
                 "MIR lower fail-closed: ambiguous import alias `" ++ al
-                ++ "` binds both `" ++ prev_mp ++ "` and `" ++ mp ++ "`"
+                    ++ "` binds both `" ++ prev_mp ++ "` and `" ++ mp ++ "`"
             )
         }
         self.import_aliases.push(MirImportAlias {
@@ -194,7 +194,7 @@ impl AstLowerer {
         if self.find_local(qual) >= 0 {
             return Err(
                 "MIR lower fail-closed: module qualifier `" ++ qual
-                ++ "` is shadowed by a local binding in " ++ ctx
+                    ++ "` is shadowed by a local binding in " ++ ctx
             )
         }
         let idx = self.find_import_alias(qual)
@@ -249,7 +249,7 @@ impl AstLowerer {
             if !self.is_import_alias(ln.text) && !mir_is_builtin_std_qual(ln.text) {
                 return Err(
                     "MIR lower fail-closed: unbound module qualifier `" ++ ln.text
-                    ++ "` in record literal `" ++ ln.text ++ "." ++ e.text ++ "`"
+                        ++ "` in record literal `" ++ ln.text ++ "." ++ e.text ++ "`"
                 )
             }
         }
@@ -376,7 +376,7 @@ impl AstLowerer {
                 }
                 return Err(
                     "MIR lower fail-closed: unknown variant `" ++ e.text
-                    ++ "` on enum `" ++ ln.text ++ "`"
+                        ++ "` on enum `" ++ ln.text ++ "`"
                 )
             }
             match self.try_lower_scalar_assoc_const(ln.text, e.text) {
@@ -419,13 +419,13 @@ impl AstLowerer {
                         }
                         return Err(
                             "MIR lower fail-closed: unknown qualified enum variant `"
-                            ++ bn.text ++ "." ++ ln.text ++ "." ++ e.text ++ "`"
+                                ++ bn.text ++ "." ++ ln.text ++ "." ++ e.text ++ "`"
                         )
                     }
                     if self.module.find_enum(ln.text) >= 0 {
                         return Err(
                             "MIR lower fail-closed: unbound module qualifier `" ++ bn.text
-                            ++ "` in `" ++ bn.text ++ "." ++ ln.text ++ "." ++ e.text ++ "`"
+                                ++ "` in `" ++ bn.text ++ "." ++ ln.text ++ "." ++ e.text ++ "`"
                         )
                     }
                 }
@@ -469,7 +469,7 @@ impl AstLowerer {
         }
         Err(
             "MIR lower fail-closed: unbound module qualifier `" ++ bn.text
-            ++ "` in `" ++ bn.text ++ "." ++ ln.text ++ "." ++ method ++ "`"
+                ++ "` in `" ++ bn.text ++ "." ++ ln.text ++ "." ++ method ++ "`"
         )
     }
 

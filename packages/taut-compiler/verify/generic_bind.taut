@@ -492,7 +492,7 @@ impl Resolver {
                         self.add_diag(
                             DiagCode.E0205,
                             "const generic parameter `" ++ gp.name ++ "` expects a const value, found type `"
-                            ++ syntax.SyntaxFmt.type_to_text(arena, ga.ty) ++ "`",
+                                ++ syntax.SyntaxFmt.type_to_text(arena, ga.ty) ++ "`",
                             "",
                             sp
                         )
@@ -948,8 +948,8 @@ impl Resolver {
                                 self.add_diag(
                                     DiagCode.E0205,
                                     "generic type inference conflict for `" ++ ftn.name ++ "` in call to `"
-                                    ++ fn_name ++ "`: inferred conflicting types `" ++ prev.canon_key
-                                    ++ "` and `" ++ cur_key ++ "`",
+                                        ++ fn_name ++ "`: inferred conflicting types `" ++ prev.canon_key
+                                        ++ "` and `" ++ cur_key ++ "`",
                                     "pass matching argument types or specify `[" ++ ftn.name ++ " = ...]` explicitly",
                                     sp
                                 )
@@ -1051,7 +1051,7 @@ impl Resolver {
                                             self.add_diag(
                                                 DiagCode.E0205,
                                                 "generic inference conflict for `" ++ fan.name ++ "` in call to `"
-                                                ++ fn_name ++ "`: `" ++ prev.canon_key ++ "` vs `" ++ p_str ++ "`",
+                                                    ++ fn_name ++ "`: `" ++ prev.canon_key ++ "` vs `" ++ p_str ++ "`",
                                                 "",
                                                 sp
                                             )
@@ -1244,8 +1244,8 @@ impl Resolver {
                     self.add_diag(
                         DiagCode.E0205,
                         "argument `" ++ fd.params[fp_idx].name ++ "` of `" ++ fd.name
-                        ++ "` expects `" ++ self.types.get(exp_ty).display_name()
-                        ++ "`, found `" ++ self.types.get(arg_tys[vsl.arg_index]).display_name() ++ "`",
+                            ++ "` expects `" ++ self.types.get(exp_ty).display_name()
+                            ++ "`, found `" ++ self.types.get(arg_tys[vsl.arg_index]).display_name() ++ "`",
                         "",
                         sp
                     )

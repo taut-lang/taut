@@ -170,10 +170,10 @@ impl GpuCodegenCli {
             } else {
                 io.Console.println(
                     "PASS: verified "
-                    ++ safety.kernels_checked.to_text()
-                    ++ " GPU kernel(s) (max shared="
-                    ++ safety.shared_bytes.to_text()
-                    ++ " bytes)"
+                        ++ safety.kernels_checked.to_text()
+                        ++ " GPU kernel(s) (max shared="
+                        ++ safety.shared_bytes.to_text()
+                        ++ " bytes)"
                 )
             }
             return 0

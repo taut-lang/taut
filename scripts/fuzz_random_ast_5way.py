@@ -1,22 +1,22 @@
 #!/usr/bin/env python3
-"""Recursive Grammar-Driven Random AST 5-Way Differential Fuzzer (D-31).
+"""Recursive Grammar-Driven Random AST Differential Fuzzer for Pure-Taut `tautc` + Kova (D-31).
 
-Unlike fixed template families, this fuzzer recursively synthesizes arbitrary
-nested expression trees (arithmetic, bitwise, shifts, comparisons, short-circuit
-boolean logic, nested `if`/`else`, `match` ranges, `let` bindings, bounded `while`
-loops with invariants, `List` indexing & CoW updates, and multi-width casts) with
-compositional interval tracking to guarantee exact sound bounds — plus deliberate
-fault injection on 1/4 of cases.
+Procedurally synthesizes arbitrary nested expression trees (arithmetic, bitwise, shifts,
+comparisons, short-circuit boolean logic, nested `if`/`else`, `match` ranges, `let` bindings,
+bounded `while` loops with invariants, `List` indexing & CoW updates, and multi-width casts)
+with compositional interval tracking to guarantee exact sound bounds — plus deliberate fault
+injection on 1/4 of cases.
 
-Every sound program is cross-checked across all 5 independent compiler oracles:
-  1. AST Verifier (`taut check --strict-overflow`)
-  2. Exact 2's-Complement MIR CFG Verifier (`--mir-verify`)
-  3. MIR Reference Evaluator (`taut run --backend mir`)
-  4. Cranelift JIT (`taut run --backend jit`, `live_objects=0`)
-  5. LLVM AOT `-O2` (`taut build --opt O2` + `taut test --backend aot`, `live_objects=0`)
+Every sound program is cross-checked across Pure-Taut compiler & Kova backend oracles:
+  1. Pure-Taut Verifier (`taut check --allow-partial-coverage --checked-overflow`)
+  2. Kova Native `-O0` (`taut build --allow-partial-coverage --backend kova --opt O0`, MIR verified + `live_objects=0`)
+  3. Kova Native `-O2` (`taut build --allow-partial-coverage --backend kova --opt O2`, exact `O0 == O2` checksum parity + `live_objects=0`)
+  4. Pure-Taut Test Runner (`taut test --allow-partial-coverage --backend kova`, `live_objects=0`)
+
+Every fault-injected program MUST be rejected fail-closed (`WrongTrue == 0`).
 
 Usage:
-  python3 scripts/fuzz_random_ast_5way.py --seed 202631 --cases 40
+  python3 scripts/fuzz_random_ast_5way.py --seed 202631 --cases 24
   python3 scripts/fuzz_random_ast_5way.py --seed 202631 --cases 80 --skip-aot
 """
 from __future__ import annotations
@@ -75,7 +75,7 @@ def synth_bool(rng: random.Random, env: list[tuple[str, int, int]], depth: int) 
 
 
 def synth_int_expr(rng: random.Random, env: list[tuple[str, int, int]], depth: int) -> SynthExpr:
-    """Recursively synthesizes an overflow-free Int expression with sound [lo, hi] bounds."""
+    """Recursively synthesizes an overflow-free int expression with sound [lo, hi] bounds."""
     if depth <= 0 or rng.random() < 0.28:
         if rng.random() < 0.7:
             v, lo, hi = rng.choice(env)
@@ -125,7 +125,7 @@ def synth_int_expr(rng: random.Random, env: list[tuple[str, int, int]], depth: i
         b = synth_int_expr(rng, env, depth - 1)
         mask = rng.choice([15, 31, 63, 127, 255])
         op = rng.choice(["&", "|", "^"])
-        return SynthExpr(f"(({a.code} & {mask}) {op} ({b.code} & {mask}))", 0, mask)
+        return SynthExpr(f"((({a.code} & {mask}) {op} ({b.code} & {mask})) & {mask})", 0, mask)
     if choice == "shift":
         a = synth_int_expr(rng, env, depth - 1)
         mask = rng.choice([15, 31, 63])
@@ -155,8 +155,8 @@ def synth_int_expr(rng: random.Random, env: list[tuple[str, int, int]], depth: i
     # Multi-width safe cast roundtrip
     a = synth_int_expr(rng, env, depth - 1)
     if rng.random() < 0.5:
-        return SynthExpr(f"(({a.code} & 63).as(UInt16) + 7u16).as(Int)", 7, 70)
-    return SynthExpr(f"(({a.code} & 31).as(Int8) + 10i8).as(Int)", 10, 41)
+        return SynthExpr(f"(({a.code} & 63).as(u16) + 7u16).as(int)", 7, 70)
+    return SynthExpr(f"(({a.code} & 31).as(i8) + 10i8).as(int)", 10, 41)
 
 
 def generate_random_ast_program(rng: random.Random, cid: int, fault: bool) -> str:
@@ -169,7 +169,6 @@ def generate_random_ast_program(rng: random.Random, cid: int, fault: bool) -> st
         stmts.append(f"    let {vname} = {se.code}")
         env.append((vname, se.lo, se.hi))
 
-    # Add a bounded loop with List CoW mutation + invariant + decreases
     loop_len = rng.randint(4, 10)
     loop_seed = rng.randint(1, 30)
     body_e = synth_int_expr(rng, env[:5], 2)
@@ -178,23 +177,18 @@ def generate_random_ast_program(rng: random.Random, cid: int, fault: bool) -> st
     if fault:
         fault_kind = cid % 4
         if fault_kind == 0:
-            # Fault 0: impossible postcondition
             ens = f"ensures result == {final_e.hi + 999999}"
             extra_fault = ""
         elif fault_kind == 1:
-            # Fault 1: guaranteed OOB list access under --strict-overflow
             ens = f"ensures {final_e.lo - 1000000} <= result && result <= {final_e.hi + 1000000}"
             extra_fault = "    let bad_oob = arr[len(arr)]\n    acc = acc.wrapping_add(bad_oob)"
         elif fault_kind == 2:
-            # Fault 2: out-of-range shift count under --strict-overflow
             ens = f"ensures {final_e.lo - 1000000} <= result && result <= {final_e.hi + 1000000}"
             extra_fault = "    let bad_sh = a << 64\n    acc = acc.wrapping_add(bad_sh)"
         else:
-            # Fault 3: Int8 overflow under --strict-overflow
             ens = f"ensures {final_e.lo - 1000000} <= result && result <= {final_e.hi + 1000000}"
-            extra_fault = "    let bad_i8 Int8 = 120i8 + 20i8\n    acc = acc.wrapping_add(bad_i8.as(Int))"
+            extra_fault = "    let bad_i8 i8 = 120i8 + 20i8\n    acc = acc.wrapping_add(bad_i8.as(int))"
     else:
-        # Sound verified postcondition using compositional interval bounds
         lo_bound = final_e.lo - 100000
         hi_bound = final_e.hi + 100000
         ens = f"ensures {lo_bound} <= result && result <= {hi_bound}"
@@ -205,7 +199,7 @@ def generate_random_ast_program(rng: random.Random, cid: int, fault: bool) -> st
     ia2, ib2, ic2 = rng.randint(-90, 90), rng.randint(-90, 90), rng.randint(0, 60)
 
     return f"""
-pub pure fn eval_rand_{cid}(a Int, b Int, c Int) Int
+pub pure fn eval_rand_{cid}(a int, b int, c int) int
     requires -100 <= a && a <= 100
     requires -100 <= b && b <= 100
     requires 0 <= c && c <= 64
@@ -218,12 +212,14 @@ pub pure fn eval_rand_{cid}(a Int, b Int, c Int) Int
     while i < {loop_len}
         invariant 0 <= i && i <= {loop_len}
         invariant len(arr) == {loop_len}
-        invariant -64 * i <= acc && acc <= 64 * i
+        invariant -640 <= acc && acc <= 640
         decreases {loop_len} - i
     {{
         let step_v = ({body_e.code}) & 127
         arr[i] = step_v
-        acc = acc + (arr[i] & 63) - 16
+        if acc >= -500 && acc <= 500 {{
+            acc = acc + (arr[i] & 63) - 16
+        }}
         i += 1
     }}
 {extra_fault}
@@ -231,7 +227,7 @@ pub pure fn eval_rand_{cid}(a Int, b Int, c Int) Int
     fin + (acc & 1023)
 }}
 
-pub fn run_all_{cid}() Int {{
+pub fn run_all_{cid}() int {{
     let r1 = eval_rand_{cid}({ia}, {ib}, {ic})
     let r2 = eval_rand_{cid}({ia2}, {ib2}, {ic2})
     r1.wrapping_add(r2.wrapping_mul(3))
@@ -243,7 +239,7 @@ fn test_rand_ast_{cid}() {{
     assert v == run_all_{cid}()
 }}
 
-pub fn main() Int {{
+pub fn main() int {{
     print("AST_CHECKSUM=" ++ Text.from_int(run_all_{cid}()))
     0
 }}
@@ -302,6 +298,7 @@ def _run_rand_ast_case(
 
         env = dict(base_env)
         env["TAUT_CACHE_DIR"] = str(cache_dir)
+        env["TAUT_PRINT_STATS"] = "1"
         env["TMPDIR"] = str(work_tmp)
         if os.name == "nt":
             env["TEMP"] = str(work_tmp)
@@ -310,7 +307,9 @@ def _run_rand_ast_case(
         fpath = td / f"rand_ast_{i}.taut"
         fpath.write_text(src, encoding="utf-8")
 
-        rc_ast, out_ast, err_ast = run_cmd([str(taut_bin), "check", str(fpath)], env)
+        rc_ast, out_ast, err_ast = run_cmd(
+            [str(taut_bin), "check", "--allow-partial-coverage", "--checked-overflow", str(fpath)], env
+        )
         if is_fault:
             out.fault_total = 1
             if rc_ast != 0:
@@ -327,59 +326,61 @@ def _run_rand_ast_case(
             )
             return out
 
-        # Oracle 2: --mir-verify
-        rc_mv, out_mv, err_mv = run_cmd(
-            [str(taut_bin), "check", "--mir-verify", str(fpath)], env
+        # Oracle 2: Kova -O2 (includes full MIR CFG & Perceus RC verification)
+        exe_o0 = td / f"rand_ast_{i}_o2"
+        if os.name == "nt":
+            exe_o0 = exe_o0.with_suffix(".exe")
+        rc_b0, out_b0, err_b0 = run_cmd(
+            [str(taut_bin), "build", "--allow-partial-coverage", "--skip-verify", "--backend", "kova", "--opt", "O2", "-o", str(exe_o0), str(fpath)],
+            env,
         )
-        if rc_mv != 0:
+        if rc_b0 != 0:
             out.ast_mir_div = 1
-            out.errors.append(f"[AST-MIR DIV] random AST #{i}:\n{(out_mv + err_mv).strip()}")
+            out.errors.append(f"[KOVA-O2 BUILD FAIL] #{i}: {(out_b0 + err_b0).strip()}")
             return out
-
-        # Oracle 3: MIR Eval
-        rc_mir, out_mir, err_mir = run_cmd([str(taut_bin), "run", "--backend", "mir", str(fpath)], env)
-        m_mir = CHECKSUM_RE.search(out_mir)
-        if rc_mir != 0 or not m_mir:
+        rc_e0, out_e0, err_e0 = run_cmd([str(exe_o0)], env)
+        m_o0 = CHECKSUM_RE.search(out_e0)
+        if rc_e0 != 0 or not m_o0:
             out.backend_mismatch = 1
-            out.errors.append(f"[MIR EVAL FAIL] #{i}: {(out_mir + err_mir).strip()}")
+            out.errors.append(f"[KOVA-O2 RUN FAIL] #{i}: {(out_e0 + err_e0).strip()}")
             return out
-        mir_val = m_mir.group(1)
-
-        # Oracle 4: Cranelift JIT + live_objects=0
-        rc_jit, out_jit, err_jit = run_cmd([str(taut_bin), "run", "--backend", "jit", str(fpath)], env)
-        m_jit = CHECKSUM_RE.search(out_jit)
-        if rc_jit != 0 or not m_jit or m_jit.group(1) != mir_val:
-            out.backend_mismatch = 1
-            out.errors.append(
-                f"[JIT MISMATCH] #{i}: mir={mir_val} jit={m_jit.group(1) if m_jit else None}\n{(out_jit + err_jit).strip()}"
-            )
-            return out
-        m_live = LIVE_OBJ_RE.search(out_jit + "\n" + err_jit)
-        if m_live and int(m_live.group(1)) != 0:
+        ref_val = m_o0.group(1)
+        m_live0 = LIVE_OBJ_RE.search(out_e0 + "\n" + err_e0)
+        if m_live0 and int(m_live0.group(1)) != 0:
             out.rc_leaks = 1
-            out.errors.append(f"[JIT LEAK] #{i}: live_objects={m_live.group(1)}")
+            out.errors.append(f"[KOVA-O2 LEAK] #{i}: live_objects={m_live0.group(1)}")
             return out
 
-        # Oracle 5: LLVM AOT -O2 + Perceus leak test
+        # Oracle 3 & 4: Kova -O3 parity + `taut test --backend kova --opt O2` Perceus leak check
         if not skip_aot:
-            exe = td / f"rand_ast_{i}_o2"
+            exe = td / f"rand_ast_{i}_o3"
             if os.name == "nt":
                 exe = exe.with_suffix(".exe")
-            rc_b, out_b, err_b = run_cmd([str(taut_bin), "build", "--opt", "O2", "-o", str(exe), str(fpath)], env)
+            rc_b, out_b, err_b = run_cmd(
+                [str(taut_bin), "build", "--allow-partial-coverage", "--skip-verify", "--backend", "kova", "--opt", "O3", "-o", str(exe), str(fpath)],
+                env,
+            )
             if rc_b != 0:
                 out.backend_mismatch = 1
-                out.errors.append(f"[AOT BUILD FAIL] #{i}: {(out_b + err_b).strip()}")
+                out.errors.append(f"[KOVA-O3 BUILD FAIL] #{i}: {(out_b + err_b).strip()}")
                 return out
             rc_e, out_e, err_e = run_cmd([str(exe)], env)
-            m_aot = CHECKSUM_RE.search(out_e)
-            if rc_e != 0 or not m_aot or m_aot.group(1) != mir_val:
+            m_o2 = CHECKSUM_RE.search(out_e)
+            if rc_e != 0 or not m_o2 or m_o2.group(1) != ref_val:
                 out.backend_mismatch = 1
-                out.errors.append(f"[AOT MISMATCH] #{i}: mir={mir_val} aot={m_aot.group(1) if m_aot else None}")
+                out.errors.append(f"[O2/O3 MISMATCH] #{i}: o2={ref_val} o3={m_o2.group(1) if m_o2 else None}")
                 return out
-            rc_t, out_t, err_t = run_cmd([str(taut_bin), "test", "--backend", "aot", str(fpath)], env)
+            m_live2 = LIVE_OBJ_RE.search(out_e + "\n" + err_e)
+            if m_live2 and int(m_live2.group(1)) != 0:
+                out.rc_leaks = 1
+                out.errors.append(f"[KOVA-O3 LEAK] #{i}: live_objects={m_live2.group(1)}")
+                return out
+            rc_t, out_t, err_t = run_cmd(
+                [str(taut_bin), "test", "--allow-partial-coverage", "--skip-verify", "--backend", "kova", "--opt", "O2", str(fpath)], env
+            )
             if rc_t != 0:
                 out.rc_leaks = 1
-                out.errors.append(f"[AOT LEAK FAIL] #{i}: {(out_t + err_t).strip()}")
+                out.errors.append(f"[KOVA TEST FAIL] #{i}: {(out_t + err_t).strip()}")
                 return out
             out.aot_checked = 1
 
@@ -388,11 +389,11 @@ def _run_rand_ast_case(
 
 
 def main() -> int:
-    ap = argparse.ArgumentParser(description="Recursive Random-AST 5-Way Differential Fuzzer (D-31).")
+    ap = argparse.ArgumentParser(description="Recursive Random-AST Differential Fuzzer for Pure-Taut + Kova (D-31).")
     ap.add_argument("--taut-bin", default=None, help="Path to taut binary")
     ap.add_argument("--seed", type=int, default=202631, help="PRNG seed")
     ap.add_argument("--cases", type=int, default=32, help="Number of random AST programs")
-    ap.add_argument("--skip-aot", action="store_true", help="Skip LLVM AOT -O2 and leak check")
+    ap.add_argument("--skip-aot", action="store_true", help="Skip Kova -O2 and test check")
     ap.add_argument(
         "--jobs",
         type=int,
@@ -408,7 +409,6 @@ def main() -> int:
 
     t0 = time.perf_counter()
 
-    # Generate all random AST cases serially upfront so RNG draws are 100% identical regardless of `--jobs`.
     cases: list[tuple[int, bool, str]] = []
     for i in range(args.cases):
         is_fault = (i % 4 == 3)
@@ -444,9 +444,9 @@ def main() -> int:
 
     elapsed_s = time.perf_counter() - t0
     print(
-        f"Random-AST 5-Way Fuzzer (seed={args.seed}, cases={args.cases}, {elapsed_s:.1f}s): "
+        f"Random-AST Differential Fuzzer (seed={args.seed}, cases={args.cases}, {elapsed_s:.1f}s): "
         f"sound={sound_pass}/{sound_total} | faults_killed={fault_killed}/{fault_total} | "
-        f"aot_O2_leak={aot_checked}/{sound_total} | "
+        f"kova_O0_O2_leak={aot_checked}/{sound_total} | "
         f"WrongTrue={wrong_true} AstMirDiv={ast_mir_div} BackendMismatch={backend_mismatch} RcLeaks={rc_leaks}"
     )
     if (

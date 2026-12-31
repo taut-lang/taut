@@ -492,7 +492,7 @@ impl MirModule {
         if ins.args.len() != exp_ar {
             return Err(
                 "SSA error in `" ++ fn_name ++ "`: OpIntrin `" ++ kind.name() ++ "` expects "
-                ++ text.from_int(exp_ar) ++ " arg(s), got " ++ text.from_int(ins.args.len())
+                    ++ text.from_int(exp_ar) ++ " arg(s), got " ++ text.from_int(ins.args.len())
             )
         }
         if kind.is_void() {
@@ -704,7 +704,7 @@ impl MirModule {
         if !ok {
             return Err(
                 "SSA error in `" ++ fn_name ++ "`: OpIntrin `" ++ kind.name()
-                ++ "` operand or result type mismatch (res=`" ++ rty.name ++ "`)"
+                    ++ "` operand or result type mismatch (res=`" ++ rty.name ++ "`)"
             )
         }
         Ok(true)
@@ -726,8 +726,8 @@ impl MirModule {
                         || a0_ty.name != ins.ty.name || a1_ty.name != ins.ty.name {
                         return Err(
                             "SSA error in `" ++ fn_name ++ "`: float op `" ++ ins.op.name()
-                            ++ "` operand precision mismatch (`" ++ a0_ty.name ++ "`, `" ++ a1_ty.name
-                            ++ "` -> `" ++ ins.ty.name ++ "`)"
+                                ++ "` operand precision mismatch (`" ++ a0_ty.name ++ "`, `" ++ a1_ty.name
+                                ++ "` -> `" ++ ins.ty.name ++ "`)"
                         )
                     }
                 }
@@ -737,7 +737,7 @@ impl MirModule {
                 if ins.ty.is_float() && (!a0_ty.is_float() || a0_ty.name != ins.ty.name) {
                     return Err(
                         "SSA error in `" ++ fn_name ++ "`: float neg operand precision mismatch (`"
-                        ++ a0_ty.name ++ "` -> `" ++ ins.ty.name ++ "`)"
+                            ++ a0_ty.name ++ "` -> `" ++ ins.ty.name ++ "`)"
                     )
                 }
                 Ok(true)
@@ -747,7 +747,7 @@ impl MirModule {
                     if !a0_ty.is_float() || !a1_ty.is_float() || a0_ty.name != a1_ty.name {
                         return Err(
                             "SSA error in `" ++ fn_name ++ "`: float comparison `" ++ ins.op.name()
-                            ++ "` precision mismatch (`" ++ a0_ty.name ++ "` vs `" ++ a1_ty.name ++ "`)"
+                                ++ "` precision mismatch (`" ++ a0_ty.name ++ "` vs `" ++ a1_ty.name ++ "`)"
                         )
                     }
                 }

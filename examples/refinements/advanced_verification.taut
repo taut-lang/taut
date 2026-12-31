@@ -94,7 +94,7 @@ pub fn bump(inout x NonNeg)
 
 // --- 4. Zero-overhead `ghost pure fn` lemma & `ghost { ... }` ---
 
-ghost pure fn nonneg_product(a Int, b Int)
+ghost pure fn nonneg_product(a int, b int)
     requires a >= 0 && b >= 0
     ensures a * b >= 0
 {

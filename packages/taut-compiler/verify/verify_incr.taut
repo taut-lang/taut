@@ -461,8 +461,8 @@ impl L0Verifier {
                 Diag.new(
                     DiagCode.E0796,
                     "VerifiabilityBudgetExceeded: function `" ++ qn ++ "` required "
-                    ++ text.from_int(seed.l1_z3_queries) ++ " L1/Z3 query(ies), exceeding budget max_z3_per_fn="
-                    ++ text.from_int(self.max_z3_per_fn),
+                        ++ text.from_int(seed.l1_z3_queries) ++ " L1/Z3 query(ies), exceeding budget max_z3_per_fn="
+                        ++ text.from_int(self.max_z3_per_fn),
                     "strengthen local contracts/invariants for L0 discharge or raise `max_z3_per_fn`",
                     d.span
                 )
@@ -701,17 +701,17 @@ impl L0Verifier {
             let b_is_int = is_scalar_int_type_head(b_under, types)
                 || is_repr_unit_enum_name(bound_ty_name, types)
                 || (b_unknown && st.expr.is_some()
-                && expr_is_proven_int_in_env(arena, st.expr, pre_bind_env, 0))
+                    && expr_is_proven_int_in_env(arena, st.expr, pre_bind_env, 0))
             let b_is_i64 = b_under == "Int" || b_under == "Int64"
                 || (b_unknown && st.expr.is_some()
-                && expr_is_proven_i64_in_env(arena, st.expr, pre_bind_env, 0))
+                    && expr_is_proven_i64_in_env(arena, st.expr, pre_bind_env, 0))
             let b_el = if !ann_elem.is_empty() { ann_elem } else { self.lookup_active_var_elem(st.name) }
             let b_is_int_arr = bound_ty_name == "Bytes"
                 || (bound_ty_name == "List" && is_scalar_int_type_head(b_el, types))
             let rhs_non_refl = !b_is_int && ((st.expr.is_some()
-                    && self.expr_may_be_non_reflexive(arena, st.expr, pre_bind_env, 0))
-                || (list_has_text(self.active_tparam_names, bound_ty_name)
-                    && !self.trait_state.registry.bounds_have_law_kind(
+                        && self.expr_may_be_non_reflexive(arena, st.expr, pre_bind_env, 0))
+                    || (list_has_text(self.active_tparam_names, bound_ty_name)
+                        && !self.trait_state.registry.bounds_have_law_kind(
                         self.lookup_active_tparam_bounds(bound_ty_name), TraitLawKind.TlEqRefl
             )))
             if rhs_non_refl {

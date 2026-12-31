@@ -154,7 +154,7 @@ impl AstLowerer {
         if (mod_name == "math" || self.import_alias_is_mod(mod_name, "std.math")) && arg_eids.len() == 1
             && fn_name.match(
             "sqrt_nonnegative_float" | "sqrt" | "math_sqrt" | "abs" | "fabs"
-            | "floor" | "ceil" | "trunc" | "rint"
+                | "floor" | "ceil" | "trunc" | "rint"
         ) {
             let m_args = self.lower_expr_list(arg_eids, depth)?
             if m_args.len() == 1 {
@@ -235,10 +235,10 @@ impl AstLowerer {
         let is_hw = cname.starts_with("__mir_aes_") || cname.starts_with("__mir_clmul_")
             || cname.starts_with("__mir_v128_") || cname.match(
             "ctz" | "clz" | "popcnt" | "bswap" | "rotl" | "rotr" | "__mir_ctz" | "__mir_clz"
-            | "__mir_popcnt" | "__mir_bitrev64" | "__mir_bswap" | "__mir_rotl" | "__mir_rotr"
-            | "math_sqrt" | "sqrt_nonnegative_float" | "__mir_fsqrt" | "__mir_fsqrt_nonneg"
-            | "__mir_fabs" | "__mir_ffloor" | "__mir_fceil" | "__mir_ftrunc" | "__mir_frint"
-            | "list_data_ptr"
+                | "__mir_popcnt" | "__mir_bitrev64" | "__mir_bswap" | "__mir_rotl" | "__mir_rotr"
+                | "math_sqrt" | "sqrt_nonnegative_float" | "__mir_fsqrt" | "__mir_fsqrt_nonneg"
+                | "__mir_fabs" | "__mir_ffloor" | "__mir_fceil" | "__mir_ftrunc" | "__mir_frint"
+                | "list_data_ptr"
         )
         let is_unqual_fp = arg_eids.len() == 1 && self.module.find_func(cname) < 0
             && cname.match("sqrt" | "fabs" | "floor" | "ceil" | "trunc" | "rint")
@@ -1139,6 +1139,6 @@ impl AstLowerer {
 pure fn mir_is_mutating_bytes_method(name Text) bool {
     name.match(
         "push" | "set" | "set_byte" | "append" | "append_range" | "push_text" | "append_text"
-        | "push_u16_le" | "push_u16_be" | "push_u32_le" | "push_u32_be" | "push_u64_le" | "push_u64_be"
+            | "push_u16_le" | "push_u16_be" | "push_u32_le" | "push_u32_be" | "push_u64_le" | "push_u64_be"
     )
 }

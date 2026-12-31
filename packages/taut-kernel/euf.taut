@@ -439,7 +439,7 @@ impl EufGraph {
 
 pub record EufChecker {
     pub max_nodes int
-    where max_nodes > 0
+        where max_nodes > 0
 }
 
 impl EufChecker {

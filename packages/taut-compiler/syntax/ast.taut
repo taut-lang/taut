@@ -985,7 +985,7 @@ impl StmtNode {
             body = []
             else_body = []
             invariants = []
-            decreases = ExprId.none()
+                decreases = ExprId.none()
             decl_id = DeclId.none()
             label = ""
             span = span

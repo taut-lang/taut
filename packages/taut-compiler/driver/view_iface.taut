@@ -38,7 +38,7 @@ impl ViewInterfaceEmitter {
         if !summary.ok {
             return Err(
                 "FAIL-CLOSED library verification failed for `" ++ mod_name
-                ++ "` — refusing to emit verified view interface:\n" ++ summary.format_human()
+                    ++ "` — refusing to emit verified view interface:\n" ++ summary.format_human()
             )
         }
         var bv = tv.BorrowViewChecker.new()
@@ -46,7 +46,7 @@ impl ViewInterfaceEmitter {
         if bv.diagnostics.len() > 0 {
             return Err(
                 "FAIL-CLOSED borrow-view check failed for `" ++ mod_name
-                ++ "` — refusing to emit verified view interface"
+                    ++ "` — refusing to emit verified view interface"
             )
         }
 

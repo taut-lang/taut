@@ -186,7 +186,7 @@ impl ShaderEmitCtx {
                         return if msl { "((int)as_type<uint>((float)(" ++ recv ++ ")))" } else { "i32(bitcast<u32>(f32(" ++ recv ++ ")))" }
                     }
                     if args.len() == 0 && (fld == "exp" || fld == "sqrt" || fld == "rsqrt"
-                        || fld == "cos" || fld == "sin" || fld == "tanh" || fld == "abs" || fld == "ln")
+                            || fld == "cos" || fld == "sin" || fld == "tanh" || fld == "abs" || fld == "ln")
                     {
                         let recv = self.emit_expr(tgt, indent, None, b)
                         let fn_out = if fld == "rsqrt" {

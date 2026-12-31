@@ -328,7 +328,7 @@ pure fn lean_map_type_name_with_enums(tname Text, recs List[FrameRecDef], enums 
     }
     if cname.match(
         "Int" | "Int8" | "Int16" | "Int32" | "Int64" | "ISize" | "MathInt"
-        | "Positive" | "NonNegative" | "NonZero"
+            | "Positive" | "NonNegative" | "NonZero"
     ) {
         return "Int"
     }
@@ -885,7 +885,7 @@ pure fn extract_lean_defs_preamble(lean_src Text) Text {
         if t.starts_with("theorem ") {
             skipping = true
         } else if skipping && (t.starts_with("structure ") || t.starts_with("inductive ")
-            || t.starts_with("def ") || t.starts_with("-- ")) {
+                || t.starts_with("def ") || t.starts_with("-- ")) {
             skipping = false
         }
         if !skipping {
@@ -936,7 +936,8 @@ pure fn extract_lean_theorem_prop_from_block(blk Text, thm_name Text) Text {
             let n = tail.len()
             var depth = 0
             var pending_let = 0
-            var i = 0; var steps = 0
+            var i = 0
+            var steps = 0
             while i < n && steps < n {
                 steps = v_inc(steps)
                 let ch = tail.byte_at(i)

@@ -279,12 +279,12 @@ pub record TrustConeReceipt {
     pub l1_smt_pct               PctTenths
     pub kernel_rechecked_pct     PctTenths
     pub grade                    TrustHealthGrade
-    where residual_per_kloc_tenths >= 0
+        where residual_per_kloc_tenths >= 0
 }
 
 pub record TrustReportAggregator {
     pub schema_version int
-    where schema_version >= 1
+        where schema_version >= 1
 }
 
 impl TrustReportAggregator {

@@ -823,8 +823,8 @@ impl LibArtifactLinker {
         // OR `--no-runtime -o <foo.o>`.
         let is_obj_only = opts.lib_kind == BuildLibKind.LibObj
             || (opts.no_runtime && opts.lib_kind == BuildLibKind.LibExe
-            && ((opts.out_path.is_empty() && !opts.emit_obj_path.is_empty())
-                || opts.out_path.ends_with(".o") || opts.out_path.ends_with(".obj")))
+                && ((opts.out_path.is_empty() && !opts.emit_obj_path.is_empty())
+                    || opts.out_path.ends_with(".o") || opts.out_path.ends_with(".obj")))
         if is_obj_only {
             let final_obj = if !opts.out_path.is_empty() {
                 opts.out_path
@@ -950,9 +950,9 @@ impl LibArtifactLinker {
             if !link_res.is_ok() {
                 return Err(
                     "shared library link failed (exit="
-                    ++ text.from_int(link_res.exit_code)
-                    ++ "):\n"
-                    ++ link_res.stderr
+                        ++ text.from_int(link_res.exit_code)
+                        ++ "):\n"
+                        ++ link_res.stderr
                 )
             }
             if opts.strip_symbols || (opts.opt_level.is_size_opt() && !opts.debug_info) {
@@ -1087,7 +1087,7 @@ impl LibArtifactLinker {
     pure fn is_wasi_preview1_import(name Text) bool {
         name.match(
             "environ_sizes_get" | "environ_get" | "fd_write" | "fd_read" | "fd_close"
-            | "proc_exit" | "args_sizes_get" | "args_get" | "clock_time_get" | "random_get"
+                | "proc_exit" | "args_sizes_get" | "args_get" | "clock_time_get" | "random_get"
         )
     }
 

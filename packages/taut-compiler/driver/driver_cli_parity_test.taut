@@ -377,10 +377,10 @@ fn test_v08_cli_parity_warn_redundant_pins_and_negative_controls() {
     assert parity_write_file(
         pin_src,
         "@verify.lean(\"proofs/PinProof.lean#thm_id_ok\")\n"
-        ++ "pub pure fn id_ok(x int) int\n"
-        ++ "    requires x >= 0\n"
-        ++ "    ensures result == x\n"
-        ++ "{\n    x\n}\n"
+            ++ "pub pure fn id_ok(x int) int\n"
+            ++ "    requires x >= 0\n"
+            ++ "    ensures result == x\n"
+            ++ "{\n    x\n}\n"
     )
     assert parity_write_file(
         pin_lean,
@@ -439,14 +439,14 @@ fn test_v08_cli_audit_ffi_boundary_positive_and_negative_controls() {
     assert parity_write_file(
         ok_f,
         "import std.core as ops\nimport std.ffi\n"
-        ++ "@ffi.nonblocking\nextern \"C\" fn c_ping(h MutPtr[CVoid]) CInt\n"
-        ++ "pub record SafeHdl { raw MutPtr[CVoid] }\n"
-        ++ "impl ops.Drop for SafeHdl { fn drop(inout self) { } }\n"
-        ++ "impl SafeHdl {\n"
-        ++ "    pub fn ping(self) Result[int, Text] ensures match result { Ok(v) => v >= 0, Err(_) => true } {\n"
-        ++ "        unsafe { let rc = c_ping(self.raw).as(int); if rc < 0 { Err(\"err\") } else { Ok(rc) } }\n"
-        ++ "    }\n"
-        ++ "}\n"
+            ++ "@ffi.nonblocking\nextern \"C\" fn c_ping(h MutPtr[CVoid]) CInt\n"
+            ++ "pub record SafeHdl { raw MutPtr[CVoid] }\n"
+            ++ "impl ops.Drop for SafeHdl { fn drop(inout self) { } }\n"
+            ++ "impl SafeHdl {\n"
+            ++ "    pub fn ping(self) Result[int, Text] ensures match result { Ok(v) => v >= 0, Err(_) => true } {\n"
+            ++ "        unsafe { let rc = c_ping(self.raw).as(int); if rc < 0 { Err(\"err\") } else { Ok(rc) } }\n"
+            ++ "    }\n"
+            ++ "}\n"
     )
     assert TautcDriver.run_argv(["check", "--audit-ffi-boundary", ok_f]) == 0
     assert TautcDriver.run_argv(["check", "--audit-ffi-boundary", "--json", ok_f]) == 0
@@ -456,9 +456,9 @@ fn test_v08_cli_audit_ffi_boundary_positive_and_negative_controls() {
     assert parity_write_file(
         bad_f,
         "import std.ffi\n"
-        ++ "extern \"C\" fn sqlite3_step(stmt MutPtr[CVoid]) CInt\n"
-        ++ "pub record LeakyHdl { raw MutPtr[CVoid] }\n"
-        ++ "pub fn run_step(stmt MutPtr[CVoid]) { unsafe { discard sqlite3_step(stmt) } }\n"
+            ++ "extern \"C\" fn sqlite3_step(stmt MutPtr[CVoid]) CInt\n"
+            ++ "pub record LeakyHdl { raw MutPtr[CVoid] }\n"
+            ++ "pub fn run_step(stmt MutPtr[CVoid]) { unsafe { discard sqlite3_step(stmt) } }\n"
     )
     assert TautcDriver.run_argv(["check", "--audit-ffi-boundary", bad_f]) == 1
     assert TautcDriver.run_argv(["check", "--audit-ffi-boundary", "--ai-json", bad_f]) == 1
@@ -505,19 +505,19 @@ fn test_modelcheck_spec_jit_cli_flags_and_live_runner_parity() {
     assert parity_write_file(
         proto_f,
         "pub record Counter2 { pub a int, pub b int }\n"
-        ++ "pub enum CEv { IncA, IncB, Reset }\n"
-        ++ "pub pure fn c_init() Counter2 { Counter2 { a = 0, b = 0 } }\n"
-        ++ "pub pure fn c_evs(_s Counter2) List[CEv] { [CEv.IncA, CEv.IncB, CEv.Reset] }\n"
-        ++ "pub pure fn c_step(s Counter2, ev CEv) Result[Counter2, Text] {\n"
-        ++ "    match ev {\n"
-        ++ "        IncA => if s.a < 4 { Ok(Counter2 { a = s.a + 1, b = s.b }) } else { Err(\"cap\") }\n"
-        ++ "        IncB => if s.b < 4 { Ok(Counter2 { a = s.a, b = s.b + 1 }) } else { Err(\"cap\") }\n"
-        ++ "        Reset => if s.a > 0 || s.b > 0 { Ok(Counter2 { a = 0, b = 0 }) } else { Err(\"zero\") }\n"
-        ++ "    }\n"
-        ++ "}\n"
-        ++ "pub pure fn c_inv(s Counter2) bool { s.a >= 0 && s.a <= 4 && s.b >= 0 && s.b <= 4 }\n"
-        ++ "@verify.model_check(machine = Counter2, name = \"counter2_ok\", init = c_init, events = c_evs, step = c_step, invariants = [c_inv], deadlock_free = true, max_states = 64)\n"
-        ++ "pub fn mc_counter2() {}\n"
+            ++ "pub enum CEv { IncA, IncB, Reset }\n"
+            ++ "pub pure fn c_init() Counter2 { Counter2 { a = 0, b = 0 } }\n"
+            ++ "pub pure fn c_evs(_s Counter2) List[CEv] { [CEv.IncA, CEv.IncB, CEv.Reset] }\n"
+            ++ "pub pure fn c_step(s Counter2, ev CEv) Result[Counter2, Text] {\n"
+            ++ "    match ev {\n"
+            ++ "        IncA => if s.a < 4 { Ok(Counter2 { a = s.a + 1, b = s.b }) } else { Err(\"cap\") }\n"
+            ++ "        IncB => if s.b < 4 { Ok(Counter2 { a = s.a, b = s.b + 1 }) } else { Err(\"cap\") }\n"
+            ++ "        Reset => if s.a > 0 || s.b > 0 { Ok(Counter2 { a = 0, b = 0 }) } else { Err(\"zero\") }\n"
+            ++ "    }\n"
+            ++ "}\n"
+            ++ "pub pure fn c_inv(s Counter2) bool { s.a >= 0 && s.a <= 4 && s.b >= 0 && s.b <= 4 }\n"
+            ++ "@verify.model_check(machine = Counter2, name = \"counter2_ok\", init = c_init, events = c_evs, step = c_step, invariants = [c_inv], deadlock_free = true, max_states = 64)\n"
+            ++ "pub fn mc_counter2() {}\n"
     )
     assert TautcDriver.run_argv(["modelcheck", proto_f]) == 0
     assert TautcDriver.run_argv(["modelcheck", "--explain-deopt", proto_f]) == 0

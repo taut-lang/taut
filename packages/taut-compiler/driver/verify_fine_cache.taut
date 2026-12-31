@@ -210,7 +210,10 @@ impl VerifyFineCache {
         b.push("embeds-v1")
         var i = 0
         while i < embeds.len() {
-            b.push("|"); b.push(embeds[i].const_name); b.push("="); b.push_int(embeds[i].bytes.len())
+            b.push("|")
+            b.push(embeds[i].const_name)
+            b.push("=")
+            b.push_int(embeds[i].bytes.len())
             i = d_inc(i)
         }
         crypto.crypto_sha256_hex(b.finish())
@@ -256,12 +259,18 @@ impl VerifyFineCache {
         all_b.push("all-ifaces-v2")
         ti = 0
         while ti < tnames.len() && ti < tshas.len() {
-            all_b.push("|T:"); all_b.push(tnames[ti]); all_b.push("="); all_b.push(tshas[ti])
+            all_b.push("|T:")
+            all_b.push(tnames[ti])
+            all_b.push("=")
+            all_b.push(tshas[ti])
             ti = d_inc(ti)
         }
         fi = 0
         while fi < fnames.len() && fi < fifaces.len() {
-            all_b.push("|F:"); all_b.push(fnames[fi]); all_b.push("="); all_b.push(fifaces[fi])
+            all_b.push("|F:")
+            all_b.push(fnames[fi])
+            all_b.push("=")
+            all_b.push(fifaces[fi])
             fi = d_inc(fi)
         }
         let all_sha = crypto.crypto_sha256_hex(all_b.finish())
@@ -276,7 +285,9 @@ impl VerifyFineCache {
             while ci < fm.transitive_callees.len() {
                 let cname = fm.transitive_callees[ci]
                 let cidx = fidx_map.get(cname)
-                cb.push("|C:"); cb.push(cname); cb.push("=")
+                cb.push("|C:")
+                cb.push(cname)
+                cb.push("=")
                 if cidx >= 0 && cidx < fifaces.len() {
                     cb.push(fifaces[cidx])
                 } else {
@@ -288,7 +299,9 @@ impl VerifyFineCache {
             while tdi < fm.transitive_types.len() {
                 let tname = fm.transitive_types[tdi]
                 let tidx = tidx_map.get(tname)
-                cb.push("|T:"); cb.push(tname); cb.push("=")
+                cb.push("|T:")
+                cb.push(tname)
+                cb.push("=")
                 if tidx >= 0 && tidx < tshas.len() {
                     cb.push(tshas[tidx])
                 } else {
@@ -297,7 +310,8 @@ impl VerifyFineCache {
                 tdi = d_inc(tdi)
             }
             if fm.has_dynamic_call {
-                cb.push("|DYN="); cb.push(all_sha)
+                cb.push("|DYN=")
+                cb.push(all_sha)
             }
             cones.push(crypto.crypto_sha256_hex(cb.finish()))
             fi = d_inc(fi)
@@ -353,16 +367,26 @@ impl VerifyFineCache {
     pure fn seed_canonical_str(s tv.CachedFnProofSeed) Text {
         let b = text.TextBuilder.new()
         b.push(s.fn_name)
-        b.push("|"); b.push_int(s.l0_proved)
-        b.push("|"); b.push_int(s.farkas_certified)
-        b.push("|"); b.push_int(s.bv_certified)
-        b.push("|"); b.push_int(s.clauses_proved)
-        b.push("|"); b.push_int(s.l1_z3_queries)
-        b.push("|"); b.push(if s.may_trap { "1" } else { "0" })
-        b.push("|"); b.push(if s.ensures_verified { "1" } else { "0" })
-        b.push("|"); b.push(if s.has_safety_proof { "1" } else { "0" })
-        b.push("|"); b.push_int(s.best_tier_tag)
-        b.push("|"); b.push(if s.auto_rec_proved { "1" } else { "0" })
+        b.push("|")
+        b.push_int(s.l0_proved)
+        b.push("|")
+        b.push_int(s.farkas_certified)
+        b.push("|")
+        b.push_int(s.bv_certified)
+        b.push("|")
+        b.push_int(s.clauses_proved)
+        b.push("|")
+        b.push_int(s.l1_z3_queries)
+        b.push("|")
+        b.push(if s.may_trap { "1" } else { "0" })
+        b.push("|")
+        b.push(if s.ensures_verified { "1" } else { "0" })
+        b.push("|")
+        b.push(if s.has_safety_proof { "1" } else { "0" })
+        b.push("|")
+        b.push_int(s.best_tier_tag)
+        b.push("|")
+        b.push(if s.auto_rec_proved { "1" } else { "0" })
         b.push("|loops:")
         var i = 0
         while i < s.auto_loop_rel_lines.len() {
@@ -403,8 +427,8 @@ impl VerifyFineCache {
     ) Text {
         crypto.crypto_sha256_hex(
             VERIFY_FINE_CACHE_SCHEMA ++ "|k=" ++ key ++ "|tk=" ++ target_key
-            ++ "|if=" ++ iface_sha ++ "|co=" ++ cone_sha
-            ++ "|seed=" ++ VerifyFineCache.seed_canonical_str(seed)
+                ++ "|if=" ++ iface_sha ++ "|co=" ++ cone_sha
+                ++ "|seed=" ++ VerifyFineCache.seed_canonical_str(seed)
         )
     }
 
@@ -723,7 +747,8 @@ impl VerifyFineCache {
             )
             let fv0 = rep.hir.fn_metrics.len()
             let safe_fv0 = if fv0 >= 0 { fv0 } else { 0 }
-            stats.fns_verified = safe_fv0; stats.fn_cache_misses = safe_fv0
+            stats.fns_verified = safe_fv0
+            stats.fn_cache_misses = safe_fv0
             return CachedVerifyOutcome { report = rep, stats = stats, profile = prof, fns_verified = safe_fv0 }
         }
 
@@ -773,7 +798,8 @@ impl VerifyFineCache {
                             let safe_hfv = if hit_stats.fns_verified >= 0 { hit_stats.fns_verified } else { 0 }
                             hit_stats.fns_verified = safe_hfv
                             if hit_stats.fn_cache_hits < 0 { hit_stats.fn_cache_hits = 0 }
-                            hit_prof.cache_hits = hit_stats.fn_cache_hits; hit_prof.cache_misses = 0
+                            hit_prof.cache_hits = hit_stats.fn_cache_hits
+                            hit_prof.cache_misses = 0
                             match t_all_opt { Some(t_all) => { hit_prof.total_us = t_all.elapsed_ns() / 1000 }, None => {} }
                             return CachedVerifyOutcome { report = rep_hit, stats = hit_stats, profile = hit_prof, fns_verified = safe_hfv }
                         }
@@ -799,7 +825,9 @@ impl VerifyFineCache {
             target_path, parsed, exp_src, vopts, target_key, opts,
             ext_dep_sha, pkg_emb_sha, fns_dir, prev_bundle_opt, fn_mod_map, default_module, want_profile, sorry_taint, stats, prof
         )
-        let rep_t2 = t2_res.rep; let all_seeds = t2_res.seeds; let all_mods = t2_res.mods
+        let rep_t2 = t2_res.rep
+        let all_seeds = t2_res.seeds
+        let all_mods = t2_res.mods
 
         // 32-bit soundness fallback: if a target-agnostic package failed ONLY because of 64-bit
         // allocation bounds on a 32-bit target, retry under exact 32-bit target WITHOUT writing `target=any`.
@@ -933,8 +961,8 @@ impl VerifyFineCache {
             sess.l0.diagnostics.push(tv.Diag {
                     code = tv.DiagCode.E0796
                     message = "VerifyWatchdogTimeout: verification exceeded soft budget --verify-timeout="
-                    ++ text.from_int(wd.config.soft_budget_ms.raw()) ++ "ms (elapsed="
-                    ++ text.from_int(wd.total_elapsed_ms.raw()) ++ "ms at `" ++ wd.budget_trip_fn ++ "`)"
+                        ++ text.from_int(wd.config.soft_budget_ms.raw()) ++ "ms (elapsed="
+                        ++ text.from_int(wd.total_elapsed_ms.raw()) ++ "ms at `" ++ wd.budget_trip_fn ++ "`)"
                     hint = "split slow functions, add loop invariants, pass `--z3-rlimit <N>` or raise `--verify-timeout`"
                     line = 1
                     col = 1

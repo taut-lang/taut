@@ -305,7 +305,7 @@ impl DepP3PlanBuilder {
                             )
                         }
                     } else if (st.kind.tag() == syntax.StmtKind.StReturn.tag()
-                        || (st.kind.tag() == syntax.StmtKind.StExpr.tag() && si == v_dec(d.body.len())))
+                            || (st.kind.tag() == syntax.StmtKind.StExpr.tag() && si == v_dec(d.body.len())))
                         && ret_txt.starts_with("Type[") && st.expr.is_some() {
                         let rhs = syntax.SyntaxFmt.expr_to_text(arena, st.expr).trim()
                         if rhs == ret_txt {

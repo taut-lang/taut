@@ -559,7 +559,7 @@ impl L0Env {
                     && (iv == target || av == target || eqlen_token_mentions_or_under(iv, target))
                 let sub_hit = reset_nested
                     && (env_key_is_strict_under(iv, target) || env_key_is_strict_under(av, target)
-                    || eqlen_token_mentions_strict_under(iv, target))
+                        || eqlen_token_mentions_strict_under(iv, target))
                 if !own_hit && !sub_hit {
                     n_eq.push(self.eq_len[k])
                 }
@@ -755,7 +755,8 @@ impl L0Env {
                     ej = v_inc(ej)
                 }
                 // Sound 1-step transitivity: `idx < len(arr_var) == len_v <= len(peer)` => `idx < len(peer)`!
-                var ek = 0; let n_le = self.le_len.len()
+                var ek = 0
+                let n_le = self.le_len.len()
                 while ek < n_le && ek < self.le_len.len() {
                     if self.le_len[ek].idx_var == len_v {
                         let peer2 = self.le_len[ek].arr_var

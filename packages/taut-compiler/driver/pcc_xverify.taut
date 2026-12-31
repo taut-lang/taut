@@ -72,12 +72,12 @@ impl MutationAuditReport {
         } else if self.survived_weak_spec > 0 {
             Err(
                 "error[PCC-MUTATE]: `--require-strong-specs` rejected `" ++ self.fn_name
-                ++ "` (WEAK SPEC: " ++ text.from_int(self.survived_weak_spec) ++ " survivor(s))"
+                    ++ "` (WEAK SPEC: " ++ text.from_int(self.survived_weak_spec) ++ " survivor(s))"
             )
         } else {
             Err(
                 "error[PCC-MUTATE]: `--require-strong-specs` rejected `" ++ self.fn_name
-                ++ "` (PARTIAL: 0 evaluated mutants)"
+                    ++ "` (PARTIAL: 0 evaluated mutants)"
             )
         }
     }
@@ -662,8 +662,12 @@ impl PccMutationAuditor {
                     any_miss = true
                 }
             }
-            fn_mut_ids.push([]); fn_mut_descs.push([]); fn_verdicts.push([])
-            fn_details.push([]); fn_witnesses.push([]); fn_ckills.push(0)
+            fn_mut_ids.push([])
+            fn_mut_descs.push([])
+            fn_verdicts.push([])
+            fn_details.push([])
+            fn_witnesses.push([])
+            fn_ckills.push(0)
             ti = d_inc(ti)
         }
         if !any_miss {
@@ -700,14 +704,20 @@ impl PccMutationAuditor {
                     None => { return Err("missing export metadata for `" ++ tfn ++ "`") }
                 }
                 let muts = PccMutationAuditor.generate_mutants(scoped, tfn)
-                var ids List[Text] = []; var descs List[Text] = []
-                var vds List[MutVerdict] = []; var dets List[Text] = []; var wits List[Text] = []
+                var ids List[Text] = []
+                var descs List[Text] = []
+                var vds List[MutVerdict] = []
+                var dets List[Text] = []
+                var wits List[Text] = []
                 var ckills = 0
                 var mi = 0
                 while mi < muts.len() {
                     let (mid, mdesc, msrc) = muts[mi]
-                    ids.push(mid); descs.push(mdesc)
-                    vds.push(MutVerdict.MutKilled); dets.push(""); wits.push("")
+                    ids.push(mid)
+                    descs.push(mdesc)
+                    vds.push(MutVerdict.MutKilled)
+                    dets.push("")
+                    wits.push("")
                     let cur_m = dets.len() - 1
                     match syntax.Parser.parse_source(msrc) {
                         Err(pe) => { if cur_m >= 0 && cur_m < dets.len() { dets[cur_m] = "rejected at parse: " ++ pe.message } }
@@ -760,8 +770,11 @@ impl PccMutationAuditor {
                     }
                     mi = d_inc(mi)
                 }
-                fn_mut_ids[ti] = ids; fn_mut_descs[ti] = descs
-                fn_verdicts[ti] = vds; fn_details[ti] = dets; fn_witnesses[ti] = wits
+                fn_mut_ids[ti] = ids
+                fn_mut_descs[ti] = descs
+                fn_verdicts[ti] = vds
+                fn_details[ti] = dets
+                fn_witnesses[ti] = wits
                 fn_ckills[ti] = ckills
             }
             ti = d_inc(ti)
@@ -817,7 +830,10 @@ impl PccMutationAuditor {
             if !is_cached[ti] {
                 let n_m = fn_mut_ids[ti].len()
                 var ents List[MutantEntry] = []
-                var k_cnt = 0; var e_cnt = 0; var w_cnt = 0; var cw_cnt = 0
+                var k_cnt = 0
+                var e_cnt = 0
+                var w_cnt = 0
+                var cw_cnt = 0
                 var mi = 0
                 while mi < n_m && mi < fn_mut_descs[ti].len() && mi < fn_verdicts[ti].len()
                     && mi < fn_details[ti].len() && mi < fn_witnesses[ti].len()

@@ -837,8 +837,8 @@ pure fn decl_peek_has_rec_guard(a syntax.AstArena, d syntax.DeclNode, consts L0C
                         let pn = d.params[pi].name
                         if !d.params[pi].is_inout
                             && (extract_rec_depth_guard(a, ife.cond, pn, consts, pnames, 0).is_some()
-                            || extract_rec_self_field_guard(a, ife.cond, pn, 0).is_some()
-                            || extract_rec_param_guard(a, ife.cond, pn, pnames, 0).is_some()) {
+                                || extract_rec_self_field_guard(a, ife.cond, pn, 0).is_some()
+                                || extract_rec_param_guard(a, ife.cond, pn, pnames, 0).is_some()) {
                             return true
                         }
                         pi = v_inc(pi)

@@ -667,7 +667,7 @@ impl SorryTaintAnalyzer {
                     Diag {
                         code = DiagCode.E0751
                         message = "transitively tainted by `sorry()` hole in `" ++ ch.root_sorry_fn
-                        ++ "` (dependency chain: " ++ SorryTaintReport.format_chain(ch.chain) ++ ")"
+                            ++ "` (dependency chain: " ++ SorryTaintReport.format_chain(ch.chain) ++ ")"
                         hint = "complete the unfinished proof in `" ++ ch.root_sorry_fn ++ "`"
                         line = if ch.line > 0 { ch.line } else { 1 }
                         col = if ch.col > 0 { ch.col } else { 1 }
@@ -834,7 +834,7 @@ impl SorryTaintAnalyzer {
                 Diag.new(
                     DiagCode.E0703,
                     "proof-local `requires` hypothesis `" ++ en.text ++ "` in `" ++ fn_name
-                    ++ "` cannot be used in runtime code (0-byte erased)",
+                        ++ "` cannot be used in runtime code (0-byte erased)",
                     "reference `" ++ en.text ++ "` only inside `ghost { ... }`, `proof { ... }`, or `assert ... by { ... }`",
                     en.span
                 )

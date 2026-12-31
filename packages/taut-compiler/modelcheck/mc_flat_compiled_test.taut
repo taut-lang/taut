@@ -712,7 +712,7 @@ fn test_real_workspace_protocols_diff_equiv_oracle() {
             testing.assert_true(
                 rep.used_flat_compiled,
                 "expected flat-compiled fast path on " ++ path ++ "::" ++ rep.case_name
-                ++ ", fallback: " ++ (rep.fallback_reason ?? "")
+                    ++ ", fallback: " ++ (rep.fallback_reason ?? "")
             )
             si = mc_step_inc(si)
         }
@@ -799,15 +799,15 @@ fn run_bench_pair(label Text, src Text, case_idx int) {
     }
     io.println(
         "[BENCH] " ++ label
-        ++ " | states=" ++ text.from_int(eq.states_explored)
-        ++ " transitions=" ++ text.from_int(eq.transitions_explored)
-        ++ " | flat_us=" ++ text.from_int(flat_ns / 1000)
-        ++ " interp_us=" ++ text.from_int(interp_ns / 1000)
-        ++ " | speedup=" ++ text.from_int(speedup_x10 / 10) ++ "." ++ text.from_int(speedup_x10 % 10) ++ "x"
-        ++ " | flat_McVal_allocs=" ++ text.from_int(eq.flat_val_allocs)
-        ++ " vs interp_McVal_allocs=" ++ text.from_int(eq.interp_val_allocs)
-        ++ " (-" ++ text.from_int(alloc_red_pct) ++ "%)"
-        ++ " | flat_UInt64_words=" ++ text.from_int(eq.flat_words_stored)
+            ++ " | states=" ++ text.from_int(eq.states_explored)
+            ++ " transitions=" ++ text.from_int(eq.transitions_explored)
+            ++ " | flat_us=" ++ text.from_int(flat_ns / 1000)
+            ++ " interp_us=" ++ text.from_int(interp_ns / 1000)
+            ++ " | speedup=" ++ text.from_int(speedup_x10 / 10) ++ "." ++ text.from_int(speedup_x10 % 10) ++ "x"
+            ++ " | flat_McVal_allocs=" ++ text.from_int(eq.flat_val_allocs)
+            ++ " vs interp_McVal_allocs=" ++ text.from_int(eq.interp_val_allocs)
+            ++ " (-" ++ text.from_int(alloc_red_pct) ++ "%)"
+            ++ " | flat_UInt64_words=" ++ text.from_int(eq.flat_words_stored)
     )
 }
 

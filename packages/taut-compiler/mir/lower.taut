@@ -166,11 +166,14 @@ impl AstLowerer {
         lo.register_builtin_enums()
         discard lo.parse_and_register_precompiled_std_stubs(cfg.precompiled_std_stub_src)?
         let std_shim_opt = lo.parse_and_register_std_shims(prog.decls)?
-        lo.fn_decl_ids = []; discard lo.register_decls(prog.decls)?
-        lo.module.rebuild_indexes(); lo.module.fn_escape_hints = cfg.fn_escape_hints
+        lo.fn_decl_ids = []
+        discard lo.register_decls(prog.decls)?
+        lo.module.rebuild_indexes()
+        lo.module.fn_escape_hints = cfg.fn_escape_hints
         discard lo.register_d84_traits_and_vtables(prog.decls)?
         discard lo.maybe_lower_builtin_text_helpers_force(std_shim_opt.is_some())?
-        discard lo.lower_registered_std_shims(std_shim_opt)?; discard lo.lower_decls(prog.decls)?
+        discard lo.lower_registered_std_shims(std_shim_opt)?
+        discard lo.lower_decls(prog.decls)?
         let m = lo.finalize_module_ssa(cfg.prune_roots)?
         if m.ptr_bits == 32 || m.ptr_bits == 64 { return Ok(m) }
         Err("invalid MIR ptr_bits")

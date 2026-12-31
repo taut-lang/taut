@@ -226,7 +226,7 @@ impl L0Verifier {
                     }
                 } else if en.bin_op.match(
                     syntax.BinOpKind.BinBitAnd | syntax.BinOpKind.BinBitOr
-                    | syntax.BinOpKind.BinShl | syntax.BinOpKind.BinShr
+                        | syntax.BinOpKind.BinShl | syntax.BinOpKind.BinShr
                 ) {
                     let kb = self.eval_expr_known_bits(arena, eid, env, types, 0)
                     if kb.valid {
@@ -406,9 +406,9 @@ impl L0Verifier {
                         }
                     }
                     if !sym_lt_ok && (self.index_proved_via_sym_len_lin(arena, en.rhs, arr_name, env)
-                        || self.index_proved_via_container_view(arena, en.rhs, arr_name, env)
-                        || (!self.in_wrapping && (env_proves_idx_lt_len_lin(arena, en.rhs, arr_name, env)
-                                || prove_relational_slice_index(arena, en.rhs, arr_name, env)))) {
+                            || self.index_proved_via_container_view(arena, en.rhs, arr_name, env)
+                            || (!self.in_wrapping && (env_proves_idx_lt_len_lin(arena, en.rhs, arr_name, env)
+                                    || prove_relational_slice_index(arena, en.rhs, arr_name, env)))) {
                         sym_lt_ok = true
                     }
                 }
@@ -612,7 +612,7 @@ impl L0Verifier {
                 }
                 let has_user_method = !owner_tn.is_empty()
                     && (self.find_frame_summary(owner_tn ++ "." ++ en.text).is_some()
-                    || types.find_method(owner_tn, en.text).is_some())
+                        || types.find_method(owner_tn, en.text).is_some())
                 if en.text == "len" && en.args.len() == 0 && !has_user_method
                     && env_allows_builtin_len(arena, en.lhs, env) {
                     return SchemeALenCanon.eval_builtin_len_iv(arena, en.lhs, env)
@@ -667,7 +667,7 @@ impl L0Verifier {
                 }
                 if !has_user_method && en.text.match(
                     "wrapping_add" | "wrapping_sub" | "wrapping_mul" | "wrapping_neg"
-                    | "saturating_add" | "saturating_sub" | "saturating_mul"
+                        | "saturating_add" | "saturating_sub" | "saturating_mul"
                 ) {
                     let er = eid.raw()
                     if er > 0 && er < self.hir_expr_tys.len() {
@@ -810,11 +810,11 @@ impl L0Verifier {
                         None => {
                             if canonical_prim_type_name(owner_tn).match(
                                 "Text" | "Int" | "Bool" | "Char" | "Float" | "Float32" | "Float64" | "Float16"
-                                | "BFloat16" | "UInt8" | "UInt16" | "UInt32" | "UInt64" | "Int8" | "Int16" | "Int32"
-                                | "Int64" | "USize" | "ISize"
+                                    | "BFloat16" | "UInt8" | "UInt16" | "UInt32" | "UInt64" | "Int8" | "Int16" | "Int32"
+                                    | "Int64" | "USize" | "ISize"
                             ) || (effect_is_simd_vec_ty(owner_tn) && !en.text.match("set_lane" | "store"))
                                 || (owner_tn.match("List" | "Bytes" | "Map" | "Set")
-                                && (frame_is_mutating_container_method(en.text) || frame_is_readonly_method(en.text))) {
+                                    && (frame_is_mutating_container_method(en.text) || frame_is_readonly_method(en.text))) {
                                 applied_method_frame = true
                             } else if is_ast_span_or_mutspan_expr(self, arena, en.lhs, strip_mod_qual_name(owner_tn), types)
                                 && en.text.match("get_byte" | "get" | "set_byte" | "set" | "subspan" | "as_span" | "addr" |

@@ -220,7 +220,7 @@ pub record ChanState {
     closed bool
     sent int
     recvd int
-    where cap == 2 && 0 <= len && len <= cap && 0 <= sent && sent <= 4 && 0 <= recvd && recvd <= 4
+        where cap == 2 && 0 <= len && len <= cap && 0 <= sent && sent <= 4 && 0 <= recvd && recvd <= 4
 }
 
 pub pure fn init_chan_state() ChanState {
@@ -295,7 +295,7 @@ pub record WeakState {
     cb_freed bool
     uaf bool
     double_free bool
-    where 0 <= strong_rc && strong_rc <= 3 && 0 <= weak_count && weak_count <= 3
+        where 0 <= strong_rc && strong_rc <= 3 && 0 <= weak_count && weak_count <= 3
 }
 
 pub pure fn init_weak_state() WeakState {
@@ -401,7 +401,7 @@ pub record FipState {
     freed bool
     shared_mut_bug bool
     freed_mut_bug bool
-    where 0 <= rc && rc <= 3 && cap == 4
+        where 0 <= rc && rc <= 3 && cap == 4
 }
 
 pub pure fn init_fip_state() FipState {

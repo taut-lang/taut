@@ -252,9 +252,9 @@ pure fn cov_unit_is_total_builtin_method(
     }
     if tv.canonical_prim_type_name(rty).match("Int" | "Int8" | "Int16" | "Int32" | "Int64" | "ISize" | "UInt8" |
         "Byte" | "UInt16"
-        | "UInt32" | "UInt64" | "USize" | "Char")
+            | "UInt32" | "UInt64" | "USize" | "Char")
         && ((mname.match("wrapping_add" | "wrapping_sub" | "wrapping_mul" | "saturating_add" | "saturating_sub"
-                | "saturating_mul") && argc == 1) || (mname == "wrapping_neg" && argc == 0)) {
+                    | "saturating_mul") && argc == 1) || (mname == "wrapping_neg" && argc == 0)) {
         return true
     }
     if rty.match("Option" | "Result" | "List" | "Text" | "Bytes")
@@ -337,7 +337,7 @@ pure fn cov_unit_deleg_arg(
         sx.ExprKind.ExCall => {
             let cn = cov_ident(a, en.lhs)
             let is_ctor = !cn.is_empty() && (cn.match("Some" | "Ok" | "Err")
-                || (cn.byte_at(0) >= b'A' && cn.byte_at(0) <= b'Z'))
+                    || (cn.byte_at(0) >= b'A' && cn.byte_at(0) <= b'Z'))
             if is_ctor && extern_fns.get(cn) < 0 {
                 var i = 0
                 while i < en.args.len() {
@@ -349,7 +349,7 @@ pure fn cov_unit_deleg_arg(
             cov_unit_deleg_call(a, eid, lnames, ltys, types, pfns, extern_fns, nd)
         }
         sx.ExprKind.ExBinary => (en.bin_op.is_comparison()
-            || en.bin_op.match(sx.BinOpKind.BinAnd | sx.BinOpKind.BinOr))
+                || en.bin_op.match(sx.BinOpKind.BinAnd | sx.BinOpKind.BinOr))
             && cov_unit_deleg_arg(a, en.lhs, lnames, ltys, types, pfns, extern_fns, nd)
             && cov_unit_deleg_arg(a, en.rhs, lnames, ltys, types, pfns, extern_fns, nd)
         sx.ExprKind.ExMethodCall => cov_unit_deleg_call(a, eid, lnames, ltys, types, pfns, extern_fns, nd)
@@ -408,7 +408,7 @@ pure fn cov_unit_deleg_call(
             let qk = rty ++ "." ++ en.text
             pfns.get(qk) >= 0
                 || (types.find_method(rty, en.text).is_none()
-                && cov_unit_is_total_builtin_method(rty, en.text, is_tqual, en.args.len(), types))
+                    && cov_unit_is_total_builtin_method(rty, en.text, is_tqual, en.args.len(), types))
         } else {
             false
         }

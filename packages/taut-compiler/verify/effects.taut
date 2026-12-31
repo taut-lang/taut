@@ -215,7 +215,7 @@ impl EffectAnalyzer {
                                 self.ffi_repr_enums.push(d.name)
                             }
                             if (attr_has_arg_ident(arena, d.attrs, "derive", "EnumName")
-                                || attr_has_arg_ident(arena, d.attrs, "derive", "Name"))
+                                    || attr_has_arg_ident(arena, d.attrs, "derive", "Name"))
                                 && !d.name.is_empty() && !list_has_text(self.enum_name_types, d.name) {
                                 self.enum_name_types.push(d.name)
                             }
@@ -451,10 +451,12 @@ impl EffectAnalyzer {
         self.build_lookup_indexes()
         // Pass 1d: Link split `impl X { fn get(...) }; impl Run for X {}` inherent methods ONLY when
         // `impl Run for X` omitted that method (declaration-order independent per `D-76`!)
-        var tpi2 = 0; let n_tpi2 = self.trait_impl_pairs.len()
+        var tpi2 = 0
+        let n_tpi2 = self.trait_impl_pairs.len()
         while tpi2 < n_tpi2 && tpi2 < self.trait_impl_pairs.len() {
             let pair = self.trait_impl_pairs[tpi2]
-            var tmi2 = 0; let n_tmi2 = self.trait_methods.len()
+            var tmi2 = 0
+            let n_tmi2 = self.trait_methods.len()
             while tmi2 < n_tmi2 && tmi2 < self.trait_methods.len() {
                 let tm = self.trait_methods[tmi2]
                 if tm.trait_name == pair.trait_name && !list_has_text(pair.explicit_methods, tm.method_name) {
@@ -892,7 +894,9 @@ impl EffectAnalyzer {
         depth int
     ) ExprEffectRes {
         if depth > EFFECT_MAX_DEPTH {
-            var ov = ExprEffectRes.empty(); discard ov.mask.union_with(EffectMask.all()); return ov
+            var ov = ExprEffectRes.empty()
+            discard ov.mask.union_with(EffectMask.all())
+            return ov
         }
         var res = ExprEffectRes.empty()
         var local_decls List[Text] = []
@@ -988,7 +992,7 @@ impl EffectAnalyzer {
                                 match EffectAnalyzer.lookup_alias(env.aliases, ln.text) {
                                     Some(prev_al) => {
                                         let same_known = (prev_al.kind.tag() == AliasKind.AliasFn.tag()
-                                            || prev_al.kind.tag() == AliasKind.AliasParam.tag())
+                                                || prev_al.kind.tag() == AliasKind.AliasParam.tag())
                                             && rhs_al.kind.tag() == prev_al.kind.tag()
                                             && rhs_al.target_fn == prev_al.target_fn
                                             && rhs_al.param_idx == prev_al.param_idx
@@ -1313,7 +1317,9 @@ impl EffectAnalyzer {
             return ExprEffectRes.empty()
         }
         if depth > EFFECT_MAX_DEPTH {
-            var ov = ExprEffectRes.empty(); discard ov.mask.union_with(EffectMask.all()); return ov
+            var ov = ExprEffectRes.empty()
+            discard ov.mask.union_with(EffectMask.all())
+            return ov
         }
         var res = ExprEffectRes.empty()
         let en = match arena_get_expr(arena, eid) {

@@ -106,10 +106,10 @@ pure fn bv_expr_root_ident(arena syntax.AstArena, eid syntax.ExprId, depth int) 
 pure fn bv_is_builtin_mutating_method(mname Text) bool {
     mname.match(
         "set" | "push" | "pop" | "clear" | "append" | "append_range" | "extend"
-        | "insert" | "remove" | "swap_remove" | "truncate" | "resize" | "drain"
-        | "retain" | "split_off" | "push_byte" | "push_u16_le" | "push_u32_le"
-        | "push_u64_le" | "push_text" | "set_byte" | "write_u8" | "write_u32_le"
-        | "write_u64_le" | "release" | "close" | "reset" | "seek"
+            | "insert" | "remove" | "swap_remove" | "truncate" | "resize" | "drain"
+            | "retain" | "split_off" | "push_byte" | "push_u16_le" | "push_u32_le"
+            | "push_u64_le" | "push_text" | "set_byte" | "write_u8" | "write_u32_le"
+            | "write_u64_le" | "release" | "close" | "reset" | "seek"
     )
 }
 
@@ -401,7 +401,7 @@ impl BorrowViewChecker {
             self.add_diag(
                 DiagCode.E0880,
                 "cannot " ++ mut_desc ++ " `" ++ owner_root ++ "` while borrowed `@mem.view` `" ++ vname
-                ++ "` is active (" ++ detail ++ ")",
+                    ++ "` is active (" ++ detail ++ ")",
                 "finish reading `" ++ vname ++ "` before mutating or dropping `" ++ owner_root ++ "`",
                 sp
             )
@@ -756,8 +756,8 @@ impl BorrowViewChecker {
                                 self.add_diag(
                                     DiagCode.E0885,
                                     "hybrid `@mem.view` `" ++ base_root
-                                    ++ "` cannot derive an owner borrow from owned field `"
-                                    ++ base_root ++ "." ++ an.text ++ "` in v1",
+                                        ++ "` cannot derive an owner borrow from owned field `"
+                                        ++ base_root ++ "." ++ an.text ++ "` in v1",
                                     "borrow from a non-view owning record (like `Cursor`) or pass the `Bytes` owner separately",
                                     sp
                                 )
@@ -941,9 +941,9 @@ impl BorrowViewChecker {
         // Fail-closed: if caller expects a view OR calls an unresolved external fn whose result is later used as a view!
         if !cname.is_empty() && !cname.match(
             "len" | "bytes_get" | "bytes_len" | "bytes_new" | "bytes_filled" | "bytes_ptr"
-            | "text_to_bytes" | "print" | "println" | "panic" | "unreachable"
-            | "raw_alloc" | "raw_free" | "raw_memcpy" | "raw_memset" | "raw_memcmp"
-            | "ptr_read" | "ptr_write" | "ptr_add" | "buf_new" | "buf_push_str" | "buf_finish"
+                | "text_to_bytes" | "print" | "println" | "panic" | "unreachable"
+                | "raw_alloc" | "raw_free" | "raw_memcpy" | "raw_memset" | "raw_memcmp"
+                | "ptr_read" | "ptr_write" | "ptr_add" | "buf_new" | "buf_push_str" | "buf_finish"
         ) {
             if expect_view {
                 discard view_iface_gate_ok(false, false, 2)
@@ -1073,7 +1073,7 @@ impl BorrowViewChecker {
             self.add_diag(
                 DiagCode.E0886,
                 "missing verified view interface for external call `" ++ miss_fn
-                ++ "` whose return value is used as a `@mem.view` via `." ++ en.text ++ "(...)`",
+                    ++ "` whose return value is used as a `@mem.view` via `." ++ en.text ++ "(...)`",
                 "export a SHA-256-sealed interface via `--emit-view-iface` and pass `--view-iface`",
                 en.span
             )
@@ -1152,7 +1152,7 @@ impl BorrowViewChecker {
                 self.add_diag(
                     DiagCode.E0881,
                     "cannot return `@mem.view` with origin `" ++ ret_origin.format()
-                    ++ "` from `" ++ ctx.fn_name ++ "` declaring `@mem.borrows(" ++ ctx.borrows_param ++ ")`",
+                        ++ "` from `" ++ ctx.fn_name ++ "` declaring `@mem.borrows(" ++ ctx.borrows_param ++ ")`",
                     "return a view derived strictly from `" ++ ctx.borrows_param ++ "` or `Span.empty()`",
                     sp
                 )
@@ -1161,7 +1161,7 @@ impl BorrowViewChecker {
             self.add_diag(
                 DiagCode.E0881,
                 "dangling `@mem.view` return with origin `" ++ ret_origin.format()
-                ++ "` from `" ++ ctx.fn_name ++ "` (no matching `@mem.borrows(param)`)",
+                    ++ "` from `" ++ ctx.fn_name ++ "` (no matching `@mem.borrows(param)`)",
                 "declare `@mem.borrows(param)` borrowing a caller parameter, or return an owned value",
                 sp
             )
@@ -1256,7 +1256,7 @@ impl BorrowViewChecker {
                                                         self.add_diag(
                                                             DiagCode.E0882,
                                                             "cannot store `@mem.view` into non-`@mem.view` field `"
-                                                            ++ lroot ++ "." ++ ln.text ++ "`",
+                                                                ++ lroot ++ "." ++ ln.text ++ "`",
                                                             "mark the containing record with `@mem.view`",
                                                             st.span
                                                         )

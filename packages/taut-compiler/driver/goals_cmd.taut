@@ -536,7 +536,7 @@ impl Layer3ReceiptHelper {
                         erase = true
                     } else if d.kind.tag() == syntax.DeclKind.DkImport.tag()
                         && (d.name == "std.proof" || d.name.starts_with("std.proof.")
-                        || d.name == "lean" || d.name.starts_with("lean.")) {
+                            || d.name == "lean" || d.name.starts_with("lean.")) {
                         erase = true
                     } else if receipt_attrs_has(d.attrs, "proof.inductive")
                         || receipt_attrs_has(d.attrs, "proof.axiom") {

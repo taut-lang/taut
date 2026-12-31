@@ -64,7 +64,12 @@ pub pure fn pinned_stage(stage int) int requires stage >= 0 && stage <= 3 ensure
 @test
 fn test_prb_2_negative_controls_fail_closed_buckets_and_cli_flags() {
     let root = cov_test_repo_root()
-    let tmp = match make_unique_temp_dir("tautc_prb_neg") { Ok(d) => d, Err(_) => { assert false; return } }
+    let tmp = match make_unique_temp_dir("tautc_prb_neg") {
+        Ok(d) => d, Err(_) => {
+            assert false
+            return
+        }
+    }
     let sorry_lean = loader.PathUtil.join(tmp, "tainted.lean")
     assert fs.write(sorry_lean, "theorem thm_sorry_bad : True := by sorry\n").is_ok()
     let mixed_file = loader.PathUtil.join(tmp, "mixed_neg.taut")
@@ -155,7 +160,11 @@ fn test_prb_3_empirical_8_real_modules_coverage_measurement() {
         "packages/taut-compiler/verify/l0_interval.taut",
         "packages/taut-compiler/driver/types.taut",
     ]
-    var tot_fns = 0; var tot_auto = 0; var tot_tr = 0; var tot_ext = 0; var tot_need = 0
+    var tot_fns = 0
+    var tot_auto = 0
+    var tot_tr = 0
+    var tot_ext = 0
+    var tot_need = 0
     io.println("=== PR-B 8-MODULE EMPIRICAL 3-BUCKET PROOF COVERAGE ===")
     io.println("| Module | Total | AutoProvedByKernel | (transparent_pure_def) | ExternalLeanProved | NeedsProofOrSpec | Covered % |")
     io.println("|---|---:|---:|---:|---:|---:|---:|")
@@ -173,20 +182,23 @@ fn test_prb_3_empirical_8_real_modules_coverage_measurement() {
         let denom = if cov.total_fns > 0 { cov.total_fns } else { 1 }
         io.println(
             "| `" ++ rel ++ "` | " ++ text.from_int(cov.total_fns) ++ " | " ++ text.from_int(cov.auto_proved)
-            ++ " | " ++ text.from_int(cov.transparent_pure_defs) ++ " | " ++ text.from_int(cov.external_lean)
-            ++ " | " ++ text.from_int(cov.needs_proof) ++ " | " ++ text.from_int((cov_cnt * 100) / denom) ++ "% |"
+                ++ " | " ++ text.from_int(cov.transparent_pure_defs) ++ " | " ++ text.from_int(cov.external_lean)
+                ++ " | " ++ text.from_int(cov.needs_proof) ++ " | " ++ text.from_int((cov_cnt * 100) / denom) ++ "% |"
         )
-        tot_fns = d_add(tot_fns, cov.total_fns); tot_auto = d_add(tot_auto, cov.auto_proved)
-        tot_tr = d_add(tot_tr, cov.transparent_pure_defs); tot_ext = d_add(tot_ext, cov.external_lean)
-        tot_need = d_add(tot_need, cov.needs_proof); fi = d_inc(fi)
+        tot_fns = d_add(tot_fns, cov.total_fns)
+        tot_auto = d_add(tot_auto, cov.auto_proved)
+        tot_tr = d_add(tot_tr, cov.transparent_pure_defs)
+        tot_ext = d_add(tot_ext, cov.external_lean)
+        tot_need = d_add(tot_need, cov.needs_proof)
+        fi = d_inc(fi)
     }
     let denom = if tot_fns > 0 { tot_fns } else { 1 }
     let tot_cov = d_add(tot_auto, tot_ext)
     io.println(
         "TOTAL: fns=" ++ text.from_int(tot_fns) ++ " | AutoProvedByKernel=" ++ text.from_int(tot_auto)
-        ++ " (transparent_pure_def=" ++ text.from_int(tot_tr) ++ ") | ExternalLeanProved=" ++ text.from_int(tot_ext)
-        ++ " | Covered=" ++ text.from_int(tot_cov) ++ "/" ++ text.from_int(tot_fns) ++ " (" ++ text.from_int((tot_cov * 100) / denom) ++ "%)"
-        ++ " | NeedsProofOrSpec=" ++ text.from_int(tot_need) ++ " (" ++ text.from_int((tot_need * 100) / denom) ++ "%)"
+            ++ " (transparent_pure_def=" ++ text.from_int(tot_tr) ++ ") | ExternalLeanProved=" ++ text.from_int(tot_ext)
+            ++ " | Covered=" ++ text.from_int(tot_cov) ++ "/" ++ text.from_int(tot_fns) ++ " (" ++ text.from_int((tot_cov * 100) / denom) ++ "%)"
+            ++ " | NeedsProofOrSpec=" ++ text.from_int(tot_need) ++ " (" ++ text.from_int((tot_need * 100) / denom) ++ "%)"
     )
     assert tot_fns >= 229 && tot_ext >= 37 && tot_tr >= 130 && tot_cov == tot_fns && tot_need == 0
 
@@ -527,7 +539,8 @@ pub fn main() int {
     // Default-ON `check` fails closed with actionable fn + line diagnostics
     assert TautcDriver.run_argv(["check", neg_file]) == 1
     let neg_res = CompilerPipeline.check_file_with_policy(neg_file, CompileOptions.default())
-    let neg_sum = neg_res.summary; let neg_cov_opt = neg_res.cov
+    let neg_sum = neg_res.summary
+    let neg_cov_opt = neg_res.cov
     assert !neg_sum.ok && neg_sum.json_body.contains("\"full_coverage_failed\":true")
     let neg_human = neg_sum.format_human()
     assert neg_human.contains("E0791") && neg_human.contains("uncontracted_step")
@@ -551,7 +564,8 @@ pub fn main() int {
     var part_opts = CompileOptions.default()
     part_opts.coverage_policy = CoveragePolicy.PartialAllowed
     let part_res = CompilerPipeline.check_file_with_policy(neg_file, part_opts)
-    let part_sum = part_res.summary; let part_warn = part_res.warn
+    let part_sum = part_res.summary
+    let part_warn = part_res.warn
     assert part_sum.ok && part_warn.contains("WARNING [PartialCoverage]")
         && part_warn.contains("uncontracted_step") && part_warn.contains("unverified_loop")
         && part_sum.json_body.contains("\"coverage_mode\":\"PartialCoverage\"")
@@ -572,7 +586,7 @@ pub fn main() int {
     assert TautcDriver.run_argv(["verify-receipt", "--strict-coverage", part_chk_rec]) == 1
     // Attempting to forge `FullCertified` on a `PartialCoverage` receipt -> `Tampered`!
     assert aud.audit_json(part_chk_json.replace_all("\"PartialCoverage\"", "\"FullCertified\"")).status()
-    == taut_kernel.AuditStatus.Tampered
+        == taut_kernel.AuditStatus.Tampered
 
     if kova == "kova" || fs.is_file(kova) {
         assert TautcDriver.run_argv(["build", neg_file, "--allow-partial-coverage", "-o", part_bin, "--receipt-out", part_bld_rec]) == 0
@@ -595,7 +609,8 @@ pub fn main() int {
     var unp_opts = CompileOptions.default()
     unp_opts.coverage_policy = CoveragePolicy.UnprovedOptOut
     let unp_res = CompilerPipeline.check_file_with_policy(neg_file, unp_opts)
-    let unp_sum = unp_res.summary; let unp_warn = unp_res.warn
+    let unp_sum = unp_res.summary
+    let unp_warn = unp_res.warn
     assert unp_sum.ok && unp_warn.contains("WARNING [Unproved]")
         && unp_sum.json_body.contains("\"coverage_mode\":\"Unproved\"")
         && unp_sum.json_body.contains("\"full_coverage_certified\":false")
@@ -1679,7 +1694,7 @@ pub fn c_noop_stub() {}
         }
     }
     if !(cov_pos.total_fns == 8 && cov_pos.auto_proved == 8 && cov_pos.needs_proof == 0
-        && cov_pos.require_full_coverage().is_ok()) {
+            && cov_pos.require_full_coverage().is_ok()) {
         io.println(cov_pos.render_markdown())
         assert false
     }

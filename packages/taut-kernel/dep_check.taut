@@ -26,7 +26,7 @@ pub record DepRecRule {
     pub ctor_name           Text
     pub num_fields          int
     pub rec_field_positions List[int]
-    where num_fields >= 0
+        where num_fields >= 0
 }
 
 pub record DepCtorInput {
@@ -46,7 +46,7 @@ pub record DepIndInput {
     pub num_params   int
     pub ty           TermId
     pub ctors        List[DepCtorInput]
-    where num_params >= 0
+        where num_params >= 0
 }
 
 impl DepIndInput {
@@ -98,7 +98,7 @@ pub record DepEnvEntry {
     pub sort_level           LevelId
     pub is_subsingleton_prop bool
     pub rules                List[DepRecRule]
-    where num_params >= 0 && num_indices >= 0 && num_minors >= 0 && num_fields >= 0
+        where num_params >= 0 && num_indices >= 0 && num_minors >= 0 && num_fields >= 0
 }
 
 pub record LocalEntry {
@@ -1165,7 +1165,7 @@ pub pure fn dep_axiom_policy_permits(
 pub pure fn is_forbidden_dep_axiom(name Text) bool {
     name.match(
         "sorry" | "sorryAx" | "admit" | "Lean.ofReduceBool" | "Lean.trustCompiler"
-        | "Taut.CertifiedOmega" | "unsafe" | "implemented_by" | "native_decide"
+            | "Taut.CertifiedOmega" | "unsafe" | "implemented_by" | "native_decide"
     )
 }
 

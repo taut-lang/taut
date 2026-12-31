@@ -139,24 +139,24 @@ fn test_d88_policy_enforcement_pure_and_live_project_loader() {
     assert fs.write(
         ok_pkg ++ "/core/sched.taut",
         "@file(mem.no_heap, mem.no_cow, verify.checkfree, mem.max_stack(4096))\n"
-        ++ "pub pure fn tick(x Int) Int { x }\n"
+            ++ "pub pure fn tick(x Int) Int { x }\n"
     ).is_ok()
     // Tighter inner budget `2048 <= 4096` + `impl`-block propagation + `ghost`/`proof` unaffected
     assert fs.write(
         ok_pkg ++ "/core/mm/page.taut",
         "pub record Page { pub addr Int }\n"
-        ++ "@mem.no_heap\n@mem.no_cow\n@verify.checkfree\n@mem.max_stack(2048)\n"
-        ++ "impl Page {\n"
-        ++ "    pub pure fn get(self) Int { self.addr }\n"
-        ++ "}\n"
-        ++ "pub ghost fn page_spec(x Int) Int { x }\n"
-        ++ "pub proof fn page_lemma() {}\n"
+            ++ "@mem.no_heap\n@mem.no_cow\n@verify.checkfree\n@mem.max_stack(2048)\n"
+            ++ "impl Page {\n"
+            ++ "    pub pure fn get(self) Int { self.addr }\n"
+            ++ "}\n"
+            ++ "pub ghost fn page_spec(x Int) Int { x }\n"
+            ++ "pub proof fn page_lemma() {}\n"
     ).is_ok()
     // Explicit per-fn attrs on `hal/uart.taut`
     assert fs.write(
         ok_pkg ++ "/hal/uart.taut",
         "@mem.no_heap\n@mem.no_cow\n@verify.checkfree\n@mem.max_stack(1024)\n"
-        ++ "pub pure fn putc(c Int) Int { c }\n"
+            ++ "pub pure fn putc(c Int) Int { c }\n"
     ).is_ok()
     // Non-matching `app/main.taut` has no restrictions -> still PASSES!
     assert fs.write(
@@ -255,8 +255,8 @@ fn test_d88_policy_enforcement_pure_and_live_project_loader() {
     assert fs.write(
         multi_pkg ++ "/taut.toml",
         "[package]\nname = \"multi_rule_pkg\"\nversion = \"0.1.0\"\n\n"
-        ++ "[[policy]]\npaths = [\"core/**\"]\nenforce = [\"mem.no_heap\", \"mem.max_stack(4096)\"]\n\n"
-        ++ "[[policy]]\npaths = [\"core/isr/**\"]\nenforce = [\"mem.max_stack(1024)\"]\n"
+            ++ "[[policy]]\npaths = [\"core/**\"]\nenforce = [\"mem.no_heap\", \"mem.max_stack(4096)\"]\n\n"
+            ++ "[[policy]]\npaths = [\"core/isr/**\"]\nenforce = [\"mem.max_stack(1024)\"]\n"
     ).is_ok()
     // Type-only file inside `core/**` (zero runtime functions) -> PASSES cleanly!
     assert fs.write(multi_pkg ++ "/core/types.taut", "pub record IrqNum { pub id Int }\n").is_ok()
@@ -269,10 +269,10 @@ fn test_d88_policy_enforcement_pure_and_live_project_loader() {
     assert fs.write(
         multi_pkg ++ "/core/partial.taut",
         "pub record S { pub v Int }\n"
-        ++ "impl S {\n"
-        ++ "    @mem.no_heap\n    @mem.max_stack(512)\n    pub pure fn ok_m(self) Int { self.v }\n"
-        ++ "    pub pure fn miss_m(self) Int { self.v }\n"
-        ++ "}\n"
+            ++ "impl S {\n"
+            ++ "    @mem.no_heap\n    @mem.max_stack(512)\n    pub pure fn ok_m(self) Int { self.v }\n"
+            ++ "    pub pure fn miss_m(self) Int { self.v }\n"
+            ++ "}\n"
     ).is_ok()
     let p_multi = ProjectLoader.load_project(multi_pkg, "", false)
     assert !p_multi.is_ok()
@@ -301,11 +301,11 @@ fn test_d88_policy_enforcement_pure_and_live_project_loader() {
     assert fs.write(
         multi_pkg ++ "/core/partial.taut",
         "@file(mem.no_heap, mem.max_stack(512))\n"
-        ++ "pub record S { pub v Int }\n"
-        ++ "impl S {\n"
-        ++ "    pub pure fn ok_m(self) Int { self.v }\n"
-        ++ "    pub pure fn miss_m(self) Int { self.v }\n"
-        ++ "}\n"
+            ++ "pub record S { pub v Int }\n"
+            ++ "impl S {\n"
+            ++ "    pub pure fn ok_m(self) Int { self.v }\n"
+            ++ "    pub pure fn miss_m(self) Int { self.v }\n"
+            ++ "}\n"
     ).is_ok()
     let p_multi_ok = ProjectLoader.load_project(multi_pkg, "", false)
     assert p_multi_ok.is_ok()
@@ -377,7 +377,7 @@ fn test_p5a_lean_deps_manifest_lock_and_lean_import_graph() {
     assert fs.write(
         base ++ "/taut.toml",
         "[package]\nname = \"demo_lean\"\nversion = \"0.1.0\"\n\n"
-        ++ "[lean_deps.my_arith]\npath = \"./lean_pkgs/my_arith\"\nmodules = [\"my_arith\"]\n"
+            ++ "[lean_deps.my_arith]\npath = \"./lean_pkgs/my_arith\"\nmodules = [\"my_arith\"]\n"
     ).is_ok()
     assert fs.write(
         base ++ "/taut.lock",

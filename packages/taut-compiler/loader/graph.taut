@@ -963,7 +963,7 @@ impl ProjectLoader {
                         LoaderErrKind.ErrManifest,
                         mdir,
                         "conflicting module key `" ++ mkey ++ "` maps to both `"
-                        ++ modules[by_key].dir_path ++ "` and `" ++ mdir ++ "`"
+                            ++ modules[by_key].dir_path ++ "` and `" ++ mdir ++ "`"
                     )
                 )
                 mkey ++ "@" ++ mdir

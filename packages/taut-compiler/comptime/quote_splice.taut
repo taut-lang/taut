@@ -487,7 +487,7 @@ impl ComptimeEvaluator {
                             if be.args.len() != mdecl.params.len() {
                                 return Err(ComptimeError.eval_err(
                                         "macro `" ++ mdecl.name ++ "!` expects " ++ text.from_int(mdecl.params.len())
-                                        ++ " argument(s), got " ++ text.from_int(be.args.len()),
+                                            ++ " argument(s), got " ++ text.from_int(be.args.len()),
                                         be.span
                                 ))
                             }

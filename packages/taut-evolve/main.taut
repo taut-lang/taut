@@ -243,12 +243,12 @@ impl EvolveMainCli {
                             if !cfg.as_json {
                                 io.Console.println(
                                     "Appended evolution receipt #"
-                                    ++ ent.seq.raw().to_text()
-                                    ++ " ("
-                                    ++ ent.entry_sha256
-                                    ++ ") -> `"
-                                    ++ cfg.lock_path
-                                    ++ "`"
+                                        ++ ent.seq.raw().to_text()
+                                        ++ " ("
+                                        ++ ent.entry_sha256
+                                        ++ ") -> `"
+                                        ++ cfg.lock_path
+                                        ++ "`"
                                 )
                             }
                         }

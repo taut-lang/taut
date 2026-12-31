@@ -329,9 +329,9 @@ impl KernelCli {
             } else if res.ok {
                 io.println(
                     "VERIFIED [taut-lean-pkg-v1] " ++ res.pkg_name ++ "@" ++ res.pkg_version
-                    ++ " (" ++ text.from_int(res.theorems.len()) ++ " theorem(s), bundle_sha256="
-                    ++ res.bundle_sha256 ++ ", dep_replayed="
-                    ++ (if res.dep_replayed { "true" } else { "false" }) ++ ")"
+                        ++ " (" ++ text.from_int(res.theorems.len()) ++ " theorem(s), bundle_sha256="
+                        ++ res.bundle_sha256 ++ ", dep_replayed="
+                        ++ (if res.dep_replayed { "true" } else { "false" }) ++ ")"
                 )
             } else {
                 io.eprintln("FAILED [taut-lean-pkg-v1] " ++ res.error)
@@ -421,8 +421,8 @@ impl KernelCli {
         } else if report.result.is_verified() {
             io.println(
                 "VERIFIED [" ++ report.format ++ "] "
-                ++ text.from_int(report.verified) ++ "/" ++ text.from_int(report.total)
-                ++ " certificate(s) checked (zero-Z3 Pure-Taut kernel)"
+                    ++ text.from_int(report.verified) ++ "/" ++ text.from_int(report.total)
+                    ++ " certificate(s) checked (zero-Z3 Pure-Taut kernel)"
             )
         } else {
             io.eprintln("FAILED [" ++ report.format ++ "] " ++ report.result.err_message())

@@ -55,7 +55,12 @@ fn test_gate_c1_full_compiler_comptime_ddc_and_stage1_eq_stage2_kbc() {
     let comp_path = loader.PathUtil.join(ddir, "fixtures/compiler_selfhost_main.taut")
     assert fs.is_file(comp_path)
     // Dynamically count imported pure-Taut compiler modules (no hardcoded module count!)
-    let comp_src = match fs.read(comp_path) { Ok(s) => s, Err(_) => { assert false; "" } }
+    let comp_src = match fs.read(comp_path) {
+        Ok(s) => s, Err(_) => {
+            assert false
+            ""
+        }
+    }
     let comp_parsed = match syntax.Parser.parse_source(comp_src) {
         Ok(p) => p
         Err(_) => {

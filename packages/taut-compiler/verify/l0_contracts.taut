@@ -811,8 +811,8 @@ impl L0Verifier {
         // 3. Exact affine linear expression difference (`LinExpr`: strictly gated on proven integer domain!)
         let ret_under_int = unwrap_underlying_int_head_name(arena, types, self.active_ret_ty_name, 0)
         let ret_is_int_dom = allow_result && (is_scalar_int_type_head(ret_under_int, types)
-            || is_scalar_int_type_head(self.active_ret_ty_name, types)
-            || is_repr_unit_enum_name(self.active_ret_ty_name, types))
+                || is_scalar_int_type_head(self.active_ret_ty_name, types)
+                || is_repr_unit_enum_name(self.active_ret_ty_name, types))
         var lin_env = if allow_result { ens_eval_env.clone_env() } else { env.clone_env() }
         if allow_result && self.is_unoverridden_nominal_raw_fast(self.active_ret_ty_name, types) {
             lin_env.add_nominal_raw_var("result")
@@ -1020,7 +1020,7 @@ impl L0Verifier {
                                             if !viv.empty && viv.lo < viv.hi {
                                                 return AtomicCheckRes.refuted(
                                                     "unconstrained `" ++ place ++ "` in " ++ viv.format()
-                                                    ++ " has values violating linear equality"
+                                                        ++ " has values violating linear equality"
                                                 )
                                             }
                                         }
@@ -1062,15 +1062,15 @@ impl L0Verifier {
                     let aname_is_res = allow_result && aroot == "result"
                     let aname_shadowed = allow_result
                         && ((list_has_text(self.active_all_params, aroot)
-                            && !list_has_text(self.active_inout_params, aroot)
-                            && env.is_mutated(aroot))
-                        || (list_has_text(self.active_inout_params, aroot) && env.is_shadowed_inout(aroot)))
+                                && !list_has_text(self.active_inout_params, aroot)
+                                && env.is_mutated(aroot))
+                            || (list_has_text(self.active_inout_params, aroot) && env.is_shadowed_inout(aroot)))
                     let lname_shadowed = allow_result
                         && lname != "result"
                         && ((list_has_text(self.active_all_params, lroot)
-                            && !list_has_text(self.active_inout_params, lroot)
-                            && env.is_mutated(lroot))
-                        || (list_has_text(self.active_inout_params, lroot) && env.is_shadowed_inout(lroot)))
+                                && !list_has_text(self.active_inout_params, lroot)
+                                && env.is_mutated(lroot))
+                            || (list_has_text(self.active_inout_params, lroot) && env.is_shadowed_inout(lroot)))
                     if !aname_shadowed && !aname_is_res {
                         let check_nm_opt = if lname == "result" && allow_result {
                             if ret_eid.is_some() {

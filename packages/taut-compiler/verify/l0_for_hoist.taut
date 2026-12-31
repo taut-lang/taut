@@ -384,10 +384,10 @@ impl L0Verifier {
         if en.kind.tag() == syntax.ExprKind.ExBinary.tag()
             && en.bin_op.match(
             syntax.BinOpKind.BinAdd
-            | syntax.BinOpKind.BinSub
-            | syntax.BinOpKind.BinMul
-            | syntax.BinOpKind.BinDiv
-            | syntax.BinOpKind.BinRem
+                | syntax.BinOpKind.BinSub
+                | syntax.BinOpKind.BinMul
+                | syntax.BinOpKind.BinDiv
+                | syntax.BinOpKind.BinRem
         ) {
             return self.is_float_expr(arena, en.lhs, types, v_inc(depth))
                 || self.is_float_expr(arena, en.rhs, types, v_inc(depth))

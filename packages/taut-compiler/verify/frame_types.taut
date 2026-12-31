@@ -587,8 +587,8 @@ pure fn frame_path_conflicts(a Text, b Text) bool {
 pure fn frame_is_scalar_ty_name(tname Text) bool {
     canonical_prim_type_name(tname).match(
         "Int" | "Int8" | "Int16" | "Int32" | "Int64" | "ISize"
-        | "UInt8" | "UInt16" | "UInt32" | "UInt64" | "USize" | "Byte"
-        | "Bool" | "Char" | "Float" | "Float32" | "Float64" | "Float16" | "BFloat16" | "Unit"
+            | "UInt8" | "UInt16" | "UInt32" | "UInt64" | "USize" | "Byte"
+            | "Bool" | "Char" | "Float" | "Float32" | "Float64" | "Float16" | "BFloat16" | "Unit"
     )
 }
 
@@ -599,45 +599,45 @@ pure fn frame_is_readonly_builtin_fn(name Text) bool {
 pure fn frame_is_readonly_method(name Text) bool {
     name.match(
         "len"
-        | "byte_len"
-        | "is_empty"
-        | "get"
-        | "first"
-        | "last"
-        | "byte_at"
-        | "slice"
-        | "starts_with"
-        | "ends_with"
-        | "contains"
-        | "trim"
-        | "find"
-        | "raw"
-        | "tag"
-        | "is_some"
-        | "is_none"
-        | "is_ok"
-        | "is_err"
-        | "clone"
-        | "to_bytes"
-        | "to_text"
-        | "name"
+            | "byte_len"
+            | "is_empty"
+            | "get"
+            | "first"
+            | "last"
+            | "byte_at"
+            | "slice"
+            | "starts_with"
+            | "ends_with"
+            | "contains"
+            | "trim"
+            | "find"
+            | "raw"
+            | "tag"
+            | "is_some"
+            | "is_none"
+            | "is_ok"
+            | "is_err"
+            | "clone"
+            | "to_bytes"
+            | "to_text"
+            | "name"
     )
 }
 
 pure fn frame_is_mutating_container_method(name Text) bool {
     name.match(
         "push"
-        | "pop"
-        | "clear"
-        | "extend"
-        | "append"
-        | "append_range"
-        | "push_text"
-        | "push_u32_le"
-        | "push_u32_be"
-        | "set"
-        | "put"
-        | "remove"
+            | "pop"
+            | "clear"
+            | "extend"
+            | "append"
+            | "append_range"
+            | "push_text"
+            | "push_u32_le"
+            | "push_u32_be"
+            | "set"
+            | "put"
+            | "remove"
     )
 }
 
@@ -1116,13 +1116,15 @@ impl TypeTable {
             di = v_inc(di)
         }
         self.fn_idx = StrIndex.with_capacity(len(self.fns))
-        var fi = 0; let n_fn = len(self.fns)
+        var fi = 0
+        let n_fn = len(self.fns)
         while fi < n_fn && fi < len(self.fns) {
             self.fn_idx.insert_if_absent(self.fns[fi].name, fi)
             fi = v_inc(fi)
         }
         self.method_idx = StrPairIndex.with_capacity(len(self.methods))
-        var mi = 0; let n_m = len(self.methods)
+        var mi = 0
+        let n_m = len(self.methods)
         while mi < n_m && mi < len(self.methods) {
             let idx = mi
             self.method_idx.insert_if_absent(self.methods[mi].owner, self.methods[mi].name, idx)
@@ -1293,14 +1295,16 @@ impl EffectAnalyzer {
             si = v_inc(si)
         }
         self.rec_field_idx = StrPairIndex.with_capacity(len(self.record_fields))
-        var ri = 0; let n_rf = len(self.record_fields)
+        var ri = 0
+        let n_rf = len(self.record_fields)
         while ri < n_rf && ri < len(self.record_fields) {
             let idx = ri
             self.rec_field_idx.insert_if_absent(self.record_fields[ri].rec_name, self.record_fields[ri].field_name, idx)
             ri = v_inc(ri)
         }
         self.rec_tparam_idx = StrIndex.with_capacity(len(self.record_tparams))
-        var ti = 0; let n_rt = len(self.record_tparams)
+        var ti = 0
+        let n_rt = len(self.record_tparams)
         while ti < n_rt && ti < len(self.record_tparams) {
             self.rec_tparam_idx.insert_if_absent(self.record_tparams[ti].rec_name, ti)
             ti = v_inc(ti)

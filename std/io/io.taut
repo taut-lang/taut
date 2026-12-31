@@ -272,7 +272,7 @@ pub fn read_to_bytes_bounded[R Reader](inout r R, max_bytes int) Result[Bytes, I
 pub record Cursor {
     data Bytes
     pos  int
-    where pos >= 0
+        where pos >= 0
 }
 
 impl Cursor {
@@ -373,7 +373,7 @@ impl Reader for Cursor {
 pub record SpanCursor {
     data Span[u8]
     pos  int
-    where pos >= 0
+        where pos >= 0
 }
 
 impl SpanCursor {
@@ -564,7 +564,7 @@ pub record BufReader[R Reader] {
     pos    int
     filled int
     cap    int
-    where cap >= 1 && pos >= 0 && filled >= 0 && pos <= filled
+        where cap >= 1 && pos >= 0 && filled >= 0 && pos <= filled
 }
 
 impl[R Reader] BufReader[R] {
@@ -703,7 +703,7 @@ pub record BufWriter[W Writer] {
     inner W
     buf   Bytes
     cap   int
-    where cap >= 1
+        where cap >= 1
 }
 
 impl[W Writer] BufWriter[W] {
@@ -816,7 +816,7 @@ impl[W Writer] Writer for BufWriter[W] {
 pub record LimitReader[R Reader] {
     inner     R
     remaining int
-    where remaining >= 0
+        where remaining >= 0
 }
 
 impl[R Reader] LimitReader[R] {

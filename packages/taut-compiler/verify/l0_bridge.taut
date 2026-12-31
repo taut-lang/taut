@@ -1111,7 +1111,9 @@ impl DepElabState {
                                 arm_label = scrut_name ++ " == " ++ syntax.SyntaxFmt.pat_to_text(arena, arm.pat),
                                 edge_index = edge_i, line = ln, col = cl, reason = emsg
                         })
-                        all_arms_ok = false; ci_k = v_inc(ci_k); continue
+                        all_arms_ok = false
+                        ci_k = v_inc(ci_k)
+                        continue
                     }
                 }
                 None => {
@@ -1125,7 +1127,9 @@ impl DepElabState {
                                     arm_label = scrut_name ++ " == " ++ syntax.SyntaxFmt.pat_to_text(arena, arm.pat),
                                     edge_index = -1, line = 0, col = 0, reason = emsg
                             })
-                            all_arms_ok = false; ci_k = v_inc(ci_k); continue
+                            all_arms_ok = false
+                            ci_k = v_inc(ci_k)
+                            continue
                         }
                         Ok(_) => {}
                     }
@@ -1137,7 +1141,9 @@ impl DepElabState {
                                     arm_label = scrut_name ++ " == " ++ syntax.SyntaxFmt.pat_to_text(arena, arm.pat),
                                     edge_index = -1, line = 0, col = 0, reason = emsg
                             })
-                            all_arms_ok = false; ci_k = v_inc(ci_k); continue
+                            all_arms_ok = false
+                            ci_k = v_inc(ci_k)
+                            continue
                         }
                     }
                 }

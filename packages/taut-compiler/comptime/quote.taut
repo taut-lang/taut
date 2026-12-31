@@ -993,13 +993,13 @@ impl ComptimeEvaluator {
         }
         if ce.text.match(
             "comptime_if" | "comptime_if_fields" | "comptime_if_variants" | "comptime_if_params"
-            | "comptime_if_type_params" | "comptime_if_type_args"
+                | "comptime_if_type_params" | "comptime_if_type_args"
         ) {
             return self.select_if_chain_stmts(ce.lhs, env, ct_step_inc(depth))
         }
         if ce.text.match(
             "comptime_match" | "comptime_match_fields" | "comptime_match_variants" | "comptime_match_params"
-            | "comptime_match_type_params" | "comptime_match_type_args"
+                | "comptime_match_type_params" | "comptime_match_type_args"
         ) {
             let me = match self.ctx.get_expr(ce.lhs) {
                 Some(x) => x

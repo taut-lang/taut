@@ -245,13 +245,19 @@ pure fn mir_fold_const_branches_inst(
         return false
     }
     if ins.op.tag() == MirOpKind.OpConstInt.tag() {
-        st.has_int[dr] = true; st.int_val[dr] = ins.imm_int; return false
+        st.has_int[dr] = true
+        st.int_val[dr] = ins.imm_int
+        return false
     }
     if ins.op.tag() == MirOpKind.OpConstBool.tag() {
-        st.has_bool[dr] = true; st.bool_val[dr] = ins.imm_int != 0; return false
+        st.has_bool[dr] = true
+        st.bool_val[dr] = ins.imm_int != 0
+        return false
     }
     if ins.op.tag() == MirOpKind.OpEnumNew.tag() && ins.args.len() == 0 {
-        st.has_etag[dr] = true; st.etag_val[dr] = ins.imm_int; return false
+        st.has_etag[dr] = true
+        st.etag_val[dr] = ins.imm_int
+        return false
     }
     if ins.op.tag() == MirOpKind.OpCopy.tag() {
         st.copy_slot(dr, a0r, cap)
@@ -271,7 +277,8 @@ pure fn mir_fold_const_branches_inst(
         var repl = MirInst.make(ins.dst, MirOpKind.OpConstInt, MirType.int64())
         repl.imm_int = st.etag_val[a0r]
         blk.insts[ii] = repl
-        st.has_int[dr] = true; st.int_val[dr] = st.etag_val[a0r]
+        st.has_int[dr] = true
+        st.int_val[dr] = st.etag_val[a0r]
         return true
     }
     if ins.op.tag() == MirOpKind.OpNot.tag()
@@ -280,7 +287,8 @@ pure fn mir_fold_const_branches_inst(
         var repl = MirInst.make(ins.dst, MirOpKind.OpConstBool, MirType.bool_ty())
         repl.imm_int = if nb { 1 } else { 0 }
         blk.insts[ii] = repl
-        st.has_bool[dr] = true; st.bool_val[dr] = nb
+        st.has_bool[dr] = true
+        st.bool_val[dr] = nb
         return true
     }
     if (ins.op.tag() == MirOpKind.OpEq.tag() || ins.op.tag() == MirOpKind.OpNe.tag())
@@ -305,7 +313,8 @@ pure fn mir_fold_const_branches_inst(
             var repl = MirInst.make(ins.dst, MirOpKind.OpConstBool, MirType.bool_ty())
             repl.imm_int = if res_b { 1 } else { 0 }
             blk.insts[ii] = repl
-            st.has_bool[dr] = true; st.bool_val[dr] = res_b
+            st.has_bool[dr] = true
+            st.bool_val[dr] = res_b
             return true
         }
     }
@@ -1118,7 +1127,7 @@ pure fn mir_val_readonly_field_or_elem_only(f MirFunc, vr int) bool {
             if u0 || u1 || uarg {
                 let ok_op = ins.op.match(
                     MirOpKind.OpFieldGet | MirOpKind.OpListGet | MirOpKind.OpListLen
-                    | MirOpKind.OpBytesGet | MirOpKind.OpBytesLen
+                        | MirOpKind.OpBytesGet | MirOpKind.OpBytesLen
                 )
                 if !ok_op || !u0 || u1 || uarg {
                     return false
@@ -1158,8 +1167,8 @@ pure fn mir_val_safe_for_block_cow_dedup(f MirFunc, vr int) bool {
             if u0 || u1 || uarg {
                 let ok_op = ins.op.match(
                     MirOpKind.OpFieldAddr | MirOpKind.OpFieldGet | MirOpKind.OpFieldSet
-                    | MirOpKind.OpListGet | MirOpKind.OpListSet | MirOpKind.OpListLen
-                    | MirOpKind.OpBytesGet | MirOpKind.OpBytesSet | MirOpKind.OpBytesLen
+                        | MirOpKind.OpListGet | MirOpKind.OpListSet | MirOpKind.OpListLen
+                        | MirOpKind.OpBytesGet | MirOpKind.OpBytesSet | MirOpKind.OpBytesLen
                 )
                 if !ok_op || !u0 || u1 || uarg || ins.cow_guard.tag() == MirCowGuard.CgUnique.tag() {
                     return false

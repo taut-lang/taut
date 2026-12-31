@@ -90,7 +90,7 @@ impl BoundedSource for ModASource {
     testing.assert_true(sig_a.contains("x.eq(x)"), ".taut.sig MUST preserve `@verify.law` proposition: " ++ sig_a)
     testing.assert_true(
         sig_a.contains("requires max_len >= 0") && sig_a.contains("ensures ")
-        && sig_a.contains("result >= 0") && sig_a.contains("result <= max_len"),
+            && sig_a.contains("result >= 0") && sig_a.contains("result <= max_len"),
         ".taut.sig MUST preserve trait method contracts: " ++ sig_a
     )
     testing.assert_true(sig_a.contains("impl Eq for ModAKey") && sig_a.contains("impl Key for ModAKey {}"), ".taut.sig MUST preserve verified trait impls in correct `impl Trait for Type` order: " ++ sig_a)
@@ -275,10 +275,10 @@ pub pure fn ens_fin64(x f64) f64
     }
     let sig = rep.sig_text
     testing.assert_true(!sig.contains("secret_body_f64"), ".taut.sig MUST strip float_lib bodies")
-    testing.assert_true(sig.contains("Finite[Float64]"), ".taut.sig MUST preserve Finite[Float64]")
-    testing.assert_true(sig.contains("Finite[Float32]"), ".taut.sig MUST preserve Finite[Float32]")
-    testing.assert_true(sig.contains("UnitInterval[Float32]"), ".taut.sig MUST preserve UnitInterval[Float32]")
-    testing.assert_true(sig.contains("UnitInterval[Float64]"), ".taut.sig MUST preserve UnitInterval[Float64]")
+    testing.assert_true(sig.contains("Finite[f64]"), ".taut.sig MUST preserve Finite[f64]")
+    testing.assert_true(sig.contains("Finite[f32]"), ".taut.sig MUST preserve Finite[f32]")
+    testing.assert_true(sig.contains("UnitInterval[f32]"), ".taut.sig MUST preserve UnitInterval[f32]")
+    testing.assert_true(sig.contains("UnitInterval[f64]"), ".taut.sig MUST preserve UnitInterval[f64]")
     testing.assert_true(sig.contains("requires is_finite(x)"), ".taut.sig MUST preserve requires is_finite(x)")
     testing.assert_true(sig.contains("ensures is_finite(result)"), ".taut.sig MUST preserve ensures is_finite(result)")
 

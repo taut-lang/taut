@@ -873,13 +873,13 @@ impl BorrowViewChecker {
                                     self.add_diag(
                                         DiagCode.E0882,
                                         "record `" ++ d.name ++ "` contains `@mem.view` field `" ++ vfields[0]
-                                        ++ "` and MUST be annotated with `@mem.view`",
+                                            ++ "` and MUST be annotated with `@mem.view`",
                                         "add `@mem.view` above `record " ++ d.name ++ "`",
                                         d.span
                                     )
                                 }
                                 if (now_view != cur.is_view || len(vfields) != len(cur.view_fields)
-                                    || len(nvfields) != len(cur.non_view_fields) || has_owned != cur.has_owned_fields)
+                                        || len(nvfields) != len(cur.non_view_fields) || has_owned != cur.has_owned_fields)
                                     && idx < len(self.records) {
                                     self.records[idx] = ViewRecMeta {
                                         name = cur.name
@@ -892,8 +892,8 @@ impl BorrowViewChecker {
                                 }
                             }
                         } else if (d.kind.tag() == syntax.DeclKind.DkStaticVar.tag()
-                            || (d.kind.tag() == syntax.DeclKind.DkConst.tag()
-                                && !attrs_has(d.attrs, "embed") && !attrs_has(d.attrs, "embed_file"))) && pass == 0 {
+                                || (d.kind.tag() == syntax.DeclKind.DkConst.tag()
+                                    && !attrs_has(d.attrs, "embed") && !attrs_has(d.attrs, "embed_file"))) && pass == 0 {
                             if self.ast_type_contains_view(arena, d.ret_ty, 0) {
                                 self.add_diag(
                                     DiagCode.E0882,
@@ -1011,7 +1011,7 @@ impl BorrowViewChecker {
                     self.add_diag(
                         DiagCode.E0884,
                         "multi-origin `@" ++ at.path ++ "(...)` with " ++ text.from_int(len(at.args))
-                        ++ " origins is not supported in v1",
+                            ++ " origins is not supported in v1",
                         "use single-origin `@mem.borrows(param)` in v1",
                         at.span
                     )
@@ -1034,7 +1034,7 @@ impl BorrowViewChecker {
                                     self.add_diag(
                                         DiagCode.E0884,
                                         "`@" ++ at.path ++ "(" ++ pname ++ ")` references unknown parameter `"
-                                        ++ pname ++ "` on `" ++ d.name ++ "`",
+                                            ++ pname ++ "` on `" ++ d.name ++ "`",
                                         "pass a declared parameter name or `self`",
                                         at.span
                                     )
@@ -1092,7 +1092,7 @@ impl BorrowViewChecker {
                     self.add_diag(
                         DiagCode.E0883,
                         "public function `" ++ (if !owner_type.is_empty() { owner_type ++ "." ++ d.name } else { d.name })
-                        ++ "` returns `@mem.view` without `@mem.borrows(param)`",
+                            ++ "` returns `@mem.view` without `@mem.borrows(param)`",
                         "annotate with `@mem.borrows(<param>)` declaring the single borrowed origin",
                         d.span
                     )
@@ -1407,14 +1407,16 @@ pure fn bv_ast_type_name_rec(arena syntax.AstArena, tid syntax.TypeId, depth int
         syntax.TypeKind.TyNamed => {
             if len(tn.args) > 0 {
                 let b = text.TextBuilder.new()
-                b.push(bv_strip_mod_prefix(tn.name)); b.push("[")
+                b.push(bv_strip_mod_prefix(tn.name))
+                b.push("[")
                 var i = 0
                 while i < len(tn.args) {
                     if i > 0 { b.push(", ") }
                     b.push(bv_ast_type_name_rec(arena, tn.args[i], v_inc(depth)))
                     i = v_inc(i)
                 }
-                b.push("]"); b.finish()
+                b.push("]")
+                b.finish()
             } else { bv_strip_mod_prefix(tn.name) }
         }
         syntax.TypeKind.TyTuple => "Tuple"

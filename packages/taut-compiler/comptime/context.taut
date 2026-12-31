@@ -272,11 +272,11 @@ impl ComptimeContext {
         let (head, _) = split_generic_type_parts(name)
         if ct_canonical_prim_name(head).match(
             "Int" | "Int8" | "Int16" | "Int32" | "Int64" | "ISize" | "UInt8" | "UInt16" | "UInt32" | "UInt64"
-            | "USize" | "Byte" | "CInt" | "CUInt" | "Float" | "Float32" | "Float64" | "Float16" | "BFloat16"
-            | "Bool" | "Char" | "Text" | "Bytes" | "Unit" | "Ptr" | "MutPtr" | "CStr" | "CVoid" | "List"
-            | "Option" | "Result" | "TextBuilder" | "Float32x4" | "Float32x8" | "Float64x4" | "Int32x4" | "Int64x4"
-            | "UInt8x16" | "TypeInfo" | "FnInfo" | "FieldInfo" | "ParamInfo" | "VariantInfo" | "AttrInfo"
-            | "TargetProfile"
+                | "USize" | "Byte" | "CInt" | "CUInt" | "Float" | "Float32" | "Float64" | "Float16" | "BFloat16"
+                | "Bool" | "Char" | "Text" | "Bytes" | "Unit" | "Ptr" | "MutPtr" | "CStr" | "CVoid" | "List"
+                | "Option" | "Result" | "TextBuilder" | "Float32x4" | "Float32x8" | "Float64x4" | "Int32x4" | "Int64x4"
+                | "UInt8x16" | "TypeInfo" | "FnInfo" | "FieldInfo" | "ParamInfo" | "VariantInfo" | "AttrInfo"
+                | "TargetProfile"
         ) {
             return true
         }

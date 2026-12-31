@@ -12,14 +12,14 @@ pub record CDefine {
     value    int
     raw_expr Text
     line     int
-    where line >= 1
+        where line >= 1
 }
 
 /// Informational note recorded during C preprocessing (e.g. skipped function-like macro).
 pub record CLexNote {
     line    int
     message Text
-    where line >= 1
+        where line >= 1
 }
 
 /// Token kinds for the C99/C11 header subset.
@@ -60,7 +60,7 @@ pub record CToken {
     text    Text
     int_val int
     line    int
-    where line >= 1
+        where line >= 1
 }
 
 /// Complete preprocessing + lexing output consumed by `CHeaderModule.parse`.
@@ -75,7 +75,7 @@ pub record CLexOutput {
 record CConstEvalStep {
     val      int
     next_pos int
-    where next_pos >= 0
+        where next_pos >= 0
 }
 
 /// Pure OOP C99/C11 lexer entry point.

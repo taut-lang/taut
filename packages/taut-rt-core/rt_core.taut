@@ -150,7 +150,7 @@ pub pure fn taut_rt_core_ring_batch_take(avail int, is_steal int, max_batch int,
             if 8 <= (max_batch - priv_count + 1) { 8 } else { max_batch - priv_count + 1 }
     })
 )
-ensures (is_steal == 0 || avail >= 32) => (
+    ensures (is_steal == 0 || avail >= 32) => (
     result == (if avail <= max_batch {
             if avail <= (max_batch - priv_count + 1) { avail } else { max_batch - priv_count + 1 }
         } else {
@@ -281,7 +281,7 @@ pub record PmState {
     m_old_ring bool
     m_new_ring bool
     sysmon_holds bool
-    where 0 <= status && status <= 4
+        where 0 <= status && status <= 4
 }
 
 pub pure fn init_pm_state() PmState {

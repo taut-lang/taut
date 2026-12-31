@@ -224,7 +224,8 @@ impl L0Verifier {
                     if src_v != name {
                         env.set_len(name, env.get_len(src_v))
                     }
-                    var li = 0; let n_lt0 = env.lt_len.len()
+                    var li = 0
+                    let n_lt0 = env.lt_len.len()
                     while li < n_lt0 && li < env.lt_len.len() {
                         if env.lt_len[li].idx_var == src_v {
                             let av = env.lt_len[li].arr_var
@@ -232,7 +233,8 @@ impl L0Verifier {
                         }
                         li = v_inc(li)
                     }
-                    var lj = 0; let n_le0 = env.le_len.len()
+                    var lj = 0
+                    let n_le0 = env.le_len.len()
                     while lj < n_le0 && lj < env.le_len.len() {
                         if env.le_len[lj].idx_var == src_v {
                             let av = env.le_len[lj].arr_var
@@ -249,7 +251,8 @@ impl L0Verifier {
                                 Some(arg_v) => {
                                     let aiv = env.get(arg_v)
                                     if !aiv.empty && aiv.lo >= 1 {
-                                        var lj = 0; let n_lj = env.le_len.len()
+                                        var lj = 0
+                                        let n_lj = env.le_len.len()
                                         while lj < n_lj && lj < env.le_len.len() {
                                             if env.le_len[lj].idx_var == arg_v {
                                                 let av = env.le_len[lj].arr_var
@@ -362,9 +365,19 @@ impl L0Verifier {
                     var mult_d = 0
                     var q_eid = syntax.ExprId.none()
                     match eval_const_int_in_env(arena, in_e.rhs, env, 0) {
-                        Some(c) => { if c > 0 { mult_d = c; q_eid = in_e.lhs } }
+                        Some(c) => {
+                            if c > 0 {
+                                mult_d = c
+                                q_eid = in_e.lhs
+                            }
+                        }
                         None => match eval_const_int_in_env(arena, in_e.lhs, env, 0) {
-                            Some(c) => { if c > 0 { mult_d = c; q_eid = in_e.rhs } }
+                            Some(c) => {
+                                if c > 0 {
+                                    mult_d = c
+                                    q_eid = in_e.rhs
+                                }
+                            }
                             None => {}
                         }
                     }
@@ -373,7 +386,7 @@ impl L0Verifier {
                         // (exact 64-bit checked arithmetic, or `mult_d` is a positive power of 2 dividing `2^W`!).
                         let mod_exact = !self.in_wrapping
                             || (mult_d > 0 && (mult_d & (mult_d - 1)) == 0 && expr_is_proven_i64_in_env(arena, in_e.lhs, env, 0)
-                            && expr_is_proven_i64_in_env(arena, in_e.rhs, env, 0))
+                                && expr_is_proven_i64_in_env(arena, in_e.rhs, env, 0))
                         if mod_exact {
                             env.add_mod_zero(name, mult_d)
                         }
@@ -468,7 +481,8 @@ impl L0Verifier {
                     // Unoverridden nominal `T.from(arg)`: propagate `lt_len` / `le_len` onto `name` (for `name.raw()`)!
                     match extract_ident_or_raw_in_env(arena, in_e.args[0], env) {
                         Some(src_v) => {
-                            var li = 0; let n_lt = env.lt_len.len()
+                            var li = 0
+                            let n_lt = env.lt_len.len()
                             while li < n_lt && li < env.lt_len.len() {
                                 if env.lt_len[li].idx_var == src_v {
                                     let av = env.lt_len[li].arr_var
@@ -476,7 +490,8 @@ impl L0Verifier {
                                 }
                                 li = v_inc(li)
                             }
-                            var lj = 0; let n_le = env.le_len.len()
+                            var lj = 0
+                            let n_le = env.le_len.len()
                             while lj < n_le && lj < env.le_len.len() {
                                 if env.le_len[lj].idx_var == src_v {
                                     let av = env.le_len[lj].arr_var
@@ -516,7 +531,10 @@ impl L0Verifier {
             }
             None => {}
         }
-        self.seed_std_unlock_binding_lengths(arena, name, init_eid, env); seed_pure_let_span_len_bridge(arena, name, init_eid, env); self.seed_container_view_binding(arena, name, init_eid, env); seed_filled_quant_range(arena, name, init_eid, env)
+        self.seed_std_unlock_binding_lengths(arena, name, init_eid, env)
+        seed_pure_let_span_len_bridge(arena, name, init_eid, env)
+        self.seed_container_view_binding(arena, name, init_eid, env)
+        seed_filled_quant_range(arena, name, init_eid, env)
     }
 
     /// Updates container length intervals when an in-place mutating method executes on a container.
@@ -530,23 +548,23 @@ impl L0Verifier {
         }
         let is_mut = en.text.match(
             "push"
-            | "push_u32_le"
-            | "push_u32_be"
-            | "push_text"
-            | "extend"
-            | "append_range"
-            | "append"
-            | "clear"
-            | "pop"
-            | "insert"
-            | "remove"
-            | "swap_remove"
-            | "truncate"
-            | "resize"
-            | "drain"
-            | "retain"
-            | "split_off"
-            | "set"
+                | "push_u32_le"
+                | "push_u32_be"
+                | "push_text"
+                | "extend"
+                | "append_range"
+                | "append"
+                | "clear"
+                | "pop"
+                | "insert"
+                | "remove"
+                | "swap_remove"
+                | "truncate"
+                | "resize"
+                | "drain"
+                | "retain"
+                | "split_off"
+                | "set"
         )
         if !is_mut {
             return
@@ -587,7 +605,8 @@ impl L0Verifier {
             }
             return
         }
-        let cur = env.get_len(arr_key); let pre_lin_le = env.ext.lin_le_facts
+        let cur = env.get_len(arr_key)
+        let pre_lin_le = env.ext.lin_le_facts
         let pre_lrel = begin_mut_method_len(arr_key, env)
         var next_iv = cur
         if en.text == "push" {
@@ -793,11 +812,11 @@ impl L0Verifier {
 
         // Fail closed on container length mutation inside `for` body (`xs.push`/`xs.pop`/`xs.clear`)!
         let mutates_bound = (!idx_lt_arr.is_empty()
-            && loop_body_mutates_container_len(
+                && loop_body_mutates_container_len(
                 arena, st.body, idx_lt_arr, self.frame_index, self.non_inout_fns, self.has_inout_fns
         ))
             || (!iter_arr.is_empty() && iter_arr != idx_lt_arr
-            && loop_body_mutates_container_len(
+                && loop_body_mutates_container_len(
                 arena, st.body, iter_arr, self.frame_index, self.non_inout_fns, self.has_inout_fns
         ))
         let safe_lt_arr = if mutates_bound { "" } else { idx_lt_arr }
@@ -826,7 +845,8 @@ impl L0Verifier {
         if !elem_name.is_empty() && elem_tid.raw() > 0 {
             self.set_active_var_tid(elem_name, elem_tid, types)
         }
-        let prev_sup = self.suppress_diags; let prev_may_trap = self.active_may_trap
+        let prev_sup = self.suppress_diags
+        let prev_may_trap = self.active_may_trap
         self.suppress_diags = true
         var loop_env = env.clone_env()
         var it = 0
@@ -863,7 +883,8 @@ impl L0Verifier {
             }
             it = v_inc(it)
         }
-        self.suppress_diags = prev_sup; self.active_may_trap = prev_may_trap
+        self.suppress_diags = prev_sup
+        self.active_may_trap = prev_may_trap
         if !mutates_bound
             && (!safe_lt_arr.is_empty() || !iter_arr.is_empty() || (!idx_iv.empty && idx_iv.hi <= MAX_ALLOC_LEN)) {
             self.add_proof(

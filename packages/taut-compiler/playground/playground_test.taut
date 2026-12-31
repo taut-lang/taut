@@ -91,7 +91,7 @@ fn test_playground_all_safety_and_parse_diagnostics_parity() {
     assert r_gate.contains("\"ok\":false") && r_gate.contains("\"code\":\"E0763\"")
 
     // 5. E0703 ghost non-interference violation (ghost fn result leaking into runtime binding)
-    let bad_ghost = "ghost fn secret_spec() Int { 42 }\npub fn leak_ghost() int {\n    let secret = secret_spec()\n    secret\n}\n"
+    let bad_ghost = "ghost fn secret_spec() int { 42 }\npub fn leak_ghost() int {\n    let secret = secret_spec()\n    secret\n}\n"
     let r_ghost = playground_check_json(bad_ghost, 0)
     assert r_ghost.contains("\"ok\":false") && r_ghost.contains("\"code\":\"E0703\"")
 
@@ -114,15 +114,15 @@ fn test_playground_format_mir_exec_router_and_main() {
     // Unified JSON request dispatcher (`wasm-client.js` contract)
     let req_info = playground_exec_json("{\"action\":\"info\"}")
     assert req_info.contains("\"ok\":true") && req_info.contains("taut-playground-pure")
-    let req_chk = playground_exec_json("{\"action\":\"check\",\"source\":\"pub pure fn id(x Int) Int { x }\"}")
+    let req_chk = playground_exec_json("{\"action\":\"check\",\"source\":\"pub pure fn id(x int) int { x }\"}")
     assert req_chk.contains("\"ok\":true") && req_chk.contains("\"action\":\"check\"")
     let req_unk = playground_exec_json("{\"action\":\"bogus\"}")
     assert req_unk.contains("\"ok\":false") && req_unk.contains("unknown playground action")
     let req_bad = playground_exec_json("{not json")
     assert req_bad.contains("\"ok\":false") && req_bad.contains("invalid JSON request")
 
-    // Standalone Wasm32 `main()` self-check returns 0
-    assert main() == 0
+    // Standalone Wasm32 self-check returns 0
+    assert playground_self_check() == 0
 }
 
 @test

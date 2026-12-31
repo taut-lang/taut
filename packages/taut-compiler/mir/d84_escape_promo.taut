@@ -57,7 +57,7 @@ impl MirFunc {
                 if kp_ty == K_TY_I64 {
                     return Err(
                         "DEF-290 fail-closed: @ffi.export narrow integer param `" ++ pm.name
-                        ++ "` in `" ++ self.name ++ "` must not use raw K_TY_I64"
+                            ++ "` in `" ++ self.name ++ "` must not use raw K_TY_I64"
                     )
                 }
                 let target_kty = if word_kty == K_TY_I32 { K_TY_I32 } else { K_TY_I64 }
@@ -1214,7 +1214,7 @@ pure fn mir_find_single_blk_rc_locals(
             if ins.dst.is_some() && dv >= 0 && dv < ncap {
                 if ins.op.match(
                     MirOpKind.OpAllocRecord | MirOpKind.OpEnumNew | MirOpKind.OpDynPack
-                    | MirOpKind.OpClosureNew | MirOpKind.OpListNew | MirOpKind.OpListFilled
+                        | MirOpKind.OpClosureNew | MirOpKind.OpListNew | MirOpKind.OpListFilled
                 ) {
                     d84_cand[dv] = true
                 } else if ins.op.tag() == MirOpKind.OpCopy.tag() && ins.a0.is_some()

@@ -40,8 +40,8 @@ pub record FaultRcState {
     pub t2_ref bool
     pub ever_immortal bool
     pub uaf_hit bool
-    where 0 <= alloc_state && alloc_state <= 2
-    where 0 <= rc && rc <= 2
+        where 0 <= alloc_state && alloc_state <= 2
+        where 0 <= rc && rc <= 2
 }
 
 pub pure fn init_fault_rc() FaultRcState {
@@ -109,9 +109,9 @@ pub record FaultMutexState {
     pub lock_owner int
     pub woken2 bool
     pub t1_done bool
-    where 0 <= t1 && t1 <= 2
-    where 0 <= t2 && t2 <= 2
-    where 0 <= lock_owner && lock_owner <= 2
+        where 0 <= t1 && t1 <= 2
+        where 0 <= t2 && t2 <= 2
+        where 0 <= lock_owner && lock_owner <= 2
 }
 
 pub pure fn init_fault_mutex() FaultMutexState {
@@ -183,7 +183,7 @@ pub record FaultChanState {
     pub closed_a bool
     pub closed_b bool
     pub sel_state int
-    where 0 <= sel_state && sel_state <= 2
+        where 0 <= sel_state && sel_state <= 2
 }
 
 pub pure fn init_fault_chan() FaultChanState {
@@ -248,7 +248,7 @@ pub record FaultTaskState {
     pub task_loc int
     pub task_done bool
     pub joiner_returned bool
-    where 0 <= task_loc && task_loc <= 3
+        where 0 <= task_loc && task_loc <= 3
 }
 
 pub pure fn init_fault_task() FaultTaskState {
@@ -312,7 +312,7 @@ pub record FaultReactorState {
     pub event_ready bool
     pub dispatch_active bool
     pub uaf_hit bool
-    where 0 <= fd_state && fd_state <= 2
+        where 0 <= fd_state && fd_state <= 2
 }
 
 pub pure fn init_fault_reactor() FaultReactorState {
@@ -383,10 +383,10 @@ pub record FaultDef144State {
     pub preempts_counted int
     pub spurious_yields int
     pub done bool
-    where 0 <= budget && budget <= 2
-    where 0 <= polls_done && polls_done <= 4
-    where 0 <= preempts_counted && preempts_counted <= 4
-    where 0 <= spurious_yields && spurious_yields <= 4
+        where 0 <= budget && budget <= 2
+        where 0 <= polls_done && polls_done <= 4
+        where 0 <= preempts_counted && preempts_counted <= 4
+        where 0 <= spurious_yields && spurious_yields <= 4
 }
 
 pub pure fn init_fault_def144() FaultDef144State {

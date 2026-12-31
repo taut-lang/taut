@@ -11,7 +11,7 @@ record ChunkedReader {
     data      Bytes
     pos       int
     max_chunk int
-    where pos >= 0 && max_chunk >= 1
+        where pos >= 0 && max_chunk >= 1
 }
 
 impl ChunkedReader {
@@ -51,7 +51,7 @@ record ShortWriter {
     max_chunk   int
     write_calls int
     flush_calls int
-    where max_chunk >= 1
+        where max_chunk >= 1
 }
 
 impl ShortWriter {

@@ -1225,8 +1225,18 @@ pub pure fn runtime_with_assert_by_result(x int) int
     // 3. Direct parity check: flat vs wrapped classification & step IR equality
     let flat_one = "import std.proof\npub proof fn add_zero(n Int)\n    ensures n + 0 == n\n{\n    induction(n)\n    refl()\n    rewrite(ih)\n    refl()\n}\n"
     let wrap_one = "import std.proof\npub proof fn add_zero(n Int)\n    ensures n + 0 == n\n{\n    proof {\n        induction(n)\n        refl()\n        rewrite(ih)\n        refl()\n    }\n}\n"
-    let pf = match syntax.Parser.parse_source_d85_strict(flat_one) { Ok(p) => p, Err(_) => { assert false; return } }
-    let pw = match syntax.Parser.parse_source_d85_strict(wrap_one) { Ok(p) => p, Err(_) => { assert false; return } }
+    let pf = match syntax.Parser.parse_source_d85_strict(flat_one) {
+        Ok(p) => p, Err(_) => {
+            assert false
+            return
+        }
+    }
+    let pw = match syntax.Parser.parse_source_d85_strict(wrap_one) {
+        Ok(p) => p, Err(_) => {
+            assert false
+            return
+        }
+    }
     let df = pf.arena.decls[pf.program.decls[1].raw() - 1]
     let dw = pw.arena.decls[pw.program.decls[1].raw() - 1]
     testing.assert_eq(

@@ -37,10 +37,10 @@ def main():
             src = ROOT / "examples/gpu" / (name + ".taut")
             binary = Path(tmp) / name
             jit = subprocess.check_output(
-                [cli, "run", src], cwd=ROOT, text=True, env=env
+                [cli, "run", "--allow-partial-coverage", "--backend", "kova", src], cwd=ROOT, text=True, env=env
             )
             subprocess.run(
-                [cli, "build", src, "--opt", "O2", "-o", binary],
+                [cli, "build", "--allow-partial-coverage", "--backend", "kova", src, "--opt", "O2", "-o", binary],
                 cwd=ROOT,
                 env=env,
                 check=True,

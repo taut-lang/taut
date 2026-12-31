@@ -293,8 +293,8 @@ pure fn expr_eq_under_swap(
             if direct { return true }
             if na.bin_op.match(
                 syntax.BinOpKind.BinEq | syntax.BinOpKind.BinNe | syntax.BinOpKind.BinAnd | syntax.BinOpKind.BinOr
-                | syntax.BinOpKind.BinAdd | syntax.BinOpKind.BinMul | syntax.BinOpKind.BinBitAnd
-                | syntax.BinOpKind.BinBitOr | syntax.BinOpKind.BinBitXor
+                    | syntax.BinOpKind.BinAdd | syntax.BinOpKind.BinMul | syntax.BinOpKind.BinBitAnd
+                    | syntax.BinOpKind.BinBitOr | syntax.BinOpKind.BinBitXor
             ) {
                 return expr_eq_under_swap(arena, na.lhs, nb.rhs, p0, p1, d1)
                     && expr_eq_under_swap(arena, na.rhs, nb.lhs, p0, p1, d1)
@@ -315,7 +315,7 @@ pure fn expr_eq_under_swap(
             expr_eq_under_swap(arena, na.cond, nb.cond, p0, p1, d1)
                 && stmts_eq_under_swap(arena, na.stmts, nb.stmts, p0, p1, d1)
                 && ((!na.rhs.is_some() && !nb.rhs.is_some())
-                || expr_eq_under_swap(arena, na.rhs, nb.rhs, p0, p1, d1))
+                    || expr_eq_under_swap(arena, na.rhs, nb.rhs, p0, p1, d1))
         }
         syntax.ExprKind.ExBlock => stmts_eq_under_swap(arena, na.stmts, nb.stmts, p0, p1, d1)
         syntax.ExprKind.ExCall => {
@@ -512,7 +512,7 @@ pure fn find_concrete_impl_method(
 pure fn target_type_is_reflexive_builtin(target_type Text, types TypeTable) bool {
     if canonical_prim_type_name(target_type).match(
         "Unit" | "Bool" | "Char" | "Int" | "Int8" | "Int16" | "Int32" | "Int64" | "ISize"
-        | "UInt8" | "Byte" | "UInt16" | "UInt32" | "UInt64" | "USize" | "Text" | "Bytes"
+            | "UInt8" | "Byte" | "UInt16" | "UInt32" | "UInt64" | "USize" | "Text" | "Bytes"
     ) {
         return true
     }
@@ -706,7 +706,7 @@ impl L0Verifier {
                         self.add_diag(
                             DiagCode.E0411,
                             "impl `" ++ trait_nm ++ "` for `" ++ target_ty ++ "` is missing method `" ++ tms.name
-                            ++ "` required to discharge trait contracts",
+                                ++ "` required to discharge trait contracts",
                             "implement `" ++ tms.name ++ "` satisfying the trait `requires`/`ensures` contract",
                             impl_d.span
                         )
@@ -758,7 +758,7 @@ impl L0Verifier {
             self.add_diag(
                 DiagCode.E0411,
                 "impl `" ++ trait_nm ++ "` for `" ++ target_ty ++ "` method `" ++ tms.name
-                ++ "` has no body to prove trait `ensures` contract (fail-closed)",
+                    ++ "` has no body to prove trait `ensures` contract (fail-closed)",
                 "provide a concrete method body satisfying the trait contract",
                 impl_md.span
             )
@@ -843,7 +843,7 @@ impl L0Verifier {
                     self.add_diag(
                         DiagCode.E0411,
                         "impl `" ++ trait_nm ++ "` for `" ++ target_ty ++ "` method `" ++ tms.name
-                        ++ "` strengthens trait `requires` precondition (violates behavioral subtyping)",
+                            ++ "` strengthens trait `requires` precondition (violates behavioral subtyping)",
                         "weaken or remove extra `requires` on the impl method",
                         impl_md.span
                     )
@@ -885,7 +885,7 @@ impl L0Verifier {
                 self.add_diag(
                     DiagCode.E0411,
                     "impl `" ++ trait_nm ++ "` for `" ++ target_ty ++ "` violates trait `" ++ tms.origin_trait
-                    ++ "." ++ tms.name ++ "` postcondition `ensures`",
+                        ++ "." ++ tms.name ++ "` postcondition `ensures`",
                     "ensure method body satisfies inherited trait `ensures` contract",
                     impl_sp
                 )
@@ -935,7 +935,7 @@ impl L0Verifier {
                     self.add_diag(
                         DiagCode.E0411,
                         "impl `" ++ trait_nm ++ "` for `" ++ target_ty ++ "` fails `@verify.law " ++ law.name
-                        ++ "`: concrete `eq` lacks verifiable body",
+                            ++ "`: concrete `eq` lacks verifiable body",
                         "implement reflexive `pure fn eq(self, other " ++ target_ty ++ ") Bool`",
                         impl_sp
                     )
@@ -1026,7 +1026,7 @@ impl L0Verifier {
                     self.add_diag(
                         fail_code,
                         "impl `" ++ trait_nm ++ "` for `" ++ target_ty ++ "` violates `@verify.law " ++ law.name
-                        ++ "` (reflexivity `x.eq(x) == true` failed)",
+                            ++ "` (reflexivity `x.eq(x) == true` failed)",
                         "ensure `eq(x, x)` evaluates to `true` for all values of `" ++ target_ty ++ "`",
                         impl_sp
                     )
@@ -1052,7 +1052,7 @@ impl L0Verifier {
                 self.add_diag(
                     DiagCode.E0411,
                     "impl `" ++ trait_nm ++ "` for `" ++ target_ty ++ "` fails `@verify.law " ++ law.name
-                    ++ "`: missing reflexive `eq` implementation (or record contains non-reflexive Float field)",
+                        ++ "`: missing reflexive `eq` implementation (or record contains non-reflexive Float field)",
                     "implement reflexive `eq(self, other " ++ target_ty ++ ") Bool` or `@derive(Eq)` over reflexive fields",
                     impl_sp
                 )
@@ -1114,7 +1114,7 @@ impl L0Verifier {
                 self.add_diag(
                     DiagCode.E0411,
                     "impl `" ++ trait_nm ++ "` for `" ++ target_ty ++ "` fails `@verify.law " ++ law.name
-                    ++ "` (symmetry `x.eq(y) == y.eq(x)` unproved)",
+                        ++ "` (symmetry `x.eq(y) == y.eq(x)` unproved)",
                     "ensure `eq` treats `self` and `other` symmetrically",
                     impl_sp
                 )
@@ -1128,7 +1128,7 @@ impl L0Verifier {
                 self.add_diag(
                     DiagCode.E0411,
                     "impl `" ++ trait_nm ++ "` for `" ++ target_ty ++ "` fails `@verify.law " ++ law.name
-                    ++ "`: missing concrete `eq` implementation",
+                        ++ "`: missing concrete `eq` implementation",
                     "implement symmetric `eq(self, other " ++ target_ty ++ ") Bool`",
                     impl_sp
                 )
@@ -1160,7 +1160,7 @@ impl L0Verifier {
         self.add_diag(
             DiagCode.E0414,
             "impl `" ++ trait_nm ++ "` for `" ++ target_ty ++ "` violates `@verify.law " ++ law.name
-            ++ "` (type domain " ++ iv.format() ++ " is not proved >= 0)",
+                ++ "` (type domain " ++ iv.format() ++ " is not proved >= 0)",
             "restrict `" ++ target_ty ++ "` with `where self >= 0` or use an unsigned scalar type",
             impl_sp
         )

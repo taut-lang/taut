@@ -214,8 +214,8 @@ impl LayerCoverageRecord {
     @deny(wildcard_match)
     pub pure fn has_incomplete_lean_replay(self) bool
         ensures (self.layer.len() == 0
-        && self.lean_replayed_roots.raw() == self.lean_total_roots.raw()
-        && self.verified_obligations.raw() == 0) => !result
+            && self.lean_replayed_roots.raw() == self.lean_total_roots.raw()
+            && self.verified_obligations.raw() == 0) => !result
     {
         if self.layer.len() == 0
             && self.lean_replayed_roots.raw() == self.lean_total_roots.raw()
@@ -315,7 +315,7 @@ impl LayerCoverageRecord {
         if self.verdict != exp {
             return CheckResult.tampered(
                 "layer `" ++ self.layer ++ "` verdict `" ++ self.verdict.label()
-                ++ "` contradicts expected `" ++ exp.label() ++ "`"
+                    ++ "` contradicts expected `" ++ exp.label() ++ "`"
             )
         }
         match self.axiom_policy_status {
@@ -1245,7 +1245,7 @@ impl ReceiptCoverageAuditor {
                         i,
                         CheckResult.tampered(
                             "`PROVED_CLEAN` contradicts `" ++ entry.verdict.label()
-                            ++ "` layer `" ++ entry.layer ++ "`"
+                                ++ "` layer `" ++ entry.layer ++ "`"
                         )
                     )
                 }
@@ -1359,8 +1359,8 @@ impl ReceiptCoverageAuditor {
 
         if strict && (
             !summary.is_functional_spec_covered()
-            || !summary.is_safety_lowering_covered()
-            || summary.unspec_pub_fns().len() > 0
+                || !summary.is_safety_lowering_covered()
+                || summary.unspec_pub_fns().len() > 0
         ) {
             return AuditReport.fail(
                 VERIFICATION_RECEIPT_FORMAT,

@@ -406,16 +406,40 @@ pure fn lean_collect_cmp_rows(
         None => { return false }
     }
     if op_tag == syntax.BinOpKind.BinLe.tag() {
-        match lean_row_from_lin_le(llin, rlin, false) { Some(r) => { out.push(r); return true } None => { return false } }
+        match lean_row_from_lin_le(llin, rlin, false) {
+            Some(r) => {
+                out.push(r)
+                return true
+            }
+            None => { return false }
+        }
     }
     if op_tag == syntax.BinOpKind.BinLt.tag() {
-        match lean_row_from_lin_le(llin, rlin, true) { Some(r) => { out.push(r); return true } None => { return false } }
+        match lean_row_from_lin_le(llin, rlin, true) {
+            Some(r) => {
+                out.push(r)
+                return true
+            }
+            None => { return false }
+        }
     }
     if op_tag == syntax.BinOpKind.BinGe.tag() {
-        match lean_row_from_lin_le(rlin, llin, false) { Some(r) => { out.push(r); return true } None => { return false } }
+        match lean_row_from_lin_le(rlin, llin, false) {
+            Some(r) => {
+                out.push(r)
+                return true
+            }
+            None => { return false }
+        }
     }
     if op_tag == syntax.BinOpKind.BinGt.tag() {
-        match lean_row_from_lin_le(rlin, llin, true) { Some(r) => { out.push(r); return true } None => { return false } }
+        match lean_row_from_lin_le(rlin, llin, true) {
+            Some(r) => {
+                out.push(r)
+                return true
+            }
+            None => { return false }
+        }
     }
     if op_tag == syntax.BinOpKind.BinEq.tag() {
         match lean_row_from_lin_le(llin, rlin, false) {

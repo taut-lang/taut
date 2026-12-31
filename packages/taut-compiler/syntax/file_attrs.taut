@@ -227,7 +227,7 @@ impl FileAttrEngine {
     pub pure fn is_safety_opt_out_allow_name(nm Text) bool {
         nm.match(
             "heap_alloc" | "no_heap" | "no_cow" | "checkfree" | "max_stack" | "unsafe"
-            | "mem.no_heap" | "mem.no_cow" | "verify.checkfree"
+                | "mem.no_heap" | "mem.no_cow" | "verify.checkfree"
         )
     }
 
@@ -406,7 +406,7 @@ impl FileAttrEngine {
                 var ai = 0
                 while ai < cand.args.len() {
                     if SyntaxFmt.expr_to_text(arena, attrs[i].args[ai])
-                    != SyntaxFmt.expr_to_text(arena, cand.args[ai]) {
+                        != SyntaxFmt.expr_to_text(arena, cand.args[ai]) {
                         same = false
                         break
                     }

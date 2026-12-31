@@ -206,7 +206,7 @@ impl Z3VersionInfo {
         if !self.parsed_ok || !self.is_legacy() { return None }
         Some(
             "legacy Z3 " ++ self.version_text()
-            ++ " detected (< 4.12); upgrade Z3 to >= 4.12, pass `--z3-rlimit <N>` for deterministic SMT bounds, or switch to `--solver taut-lean`"
+                ++ " detected (< 4.12); upgrade Z3 to >= 4.12, pass `--z3-rlimit <N>` for deterministic SMT bounds, or switch to `--solver taut-lean`"
         )
     }
 }
@@ -245,31 +245,41 @@ impl VerifyWatchdogConfig {
     pub pure fn with_soft_budget_ms(self, ms int) VerifyWatchdogConfig
         ensures result.soft_budget_ms.raw() >= 0
     {
-        var c = self; c.soft_budget_ms = WatchdogMs.from(wd_clamp_nonneg(ms)); c
+        var c = self
+        c.soft_budget_ms = WatchdogMs.from(wd_clamp_nonneg(ms))
+        c
     }
 
     pub pure fn with_slow_fn_ms(self, ms int) VerifyWatchdogConfig
         ensures result.slow_fn_ms.raw() >= 0
     {
-        var c = self; c.slow_fn_ms = WatchdogMs.from(wd_clamp_nonneg(ms)); c
+        var c = self
+        c.slow_fn_ms = WatchdogMs.from(wd_clamp_nonneg(ms))
+        c
     }
 
     pub pure fn with_heartbeat_ms(self, ms int) VerifyWatchdogConfig
         ensures result.heartbeat_ms.raw() >= 0
     {
-        var c = self; c.heartbeat_ms = WatchdogMs.from(wd_clamp_nonneg(ms)); c
+        var c = self
+        c.heartbeat_ms = WatchdogMs.from(wd_clamp_nonneg(ms))
+        c
     }
 
     pub pure fn with_z3_rlimit(self, rlimit int) VerifyWatchdogConfig
         ensures result.z3_rlimit.raw() >= 0
     {
-        var c = self; c.z3_rlimit = Z3Rlimit.from(wd_clamp_nonneg(rlimit)); c
+        var c = self
+        c.z3_rlimit = Z3Rlimit.from(wd_clamp_nonneg(rlimit))
+        c
     }
 
     pub pure fn with_enabled(self, enabled bool) VerifyWatchdogConfig
         ensures result.enabled == enabled
     {
-        var c = self; c.enabled = enabled; c
+        var c = self
+        c.enabled = enabled
+        c
     }
 
     pub pure fn has_soft_budget(self) bool {
@@ -708,8 +718,10 @@ impl VerifyWatchdog {
         self.next_heartbeat_ms = WatchdogMs.from(wd_clamp_nonneg(next_ms))
         self.heartbeats_emitted = v_inc(self.heartbeats_emitted)
         let b = text.TextBuilder.new()
-        b.push("[verify-watchdog] progress: elapsed="); b.push_int(clamped)
-        b.push("ms | fns="); b.push_int(self.fns_completed)
+        b.push("[verify-watchdog] progress: elapsed=")
+        b.push_int(clamped)
+        b.push("ms | fns=")
+        b.push_int(self.fns_completed)
         if self.total_fns_planned > 0 {
             b.push("/")
             b.push_int(self.total_fns_planned)
@@ -720,7 +732,9 @@ impl VerifyWatchdog {
             b.push("`")
         }
         if self.config.soft_budget_ms.raw() > 0 {
-            b.push(" | budget="); b.push_int(self.config.soft_budget_ms.raw()); b.push("ms")
+            b.push(" | budget=")
+            b.push_int(self.config.soft_budget_ms.raw())
+            b.push("ms")
         }
         Some(b.finish())
     }
@@ -746,36 +760,36 @@ impl VerifyWatchdog {
             causes.push(WatchdogCauseKind.CauseUnannotatedLoops)
             advice.push(
                 "add loop `invariant` clause(s) to the " ++ text.from_int(entry.unannotated_loops.raw())
-                ++ " unannotated loop(s) in `" ++ entry.fn_name ++ "` so L0/SMT discharges without unrolling"
+                    ++ " unannotated loop(s) in `" ++ entry.fn_name ++ "` so L0/SMT discharges without unrolling"
             )
         }
         if entry.stmt_count.raw() >= MONOLITH_STMT_THRESHOLD {
             causes.push(WatchdogCauseKind.CauseMonolithicFn)
             advice.push(
                 "split monolithic function `" ++ entry.fn_name ++ "` (" ++ text.from_int(entry.stmt_count.raw())
-                ++ " statements) into smaller helpers with focused `requires`/`ensures` contracts"
+                    ++ " statements) into smaller helpers with focused `requires`/`ensures` contracts"
             )
         }
         if entry.has_nonlinear_or_wide_bv {
             causes.push(WatchdogCauseKind.CauseNonlinearOrWideBv)
             advice.push(
                 "fold/bound wide BV or nonlinear arithmetic ops in `" ++ entry.fn_name
-                ++ "` (add narrow `requires` bounds or extract pure lemmas)"
+                    ++ "` (add narrow `requires` bounds or extract pure lemmas)"
             )
         }
         if entry.smt_timeouts_or_unknowns.raw() > 0 {
             causes.push(WatchdogCauseKind.CauseSmtTimeoutOrUnknown)
             advice.push(
                 "SMT had " ++ text.from_int(entry.smt_timeouts_or_unknowns.raw())
-                ++ " timeout/unknown obligation(s) in `" ++ entry.fn_name
-                ++ "`; pass `--z3-rlimit <N>`, `--verify-timeout <ms>`, or `--solver taut-lean`"
+                    ++ " timeout/unknown obligation(s) in `" ++ entry.fn_name
+                    ++ "`; pass `--z3-rlimit <N>`, `--verify-timeout <ms>`, or `--solver taut-lean`"
             )
         }
         if entry.smt_calls.raw() >= HIGH_SMT_FANOUT_THRESHOLD {
             causes.push(WatchdogCauseKind.CauseHighSmtFanout)
             advice.push(
                 "reduce high SMT fanout (" ++ text.from_int(entry.smt_calls.raw())
-                ++ " queries) via stronger local `requires`/`ensures`, `--max-z3-per-fn <N>`, or `--z3-rlimit <N>`"
+                    ++ " queries) via stronger local `requires`/`ensures`, `--max-z3-per-fn <N>`, or `--z3-rlimit <N>`"
             )
         }
         if self.z3_version.is_legacy()
@@ -787,8 +801,8 @@ impl VerifyWatchdog {
             causes.push(WatchdogCauseKind.CauseSlowExecution)
             advice.push(
                 "verification of `" ++ entry.fn_name ++ "` took " ++ text.from_int(entry.elapsed_ms.raw())
-                ++ "ms (>= " ++ text.from_int(self.config.slow_fn_ms.raw())
-                ++ "ms); inspect with `--profile-slow-fns` or tune `--verify-timeout <ms>` / `--z3-rlimit <N>`"
+                    ++ "ms (>= " ++ text.from_int(self.config.slow_fn_ms.raw())
+                    ++ "ms); inspect with `--profile-slow-fns` or tune `--verify-timeout <ms>` / `--z3-rlimit <N>`"
             )
         }
         WatchdogDiagnosis {
@@ -903,13 +917,19 @@ impl VerifyWatchdog {
         let ranked = self.slowest_entries(if top_n <= 0 { 10 } else { top_n })
         let b = text.TextBuilder.new()
         if self.budget_tripped {
-            b.push("[verify-watchdog] BUDGET_EXCEEDED: elapsed="); b.push_int(self.total_elapsed_ms.raw())
-            b.push("ms >= --verify-timeout="); b.push_int(self.config.soft_budget_ms.raw()); b.push("ms")
+            b.push("[verify-watchdog] BUDGET_EXCEEDED: elapsed=")
+            b.push_int(self.total_elapsed_ms.raw())
+            b.push("ms >= --verify-timeout=")
+            b.push_int(self.config.soft_budget_ms.raw())
+            b.push("ms")
             if !self.budget_trip_fn.is_empty() { b.push(" (stopped at `" ++ self.budget_trip_fn ++ "`)") }
             b.push_line("")
         } else {
-            b.push("[verify-watchdog] ADVISORY: "); b.push_int(self.flagged_count())
-            b.push(" slow/SMT-flagged function(s) (slow_fn_ms="); b.push_int(self.config.slow_fn_ms.raw()); b.push("ms")
+            b.push("[verify-watchdog] ADVISORY: ")
+            b.push_int(self.flagged_count())
+            b.push(" slow/SMT-flagged function(s) (slow_fn_ms=")
+            b.push_int(self.config.slow_fn_ms.raw())
+            b.push("ms")
             if self.config.z3_rlimit.raw() > 0 {
                 b.push(", z3_rlimit=")
                 b.push_int(self.config.z3_rlimit.raw())
@@ -928,23 +948,37 @@ impl VerifyWatchdog {
                 i = v_inc(i)
             }
             if w_fn > 42 { w_fn = 42 }
-            b.push("  "); VerifyWatchdog.push_col(b, "fn_name", w_fn, false); b.push("  ")
-            VerifyWatchdog.push_col(b, "elapsed_ms", 10, true); b.push("  ")
-            VerifyWatchdog.push_col(b, "stmts", 6, true); b.push("  ")
-            VerifyWatchdog.push_col(b, "loops(u)", 9, true); b.push("  ")
-            VerifyWatchdog.push_col(b, "smt", 5, true); b.push("  ")
-            VerifyWatchdog.push_col(b, "unk", 5, true); b.push_line("  bv_nia")
+            b.push("  ")
+            VerifyWatchdog.push_col(b, "fn_name", w_fn, false)
+            b.push("  ")
+            VerifyWatchdog.push_col(b, "elapsed_ms", 10, true)
+            b.push("  ")
+            VerifyWatchdog.push_col(b, "stmts", 6, true)
+            b.push("  ")
+            VerifyWatchdog.push_col(b, "loops(u)", 9, true)
+            b.push("  ")
+            VerifyWatchdog.push_col(b, "smt", 5, true)
+            b.push("  ")
+            VerifyWatchdog.push_col(b, "unk", 5, true)
+            b.push_line("  bv_nia")
             i = 0
             while i < len(ranked) {
                 let e = ranked[i]
                 let disp = if e.fn_name.len() > w_fn { e.fn_name[0..w_fn] } else { e.fn_name }
                 let lp = text.from_int(e.loop_count.raw()) ++ "(" ++ text.from_int(e.unannotated_loops.raw()) ++ ")"
-                b.push("  "); VerifyWatchdog.push_col(b, disp, w_fn, false); b.push("  ")
-                VerifyWatchdog.push_col(b, text.from_int(e.elapsed_ms.raw()), 10, true); b.push("  ")
-                VerifyWatchdog.push_col(b, text.from_int(e.stmt_count.raw()), 6, true); b.push("  ")
-                VerifyWatchdog.push_col(b, lp, 9, true); b.push("  ")
-                VerifyWatchdog.push_col(b, text.from_int(e.smt_calls.raw()), 5, true); b.push("  ")
-                VerifyWatchdog.push_col(b, text.from_int(e.smt_timeouts_or_unknowns.raw()), 5, true); b.push("  ")
+                b.push("  ")
+                VerifyWatchdog.push_col(b, disp, w_fn, false)
+                b.push("  ")
+                VerifyWatchdog.push_col(b, text.from_int(e.elapsed_ms.raw()), 10, true)
+                b.push("  ")
+                VerifyWatchdog.push_col(b, text.from_int(e.stmt_count.raw()), 6, true)
+                b.push("  ")
+                VerifyWatchdog.push_col(b, lp, 9, true)
+                b.push("  ")
+                VerifyWatchdog.push_col(b, text.from_int(e.smt_calls.raw()), 5, true)
+                b.push("  ")
+                VerifyWatchdog.push_col(b, text.from_int(e.smt_timeouts_or_unknowns.raw()), 5, true)
+                b.push("  ")
                 b.push_line(if e.has_nonlinear_or_wide_bv { "yes" } else { "no" })
                 i = v_inc(i)
             }

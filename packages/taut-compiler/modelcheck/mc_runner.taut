@@ -616,7 +616,7 @@ impl ModelChecker {
                             final_kind = McViolationKind.VacuousNegativeControl
                             final_reason = Some(
                                 "vacuous negative control: violation `" ++ viol.violated_name
-                                ++ "` occurred without traversing `fault_action = " ++ fa ++ "`"
+                                    ++ "` occurred without traversing `fault_action = " ++ fa ++ "`"
                             )
                         }
                     }

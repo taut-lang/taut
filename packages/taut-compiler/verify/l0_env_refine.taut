@@ -419,7 +419,8 @@ pure fn refine_env_from_cond(
                         if liv.lo > VERIFY_I64_MIN {
                             env.set(rname, riv.refine_gt(liv.lo))
                         }
-                        var eqi = 0; let n_eq0 = env.eq_len.len()
+                        var eqi = 0
+                        let n_eq0 = env.eq_len.len()
                         while eqi < n_eq0 && eqi < env.eq_len.len() {
                             if env.eq_len[eqi].idx_var == rname {
                                 let av = env.eq_len[eqi].arr_var
@@ -435,7 +436,8 @@ pure fn refine_env_from_cond(
                     } else if op_tag == syntax.BinOpKind.BinLe.tag() {
                         env.set(lname, liv.refine_le(riv.hi))
                         env.set(rname, riv.refine_ge(liv.lo))
-                        var eqi = 0; let n_eq0 = env.eq_len.len()
+                        var eqi = 0
+                        let n_eq0 = env.eq_len.len()
                         while eqi < n_eq0 && eqi < env.eq_len.len() {
                             if env.eq_len[eqi].idx_var == rname {
                                 let av = env.eq_len[eqi].arr_var
@@ -450,7 +452,8 @@ pure fn refine_env_from_cond(
                         if liv.hi < VERIFY_I64_MAX {
                             env.set(rname, riv.refine_lt(liv.hi))
                         }
-                        var eqi = 0; let n_eq1 = env.eq_len.len()
+                        var eqi = 0
+                        let n_eq1 = env.eq_len.len()
                         while eqi < n_eq1 && eqi < env.eq_len.len() {
                             if env.eq_len[eqi].idx_var == lname {
                                 let av = env.eq_len[eqi].arr_var
@@ -466,7 +469,8 @@ pure fn refine_env_from_cond(
                     } else if op_tag == syntax.BinOpKind.BinGe.tag() {
                         env.set(lname, liv.refine_ge(riv.lo))
                         env.set(rname, riv.refine_le(liv.hi))
-                        var eqi = 0; let n_eq2 = env.eq_len.len()
+                        var eqi = 0
+                        let n_eq2 = env.eq_len.len()
                         while eqi < n_eq2 && eqi < env.eq_len.len() {
                             if env.eq_len[eqi].idx_var == lname {
                                 let av = env.eq_len[eqi].arr_var
@@ -475,7 +479,8 @@ pure fn refine_env_from_cond(
                             eqi = v_inc(eqi)
                         }
                     } else if op_tag == syntax.BinOpKind.BinNe.tag() {
-                        var eqi = 0; let n_eq3 = env.eq_len.len()
+                        var eqi = 0
+                        let n_eq3 = env.eq_len.len()
                         while eqi < n_eq3 && eqi < env.eq_len.len() {
                             let eqr = env.eq_len[eqi]
                             if eqr.idx_var == rname { refine_idx_ne_len_bridge(eqr.arr_var, lname, env) }

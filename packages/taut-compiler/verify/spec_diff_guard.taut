@@ -37,7 +37,7 @@ pub pure fn spec_diff_contract_preserved_ok(
 ) bool
     ensures result == (
     (!base_ens || head_ens) && (!base_cf || head_cf) && (!base_nh || head_nh)
-    && (!base_nr || head_nr) && (!base_lean || head_lean) && (!base_pure || head_pure)
+        && (!base_nr || head_nr) && (!base_lean || head_lean) && (!base_pure || head_pure)
 )
 {
     (!base_ens || head_ens)
@@ -936,7 +936,7 @@ impl SpecDiffGuard {
                     hf.has_escape, hf.escape_reason, SpecDiffViolationKind.TrustBoundaryExpanded,
                     hf.fn_name, hf.file, hf.line, hf.col,
                     "trust boundary expanded: `unsafe` count increased from "
-                    ++ text.from_int(bf.unsafe_count) ++ " to " ++ text.from_int(hf.unsafe_count),
+                        ++ text.from_int(bf.unsafe_count) ++ " to " ++ text.from_int(hf.unsafe_count),
                     violations, escapes
                 )
             }
@@ -945,7 +945,7 @@ impl SpecDiffGuard {
                     hf.has_escape, hf.escape_reason, SpecDiffViolationKind.TrustBoundaryExpanded,
                     hf.fn_name, hf.file, hf.line, hf.col,
                     "trust boundary expanded: `@verify.assume` count increased from "
-                    ++ text.from_int(bf.assume_count) ++ " to " ++ text.from_int(hf.assume_count),
+                        ++ text.from_int(bf.assume_count) ++ " to " ++ text.from_int(hf.assume_count),
                     violations, escapes
                 )
             }
@@ -954,7 +954,7 @@ impl SpecDiffGuard {
                     hf.has_escape, hf.escape_reason, SpecDiffViolationKind.TrustBoundaryExpanded,
                     hf.fn_name, hf.file, hf.line, hf.col,
                     "trust boundary expanded: `@allow` bypass count increased from "
-                    ++ text.from_int(bf.allow_count) ++ " to " ++ text.from_int(hf.allow_count),
+                        ++ text.from_int(bf.allow_count) ++ " to " ++ text.from_int(hf.allow_count),
                     violations, escapes
                 )
             }

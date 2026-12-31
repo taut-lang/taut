@@ -435,7 +435,7 @@ impl DepP3KernelExecutor {
                 KernelErr.new(
                     TypeMismatch,
                     "omitted match branch on `Fin[" ++ n_str
-                    ++ "]` is not provably impossible (no proof that `" ++ n_str ++ " == 0`)"
+                        ++ "]` is not provably impossible (no proof that `" ++ n_str ++ " == 0`)"
                 )
             )
         }
@@ -583,7 +583,7 @@ impl DepP3KernelExecutor {
                     KernelErr.new(
                         TypeMismatch,
                         "omitted constructor `" ++ ctor.name ++ "` in match on `" ++ scrut_ty
-                        ++ "` is reachable (no kernel impossibility witness)"
+                            ++ "` is reachable (no kernel impossibility witness)"
                     )
                 )
             }

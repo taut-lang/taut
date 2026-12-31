@@ -522,15 +522,15 @@ impl ComptimeEvaluator {
                     }
                 } else if rn.kind.tag() == syntax.ExprKind.ExField.tag()
                     && (rn.text == "TextBuilder" || self.ctx.lookup_enum(rn.text).is_some()
-                    || self.ctx.lookup_record(rn.text).is_some()
-                    || self.ctx.has_type_alias(rn.text)) {
+                        || self.ctx.lookup_record(rn.text).is_some()
+                        || self.ctx.has_type_alias(rn.text)) {
                     let qbase = self.ctx.expr_to_str(rn.lhs)
                     let qroot = match qbase.find(".") {
                         Some(dot) => qbase[0..dot]
                         None => qbase
                     }
                     if !qroot.is_empty() && (self.is_shadowed_by_runtime(env, qroot)
-                        || (env.lookup(qroot).is_none() && list_contains_name(self.runtime_locals, qroot))) {
+                            || (env.lookup(qroot).is_none() && list_contains_name(self.runtime_locals, qroot))) {
                         return CtFlow.fail(ComptimeError.eval_err(
                                 "cannot evaluate runtime identifier `" ++ qroot ++ "` at comptime",
                                 e.span

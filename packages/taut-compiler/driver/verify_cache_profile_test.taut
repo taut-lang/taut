@@ -103,7 +103,9 @@ fn test_step2a_profile_cli_parse_table_and_json() {
     opts.profile_slow_fns_top = 10
     opts.profile_json_path = prof_json_cold
     let r_cold = VerifyFineCache.check_file_with_policy_and_profile(src_file, opts)
-    let s_cold = r_cold.summary; let st_cold = r_cold.stats; let pr_cold = r_cold.profile
+    let s_cold = r_cold.summary
+    let st_cold = r_cold.stats
+    let pr_cold = r_cold.profile
     assert s_cold.ok
     assert !st_cold.is_target_dependent
     assert st_cold.target_key == "target=any"
@@ -114,8 +116,18 @@ fn test_step2a_profile_cli_parse_table_and_json() {
     assert tbl_cold.contains("l0_count") && tbl_cold.contains("l1_queries") && tbl_cold.contains("max_z3_ms")
     assert tbl_cold.contains("cache_hit") && tbl_cold.contains("safe_add") && tbl_cold.contains("safe_idx")
     assert pr_cold.write_json_file(prof_json_cold, 10).is_ok()
-    let raw_j1 = match fs.read(prof_json_cold) { Ok(s) => s, Err(_) => { assert false; "" } }
-    let jv1 = match json.JsonValue.parse(raw_j1) { Ok(v) => v, Err(_) => { assert false; json.JNull } }
+    let raw_j1 = match fs.read(prof_json_cold) {
+        Ok(s) => s, Err(_) => {
+            assert false
+            ""
+        }
+    }
+    let jv1 = match json.JsonValue.parse(raw_j1) {
+        Ok(v) => v, Err(_) => {
+            assert false
+            json.JNull
+        }
+    }
     assert (jv1.get_str("schema") ?? "") == "taut-verify-profile-v1"
     assert (jv1.get_int("total_fns") ?? 0) == 2
     assert (jv1.get_int("cache_hits") ?? -1) == 0
@@ -127,8 +139,18 @@ fn test_step2a_profile_cli_parse_table_and_json() {
             "--profile-slow-fns", "5", "--profile-json", prof_json_warm, src_file
     ])
     assert rc_warm == 0
-    let raw_j2 = match fs.read(prof_json_warm) { Ok(s) => s, Err(_) => { assert false; "" } }
-    let jv2 = match json.JsonValue.parse(raw_j2) { Ok(v) => v, Err(_) => { assert false; json.JNull } }
+    let raw_j2 = match fs.read(prof_json_warm) {
+        Ok(s) => s, Err(_) => {
+            assert false
+            ""
+        }
+    }
+    let jv2 = match json.JsonValue.parse(raw_j2) {
+        Ok(v) => v, Err(_) => {
+            assert false
+            json.JNull
+        }
+    }
     assert (jv2.get_int("cache_hits") ?? 0) == 2
     assert (jv2.get_int("cache_misses") ?? -1) == 0
 
@@ -138,7 +160,8 @@ fn test_step2a_profile_cli_parse_table_and_json() {
     opts_off.quiet_coverage_warn = true
     opts_off.no_cache = true
     let r_off = VerifyFineCache.check_file_with_policy_and_profile(src_file, opts_off)
-    let s_off = r_off.summary; let pr_off = r_off.profile
+    let s_off = r_off.summary
+    let pr_off = r_off.profile
     assert s_off.ok && pr_off.entries.len() == 0
 
     remove_temp_dir_best_effort(work)
@@ -193,7 +216,7 @@ fn test_step2b_target_agnostic_cross_target_reuse_and_negative_controls() {
     assert vcp_write_file(
         loader.PathUtil.join(core_dir, "core.taut"),
         "pub pure fn clamp_nonneg(x int) int\n    ensures result >= 0 && result <= 1000\n{\n    if x < 0 { 0 } else if x > 1000 { 1000 } else { x }\n}\n\n"
-        ++ "pub pure fn add_bounded(a int, b int) int\n    requires a >= 0 && a <= 1000 && b >= 0 && b <= 1000\n    ensures result >= 0\n{\n    a + b\n}\n"
+            ++ "pub pure fn add_bounded(a int, b int) int\n    requires a >= 0 && a <= 1000 && b >= 0 && b <= 1000\n    ensures result >= 0\n{\n    a + b\n}\n"
     )
     assert vcp_write_file(
         loader.PathUtil.join(algo_dir, "taut.toml"),
@@ -210,7 +233,8 @@ fn test_step2b_target_agnostic_cross_target_reuse_and_negative_controls() {
     opts.cache_dir = cache_dir
     opts.target_override = "linux-x86_64"
     let r0 = VerifyFineCache.check_workspace_or_package_with_policy_and_profile(algo_dir, opts)
-    let s0 = r0.summary; let st0 = r0.stats
+    let s0 = r0.summary
+    let st0 = r0.stats
     testing.assert_true(s0.ok, "2b: cold linux-x86_64 must pass, msgs=" ++ text.from_int(s0.messages.len()))
     testing.assert_true(!st0.is_target_dependent && st0.target_key == "target=any", "2b: target=any, got=" ++ st0.target_key)
     testing.assert_true(st0.fns_verified == 3 && st0.fn_cache_hits == 0, "2b: cold verified=3 hits=0, got v=" ++ text.from_int(st0.fns_verified) ++ " h=" ++ text.from_int(st0.fn_cache_hits))
@@ -220,7 +244,8 @@ fn test_step2b_target_agnostic_cross_target_reuse_and_negative_controls() {
     while ti < other_targets.len() {
         opts.target_override = other_targets[ti]
         let r_t = VerifyFineCache.check_workspace_or_package_with_policy_and_profile(algo_dir, opts)
-        let st_sum = r_t.summary; let st_c = r_t.stats
+        let st_sum = r_t.summary
+        let st_c = r_t.stats
         testing.assert_true(st_sum.ok, "2b: warm target " ++ other_targets[ti] ++ " must pass")
         testing.assert_true(!st_c.is_target_dependent && st_c.target_key == "target=any", "2b: warm key=" ++ st_c.target_key)
         testing.assert_true(st_c.pkg_tautmeta_hit, "2b: warm tautmeta hit for " ++ other_targets[ti])
@@ -240,14 +265,16 @@ fn test_step2b_target_agnostic_cross_target_reuse_and_negative_controls() {
     )
     opts.target_override = "linux-x86_64"
     let r_i64 = VerifyFineCache.check_workspace_or_package_with_policy_and_profile(isize_dir, opts)
-    let s_i64 = r_i64.summary; let st_i64 = r_i64.stats
+    let s_i64 = r_i64.summary
+    let st_i64 = r_i64.stats
     testing.assert_true(s_i64.ok, "2c: isize 64-bit must pass")
     testing.assert_true(st_i64.is_target_dependent && st_i64.target_key == "target=x86_64-linux", "2c: isize 64 key=" ++ st_i64.target_key)
 
     // Check SAME package on 32-bit `linux-x86` with SAME cache dir -> MUST miss & FAIL CLOSED!
     opts.target_override = "linux-x86"
     let r_i32 = VerifyFineCache.check_workspace_or_package_with_policy_and_profile(isize_dir, opts)
-    let s_i32 = r_i32.summary; let st_i32 = r_i32.stats
+    let s_i32 = r_i32.summary
+    let st_i32 = r_i32.stats
     testing.assert_true(!s_i32.ok, "2c: isize 32-bit MUST fail closed!")
     testing.assert_true(st_i32.is_target_dependent && st_i32.target_key == "target=x86-linux", "2c: isize 32 key=" ++ st_i32.target_key)
     testing.assert_true(!st_i32.pkg_tautmeta_hit && st_i32.fn_cache_hits == 0, "2c: isize 32 zero hits")
@@ -262,7 +289,7 @@ fn test_step2b_target_agnostic_cross_target_reuse_and_negative_controls() {
     assert vcp_write_file(
         loader.PathUtil.join(os_dep_dir, "plat.taut"),
         "@target(os = \"linux\")\npub pure fn plat_code() int\n    ensures result >= 0\n{\n    42\n}\n\n"
-        ++ "@target(os = \"windows\")\npub pure fn plat_code() int\n    ensures result >= 0\n{\n    -7\n}\n"
+            ++ "@target(os = \"windows\")\npub pure fn plat_code() int\n    ensures result >= 0\n{\n    -7\n}\n"
     )
     assert vcp_write_file(
         loader.PathUtil.join(os_use_dir, "taut.toml"),
@@ -275,14 +302,16 @@ fn test_step2b_target_agnostic_cross_target_reuse_and_negative_controls() {
 
     opts.target_override = "linux-x86_64"
     let r_lin = VerifyFineCache.check_workspace_or_package_with_policy_and_profile(os_use_dir, opts)
-    let s_lin = r_lin.summary; let st_lin = r_lin.stats
+    let s_lin = r_lin.summary
+    let st_lin = r_lin.stats
     testing.assert_true(s_lin.ok, "2d: linux plat_code must pass, msgs=" ++ text.from_int(s_lin.messages.len()))
     testing.assert_true(st_lin.is_target_dependent && st_lin.target_key == "target=x86_64-linux", "2d: lin key=" ++ st_lin.target_key)
 
     // Switch to `windows-arm64` with SAME cache dir -> MUST miss (no false reuse!) & FAIL CLOSED!
     opts.target_override = "windows-arm64"
     let r_win = VerifyFineCache.check_workspace_or_package_with_policy_and_profile(os_use_dir, opts)
-    let s_win = r_win.summary; let st_win = r_win.stats
+    let s_win = r_win.summary
+    let st_win = r_win.stats
     testing.assert_true(!s_win.ok, "2d: windows plat_code MUST fail closed!")
     testing.assert_true(st_win.is_target_dependent && st_win.target_key == "target=aarch64-windows", "2d: win key=" ++ st_win.target_key)
     testing.assert_true(!st_win.pkg_tautmeta_hit, "2d: win must miss tautmeta")
@@ -337,12 +366,14 @@ fn test_step2c_fine_grained_fn_invalidation_and_negative_controls() {
 
     // Run 1 (Cold): all 6 functions verified
     let r1 = VerifyFineCache.check_workspace_or_package_with_policy_and_profile(down_dir, opts)
-    let s1 = r1.summary; let st1 = r1.stats
+    let s1 = r1.summary
+    let st1 = r1.stats
     assert s1.ok && st1.fn_cache_hits == 0 && st1.fn_cache_misses == 6
 
     // Run 2 (Warm, unchanged): all 6 functions hit cache
     let r2 = VerifyFineCache.check_workspace_or_package_with_policy_and_profile(down_dir, opts)
-    let s2 = r2.summary; let st2 = r2.stats
+    let s2 = r2.summary
+    let st2 = r2.stats
     assert s2.ok && st2.fn_cache_hits == 6 && st2.fn_cache_misses == 0
 
     // Run 3 (Positive speedup): change `fn_A`'s `ensures` (`>= 10` -> `>= 11`, body `n + 11`)
@@ -353,7 +384,9 @@ fn test_step2c_fine_grained_fn_invalidation_and_negative_controls() {
         ++ "pub pure fn fn_helper(z int) int\n    requires z >= 0 && z <= 100\n    ensures result >= 0\n{\n    z\n}\n"
     assert vcp_write_file(base_file, base_v2)
     let r3 = VerifyFineCache.check_workspace_or_package_with_policy_and_profile(down_dir, opts)
-    let s3 = r3.summary; let st3 = r3.stats; let pr3 = r3.profile
+    let s3 = r3.summary
+    let st3 = r3.stats
+    let pr3 = r3.profile
     assert s3.ok
     assert st3.fn_cache_hits == 3 && st3.fn_cache_misses == 3
     match vcp_find_prof_entry(pr3, "fn_A") { Some(e) => { assert !e.cache_hit }, None => { assert false } }
@@ -371,7 +404,9 @@ fn test_step2c_fine_grained_fn_invalidation_and_negative_controls() {
         ++ "pub pure fn fn_helper(z int) int\n    requires z >= 0 && z <= 100\n    ensures result >= 0\n{\n    z\n}\n"
     assert vcp_write_file(base_file, base_weak)
     let r4 = VerifyFineCache.check_workspace_or_package_with_policy_and_profile(down_dir, opts)
-    let s4 = r4.summary; let st4 = r4.stats; let pr4 = r4.profile
+    let s4 = r4.summary
+    let st4 = r4.stats
+    let pr4 = r4.profile
     assert !s4.ok
     assert st4.fn_cache_hits == 3
     match vcp_find_prof_entry(pr4, "fn_B") { Some(e) => { assert !e.cache_hit }, None => { assert false } }
@@ -385,7 +420,9 @@ fn test_step2c_fine_grained_fn_invalidation_and_negative_controls() {
         ++ "pub pure fn fn_helper(z int) int\n    requires z >= 0 && z <= 100\n    ensures result >= 0\n{\n    z\n}\n"
     assert vcp_write_file(base_file, base_bad_rec)
     let r5 = VerifyFineCache.check_workspace_or_package_with_policy_and_profile(down_dir, opts)
-    let s5 = r5.summary; let st5 = r5.stats; let pr5 = r5.profile
+    let s5 = r5.summary
+    let st5 = r5.stats
+    let pr5 = r5.profile
     assert !s5.ok
     match vcp_find_prof_entry(pr5, "fn_C") { Some(e) => { assert !e.cache_hit }, None => { assert false } }
     match vcp_find_prof_entry(pr5, "fn_D") { Some(e) => { assert e.cache_hit }, None => { assert false } }
@@ -415,7 +452,8 @@ fn test_step2c_fine_grained_fn_invalidation_and_negative_controls() {
         fi = d_inc(fi)
     }
     let r6 = VerifyFineCache.check_workspace_or_package_with_policy_and_profile(down_dir, opts)
-    let s6 = r6.summary; let st6 = r6.stats
+    let s6 = r6.summary
+    let st6 = r6.stats
     assert s6.ok && st6.corrupt_rejects >= 1 && st6.fn_cache_misses == 6
 
     remove_temp_dir_best_effort(work)
@@ -450,8 +488,8 @@ fn test_step2d_per_package_kbc_incremental_cache_build_and_test() {
     assert vcp_write_file(
         base_src_path,
         "pub record Vec2 {\n    pub x int\n    pub y int\n}\n\n"
-        ++ "pub pure fn vec_sum(v Vec2) int {\n    v.x + v.y\n}\n\n"
-        ++ "pub pure fn base_scale(n int) int {\n    n * 2\n}\n"
+            ++ "pub pure fn vec_sum(v Vec2) int {\n    v.x + v.y\n}\n\n"
+            ++ "pub pure fn base_scale(n int) int {\n    n * 2\n}\n"
     )
 
     assert vcp_write_file(
@@ -461,8 +499,8 @@ fn test_step2d_per_package_kbc_incremental_cache_build_and_test() {
     assert vcp_write_file(
         loader.PathUtil.join(mid_dir, "mid.taut"),
         "import pkg_base\n\npub pure fn mid_compute(a int, b int) int {\n"
-        ++ "    let v = pkg_base.Vec2 { x = pkg_base.base_scale(a), y = b }\n"
-        ++ "    pkg_base.vec_sum(v)\n}\n"
+            ++ "    let v = pkg_base.Vec2 { x = pkg_base.base_scale(a), y = b }\n"
+            ++ "    pkg_base.vec_sum(v)\n}\n"
     )
 
     assert vcp_write_file(
@@ -474,9 +512,9 @@ fn test_step2d_per_package_kbc_incremental_cache_build_and_test() {
     assert vcp_write_file(
         leaf_main_path,
         "import std.text\nimport pkg_mid\n\npub fn main() int {\n"
-        ++ "    let r = pkg_mid.mid_compute(10, 22)\n"
-        ++ "    println(\"LEAF_V1=\" ++ text.from_int(r))\n"
-        ++ "    if r == 42 { 0 } else { 1 }\n}\n"
+            ++ "    let r = pkg_mid.mid_compute(10, 22)\n"
+            ++ "    println(\"LEAF_V1=\" ++ text.from_int(r))\n"
+            ++ "    if r == 42 { 0 } else { 1 }\n}\n"
     )
     assert vcp_write_file(
         leaf_test_path,
@@ -507,9 +545,9 @@ fn test_step2d_per_package_kbc_incremental_cache_build_and_test() {
     assert vcp_write_file(
         leaf_main_path,
         "import std.text\nimport pkg_mid\n\npub fn main() int {\n"
-        ++ "    let r = pkg_mid.mid_compute(15, 12)\n"
-        ++ "    println(\"LEAF_V2=\" ++ text.from_int(r))\n"
-        ++ "    if r == 42 { 0 } else { 1 }\n}\n"
+            ++ "    let r = pkg_mid.mid_compute(15, 12)\n"
+            ++ "    println(\"LEAF_V2=\" ++ text.from_int(r))\n"
+            ++ "    if r == 42 { 0 } else { 1 }\n}\n"
     )
     let bin2 = loader.PathUtil.join(work, "leaf_bin2")
     bopts.out_path = bin2
@@ -564,8 +602,8 @@ fn test_step2d_per_package_kbc_incremental_cache_build_and_test() {
     assert vcp_write_file(
         base_src_path,
         "pub record Vec2 {\n    pub x int\n    pub y int\n}\n\n"
-        ++ "pub pure fn vec_sum(v Vec2) int {\n    v.x + v.y\n}\n\n"
-        ++ "pub pure fn base_scale(n int) int {\n    n * 3\n}\n"
+            ++ "pub pure fn vec_sum(v Vec2) int {\n    v.x + v.y\n}\n\n"
+            ++ "pub pure fn base_scale(n int) int {\n    n * 3\n}\n"
     )
     let bin3 = loader.PathUtil.join(work, "leaf_bin3")
     bopts.out_path = bin3
@@ -587,14 +625,14 @@ fn test_step2d_per_package_kbc_incremental_cache_build_and_test() {
     assert vcp_write_file(
         base_src_path,
         "pub record Vec2 {\n    pub x int\n    pub y int\n    pub z int\n}\n\n"
-        ++ "pub pure fn vec_sum(v Vec2) int {\n    v.x + v.y + v.z\n}\n\n"
-        ++ "pub pure fn base_scale(n int) int {\n    n * 2\n}\n"
+            ++ "pub pure fn vec_sum(v Vec2) int {\n    v.x + v.y + v.z\n}\n\n"
+            ++ "pub pure fn base_scale(n int) int {\n    n * 2\n}\n"
     )
     assert vcp_write_file(
         loader.PathUtil.join(mid_dir, "mid.taut"),
         "import pkg_base\n\npub pure fn mid_compute(a int, b int) int {\n"
-        ++ "    let v = pkg_base.Vec2 { x = pkg_base.base_scale(a), y = b, z = 0 }\n"
-        ++ "    pkg_base.vec_sum(v)\n}\n"
+            ++ "    let v = pkg_base.Vec2 { x = pkg_base.base_scale(a), y = b, z = 0 }\n"
+            ++ "    pkg_base.vec_sum(v)\n}\n"
     )
     let bin4 = loader.PathUtil.join(work, "leaf_bin4")
     bopts.out_path = bin4
@@ -657,7 +695,7 @@ fn test_tautmeta_warm_hit_preserves_bounded_rec_and_effects() {
     )
     let src = "import std.io\n\n"
         ++ "record EvalState {\n"
-        ++ "    rec_depth Int\n"
+        ++ "    rec_depth int\n"
         ++ "}\n"
         ++ "impl EvalState {\n"
         ++ "    pure fn eval_a(inout self, x int) int {\n"
@@ -696,8 +734,8 @@ fn test_tautmeta_warm_hit_preserves_bounded_rec_and_effects() {
         (Some(c1), Some(c2)) => {
             testing.assert_true(
                 c1.total_fns == c2.total_fns
-                && c1.auto_proved == c2.auto_proved
-                && c1.needs_proof == c2.needs_proof,
+                    && c1.auto_proved == c2.auto_proved
+                    && c1.needs_proof == c2.needs_proof,
                 "warm .tautmeta hit MUST match cold proof coverage identically (no dropped AutoBoundedRec SCC or false I/O promotion)"
             )
             // Positive: ping_step, pong_step, entry_scc all AutoProved; Negative: unproved_io_side_effect remains NeedsProofOrSpec!

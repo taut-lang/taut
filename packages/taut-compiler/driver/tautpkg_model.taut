@@ -40,14 +40,22 @@ pub pure fn tidx_has_magic(buf Bytes) bool
 pub pure fn tpkg_push_magic(inout out Bytes)
     ensures out.len() >= 0
 {
-    out.push(84u8); out.push(80u8); out.push(75u8); out.push(71u8); out.push(1u8)
+    out.push(84u8)
+    out.push(80u8)
+    out.push(75u8)
+    out.push(71u8)
+    out.push(1u8)
 }
 
 /// Appends the 5-byte `"TIDX\x01"` catalog magic header.
 pub pure fn tidx_push_magic(inout out Bytes)
     ensures out.len() >= 0
 {
-    out.push(84u8); out.push(73u8); out.push(68u8); out.push(88u8); out.push(1u8)
+    out.push(84u8)
+    out.push(73u8)
+    out.push(68u8)
+    out.push(88u8)
+    out.push(1u8)
 }
 
 // ============================================================================
@@ -238,13 +246,20 @@ impl TautPkgPolicy {
     /// Canonical policy key string binding every non-aliasing policy dimension.
     pub pure fn canonical_key_payload(self, pkg_name Text) Text {
         let b = text.TextBuilder.new()
-        b.push("tautpkg-v1|pkg="); b.push(pkg_name)
-        b.push("|abi="); b.push_int(self.abi_ver.raw())
-        b.push("|cver="); b.push(self.compiler_ver)
-        b.push("|tgt="); b.push(self.target_triple)
-        b.push("|opt="); b.push(self.opt_level.cli_name())
-        b.push("|so="); b.push(if self.strict_overflow { "1" } else { "0" })
-        b.push("|nrt="); b.push(if self.no_runtime { "1" } else { "0" })
+        b.push("tautpkg-v1|pkg=")
+        b.push(pkg_name)
+        b.push("|abi=")
+        b.push_int(self.abi_ver.raw())
+        b.push("|cver=")
+        b.push(self.compiler_ver)
+        b.push("|tgt=")
+        b.push(self.target_triple)
+        b.push("|opt=")
+        b.push(self.opt_level.cli_name())
+        b.push("|so=")
+        b.push(if self.strict_overflow { "1" } else { "0" })
+        b.push("|nrt=")
+        b.push(if self.no_runtime { "1" } else { "0" })
         b.finish()
     }
 
@@ -703,7 +718,12 @@ impl TpkgWriter {
             invariant si >= 0
         {
             let d = sorted[si]
-            b.push("|"); b.push(d.pkg_name); b.push("="); b.push(d.pkg_sha256); b.push(":"); b.push(d.source_tree_sha256)
+            b.push("|")
+            b.push(d.pkg_name)
+            b.push("=")
+            b.push(d.pkg_sha256)
+            b.push(":")
+            b.push(d.source_tree_sha256)
             si = d_inc(si)
         }
         b.finish()

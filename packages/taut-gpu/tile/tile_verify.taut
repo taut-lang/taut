@@ -133,12 +133,12 @@ impl TileVerifier {
                     TseInvalidDim,
                     k.name,
                     "dimensions (m="
-                    ++ k.dim_m.to_text()
-                    ++ ", n="
-                    ++ k.dim_n.to_text()
-                    ++ ", k="
-                    ++ k.dim_k.to_text()
-                    ++ ") must lie in [1, 65536]"
+                        ++ k.dim_m.to_text()
+                        ++ ", n="
+                        ++ k.dim_n.to_text()
+                        ++ ", k="
+                        ++ k.dim_k.to_text()
+                        ++ ") must lie in [1, 65536]"
                 )
             )
         }
@@ -152,9 +152,9 @@ impl TileVerifier {
                             TseInvalidDim,
                             k.name,
                             "GQA query dim "
-                            ++ k.dim_n.to_text()
-                            ++ " must be an exact multiple of kv dim "
-                            ++ k.dim_kv.to_text()
+                                ++ k.dim_n.to_text()
+                                ++ " must be an exact multiple of kv dim "
+                                ++ k.dim_kv.to_text()
                         )
                     )
                 }
@@ -189,12 +189,12 @@ impl TileVerifier {
                     TseWorkgroupOverflow,
                     k.name,
                     "workgroup ("
-                    ++ sc.wg_x.to_text()
-                    ++ ","
-                    ++ sc.wg_y.to_text()
-                    ++ ","
-                    ++ sc.wg_z.to_text()
-                    ++ ") exceeds hardware limit of 1024 threads"
+                        ++ sc.wg_x.to_text()
+                        ++ ","
+                        ++ sc.wg_y.to_text()
+                        ++ ","
+                        ++ sc.wg_z.to_text()
+                        ++ ") exceeds hardware limit of 1024 threads"
                 )
             )
         }
@@ -208,8 +208,8 @@ impl TileVerifier {
                     TseBarrierDivergent,
                     k.name,
                     "workgroup barrier inside divergent control flow (depth="
-                    ++ sc.barrier_depth.to_text()
-                    ++ ")"
+                        ++ sc.barrier_depth.to_text()
+                        ++ ")"
                 )
             )
         }

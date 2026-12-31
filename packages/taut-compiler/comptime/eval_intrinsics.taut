@@ -911,7 +911,7 @@ impl CtHeap {
                     | CvSimdF64x4 | CvSimdI32x4 | CvSimdI64x4 | CvSimdU8x16 => {
                     return Err(ComptimeError.eval_err(
                             "len() expects Text, List, Tuple, or Bytes (got " ++ n.kind.name()
-                            ++ " at line " ++ text.from_int(sp.line) ++ ")",
+                                ++ " at line " ++ text.from_int(sp.line) ++ ")",
                             sp
                     ))
                 }

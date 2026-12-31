@@ -249,7 +249,7 @@ impl MirModule {
         }
         Err(
             "KBC emit fail-closed: invalid return type `" ++ mf.ret_ty.name
-            ++ "` for top-level `main()` (expected Unit, Int/Int32, Result[Unit, E], or Result[Int, E])"
+                ++ "` for top-level `main()` (expected Unit, Int/Int32, Result[Unit, E], or Result[Int, E])"
         )
     }
 
@@ -442,7 +442,7 @@ impl MirModule {
             MirMainReturnKind.MainInvalid => {
                 return Err(
                     "MIR lower fail-closed: invalid return type `" ++ user_fn.ret_ty.name
-                    ++ "` for top-level `main()` (valid: Unit, Int/Int32, Result[Unit, E], Result[Int, E])"
+                        ++ "` for top-level `main()` (valid: Unit, Int/Int32, Result[Unit, E], Result[Int, E])"
                 )
             }
             MirMainReturnKind.MainResultUnit | MirMainReturnKind.MainResultInt => {}
@@ -532,7 +532,7 @@ impl MirModule {
         let err_has_fmt = fmt_idx >= 0 && !fmt_name.is_empty()
         let err_is_int_lit = err_ty.kind.is_int() && !user_ret_ty.err_name.is_empty()
             && mir_canonical_prim_name(user_ret_ty.err_name).match("Int" | "Int64" | "Int32" | "Int16" | "Int8"
-            | "UInt64" | "UInt32" | "UInt16" | "UInt8" | "Byte" | "ISize" | "USize" | "Char")
+                | "UInt64" | "UInt32" | "UInt16" | "UInt8" | "Byte" | "ISize" | "USize" | "Char")
         let err_is_float = err_ty.kind.tag() == MirTypeKind.MtFloat.tag()
         let err_is_bool = err_ty.kind.tag() == MirTypeKind.MtBool.tag()
 

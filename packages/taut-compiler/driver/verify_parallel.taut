@@ -103,14 +103,14 @@ impl VerifyParallelRunner {
                     None => {
                         return Err(
                             "error: invalid `TAUT_VERIFY_JOBS=" ++ raw_env
-                            ++ "` (expected integer in 1..=256)"
+                                ++ "` (expected integer in 1..=256)"
                         )
                     }
                 }
                 Err(_) => {
                     return Err(
                         "error: invalid `TAUT_VERIFY_JOBS=" ++ raw_env
-                        ++ "` (expected integer >= 1)"
+                            ++ "` (expected integer >= 1)"
                     )
                 }
             }

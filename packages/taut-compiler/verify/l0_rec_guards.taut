@@ -994,8 +994,10 @@ pure fn build_safe_post_call_subst(
     var post_n List[Text] = []
     var post_e List[syntax.ExprId] = []
     if include_result {
-        pre_n.push("result"); pre_e.push(syntax.ExprId.none())
-        post_n.push("result"); post_e.push(syntax.ExprId.none())
+        pre_n.push("result")
+        pre_e.push(syntax.ExprId.none())
+        post_n.push("result")
+        post_e.push(syntax.ExprId.none())
     }
     pi = 0
     ai = 0
@@ -1005,7 +1007,8 @@ pure fn build_safe_post_call_subst(
         let ae = if is_self { recv_eid } else if ai < args.len() { args[ai] } else { syntax.ExprId.none() }
         if !is_self && ai < args.len() { ai = v_inc(ai) }
         if ae.is_some() && expr_is_pure_subst_arg(arena, ae, pre_env, 0) {
-            pre_n.push(p.name); pre_e.push(ae)
+            pre_n.push(p.name)
+            pre_e.push(ae)
             var ok_post = true
             if p.is_inout {
                 var mi = 0
@@ -1019,7 +1022,8 @@ pure fn build_safe_post_call_subst(
                 ok_post = false
             }
             if ok_post {
-                post_n.push(p.name); post_e.push(ae)
+                post_n.push(p.name)
+                post_e.push(ae)
             }
         }
         pi = v_inc(pi)
@@ -1253,10 +1257,19 @@ impl L0Verifier {
                 match arena_get_decl(arena, prog.decls[di]) {
                     Some(d) => match d.kind {
                         syntax.DeclKind.DkFn => if list_has_text(targets, d.name) {
-                            let sd = self.diagnostics.len(); let sc = self.clause_outcomes.len(); let sp = self.proofs.len()
-                            let sm = self.fn_metrics.len(); let ss = self.fn_safety_summaries.len(); let st = self.fn_may_trap.len()
-                            let sf = self.failed_fn_spans.len(); let sr = self.clauses_refuted; let su = self.clauses_unsupported
-                            let spr = self.clauses_proved; let sl0 = self.l0_proofs; let sfk = self.farkas_certified; let sbv = self.bv_certified
+                            let sd = self.diagnostics.len()
+                            let sc = self.clause_outcomes.len()
+                            let sp = self.proofs.len()
+                            let sm = self.fn_metrics.len()
+                            let ss = self.fn_safety_summaries.len()
+                            let st = self.fn_may_trap.len()
+                            let sf = self.failed_fn_spans.len()
+                            let sr = self.clauses_refuted
+                            let su = self.clauses_unsupported
+                            let spr = self.clauses_proved
+                            let sl0 = self.l0_proofs
+                            let sfk = self.farkas_certified
+                            let sbv = self.bv_certified
                             self.active_self_ty = ""
                             self.verify_fn_decl(arena, d, types_idx)
                             if self.diagnostics.len() == sd && self.clauses_refuted == sr
@@ -1284,10 +1297,19 @@ impl L0Verifier {
                                     Some(md) => {
                                         let mqn = d.name ++ "." ++ md.name
                                         if md.kind.tag() == syntax.DeclKind.DkFn.tag() && list_has_text(targets, mqn) {
-                                            let sd = self.diagnostics.len(); let sc = self.clause_outcomes.len(); let sp = self.proofs.len()
-                                            let sm = self.fn_metrics.len(); let ss = self.fn_safety_summaries.len(); let st = self.fn_may_trap.len()
-                                            let sf = self.failed_fn_spans.len(); let sr = self.clauses_refuted; let su = self.clauses_unsupported
-                                            let spr = self.clauses_proved; let sl0 = self.l0_proofs; let sfk = self.farkas_certified; let sbv = self.bv_certified
+                                            let sd = self.diagnostics.len()
+                                            let sc = self.clause_outcomes.len()
+                                            let sp = self.proofs.len()
+                                            let sm = self.fn_metrics.len()
+                                            let ss = self.fn_safety_summaries.len()
+                                            let st = self.fn_may_trap.len()
+                                            let sf = self.failed_fn_spans.len()
+                                            let sr = self.clauses_refuted
+                                            let su = self.clauses_unsupported
+                                            let spr = self.clauses_proved
+                                            let sl0 = self.l0_proofs
+                                            let sfk = self.farkas_certified
+                                            let sbv = self.bv_certified
                                             self.verify_fn_decl(arena, md, types_idx)
                                             if self.diagnostics.len() == sd && self.clauses_refuted == sr
                                                 && self.clauses_unsupported == su {

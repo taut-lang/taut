@@ -413,7 +413,9 @@ impl SurfaceCAdequacyAuditor {
                         while bi < f.params.len() && bi < pvals.len() {
                             bds.push((f.params[bi].name, pvals[bi]))
                             if bi > 0 { ib.push(", ") }
-                            ib.push(f.params[bi].name); ib.push("="); ib.push_int(pvals[bi])
+                            ib.push(f.params[bi].name)
+                            ib.push("=")
+                            ib.push_int(pvals[bi])
                             bi = d_inc(bi)
                         }
                         if PccCexFinder.check_all_requires(parsed.arena, reqs, bds) {

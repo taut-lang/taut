@@ -60,19 +60,27 @@ impl SyntaxFmt {
     }
 
     pub pure fn type_to_text(arena AstArena, tid TypeId) Text {
-        let b = text.TextBuilder.new(); SyntaxFmt.fmt_type(arena, tid, b, 0); b.finish()
+        let b = text.TextBuilder.new()
+        SyntaxFmt.fmt_type(arena, tid, b, 0)
+        b.finish()
     }
 
     pub pure fn expr_to_text(arena AstArena, eid ExprId) Text {
-        let b = text.TextBuilder.new(); SyntaxFmt.fmt_expr(arena, eid, b, 0); b.finish()
+        let b = text.TextBuilder.new()
+        SyntaxFmt.fmt_expr(arena, eid, b, 0)
+        b.finish()
     }
 
     pub pure fn stmts_to_text(arena AstArena, stmts List[StmtId]) Text {
-        let b = text.TextBuilder.new(); SyntaxFmt.fmt_stmts_inline(arena, stmts, b, 0); b.finish()
+        let b = text.TextBuilder.new()
+        SyntaxFmt.fmt_stmts_inline(arena, stmts, b, 0)
+        b.finish()
     }
 
     pub pure fn generic_params_to_text(arena AstArena, d DeclNode) Text {
-        let b = text.TextBuilder.new(); SyntaxFmt.fmt_generic_params(arena, d, b, 0); b.finish()
+        let b = text.TextBuilder.new()
+        SyntaxFmt.fmt_generic_params(arena, d, b, 0)
+        b.finish()
     }
 
     pure fn fmt_generic_arg(arena AstArena, ga GenericArgNode, b text.TextBuilder, depth int) {
@@ -215,7 +223,7 @@ impl SyntaxFmt {
         let k = en.kind.tag()
         let low = k == ExprKind.ExCoalesce.tag() || k == ExprKind.ExRange.tag() || k == ExprKind.ExImplies.tag()
         let post_only = postfix && ((k == ExprKind.ExUnary.tag() && en.un_op.tag() != UnOpKind.UnAwait.tag())
-            || k == ExprKind.ExIf.tag() || k == ExprKind.ExMatch.tag() || k == ExprKind.ExLambda.tag())
+                || k == ExprKind.ExIf.tag() || k == ExprKind.ExMatch.tag() || k == ExprKind.ExLambda.tag())
         if low || post_only {
             b.push("(")
             SyntaxFmt.fmt_expr(arena, eid, b, depth)
@@ -912,8 +920,12 @@ impl SyntaxFmt {
                         if s.name == "assert_block" {
                             SyntaxFmt.fmt_assert_block_as_ghost(arena, s.body, b, depth)
                         } else {
-                            b.push("assert "); SyntaxFmt.fmt_expr(arena, s.expr, b, step_inc(depth))
-                            if s.lhs.is_some() { b.push(", "); SyntaxFmt.fmt_expr(arena, s.lhs, b, step_inc(depth)) }
+                            b.push("assert ")
+                            SyntaxFmt.fmt_expr(arena, s.expr, b, step_inc(depth))
+                            if s.lhs.is_some() {
+                                b.push(", ")
+                                SyntaxFmt.fmt_expr(arena, s.lhs, b, step_inc(depth))
+                            }
                             if s.body.len() > 0 {
                                 let bidx = s.body[0].raw() - 1
                                 if bidx >= 0 && bidx < arena.stmts.len()

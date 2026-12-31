@@ -391,12 +391,12 @@ impl GpuKernel {
                     ErrInvalidWorkgroup,
                     self.name,
                     "workgroup dimensions must be >= 1 (got "
-                    ++ self.wg_x.to_text()
-                    ++ "x"
-                    ++ self.wg_y.to_text()
-                    ++ "x"
-                    ++ self.wg_z.to_text()
-                    ++ ")"
+                        ++ self.wg_x.to_text()
+                        ++ "x"
+                        ++ self.wg_y.to_text()
+                        ++ "x"
+                        ++ self.wg_z.to_text()
+                        ++ ")"
             ))
         } else if self.wg_x > 1024 || self.wg_y > 1024 || self.wg_z > 1024 {
             viols.push(GpuSafetyViolation.new(
@@ -492,10 +492,10 @@ impl GpuKernel {
                     ErrSharedMemOverflow,
                     self.name,
                     "shared memory footprint "
-                    ++ total_shared.to_text()
-                    ++ " bytes exceeds budget "
-                    ++ max_shared_bytes.to_text()
-                    ++ " bytes"
+                        ++ total_shared.to_text()
+                        ++ " bytes exceeds budget "
+                        ++ max_shared_bytes.to_text()
+                        ++ " bytes"
             ))
         }
 

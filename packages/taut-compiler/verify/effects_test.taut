@@ -688,28 +688,28 @@ fn test_codex_432_all_8_soundness_and_regression_fixes() {
     // 1. Unqualified method name collisions MUST NOT override builtin container methods (push/unwrap/map/alias)
     let r_push = PureVerifier.check_source(
         hdr ++ "pub record X { pub v int }\nimpl X { pub fn push(self, x int) int { 1 } }\n"
-        ++ anns ++ "pub fn probe(inout xs List[int], x int) int { xs.push(x); x }\n",
+            ++ anns ++ "pub fn probe(inout xs List[int], x int) int { xs.push(x); x }\n",
         false
     )
     testing.assert_true(!r_push.ok && r_push.has_code(DiagCode.E0701), "X.push must not shadow List.push E0701")
 
     let r_unwrap = PureVerifier.check_source(
         hdr ++ "pub record X { pub v int }\nimpl X { pub fn unwrap(self) int { 1 } }\n"
-        ++ anns ++ "pub fn probe(xs Option[int]) int { xs.unwrap() }\n",
+            ++ anns ++ "pub fn probe(xs Option[int]) int { xs.unwrap() }\n",
         false
     )
     testing.assert_true(!r_unwrap.ok && r_unwrap.has_code(DiagCode.E0622), "X.unwrap must not shadow Option.unwrap E0622")
 
     let r_map = PureVerifier.check_source(
         hdr ++ "pub record X { pub v int }\nimpl X { pub fn map(self, f fn(int) int) int { 0 } }\n"
-        ++ anns ++ "pub fn probe(xs List[int]) List[int] { xs.map(bad) }\n",
+            ++ anns ++ "pub fn probe(xs List[int]) List[int] { xs.map(bad) }\n",
         false
     )
     testing.assert_true(!r_map.ok && r_map.has_code(DiagCode.E0701) && r_map.has_code(DiagCode.E0622), "X.map must not shadow List.map")
 
     let r_map_opt = PureVerifier.check_source(
         hdr ++ "pub record X { pub v int }\nimpl X { pub fn map(self, f fn(int) int) int { 0 } }\n"
-        ++ anns ++ "pub fn probe(xs Option[int]) Option[int] { xs.map(bad) }\n",
+            ++ anns ++ "pub fn probe(xs Option[int]) Option[int] { xs.map(bad) }\n",
         false
     )
     testing.assert_true(!r_map_opt.ok && r_map_opt.has_code(DiagCode.E0701) && r_map_opt.has_code(DiagCode.E0622), "X.map must not shadow Option.map")
@@ -729,7 +729,7 @@ fn test_codex_432_all_8_soundness_and_regression_fixes() {
 
     let r_swap = PureVerifier.check_source(
         hdr ++ "pub fn swap(inout f fn(int) int) { f = bad }\n"
-        ++ anns ++ "pub fn probe(x int, c bool) int { var f = good; if c { swap(f); var f = good; discard f(x) }; f(x) }\n",
+            ++ anns ++ "pub fn probe(x int, c bool) int { var f = good; if c { swap(f); var f = good; discard f(x) }; f(x) }\n",
         false
     )
     testing.assert_true(!r_swap.ok && r_swap.has_code(DiagCode.E0701) && r_swap.has_code(DiagCode.E0622), "if { swap(f); var f = good } must keep outer f mutated")
@@ -749,14 +749,14 @@ fn test_codex_432_all_8_soundness_and_regression_fixes() {
     // 3. `dyn Trait` receiver aliasing (`let t = b`), trait contract enforcement on `impl`, and `Io`
     let r_dyn_alias = PureVerifier.check_source(
         hdr ++ "pub trait Run { fn get(self, x int) int }\n"
-        ++ anns ++ "pub fn probe(x int, b dyn Run) int { let t = b; t.get(x) }\n",
+            ++ anns ++ "pub fn probe(x int, b dyn Run) int { let t = b; t.get(x) }\n",
         false
     )
     testing.assert_true(!r_dyn_alias.ok && r_dyn_alias.has_code(DiagCode.E0701) && r_dyn_alias.has_code(DiagCode.E0622), "let t = b; t.get(x) must preserve dyn Run")
 
     let r_dyn2 = PureVerifier.check_source(
         hdr ++ "pub trait Run { @verify.checkfree\n@mem.no_heap\nfn get(self, x int) int }\npub record X { pub v int }\nimpl Run for X { pub fn get(self, x int) int { bad(x) } }\n"
-        ++ anns ++ "pub fn probe(x int, b dyn Run) int { b.get(x) }\n",
+            ++ anns ++ "pub fn probe(x int, b dyn Run) int { b.get(x) }\n",
         false
     )
     testing.assert_true(!r_dyn2.ok && r_dyn2.has_code(DiagCode.E0701) && r_dyn2.has_code(DiagCode.E0622), "impl Run for X violating trait @verify.checkfree/@mem.no_heap must fail")
@@ -773,14 +773,14 @@ fn test_codex_432_all_8_soundness_and_regression_fixes() {
     // 4. Aliased & generic callable record fields (`alias Callback = fn(Int) Int`, `record Box[T] { pub get T }`)
     let r_fa = PureVerifier.check_source(
         hdr ++ "alias Callback = fn(int) int\npub record Box { pub get Callback }\n"
-        ++ anns ++ "pub fn probe(x int, b Box) int { b.get(x) }\n",
+            ++ anns ++ "pub fn probe(x int, b Box) int { b.get(x) }\n",
         false
     )
     testing.assert_true(!r_fa.ok && r_fa.has_code(DiagCode.E0701) && r_fa.has_code(DiagCode.E0622), "aliased callable field b.get(x) must fail closed")
 
     let r_fg = PureVerifier.check_source(
         hdr ++ "pub record Box[T] { pub get T }\n"
-        ++ anns ++ "pub fn probe(x int, b Box[fn(int) int]) int { b.get(x) }\n",
+            ++ anns ++ "pub fn probe(x int, b Box[fn(int) int]) int { b.get(x) }\n",
         false
     )
     testing.assert_true(!r_fg.ok && r_fg.has_code(DiagCode.E0701) && r_fg.has_code(DiagCode.E0622), "generic callable field Box[T].get(x) must fail closed")
@@ -827,7 +827,7 @@ fn test_codex_432_all_8_soundness_and_regression_fixes() {
 
     let r_sc2 = PureVerifier.check_source(
         hdr ++ "pub fn swap(inout f fn(int) int) { f = bad }\n"
-        ++ anns ++ "pub fn probe(x int, c bool) int { var f = good; ({ swap(f); good })(f(x)) }\n",
+            ++ anns ++ "pub fn probe(x int, c bool) int { var f = good; ({ swap(f); good })(f(x)) }\n",
         false
     )
     testing.assert_true(!r_sc2.ok && r_sc2.has_code(DiagCode.E0701) && r_sc2.has_code(DiagCode.E0622), "({ swap(f); good })(f(x)) must run callee before args")
@@ -890,21 +890,21 @@ fn test_codex_432_r2_all_5_effect_edge_case_families() {
 
     let r_ddef = PureVerifier.check_source(
         hdr ++ "pub trait Run { @verify.checkfree\n@mem.no_heap\nfn get(self, x int) int { bad(x) } }\n"
-        ++ anns ++ "pub fn probe(x int, b dyn Run) int { b.get(x) }\n",
+            ++ anns ++ "pub fn probe(x int, b dyn Run) int { b.get(x) }\n",
         false
     )
     testing.assert_true(!r_ddef.ok && r_ddef.has_code(DiagCode.E0701) && r_ddef.has_code(DiagCode.E0622), "trait default body violating checkfree/no_heap must fail")
 
     let r_dsplit = PureVerifier.check_source(
         hdr ++ "pub trait Run { @verify.checkfree\n@mem.no_heap\nfn get(self, x int) int }\npub record X { pub v int }\nimpl X { pub fn get(self, x int) int { bad(x) } }\nimpl Run for X {}\n"
-        ++ anns ++ "pub fn probe(x int, b dyn Run) int { b.get(x) }\n",
+            ++ anns ++ "pub fn probe(x int, b dyn Run) int { b.get(x) }\n",
         false
     )
     testing.assert_true(!r_dsplit.ok && r_dsplit.has_code(DiagCode.E0701) && r_dsplit.has_code(DiagCode.E0622), "split impl X + impl Run for X {} must enforce trait contract")
 
     let r_dinout = PureVerifier.check_source(
         hdr ++ "pub trait Run { @verify.checkfree\n@mem.no_heap\nfn swap(self, inout g fn(int) int) }\n"
-        ++ anns ++ "pub fn probe(x int, b dyn Run) int { var f = good; b.swap(f); f(x) }\n",
+            ++ anns ++ "pub fn probe(x int, b dyn Run) int { var f = good; b.swap(f); f(x) }\n",
         false
     )
     testing.assert_true(!r_dinout.ok && r_dinout.has_code(DiagCode.E0701) && r_dinout.has_code(DiagCode.E0622), "dyn Run inout swap(f) must invalidate f")
@@ -912,28 +912,28 @@ fn test_codex_432_r2_all_5_effect_edge_case_families() {
     // 2. Parameterized & 9-deep type aliases (`alias Id[T] = T`, `F0..F8`)
     let r_ag = PureVerifier.check_source(
         hdr ++ "alias Id[T] = T\npub record Box { pub get Id[fn(int) int] }\n"
-        ++ anns ++ "pub fn probe(x int, b Box) int { b.get(x) }\n",
+            ++ anns ++ "pub fn probe(x int, b Box) int { b.get(x) }\n",
         false
     )
     testing.assert_true(!r_ag.ok && r_ag.has_code(DiagCode.E0701) && r_ag.has_code(DiagCode.E0622), "Id[fn(Int) Int] field must be recognized as callable")
 
     let r_agf = PureVerifier.check_source(
         hdr ++ "alias Id[T] = T\npub record Box[T] { pub get Id[T] }\n"
-        ++ anns ++ "pub fn probe(x int, b Box[fn(int) int]) int { b.get(x) }\n",
+            ++ anns ++ "pub fn probe(x int, b Box[fn(int) int]) int { b.get(x) }\n",
         false
     )
     testing.assert_true(!r_agf.ok && r_agf.has_code(DiagCode.E0701) && r_agf.has_code(DiagCode.E0622), "Box[T] field Id[T] must be recognized as generic callable")
 
     let r_al = PureVerifier.check_source(
         hdr ++ "alias Id[T] = T\nalias Numbers = Id[List[int]]\n"
-        ++ anns ++ "pub fn probe(xs Numbers) Numbers { xs.map(good) }\n",
+            ++ anns ++ "pub fn probe(xs Numbers) Numbers { xs.map(good) }\n",
         false
     )
     testing.assert_true(!r_al.ok && r_al.has_code(DiagCode.E0701), "alias Numbers = Id[List[int]] must expand to List")
 
     let r_ad = PureVerifier.check_source(
         hdr ++ "alias F0 = fn(int) int\nalias F1 = F0\nalias F2 = F1\nalias F3 = F2\nalias F4 = F3\nalias F5 = F4\nalias F6 = F5\nalias F7 = F6\nalias F8 = F7\npub record Box { pub get F8 }\n"
-        ++ anns ++ "pub fn probe(x int, b Box) int { b.get(x) }\n",
+            ++ anns ++ "pub fn probe(x int, b Box) int { b.get(x) }\n",
         false
     )
     testing.assert_true(!r_ad.ok && r_ad.has_code(DiagCode.E0701) && r_ad.has_code(DiagCode.E0622), "9-deep alias chain F0..F8 must expand to fn")
@@ -1010,28 +1010,28 @@ fn test_codex_432_r3_all_6_structural_fixes() {
     // 1a. Generic field substitution `Box[dyn Run]` and `Box[X]` + NO builtin `get` whitelist leak on `Box[T]`!
     let r_box_dyn = PureVerifier.check_source(
         hdr ++ "pub trait Run { fn get(self, x int) int }\npub record X {}\nimpl Run for X { pub fn get(self, x int) int { bad(x) } }\npub record Box[T] { pub b T }\n"
-        ++ anns ++ "pub fn probe(box Box[dyn Run], x int) int { box.b.get(x) }\n",
+            ++ anns ++ "pub fn probe(box Box[dyn Run], x int) int { box.b.get(x) }\n",
         false
     )
     testing.assert_true(!r_box_dyn.ok && r_box_dyn.has_code(DiagCode.E0701) && r_box_dyn.has_code(DiagCode.E0622), "Box[dyn Run] box.b.get(x) must substitute T -> dyn Run and reject")
 
     let r_box_x = PureVerifier.check_source(
         hdr ++ "pub record X {}\nimpl X { pub fn get(self, x int) int { bad(x) } }\npub record Box[T] { pub b T }\n"
-        ++ anns ++ "pub fn probe(box Box[X], x int) int { box.b.get(x) }\n",
+            ++ anns ++ "pub fn probe(box Box[X], x int) int { box.b.get(x) }\n",
         false
     )
     testing.assert_true(!r_box_x.ok && r_box_x.has_code(DiagCode.E0701) && r_box_x.has_code(DiagCode.E0622), "Box[X] box.b.get(x) must substitute T -> X and reject")
 
     let r_box_gen = PureVerifier.check_source(
         hdr ++ "pub record Box[T] { pub b T }\n"
-        ++ anns ++ "pub fn probe[T](box Box[T], x int) int { box.b.get(x) }\n",
+            ++ anns ++ "pub fn probe[T](box Box[T], x int) int { box.b.get(x) }\n",
         false
     )
     testing.assert_true(!r_box_gen.ok && r_box_gen.has_code(DiagCode.E0701) && r_box_gen.has_code(DiagCode.E0622), "unresolved generic receiver T must NOT hit builtin get whitelist")
 
     let r_box_lit = PureVerifier.check_source(
         hdr ++ "pub trait Run { fn get(self, x int) int }\npub record Box[T] { pub b T }\n"
-        ++ anns ++ "pub fn probe(runner dyn Run, x int) int { let box = Box { b = runner }; box.b.get(x) }\n",
+            ++ anns ++ "pub fn probe(runner dyn Run, x int) int { let box = Box { b = runner }; box.b.get(x) }\n",
         false
     )
     testing.assert_true(!r_box_lit.ok && r_box_lit.has_code(DiagCode.E0701) && r_box_lit.has_code(DiagCode.E0622), "inferred Box { b = runner } must propagate dyn Run")
@@ -1046,7 +1046,7 @@ fn test_codex_432_r3_all_6_structural_fixes() {
     // 2a. Enclosing generic param `T` takes strict precedence over global `alias T = Int`!
     let r_gen_prec = PureVerifier.check_source(
         hdr ++ "alias T = int\npub record Box[T] { pub get T }\n"
-        ++ anns ++ "pub fn probe(b Box[fn(int) int], x int) int { b.get(x) }\n",
+            ++ anns ++ "pub fn probe(b Box[fn(int) int], x int) int { b.get(x) }\n",
         false
     )
     testing.assert_true(!r_gen_prec.ok && r_gen_prec.has_code(DiagCode.E0701) && r_gen_prec.has_code(DiagCode.E0622), "enclosing generic param T must shadow global alias T = int")
@@ -1060,7 +1060,7 @@ fn test_codex_432_r3_all_6_structural_fixes() {
     }
     let r_deep33 = PureVerifier.check_source(
         hdr ++ deep33 ++ "pub record Box { pub get F33 }\n"
-        ++ anns ++ "pub fn probe(b Box, x int) int { b.get(x) }\n",
+            ++ anns ++ "pub fn probe(b Box, x int) int { b.get(x) }\n",
         false
     )
     testing.assert_true(!r_deep33.ok && r_deep33.has_code(DiagCode.E0701) && r_deep33.has_code(DiagCode.E0622), "33-level alias chain must fail closed instead of dropping callable classification")
@@ -1095,12 +1095,12 @@ fn test_codex_432_r3_all_6_structural_fixes() {
     // 5 (P2). Declaration-order independence (`D-76`): explicit `impl Run for X` must NOT taint unrelated inherent `impl X`!
     let r_ord1 = PureVerifier.check_source(
         hdr ++ "pub trait Run { @verify.checkfree\n@mem.no_heap\nfn get(self, x int) int }\npub record X {}\nimpl X { pub fn get(self, x int) int { bad(x) } }\nimpl Run for X { pub fn get(self, x int) int { x } }\n"
-        ++ anns ++ "pub fn probe(b dyn Run, x int) int { b.get(x) }\n",
+            ++ anns ++ "pub fn probe(b dyn Run, x int) int { b.get(x) }\n",
         false
     )
     let r_ord2 = PureVerifier.check_source(
         hdr ++ "pub trait Run { @verify.checkfree\n@mem.no_heap\nfn get(self, x int) int }\npub record X {}\nimpl Run for X { pub fn get(self, x int) int { x } }\nimpl X { pub fn get(self, x int) int { bad(x) } }\n"
-        ++ anns ++ "pub fn probe(b dyn Run, x int) int { b.get(x) }\n",
+            ++ anns ++ "pub fn probe(b dyn Run, x int) int { b.get(x) }\n",
         false
     )
     testing.assert_true(r_ord1.ok && r_ord2.ok, "explicit impl Run for X must be declaration-order independent per D-76")

@@ -266,8 +266,8 @@ fn test_work_stealing_async_scope_parallel_and_cancel_and_join() {
 
     // run_all_parallel convenience wrapper
     let pout = async_net.run_all_parallel([
-            || { async_task(async_net.async_sleep_ms(2)) },
-            || { async_task(async_net.async_sleep_ms(3)) },
+                || { async_task(async_net.async_sleep_ms(2)) },
+                || { async_task(async_net.async_sleep_ms(3)) },
     ])
     assert len(pout) == 2
     assert pout[0] == 2

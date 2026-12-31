@@ -201,7 +201,7 @@ pure fn find_accum_index(entries List[FarkasAccumEntry], name Text) Option[int] 
 
 pub record FarkasChecker {
     pub max_rows int
-    where max_rows > 0
+        where max_rows > 0
 }
 
 impl FarkasChecker {
@@ -513,41 +513,52 @@ impl FarkasChecker {
         ensures result.checks >= 0 && result.checks <= wire.rows.len() && result.checks <= self.max_rows
     {
         match FarkasWireCert.validate_col_table(wire.col_names) { Err(e) => { return CheckResult.rejected(e.code, e.detail) }, Ok(_) => {} }
-        let ncols = wire.col_names.len(); let m = wire.rows.len()
+        let ncols = wire.col_names.len()
+        let m = wire.rows.len()
         if !wire_dims_valid(m, wire.weights.len(), self.max_rows) {
             return CheckResult.rejected(KernelErrCode.InvalidInput, "wire dimension invalid")
         }
-        var col_sums List[bi.BigInt] = []; var ci = 0
+        var col_sums List[bi.BigInt] = []
+        var ci = 0
         while ci < ncols {
             col_sums.push(bi.BigInt.zero())
             ci = step_inc(ci)
         }
-        let zero = bi.BigInt.zero(); var rhs_sum = bi.BigInt.zero(); var has_pos = false; var i = 0
+        let zero = bi.BigInt.zero()
+        var rhs_sum = bi.BigInt.zero()
+        var has_pos = false
+        var i = 0
         while i < m {
-            let w = wire.weights[i]; let row = wire.rows[i]
+            let w = wire.weights[i]
+            let row = wire.rows[i]
             if !fits_wire_int(w, use_i128) || !fits_wire_int(row.rhs, use_i128) {
                 return CheckResult.rejected(ArithmeticOverflow, "wire input overflow")
             }
             if w.cmp(zero) < 0 { return CheckResult.rejected(NegativeWeight, "wire weight negative") }
             if w.cmp(zero) > 0 { has_pos = true }
-            let wr = w.mul(row.rhs); let nr = rhs_sum.add(wr)
+            let wr = w.mul(row.rhs)
+            let nr = rhs_sum.add(wr)
             if !fits_wire_int(wr, use_i128) || !fits_wire_int(nr, use_i128) {
                 return CheckResult.rejected(ArithmeticOverflow, "wire RHS sum overflow")
             }
-            rhs_sum = nr; var j = 0
+            rhs_sum = nr
+            var j = 0
             while j < row.terms.len() {
-                let wt = row.terms[j]; let c = wt.col_idx
+                let wt = row.terms[j]
+                let c = wt.col_idx
                 if !col_idx_in_bounds(c, ncols) || c >= col_sums.len() {
                     return CheckResult.rejected(KernelErrCode.InvalidInput, "wire col_idx OOB")
                 }
                 if !fits_wire_int(wt.coeff, use_i128) {
                     return CheckResult.rejected(ArithmeticOverflow, "wire coeff overflow")
                 }
-                let wc = w.mul(wt.coeff); let nc = col_sums[c].add(wc)
+                let wc = w.mul(wt.coeff)
+                let nc = col_sums[c].add(wc)
                 if !fits_wire_int(wc, use_i128) || !fits_wire_int(nc, use_i128) {
                     return CheckResult.rejected(ArithmeticOverflow, "wire coeff sum overflow")
                 }
-                col_sums[c] = nc; j = step_inc(j)
+                col_sums[c] = nc
+                j = step_inc(j)
             }
             i = step_inc(i)
         }
@@ -580,7 +591,9 @@ impl FarkasChecker {
     {
         var i = 0
         while i < wire.rows.len() {
-            let r = wire.rows[i]; var ok = match neg { Some(ng) => r.matches_exact(ng), None => false }; var pi = 0
+            let r = wire.rows[i]
+            var ok = match neg { Some(ng) => r.matches_exact(ng), None => false }
+            var pi = 0
             while !ok && pi < premises.len() {
                 if r.matches_exact(premises[pi]) { ok = true }
                 pi = step_inc(pi)

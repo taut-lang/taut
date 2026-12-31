@@ -238,7 +238,9 @@ impl PureVerifier {
         if reqs.len() == 0 { return LeanImportEnv.empty() }
         if !has_proof {
             var blocked = LeanImportEnv.empty()
-            blocked.active = true; blocked.ok = false; blocked.requests = reqs
+            blocked.active = true
+            blocked.ok = false
+            blocked.requests = reqs
             blocked.errors.push("`import lean.<Mod>` requires `import std.proof` (E0750)")
             return blocked
         }
@@ -403,7 +405,9 @@ impl PureVerifier {
             var ic List[Text] = []
             var vi = 0
             while vi < ex.verified_items.len() {
-                ik.push(ex.verified_items[vi].kind); ifn.push(ex.verified_items[vi].fn_name); ic.push(ex.verified_items[vi].cert_name)
+                ik.push(ex.verified_items[vi].kind)
+                ifn.push(ex.verified_items[vi].fn_name)
+                ic.push(ex.verified_items[vi].cert_name)
                 vi = v_inc(vi)
             }
             var ec List[Text] = []
@@ -411,7 +415,9 @@ impl PureVerifier {
             var es List[int] = []
             var ei = 0
             while ei < ex.errors.len() {
-                ec.push(ex.errors[ei].code); em.push(ex.errors[ei].message); es.push(ex.errors[ei].span_start)
+                ec.push(ex.errors[ei].code)
+                em.push(ex.errors[ei].message)
+                es.push(ex.errors[ei].span_start)
                 ei = v_inc(ei)
             }
             let (pr, bump_cert) = p3_apply_exec_summary(
@@ -1141,7 +1147,7 @@ impl DepElabState {
                                 let tk_k = CheckedTacticKind.parse_name(cn)
                                 if tk_k.tag() == CheckedTacticKind.TacRfl.tag() {
                                 } else if (tk_k.tag() == CheckedTacticKind.TacRw.tag()
-                                    || tk_k.tag() == CheckedTacticKind.TacRwRev.tag()) && ca.len() == 1 {
+                                        || tk_k.tag() == CheckedTacticKind.TacRwRev.tag()) && ca.len() == 1 {
                                     is_rfl_only = false
                                     match self.collect_arm_evidence_calls(
                                         arena, ca[0], thm_name, rec_idx, locals, recs, edge_ev, used_deps

@@ -15,7 +15,7 @@ pub record PyBufferView {
     itemsize    int
     readonly    bool
     alive       AtomicInt
-    where byte_len >= 0 && itemsize >= 1
+        where byte_len >= 0 && itemsize >= 1
 }
 
 impl PyBufferView {

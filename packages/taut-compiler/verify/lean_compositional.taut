@@ -890,7 +890,7 @@ pure fn emit_lean_compositional_caller(
         if is_narrow_int_type_head(u_p) {
             return Err(
                 "compositional Lean export refused for `" ++ d.name ++ "`: narrow integer parameter `"
-                ++ p.name ++ "` (`" ++ u_p ++ "`) cannot be modeled as unbounded Lean Int"
+                    ++ p.name ++ "` (`" ++ u_p ++ "`) cannot be modeled as unbounded Lean Int"
             )
         }
         pi = v_inc(pi)
@@ -901,7 +901,7 @@ pure fn emit_lean_compositional_caller(
     if record_has_narrow_int_field(arena, types, hmeta.rec_type_name, 0) {
         return Err(
             "compositional Lean export refused for `" ++ d.name ++ "`: record `"
-            ++ hmeta.rec_type_name ++ "` contains narrow integer field(s) incompatible with unbounded Lean Int"
+                ++ hmeta.rec_type_name ++ "` contains narrow integer field(s) incompatible with unbounded Lean Int"
         )
     }
 
@@ -1178,7 +1178,7 @@ pure fn emit_lean_compositional_caller(
             None => {
                 return Err(
                     "compositional Lean export refused for `" ++ d.name ++ "`: ensures clause #"
-                    ++ text.from_int(v_inc(ei)) ++ " cannot be translated faithfully to Lean 4"
+                        ++ text.from_int(v_inc(ei)) ++ " cannot be translated faithfully to Lean 4"
                 )
             }
         }

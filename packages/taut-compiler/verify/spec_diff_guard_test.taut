@@ -393,7 +393,7 @@ fn test_spec_diff_guard_adversarial_attacks_drops_vacuity_and_trust() {
     }
     testing.assert_true(
         !r19.ok && r19.has_violation(SpecDiffViolationKind.EnsuresWeakened)
-        && r19.has_violation(SpecDiffViolationKind.ContractDropped),
+            && r19.has_violation(SpecDiffViolationKind.ContractDropped),
         "Attack 19: weakened type where + dropped record where must fail"
     )
 }
