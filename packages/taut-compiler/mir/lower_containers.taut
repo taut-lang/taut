@@ -69,12 +69,12 @@ impl AstLowerer {
             let en = self.arena.exprs[i]
             if en.kind.tag() == syntax.ExprKind.ExMethodCall.tag() {
                 let m = en.text
-                if (m.match("trim" | "trim_start" | "trim_end" | "parse_int" | "to_ascii_lower" | "to_ascii_upper"
+                if (m.match("trim" | "trim_start" | "trim_end" | "parse_int" | "parse_float" | "to_ascii_lower" | "to_ascii_upper"
                     | "find" | "find_from" | "find_byte" | "count_byte" | "rfind" | "contains" | "split" | "lines"
                     | "replace_all" | "replace_first" | "repeat" | "strip_prefix" | "strip_suffix")
                     && self.module.find_func("Text__" ++ m) < 0)
                     || (m == "join_text" && self.module.find_func("join_text") < 0)
-                    || (m.match("filled" | "zeroed" | "write_u32_le") && self.module.find_func("Bytes__" ++ m) < 0) {
+                    || (m.match("filled" | "zeroed" | "to_hex" | "write_u32_le") && self.module.find_func("Bytes__" ++ m) < 0) {
                     return true
                 }
             }
@@ -86,11 +86,15 @@ impl AstLowerer {
     /// Lazily lowers Pure-Taut `impl Text` stdlib helper methods on demand so multi-module
     /// self-hosted programs (`loader/toml`, `loader/topo`, `driver`, etc.) compile standalone
     /// without bloating small programs that do not call them.
-    pure fn maybe_lower_builtin_text_helpers(inout self) Result[bool, Text] {
+    pure fn maybe_lower_builtin_text_helpers(inout self) Result[bool, Text]
+        ensures match result { Ok(_) => self.module.funcs.len() >= 0, Err(_) => true }
+    {
         self.maybe_lower_builtin_text_helpers_force(false)
     }
 
-    pure fn maybe_lower_builtin_text_helpers_force(inout self, force bool) Result[bool, Text] {
+    pure fn maybe_lower_builtin_text_helpers_force(inout self, force bool) Result[bool, Text]
+        ensures match result { Ok(_) => self.module.funcs.len() >= 0, Err(_) => true }
+    {
         if mir_text_list_has(self.skip_std_shim_mods, "std.text") {
             return Ok(false)
         }
@@ -945,6 +949,9 @@ impl AstLowerer {
                 self.emit_inst(ins)
                 return Ok(self.emit_const_unit())
             }
+            if method_name == "append_range" && arg_vals.len() == 3 {
+                return Ok(self.lower_bytes_append_range(recv, arg_vals, cow_guard))
+            }
             if method_name == "append" && arg_vals.len() == 1 {
                 let src = arg_vals[0]
                 let slen = self.fresh_val(MirType.int64())
@@ -1022,6 +1029,14 @@ impl AstLowerer {
                 ins.a1 = arg_vals[0]
                 ins.proved_safe = self.expr_has_proved(eid, MirProvedFlag.MpfBounds.bit())
                 self.emit_inst(ins)
+                return Ok(dst)
+            }
+            if method_name == "as_cstr_ptr" && arg_vals.len() == 0 {
+                let pty = MirType { kind = MirTypeKind.MtPtr, name = "Ptr", word_len = 1, elem_name = "UInt8", err_name = "" }
+                let dst = self.fresh_val(pty)
+                var cp = MirInst.make(dst, MirOpKind.OpCopy, pty)
+                cp.a0 = recv
+                self.emit_inst(cp)
                 return Ok(dst)
             }
             if method_name == "to_bytes" && arg_vals.len() == 0 {

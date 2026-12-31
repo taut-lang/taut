@@ -1079,9 +1079,7 @@ impl MirModule {
                         if self.find_data_blob(bname).is_none() {
                             return Err("freestanding --no-runtime unresolved data blob `" ++ bname ++ "`")
                         }
-                    } else if f.name.match(
-                        "__mir_mmio_write8" | "__mir_mmio_write32" | "__mir_ptr_write8" | "__mir_ptr_write32"
-                    ) {
+                    } else if f.name.match("__mir_mmio_write8" | "__mir_mmio_write32" | "__mir_mmio_write64" | "__mir_ptr_write8" | "__mir_ptr_write32" | "__mir_ptr_write64") {
                         if f.params.len() != 3 {
                             return Err("freestanding --no-runtime intrinsic `" ++ f.name ++ "` must take 3 params")
                         }

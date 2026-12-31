@@ -304,7 +304,12 @@ impl Resolver {
                                         is_scalar_const = true
                                         res = sct
                                     }
-                                    None => {}
+                                    None => {
+                                        match self.resolve_assoc_const_or_enum_count(ln.text, en.text) {
+                                            Some(act) => { is_scalar_const = true; res = act }
+                                            None => {}
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -791,31 +796,20 @@ impl Resolver {
         }
         if en.text == "raw" && en.args.len() == 0 && recv_t.kind.tag() == TyKind.TyRecord.tag() {
             let bf_repr = bitfield_record_repr_name_indexed(arena, self.types, recv_t.name)
-            if !bf_repr.is_empty() {
-                return self.types.lookup_named_type(bf_repr)
-            }
+            if !bf_repr.is_empty() { return self.types.lookup_named_type(bf_repr) }
         }
-        if en.text == "tag" && recv_t.kind.tag() == TyKind.TyEnum.tag() {
-            return self.types.ty_int()
-        }
+        if en.text == "tag" && recv_t.kind.tag() == TyKind.TyEnum.tag() { return self.types.ty_int() }
         if en.text == "len"
             && (recv_t.kind.tag() == TyKind.TyList.tag() || recv_t.kind.tag() == TyKind.TyText.tag()
-            || recv_t.kind.tag() == TyKind.TyBytes.tag()
-            || recv_t.name == "Span" || recv_t.name.starts_with("Span[")
-            || recv_t.name == "MutSpan" || recv_t.name.starts_with("MutSpan[")) {
-            return self.types.ty_int()
-        }
+            || recv_t.kind.tag() == TyKind.TyBytes.tag() || recv_t.name == "Span"
+            || recv_t.name.starts_with("Span[") || recv_t.name == "MutSpan"
+            || recv_t.name.starts_with("MutSpan[") || recv_t.name == "EmbedDir") { return self.types.ty_int() }
+        match self.resolve_embed_dir_method_ty(recv_t.name, en.text) { Some(et) => { return et }, None => {} }
         if en.text == "as_ptr" && en.args.len() == 0
             && (recv_t.name == "Span" || recv_t.name.starts_with("Span[")
-            || recv_t.name == "MutSpan" || recv_t.name.starts_with("MutSpan[")) {
-            return self.types.lookup_named_type("CStr")
-        }
-        if en.text == "push" && recv_t.kind.tag() == TyKind.TyList.tag() {
-            return self.types.ty_unit()
-        }
-        if en.text == "pop" && recv_t.kind.tag() == TyKind.TyList.tag() {
-            return self.types.intern_compound(TyKind.TyOption, "Option", recv_t.elem, self.types.ty_unknown())
-        }
+            || recv_t.name == "MutSpan" || recv_t.name.starts_with("MutSpan[")) { return self.types.lookup_named_type("CStr") }
+        if en.text == "push" && recv_t.kind.tag() == TyKind.TyList.tag() { return self.types.ty_unit() }
+        if en.text == "pop" && recv_t.kind.tag() == TyKind.TyList.tag() { return self.types.intern_compound(TyKind.TyOption, "Option", recv_t.elem, self.types.ty_unknown()) }
         if en.text == "enumerate" && recv_t.kind.tag() == TyKind.TyList.tag() {
             let tup_ty = self.types.intern_compound(TyKind.TyTuple, "Tuple", self.types.ty_int(), recv_t.elem)
             return self.types.intern_compound(TyKind.TyList, "List", tup_ty, self.types.ty_unknown())

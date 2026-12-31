@@ -354,6 +354,14 @@ impl Resolver {
                                 Some(md) => {
                                     if md.kind.tag() == syntax.DeclKind.DkFn.tag() {
                                         self.register_impl_method(arena, owner_name, md, d.methods[mi])
+                                    } else if md.kind.tag() == syntax.DeclKind.DkConst.tag() {
+                                        let cty = self.resolve_ast_type_in_resolver(arena, md.ret_ty)
+                                        self.types.assoc_consts.push(AssocConstInfo {
+                                                owner = owner_name
+                                                name = md.name
+                                                ty = cty
+                                                expr = md.expr
+                                        })
                                     }
                                 }
                                 None => {}

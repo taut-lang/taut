@@ -1138,7 +1138,7 @@ impl AstLowerer {
 /// True iff `name` is an in-place mutating `Bytes` method requiring MVS CoW uniqueness enforcement.
 pure fn mir_is_mutating_bytes_method(name Text) bool {
     name.match(
-        "push" | "set" | "set_byte" | "append" | "push_text" | "append_text"
+        "push" | "set" | "set_byte" | "append" | "append_range" | "push_text" | "append_text"
         | "push_u16_le" | "push_u16_be" | "push_u32_le" | "push_u32_be" | "push_u64_le" | "push_u64_be"
     )
 }

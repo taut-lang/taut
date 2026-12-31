@@ -251,10 +251,11 @@ impl KbcFnBuf {
             )
             return Ok(self.emit(K_OP_PTR_ADD, K_FLAG_NONE, K_TY_PTR, 0, base_p, off_v, MK_A0_A1_VID))
         }
-        let is_write = cname.match("__mir_mmio_write8" | "__mir_mmio_write32" | "__mir_ptr_write8" |
-            "__mir_ptr_write32")
+        let is_write = cname.match("__mir_mmio_write8" | "__mir_mmio_write32" | "__mir_mmio_write64"
+            | "__mir_ptr_write8" | "__mir_ptr_write32" | "__mir_ptr_write64")
         let is_read = cname.match(
-            "__mir_mmio_read8" | "__mir_mmio_read32" | "__mir_ptr_read8" | "__mir_ptr_read32" | "__mir_ptr_read64"
+            "__mir_mmio_read8" | "__mir_mmio_read32" | "__mir_mmio_read64"
+            | "__mir_ptr_read8" | "__mir_ptr_read32" | "__mir_ptr_read64"
         )
         if !is_write && !is_read {
             return Err("freestanding --no-runtime fail-closed: unknown freestanding intrinsic `" ++ cname ++ "`")

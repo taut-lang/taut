@@ -1,0 +1,323 @@
+// packages/taut-compiler/mir/lower_composite.taut
+// Cohesive MIR lowering for composite container/pointer type keys, erased ghost pre-scan,
+// pointer utility methods, and record/tuple/cast lowering (`H15`/`S062` modularity).
+
+import std.text
+import taut_compiler.syntax
+
+impl AstLowerer {
+    /// Resolves parameterized container type keys (`Map[V]`, `Set[T]`, `Frozen[T]`, `Channel[T]`),
+    /// preserving `elem_name` across `Result`/`Option`/`List`/`Tuple` wrapping (`tautc-next-v2`).
+    pure fn try_resolve_container_type_name(self, tname Text) Option[MirType] {
+        if tname.starts_with("Map[") && tname.ends_with("]") && tname.len() > 5 {
+            let inner = tname[4..tname.len() - 1]
+            var br_depth = 0
+            var split = -1
+            var mi = 0
+            while mi < inner.len() {
+                let ch = inner.byte_at(mi)
+                if ch == b'[' { br_depth = mir_inc(br_depth) }
+                else if ch == b']' && br_depth > 0 { br_depth = br_depth - 1 }
+                else if ch == b',' && br_depth == 0 {
+                    split = mi
+                    break
+                }
+                mi = mir_inc(mi)
+            }
+            let val_k = if split >= 0 && mir_inc(split) < inner.len() {
+                inner[mir_inc(split)..inner.len()].trim()
+            } else {
+                inner.trim()
+            }
+            var mty = MirType.record_ty("Map", 7)
+            mty.elem_name = val_k
+            return Some(mty)
+        }
+        if tname.starts_with("Set[") && tname.ends_with("]") && tname.len() > 5 {
+            var sty = MirType.record_ty("Set", 1)
+            sty.elem_name = tname[4..tname.len() - 1].trim()
+            return Some(sty)
+        }
+        if tname.starts_with("Frozen[") && tname.ends_with("]") && tname.len() > 8 {
+            var fty = MirType.record_ty("Frozen", 3)
+            fty.elem_name = tname[7..tname.len() - 1].trim()
+            return Some(fty)
+        }
+        if tname.starts_with("Channel[") && tname.ends_with("]") && tname.len() > 9 {
+            var cty = MirType.record_ty("Channel", 4)
+            cty.elem_name = tname[8..tname.len() - 1].trim()
+            return Some(cty)
+        }
+        None
+    }
+
+    pub pure fn mir_type_key(t MirType) Text {
+        if t.kind.tag() == MirTypeKind.MtList.tag() && !t.elem_name.is_empty() {
+            return "List[" ++ t.elem_name ++ "]"
+        }
+        if t.name == "Option" && !t.elem_name.is_empty() {
+            return "Option[" ++ t.elem_name ++ "]"
+        }
+        if t.name == "Result" && (!t.elem_name.is_empty() || !t.err_name.is_empty()) {
+            return "Result[" ++ t.elem_name ++ "," ++ t.err_name ++ "]"
+        }
+        if t.kind.tag() == MirTypeKind.MtTuple.tag() && !t.elem_name.is_empty() {
+            return "Tuple[" ++ t.elem_name ++ "]"
+        }
+        if t.name.match("Map" | "Set" | "Frozen" | "Channel" | "Ptr" | "MutPtr" | "Span" | "MutSpan")
+            && !t.elem_name.is_empty() {
+            return t.name ++ "[" ++ t.elem_name ++ "]"
+        }
+        t.name
+    }
+
+    /// Pre-scans `self.arena.decls` for erased ghost records (`GhostEraser` strips them from `prog.decls`).
+    pure fn prescan_erased_ghost_records(inout self)
+        ensures self.ghost_record_names.len() >= 0
+    {
+        var gi0 = 0
+        while gi0 < self.arena.decls.len()
+            invariant gi0 >= 0
+        {
+            let gd = self.arena.decls[gi0]
+            if gd.kind.tag() == syntax.DeclKind.DkRecord.tag() && gd.is_ghost && !gd.name.is_empty() {
+                if !self.is_ghost_record_name(gd.name) {
+                    self.ghost_record_names.push(gd.name)
+                }
+            }
+            gi0 = mir_inc(gi0)
+        }
+    }
+
+    /// Resolves generic `Ptr[T]` / `MutPtr[T]` / `Span[T]` / `MutSpan[T]` AST type nodes.
+    pure fn try_resolve_ptr_or_span_type_node(self, tn syntax.TypeNode, depth int) Option[MirType] {
+        let base_p = if tn.name.ends_with(".Ptr") {
+            "Ptr"
+        } else if tn.name.ends_with(".MutPtr") {
+            "MutPtr"
+        } else if tn.name.ends_with(".Span") {
+            "Span"
+        } else if tn.name.ends_with(".MutSpan") {
+            "MutSpan"
+        } else {
+            tn.name
+        }
+        if (base_p == "Ptr" || base_p == "MutPtr") && tn.args.len() > 0 {
+            let inner = self.resolve_type_id(tn.args[0], mir_inc(depth))
+            return Some(MirType {
+                    kind = MirTypeKind.MtPtr
+                    name = base_p
+                    word_len = 1
+                    elem_name = AstLowerer.mir_type_key(inner)
+                    err_name = ""
+            })
+        }
+        if (base_p == "Span" || base_p == "MutSpan") && tn.args.len() > 0 {
+            let inner = self.resolve_type_id(tn.args[0], mir_inc(depth))
+            return Some(MirType {
+                    kind = MirTypeKind.MtRecord
+                    name = "Span"
+                    word_len = 2
+                    elem_name = AstLowerer.mir_type_key(inner)
+                    err_name = ""
+            })
+        }
+        None
+    }
+
+    /// Lowers non-MMIO `Ptr[T]` / `MutPtr[T]` utility methods (`is_null`, `addr`, `as_usize`, `as_ptr`, `add`, `offset`).
+    pure fn try_lower_ptr_utility_method(
+        inout self,
+        recv MirValId,
+        rty MirType,
+        method_name Text,
+        arg_vals List[MirValId]
+    ) MirValId {
+        if method_name == "is_null" && arg_vals.len() == 0 {
+            let uty = MirType.usize_ty(self.ptr_bits)
+            let p_int = self.fresh_val(uty)
+            var ic = MirInst.make(p_int, MirOpKind.OpIntCast, uty)
+            ic.a0 = recv
+            self.emit_inst(ic)
+            let z = self.emit_const_int_typed(0, uty)
+            let dst = self.fresh_val(MirType.bool_ty())
+            var cmp = MirInst.make_int_cmp(dst, MirOpKind.OpEq, uty)
+            cmp.a0 = p_int
+            cmp.a1 = z
+            self.emit_inst(cmp)
+            return dst
+        }
+        if (method_name == "addr" || method_name == "as_usize") && arg_vals.len() == 0 {
+            let aty = if method_name == "as_usize" { MirType.usize_ty(self.ptr_bits) } else { MirType.int64() }
+            let dst = self.fresh_val(aty)
+            var ic = MirInst.make(dst, MirOpKind.OpIntCast, aty)
+            ic.a0 = recv
+            self.emit_inst(ic)
+            return dst
+        }
+        if method_name == "as_ptr" && arg_vals.len() == 0 {
+            let pty = MirType { kind = MirTypeKind.MtPtr, name = "Ptr", word_len = 1, elem_name = rty.elem_name, err_name = "" }
+            let dst = self.fresh_val(pty)
+            var cp = MirInst.make(dst, MirOpKind.OpCopy, pty)
+            cp.a0 = recv
+            self.emit_inst(cp)
+            return dst
+        }
+        if (method_name == "add" || method_name == "offset") && arg_vals.len() == 1 {
+            let uty = MirType.usize_ty(self.ptr_bits)
+            let p_int = self.fresh_val(uty)
+            var ic0 = MirInst.make(p_int, MirOpKind.OpIntCast, uty)
+            ic0.a0 = recv
+            self.emit_inst(ic0)
+            let off_u = self.coerce_mir_int(arg_vals[0], uty)
+            let celem_s = mir_canonical_prim_name(rty.elem_name)
+            let stride = if celem_s.match("UInt64" | "Int64" | "Int" | "Float64" | "Float" | "Ptr" | "MutPtr") {
+                8
+            } else if celem_s.match("UInt32" | "Int32" | "CInt" | "CUInt" | "Float32" | "Char") {
+                4
+            } else if celem_s.match("UInt16" | "Int16" | "CShort" | "CUShort") {
+                2
+            } else {
+                1
+            }
+            let byte_off = if stride > 1 {
+                let sv = self.emit_const_int_typed(stride, uty)
+                let prod = self.fresh_val(uty)
+                var mul = MirInst.make(prod, MirOpKind.OpMul, uty)
+                mul.a0 = off_u
+                mul.a1 = sv
+                self.emit_inst(mul)
+                prod
+            } else {
+                off_u
+            }
+            let sum_u = self.fresh_val(uty)
+            var add = MirInst.make(sum_u, MirOpKind.OpAdd, uty)
+            add.a0 = p_int
+            add.a1 = byte_off
+            self.emit_inst(add)
+            let dst = self.fresh_val(rty)
+            var ic1 = MirInst.make(dst, MirOpKind.OpIntCast, rty)
+            ic1.a0 = sum_u
+            self.emit_inst(ic1)
+            return dst
+        }
+        MirValId.none()
+    }
+
+    pure fn lower_cast_expr(inout self, eid syntax.ExprId, e syntax.ExprNode, depth int) Result[MirValId, Text] {
+        discard self.validate_type_id_supported(e.ty)?
+        let src_v = self.lower_expr(e.lhs, mir_inc(depth))?
+        let dst_ty = self.resolve_type_id(e.ty, 0)
+        let src_ty = self.val_type(src_v)
+        let dst_is_scalar = dst_ty.kind.is_int()
+            || dst_ty.kind.tag() == MirTypeKind.MtBool.tag()
+            || dst_ty.kind.tag() == MirTypeKind.MtFloat.tag()
+            || dst_ty.kind.tag() == MirTypeKind.MtPtr.tag()
+        if e.text == ".as?" {
+            match self.try_lower_non_scalar_try_cast(src_v, src_ty, dst_ty)? {
+                Some(v) => { return Ok(v) }
+                None => {}
+            }
+            if !dst_is_scalar {
+                return Err("unsupported `.as?` cast target `" ++ dst_ty.name ++ "` in MIR lowerer")
+            }
+            return self.lower_try_cast_expr(src_v, src_ty, dst_ty)
+        }
+        if !dst_is_scalar {
+            if dst_ty.kind.tag() == MirTypeKind.MtDyn.tag() {
+                if src_ty.kind.tag() == MirTypeKind.MtDyn.tag() && src_ty.name == dst_ty.name {
+                    return Ok(src_v)
+                }
+                return self.lower_dyn_pack(src_v, src_ty, dst_ty.name)
+            }
+            if src_ty.kind.tag() == dst_ty.kind.tag() && src_ty.name == dst_ty.name {
+                return Ok(src_v)
+            }
+            return Err("unsupported cast target `" ++ dst_ty.name ++ "` in MIR lowerer")
+        }
+        if e.text == ".wrapping_as" {
+            if !dst_ty.kind.is_int() || !src_ty.kind.is_int() {
+                return Err("`.wrapping_as` requires integer source and target types")
+            }
+            let dst = self.fresh_val(dst_ty)
+            var ins = MirInst.make(dst, MirOpKind.OpIntCast, dst_ty)
+            ins.a0 = src_v
+            self.emit_inst(ins)
+            return Ok(dst)
+        }
+        if e.text == ".as!" {
+            let dst = self.fresh_val(dst_ty)
+            var ins = MirInst.make(dst, MirOpKind.OpIntCastChecked, dst_ty)
+            ins.a0 = src_v
+            self.apply_proved_cast_mode(eid, ins)
+            self.emit_inst(ins)
+            return Ok(dst)
+        }
+        let dst = self.fresh_val(dst_ty)
+        var ins = MirInst.make(dst, MirOpKind.OpIntCast, dst_ty)
+        ins.a0 = src_v
+        self.emit_inst(ins)
+        Ok(dst)
+    }
+
+    pure fn lower_record_lit_expr(inout self, e syntax.ExprNode, depth int) Result[MirValId, Text] {
+        discard self.validate_record_lit_qualifier(e)?
+        var rname = e.text
+        if rname.is_empty() && e.lhs.is_some() {
+            let lidx = e.lhs.raw() - 1
+            if lidx >= 0 && lidx < self.arena.exprs.len() {
+                rname = self.arena.exprs[lidx].text
+            }
+        }
+        if self.is_ghost_record_name(rname) {
+            return Ok(self.emit_ghost_erased_val())
+        }
+        match self.try_lower_bitfield_lit(rname, e, depth)? { Some(v) => { return Ok(v) }, None => {} }
+        let has_base = e.rhs.is_some()
+        let base_v = if has_base { self.lower_expr(e.rhs, mir_inc(depth))? } else { MirValId.none() }
+        var raw_vals List[MirValId] = []
+        var i = 0
+        while i < e.args.len() {
+            raw_vals.push(self.lower_expr(e.args[i], mir_inc(depth))?)
+            i = mir_inc(i)
+        }
+        let vals = self.reorder_record_lit_fields(rname, e.arg_names, raw_vals, has_base, base_v, depth)?
+        let rty = self.resolve_type_name(rname, 0)
+        let dst = self.fresh_val(rty)
+        var ins = MirInst.make(dst, MirOpKind.OpAllocRecord, rty)
+        ins.imm_str = rname
+        ins.imm_int = if vals.len() < 1 { 1 } else { vals.len() }
+        ins.args = vals
+        self.emit_inst(ins)
+        Ok(dst)
+    }
+
+    pure fn lower_tuple_expr(inout self, e syntax.ExprNode, depth int) Result[MirValId, Text] {
+        if e.args.len() == 0 {
+            return Ok(self.emit_const_unit())
+        }
+        var vals List[MirValId] = []
+        var i = 0
+        while i < e.args.len() {
+            vals.push(self.lower_expr(e.args[i], mir_inc(depth))?)
+            i = mir_inc(i)
+        }
+        let tb = text.TextBuilder.new()
+        var ti = 0
+        while ti < vals.len() {
+            if ti > 0 { tb.push(";") }
+            tb.push(AstLowerer.mir_type_key(self.val_type(vals[ti])))
+            ti = mir_inc(ti)
+        }
+        var tty = MirType.tuple_ty(vals.len())
+        tty.elem_name = tb.finish()
+        let dst = self.fresh_val(tty)
+        var ins = MirInst.make(dst, MirOpKind.OpAllocRecord, tty)
+        ins.imm_str = "Tuple"
+        ins.imm_int = vals.len()
+        ins.args = vals
+        self.emit_inst(ins)
+        Ok(dst)
+    }
+}

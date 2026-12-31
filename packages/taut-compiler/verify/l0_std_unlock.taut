@@ -516,14 +516,18 @@ impl L0Verifier {
             match expr_arr_key_in_env(arena, en.lhs, env) {
                 Some(sk) => {
                     let lk = sk ++ ".len"
-                    let liv = env.get(lk).intersect(Interval.alloc_len())
+                    let liv = env.get(lk).intersect(env.get_len(sk)).intersect(Interval.alloc_len())
                     self.has_last_call_lin = true
                     self.last_call_eid = eid
-                    self.last_call_lin = LinExpr.var_term(if env.is_path_mutated(key_root_ident(lk), lk) {
-                            lk
-                        } else {
-                            "old(" ++ lk ++ ")"
-                    })
+                    self.last_call_lin = if liv.is_point() {
+                        LinExpr.constant(liv.lo)
+                    } else {
+                        LinExpr.var_term(if env.is_path_mutated(key_root_ident(lk), lk) {
+                                lk
+                            } else {
+                                "old(" ++ lk ++ ")"
+                        })
+                    }
                     return Some(liv)
                 }
                 None => { return Some(Interval.alloc_len()) }
@@ -1127,4 +1131,60 @@ pure fn l0_try_self_mut_intrinsic_assign(
         return false
     }
     false
+}
+
+impl L0Verifier {
+    pure fn eval_binop_shl_or_nz(
+        inout self,
+        arena syntax.AstArena,
+        eid syntax.ExprId,
+        en syntax.ExprNode,
+        a Interval,
+        b Interval,
+        div_nz bool,
+        types TypeTable
+    ) Interval {
+        let u_shl_bits = if en.bin_op.tag() == syntax.BinOpKind.BinShl.tag() {
+            let shl_head = self.infer_l0_ty_name(arena, en.lhs, types, 0)
+            let b0 = self.unsigned_shl_bits(shl_head)
+            if b0 > 0 { b0 } else { self.unsigned_shl_bits(self.hir_exact_int_head(eid, types)) }
+        } else { 0 }
+        if u_shl_bits > 0 && L0Verifier.unsigned_shl_fits(a, b, u_shl_bits) {
+            let ur = a.shl(b)
+            if ur.overflow_ok { ur.iv } else if u_shl_bits == 64 { Interval.non_neg() } else { Interval.top() }
+        } else {
+            self.eval_binop_with_nz(en.bin_op, a, b, div_nz, en.span)
+        }
+    }
+
+    pure fn eval_assoc_const_or_enum_count_l0(
+        inout self,
+        arena syntax.AstArena,
+        owner Text,
+        member Text,
+        env L0Env,
+        types TypeTable,
+        depth int
+    ) Option[Interval] {
+        match types.find_assoc_const(owner, member) {
+            Some(ac) => {
+                if ac.expr.is_some() {
+                    return Some(self.eval_expr(arena, ac.expr, env, types, v_inc(depth)))
+                }
+                return Some(self.initial_interval_for_ty(types.get(ac.ty), types))
+            }
+            None => {}
+        }
+        if member == "COUNT" {
+            match types.find_enum(owner) {
+                Some(einfo) => {
+                    if !list_has_text(einfo.variants, "COUNT") {
+                        return Some(Interval.point(einfo.variants.len()))
+                    }
+                }
+                None => {}
+            }
+        }
+        None
+    }
 }

@@ -978,4 +978,11 @@ impl ComptimeContext {
         }
         out
     }
+
+    pure fn has_type_alias(self, name Text) bool {
+        let leaf = match name.rfind(".") { Some(dot) => name[ct_step_inc(dot)..name.len()], None => name }
+        var i = self.alias_decls.len()
+        while i > 0 { i = ct_step_dec(i); if self.alias_decls[i].name == name || self.alias_decls[i].name == leaf { return true } }
+        false
+    }
 }

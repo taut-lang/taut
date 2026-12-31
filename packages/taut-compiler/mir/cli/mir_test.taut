@@ -750,6 +750,7 @@ pub fn use_both() int {
         bitfields = []
         extern_fn_names = []
         skip_std_shim_mods = []
+        ghost_record_names = []
         hosted_c_main = true
     }
 
@@ -3227,4 +3228,137 @@ pub fn main() Result[int, Text] {
     }
     let (rc, out) = run_kbc_native_for_test("d90_prims_live", kbc)
     assert rc == 42 && out.contains("D90_MIR_LIVE_OK")
+}
+
+@test
+fn test_tautc_next_v2_mir_gaps_live() {
+    // End-to-end live native regression covering:
+    //   - Gantry #1: `Result[collections.Map[Text, Text], Text]` unwrapped via `?` preserving `.get()`!
+    //   - Pivot V1: Record default field initializers omitted in record literals!
+    //   - Pivot V2: `Text.parse_float()` valid & invalid inputs!
+    //   - Gap #4: `pub const` inside `impl Enum` + `Enum.COUNT`!
+    //   - Keel K2: `@linear pub ghost record` method erasure to 0 bytes!
+    //   - Gantry #4a: `MutPtr.of(x)` / `Ptr.null()` lowering!
+    //   - Carve C3: `Bytes.to_hex()` + `assert cond, msg` + `import std.os.args as os_args`!
+    let src = """
+import std.collections
+import std.os.args as os_args
+import std.os.io
+
+@ffi.repr(u8)
+pub enum Status {
+    Ready = 0
+    Busy  = 1
+    Done  = 2
+}
+
+impl Status {
+    pub const LAST int = 2
+}
+
+@linear
+pub ghost record AckObligation {
+    pub id int
+}
+
+impl AckObligation {
+    pub pure fn issue(id int) AckObligation { AckObligation { id = id } }
+    pub pure fn consume(self) {}
+}
+
+pub record ConfCase {
+    pub name         Text
+    pub min_py_minor int  = 11
+    pub strict       bool = true
+}
+
+pure fn make_map() Result[collections.Map[Text, Text], Text] {
+    var reg = collections.Map[Text, Text].new()
+    reg.set("gantry_rt_str_eq", "NonGcGeneral")
+    Ok(reg)
+}
+
+fn run_checks() Result[int, Text] {
+    let reg = make_map()?
+    assert reg.len() == 1, "map length must be 1"
+    let got = match reg.get("gantry_rt_str_eq") {
+        Some(v) => v
+        None => "MISSING"
+    }
+    assert got == "NonGcGeneral", "Result[Map[Text,Text],Text]? must preserve Text value bucket"
+
+    let cc = ConfCase { name = "py311" }
+    assert cc.min_py_minor == 11 && cc.strict, "record field defaults must populate omitted fields"
+
+    let pf_ok = match " -3.25 ".parse_float() {
+        Ok(v) => v < -3.0 && v > -3.5
+        Err(_) => false
+    }
+    let pf_bad = match "not_a_float".parse_float() {
+        Ok(_) => false
+        Err(_) => true
+    }
+    assert pf_ok && pf_bad, "Text.parse_float must handle valid and invalid inputs"
+
+    assert Status.COUNT == 3 && Status.LAST == 2, "impl Enum consts and COUNT must lower cleanly"
+
+    var probe int = 77
+    let mp = MutPtr.of(probe)
+    let np = Ptr[u8].null()
+    assert !mp.is_null() && np.is_null(), "MutPtr.of and Ptr.null must lower cleanly"
+
+    var bs = Bytes.new()
+    bs.push(0xDEu8)
+    bs.push(0xADu8)
+    assert bs.to_hex() == "dead", "Bytes.to_hex must emit lowercase hex"
+
+    let _av = os_args.argv()
+    discard _av
+
+    let tok = AckObligation.issue(1)
+    tok.consume()
+
+    io.println("V2_MIR_GAPS_LIVE_OK:" ++ got)
+    Ok(0)
+}
+
+pub fn main() int {
+    match run_checks() {
+        Ok(rc) => rc
+        Err(e) => {
+            io.println("FAIL:" ++ e)
+            1
+        }
+    }
+}
+"""
+    var m = match mir.AstLowerer.lower_source("v2_mir_gaps_live", src) {
+        Ok(mm) => mm
+        Err(e) => {
+            io.println("v2_mir_gaps MIR lower error: " ++ e)
+            assert false
+            return
+        }
+    }
+    assert m.validate_ssa().is_ok()
+    let dumped = m.dump()
+    assert !dumped.contains("AckObligation__consume")
+    let planner = mir.PerceusPlanner.new()
+    assert planner.run_module(m).is_ok()
+    assert m.validate_ssa().is_ok()
+    let emitter = mir.KbcEmitter.new()
+    let kbc = match emitter.emit_module(m) {
+        Ok(bs) => bs
+        Err(e) => {
+            io.println("v2_mir_gaps KBC emit error: " ++ e)
+            assert false
+            return
+        }
+    }
+    let (rc, out) = run_kbc_native_for_test("v2_mir_gaps_live", kbc)
+    assert rc == 0 && out.contains("V2_MIR_GAPS_LIVE_OK:NonGcGeneral")
+
+    // Negative control: omitting a non-defaulted required record field MUST still fail closed!
+    let bad_rec = "pub record ReqRec { pub req int, pub def_v int = 5 }\npub fn main() int { let r = ReqRec { def_v = 9 }; r.req }\n"
+    assert mir.AstLowerer.lower_source("v2_bad_rec_missing", bad_rec).is_err()
 }

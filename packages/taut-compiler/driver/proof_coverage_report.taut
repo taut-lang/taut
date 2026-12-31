@@ -1023,6 +1023,7 @@ fn cov_collect_proved_fns_per_fn_seeded(
     var done_fn_idx = tv.StrIndex.with_capacity(ds.len())
     var dead_fn_idx = tv.StrIndex.with_capacity(ds.len())
     var unproved_idx = tv.StrIndex.with_capacity(ds.len())
+    var lean_cache = LeanPinFileCache.empty()
     var pass = 0
     while pass < 8 {
         let prev_n = proved.len()
@@ -1066,7 +1067,7 @@ fn cov_collect_proved_fns_per_fn_seeded(
                                     match cov_lean_pin(a, d.attrs) {
                                         Some(Ok((pr, th))) => if vs.refuted_cl == 0 && !vs.has_refuted_diag
                                             && !vs.has_hard_safety_diag
-                                            && ProofCoverageReporter.audit_external_lean_pin(root, fdir, pr, th).is_ok() {
+                                            && lean_cache.audit_pin_with_strength(root, fdir, pr, th, "").is_ok() {
                                             ok = true
                                         }
                                         _ => {}
@@ -1076,7 +1077,7 @@ fn cov_collect_proved_fns_per_fn_seeded(
                                     match cov_lean_model_pin(a, d.attrs) {
                                         Some(Ok((pr, th))) => if !vs.has_diag && vs.bad_cl == 0
                                             && !psc.has_unproved_loop
-                                            && ProofCoverageReporter.audit_external_lean_pin(root, fdir, pr, th).is_ok() {
+                                            && lean_cache.audit_pin_with_strength(root, fdir, pr, th, "").is_ok() {
                                             ok = true
                                         }
                                         _ => {}
@@ -1170,11 +1171,12 @@ fn cov_collect_proved_fns_per_fn_seeded(
                                                 match cov_lean_pin(a, md.attrs) {
                                                     Some(Ok((pr, th))) => if vs.refuted_cl == 0 && !vs.has_refuted_diag
                                                         && !vs.has_hard_safety_diag
-                                                        && ProofCoverageReporter.audit_external_lean_pin(
+                                                        && lean_cache.audit_pin_with_strength(
                                                         root,
                                                         fdir,
                                                         pr,
-                                                        th
+                                                        th,
+                                                        ""
                                                     ).is_ok() {
                                                         mok = true
                                                     }
@@ -1185,11 +1187,12 @@ fn cov_collect_proved_fns_per_fn_seeded(
                                                 match cov_lean_model_pin(a, md.attrs) {
                                                     Some(Ok((pr, th))) => if !vs.has_diag && vs.bad_cl == 0
                                                         && !msc.has_unproved_loop
-                                                        && ProofCoverageReporter.audit_external_lean_pin(
+                                                        && lean_cache.audit_pin_with_strength(
                                                         root,
                                                         fdir,
                                                         pr,
-                                                        th
+                                                        th,
+                                                        ""
                                                     ).is_ok() {
                                                         mok = true
                                                     }

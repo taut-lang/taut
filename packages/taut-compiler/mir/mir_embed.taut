@@ -55,11 +55,13 @@ pure fn mir_validate_embed_rel_path(raw Text) Result[Text, Text] {
     if n >= 2 && raw.byte_at(1) == b':' {
         return Err("error[E0908]: `@embed` path `" ++ raw ++ "` forbids drive prefixes")
     }
+    let check_s = if raw.ends_with("/") && n > 1 { raw[0..n - 1] } else { raw }
+    let cn = check_s.len()
     var i = 0
     var seg_start = 0
-    while i <= n {
-        let at_end = i == n
-        let ch = if at_end { b'/' } else { raw.byte_at(i) }
+    while i <= cn {
+        let at_end = i == cn
+        let ch = if at_end { b'/' } else { check_s.byte_at(i) }
         if !at_end && (ch < 32 || ch == 127) {
             return Err("error[E0908]: `@embed` path contains forbidden control byte")
         }
@@ -68,7 +70,7 @@ pure fn mir_validate_embed_rel_path(raw Text) Result[Text, Text] {
             if seg_len == 0 {
                 return Err("error[E0908]: `@embed` path `" ++ raw ++ "` contains empty segment")
             }
-            let seg = raw[seg_start..i]
+            let seg = check_s[seg_start..i]
             if seg == "." || seg == ".." {
                 return Err("error[E0908]: `@embed` path `" ++ raw ++ "` forbids `.` / `..` traversal")
             }
@@ -179,6 +181,9 @@ pure fn mir_bitfield_mask(bit_w int) int {
 impl AstLowerer {
     /// Resolves `Ptr[T]`, `MutPtr[T]`, `Span[T]`, and `MutSpan[T]` from a type name string.
     pure fn try_resolve_ptr_or_span_name(self, tname Text) Option[MirType] {
+        if tname == "EmbedDir" {
+            return Some(MirType { kind = MirTypeKind.MtInt, name = "EmbedDir", word_len = 1, elem_name = "", err_name = "" })
+        }
         if tname == "Ptr" || tname == "MutPtr" {
             return Some(MirType.ptr_ty())
         }
@@ -221,31 +226,6 @@ impl AstLowerer {
         None
     }
 
-    /// Resolves generic `Ptr[T]` / `MutPtr[T]` / `Span[T]` / `MutSpan[T]` AST type nodes.
-    pure fn try_resolve_ptr_or_span_type_node(self, tn syntax.TypeNode, depth int) Option[MirType] {
-        if (tn.name == "Ptr" || tn.name == "MutPtr") && tn.args.len() > 0 {
-            let inner = self.resolve_type_id(tn.args[0], mir_inc(depth))
-            return Some(MirType {
-                    kind = MirTypeKind.MtPtr
-                    name = tn.name
-                    word_len = 1
-                    elem_name = AstLowerer.mir_type_key(inner)
-                    err_name = ""
-            })
-        }
-        if (tn.name == "Span" || tn.name == "MutSpan") && tn.args.len() > 0 {
-            let inner = self.resolve_type_id(tn.args[0], mir_inc(depth))
-            return Some(MirType {
-                    kind = MirTypeKind.MtRecord
-                    name = "Span"
-                    word_len = 2
-                    elem_name = AstLowerer.mir_type_key(inner)
-                    err_name = ""
-            })
-        }
-        None
-    }
-
     /// Ensures built-in 2-field POD `Span` record (`{ __ptr: Ptr, __len: USize }`) exists in MIR.
     pure fn ensure_span_record_registered(inout self) {
         if self.module.find_record("Span") < 0 {
@@ -254,6 +234,7 @@ impl AstLowerer {
                     field_names = ["__ptr", "__len"]
                     field_tys = [MirType.ptr_ty(), MirType.usize_ty(self.ptr_bits)]
             })
+            self.module.rebuild_indexes()
         }
     }
 
@@ -279,6 +260,9 @@ impl AstLowerer {
     pure fn register_embed_const_decl(inout self, d syntax.DeclNode) Result[bool, Text] {
         let Some(rel_p) = mir_extract_embed_attr_path(self.arena, d.attrs)? else {
             return Ok(false)
+        }
+        if rel_p.ends_with("/") && rel_p.len() > 1 {
+            return self.register_embed_dir_const_decl(d, rel_p)
         }
         let Some(blob) = self.find_embed_blob_for_const(d.name, rel_p) else {
             return Err(
@@ -549,6 +533,8 @@ impl AstLowerer {
         if rty.kind.tag() != MirTypeKind.MtPtr.tag() || rty.is_v128() {
             return Ok(MirValId.none())
         }
+        let util_v = self.try_lower_ptr_utility_method(recv, rty, method_name, arg_vals)
+        if util_v.is_some() { return Ok(util_v) }
         let is_read = method_name == "read" || method_name == "read_volatile"
         let is_write = method_name == "write" || method_name == "write_volatile"
         if (!is_read && !is_write) || (is_read && arg_vals.len() != 0) || (is_write && arg_vals.len() != 1) {

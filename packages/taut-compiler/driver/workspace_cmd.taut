@@ -33,9 +33,10 @@ pub record BundledPackage {
 }
 
 record ModSymEntry {
-    mod_key  Text
-    sym_name Text
-    is_pub   bool
+    mod_key       Text
+    sym_name      Text
+    is_pub        bool
+    reexport_from Text
 }
 
 record QualTarget {
@@ -61,7 +62,12 @@ record PrivRename {
 }
 
 pure fn ws_mangle_priv_sym(mod_key Text, sym_name Text) Text {
-    "__m_" ++ mod_key.replace_all(".", "_").replace_all("-", "_").replace_all("/", "_") ++ "__" ++ sym_name
+    let slug = mod_key.replace_all(".", "_").replace_all("-", "_").replace_all("/", "_")
+    if sym_name.len() > 0 && sym_name.byte_at(0) >= b'A' && sym_name.byte_at(0) <= b'Z' {
+        "M__" ++ slug ++ "__" ++ sym_name
+    } else {
+        "__m_" ++ slug ++ "__" ++ sym_name
+    }
 }
 
 pure fn ws_find_priv_rename(renames List[PrivRename], mod_key Text, sym_name Text) Text {
@@ -148,7 +154,7 @@ pure fn ws_find_sym_in_mod(syms List[ModSymEntry], mod_key Text, sym_name Text) 
 pure fn ws_find_sym_other_mod_idx(syms List[ModSymEntry], cur_mod Text, sym_name Text) int {
     var i = 0
     while i < syms.len() {
-        if syms[i].sym_name == sym_name && syms[i].mod_key != cur_mod {
+        if syms[i].sym_name == sym_name && syms[i].mod_key != cur_mod && syms[i].reexport_from.is_empty() {
             return i
         }
         i = d_inc(i)
@@ -197,9 +203,9 @@ pure fn ws_push_sym_checked(
     }
     let existing = ws_find_sym_in_mod(syms, mod_key, sym_name)
     if existing < 0 || existing >= syms.len() {
-        syms.push(ModSymEntry { mod_key = mod_key, sym_name = sym_name, is_pub = is_pub })
+        syms.push(ModSymEntry { mod_key = mod_key, sym_name = sym_name, is_pub = is_pub, reexport_from = "" })
     } else if is_pub && !syms[existing].is_pub {
-        syms[existing] = ModSymEntry { mod_key = mod_key, sym_name = sym_name, is_pub = true }
+        syms[existing] = ModSymEntry { mod_key = mod_key, sym_name = sym_name, is_pub = true, reexport_from = "" }
     }
     Ok(true)
 }
@@ -405,85 +411,12 @@ pure fn ws_apply_byte_edits(src Text, cuts List[WsByteEdit]) Text {
     b.finish()
 }
 
-/// Extracts all `{ ... }` interpolation expression bodies from a raw `TokKind.FStrLit` token,
-/// properly skipping `\\` escapes, `{{`/`}}` literal braces, and nested strings/braces.
-pure fn extract_fstr_interpolation_spans(raw Text) List[Text] {
-    var out List[Text] = []
-    let n = raw.len()
-    var i = 0
-    // Skip leading `f"` or `f"""` and trailing `"` or `"""` if present on token text
-    var end_lim = n
-    if raw.starts_with("f\"\"\"") && n >= 7 && raw.ends_with("\"\"\"") {
-        i = 4
-        end_lim = n - 3
-    } else if raw.starts_with("f\"") && n >= 3 && raw.ends_with("\"") {
-        i = 2
-        end_lim = n - 1
-    }
-    while i < end_lim
-        invariant i >= 0
-    {
-        let ch = raw.byte_at(i)
-        if ch == b'\\' && d_inc(i) < end_lim {
-            i = d_add(i, 2)
-            continue
-        }
-        if ch == b'{' {
-            if d_inc(i) < end_lim && raw.byte_at(d_inc(i)) == b'{' {
-                i = d_add(i, 2)
-                continue
-            }
-            let expr_start = d_inc(i)
-            var j = expr_start
-            var depth = 1
-            var in_str = false
-            var str_esc = false
-            while j < end_lim && depth > 0 {
-                let cb = raw.byte_at(j)
-                if in_str {
-                    if str_esc {
-                        str_esc = false
-                    } else if cb == b'\\' {
-                        str_esc = true
-                    } else if cb == b'"' {
-                        in_str = false
-                    }
-                } else {
-                    if cb == b'"' {
-                        in_str = true
-                    } else if cb == b'{' {
-                        depth = d_inc(depth)
-                    } else if cb == b'}' {
-                        depth = d_dec(depth)
-                        if depth == 0 {
-                            break
-                        }
-                    }
-                }
-                j = d_inc(j)
-            }
-            if depth == 0 && j >= expr_start {
-                out.push(raw[expr_start..j])
-                i = d_inc(j)
-            } else {
-                break
-            }
-            continue
-        }
-        if ch == b'}' && d_inc(i) < end_lim && raw.byte_at(d_inc(i)) == b'}' {
-            i = d_add(i, 2)
-            continue
-        }
-        i = d_inc(i)
-    }
-    out
-}
-
 /// Checks whether `sym_name` is a private (`!pub`) top-level symbol owned by another module.
 pure fn ws_find_foreign_private_mod(syms List[ModSymEntry], cur_mod Text, sym_name Text) Text {
     var i = 0
     while i < syms.len() {
-        if syms[i].sym_name == sym_name && syms[i].mod_key != cur_mod && !syms[i].is_pub {
+        if syms[i].sym_name == sym_name && syms[i].mod_key != cur_mod
+            && !syms[i].is_pub && syms[i].reexport_from.is_empty() {
             return syms[i].mod_key
         }
         i = d_inc(i)
@@ -592,61 +525,6 @@ pure fn find_enclosing_decl_span(arena syntax.AstArena, prog syntax.ProgramNode,
     (-1, -1)
 }
 
-/// Validates a single f-string interpolation expression via real `syntax.Lexer` tokens:
-/// rejects inlined module qualifier access AND bare foreign private symbol references!
-pure fn check_fstr_interp_tokens_indexed(
-    cur_mod Text,
-    fpath Text,
-    interp_src Text,
-    qts List[QualTarget],
-    sym_tbl WsSymTable,
-    inout dlocals WsDeclLocalsIndex,
-    arena syntax.AstArena,
-    prog syntax.ProgramNode,
-    tstart int
-) Result[bool, Text] {
-    let itoks = match syntax.Lexer.tokenize(interp_src) {
-        Ok(ts) => ts
-        Err(se) => {
-            return Err(
-                "error[E0104]: malformed f-string interpolation in `" ++ fpath ++ "`: " ++ se.message
-            )
-        }
-    }
-    var prev_dot = false
-    var i = 0
-    while i < itoks.len() {
-        let t = itoks[i]
-        if ws_is_trivia_tok(t) {
-            i = d_inc(i)
-            continue
-        }
-        if !prev_dot && t.is_kind(syntax.TokKind.Ident) {
-            let target_mod = ws_find_qual_target(qts, t.text)
-            if !target_mod.is_empty() {
-                var di = d_inc(i)
-                while di < itoks.len() && ws_is_trivia_tok(itoks[di]) { di = d_inc(di) }
-                if di < itoks.len() && itoks[di].is_kind(syntax.TokKind.Dot) {
-                    return Err(
-                        "error[E0104]: f-string interpolation referencing inlined module qualifier `"
-                        ++ t.text ++ ".` in `" ++ fpath ++ "` cannot be soundly flattened"
-                    )
-                }
-            }
-            let fpriv = sym_tbl.find_foreign_private_mod(cur_mod, t.text)
-            if !fpriv.is_empty() && !dlocals.has_local_at(arena, prog, tstart, t.text) {
-                return Err(
-                    "error[E0104]: f-string interpolation in `" ++ fpath
-                    ++ "` references private symbol `" ++ t.text ++ "` from `" ++ fpriv ++ "`"
-                )
-            }
-        }
-        prev_dot = t.is_kind(syntax.TokKind.Dot)
-        i = d_inc(i)
-    }
-    Ok(true)
-}
-
 /// Token-aware rewriting of a single source file using the real `syntax.Lexer` & parsed AST:
 ///   - Deletes exact `DkImport` AST byte spans (safe for multiline imports & multiline strings!)
 ///   - Strips validated `qual.` prefixes ONLY on real `[Ident(qual), Dot, Ident(member)]` tokens
@@ -663,7 +541,7 @@ pure fn rewrite_inlined_file_ast_aware_indexed(
 ) Result[Text, Text] {
     // 1. Reject local/top-level shadowing of any inlined module qualifier in this file
     if qts.len() > 0 {
-        let bound_idx = collect_file_bound_names_index(lf.arena)
+        let bound_idx = collect_file_bound_names_index(lf.arena, lf.program)
         var qi = 0
         while qi < qts.len() {
             if bound_idx.get(qts[qi].qual) >= 0 {
@@ -770,12 +648,18 @@ pure fn rewrite_inlined_file_ast_aware_indexed(
             continue
         }
         if tok.is_kind(syntax.TokKind.FStrLit) {
-            let interps = extract_fstr_interpolation_spans(tok.text)
+            let raw_fstr = if tstart >= 0 && tok.span.end.raw() <= lf.source.len() && tok.span.end.raw() > tstart {
+                lf.source[tstart..tok.span.end.raw()]
+            } else {
+                tok.text
+            }
+            let interps = extract_fstr_interpolation_spans_with_offsets(raw_fstr)
             if interps.len() > 0 {
                 var ii = 0
                 while ii < interps.len() {
+                    let (ioff, isrc) = interps[ii]
                     discard check_fstr_interp_tokens_indexed(
-                        cur_mod, lf.path, interps[ii], qts, sym_tbl, dlocals, lf.arena, lf.program, tstart
+                        cur_mod, lf.path, isrc, tstart + ioff, qts, sym_tbl, dlocals, lf.arena, lf.program, tstart, cuts
                     )?
                     ii = d_inc(ii)
                 }
@@ -811,7 +695,12 @@ pure fn rewrite_inlined_file_ast_aware_indexed(
                                 ++ target_mod ++ "` (from `" ++ lf.path ++ "`)"
                             )
                         }
-                        let target_renamed = sym_tbl.find_priv_rename(target_mod, mem_name)
+                        let orig_mod = if sym_tbl.syms[sym_idx].reexport_from.is_empty() {
+                            target_mod
+                        } else {
+                            sym_tbl.syms[sym_idx].reexport_from
+                        }
+                        let target_renamed = sym_tbl.find_priv_rename(orig_mod, mem_name)
                         let eff_mem = if target_renamed.is_empty() { mem_name } else { target_renamed }
                         // Reject parameter/local variable capture of the rewritten `mem_name` identifier!
                         if dlocals.has_local_at(lf.arena, lf.program, tstart, eff_mem) {
@@ -987,12 +876,36 @@ impl CompilerPipeline {
         }
         if (include_tests || !fname.ends_with("_test.taut"))
             && ws_entry_uses_enclosing_workspace(norm_p, pdir)? {
+            if fname == "main.taut" {
+                let bp = CompilerPipeline.bundle_package_dir_with_entry_opts(pdir, norm_p, opts, include_tests)?
+                if bp.files_bundled < 1 { return Err("error[E0101]: empty bundle") }
+                return Ok(bp)
+            }
             let proj = loader.ProjectLoader.load_single_file_project(norm_p, opts.std_override)
             let bp = CompilerPipeline.bundle_from_loaded_project(proj, pdir, norm_p)?
             if bp.files_bundled < 1 { return Err("error[E0101]: empty bundle") }
             return Ok(bp)
         }
-        let (src, embeds) = CompilerPipeline.bundle_source_with_local_imports_and_embeds(path)?
+        let (src, embeds) = if opts.preloaded_embeds.len() > 0 {
+            let (s_only, _) = CompilerPipeline.bundle_source_with_local_imports_and_embeds_ext(path, true)?
+            var m_embs List[mir.MirEmbedBlob] = []
+            var mei = 0
+            while mei < opts.preloaded_embeds.len()
+                invariant mei >= 0
+            {
+                let pe = opts.preloaded_embeds[mei]
+                m_embs.push(mir.MirEmbedBlob {
+                    const_name = pe.const_name
+                    rel_path = pe.rel_path
+                    bytes = pe.bytes
+                    section_name = pe.section_name
+                })
+                mei = d_inc(mei)
+            }
+            (s_only, m_embs)
+        } else {
+            CompilerPipeline.bundle_source_with_local_imports_and_embeds(path)?
+        }
         let pol_errs = loader.ManifestParser.check_file_enclosing_policies_path(norm_p)
         if pol_errs.len() > 0 {
             return Err(pol_errs[0].display())
@@ -1061,7 +974,7 @@ impl CompilerPipeline {
     ) Result[BundledPackage, Text]
         ensures match result { Ok(bp) => bp.files_bundled >= 1, Err(_) => true }
     {
-        let proj = TautPkgStdManager.load_project_with_tautpkg(pkg_dir, opts, include_tests)
+        let proj = TautPkgStdManager.load_project_for_entry_with_tautpkg(pkg_dir, entry_file, opts, include_tests)
         let bp = CompilerPipeline.bundle_from_loaded_project(proj, pkg_dir, entry_file)?
         if bp.files_bundled < 1 { return Err("error[E0101]: empty bundle") }
         Ok(bp)
@@ -1087,7 +1000,8 @@ impl CompilerPipeline {
             return Err(eb.finish())
         }
 
-        let entry_mod_key = proj.manifest.name.replace_all("-", "_")
+        let root_mod_key = proj.manifest.name.replace_all("-", "_")
+        let entry_mod_key = ws_resolve_entry_mod_key(proj, pkg_dir, entry_file)
         // 1. Collect modules & files to inline in topological order + build O(1) cross-package symbol table
         var inlined_mod_keys List[Text] = []
         var ordered_file_ids List[int] = []
@@ -1133,6 +1047,7 @@ impl CompilerPipeline {
         if ordered_file_ids.len() == 0 {
             return Err("error[E0101]: no `.taut` source files found in package `" ++ pkg_dir ++ "`")
         }
+        sym_tbl.propagate_pub_reexports(proj, inlined_mod_keys, root_mod_key)
 
         // 2. Collect validated per-file qualifier mappings & hoisted external `std.*` imports
         var seen_imports List[Text] = []
@@ -1149,6 +1064,8 @@ impl CompilerPipeline {
                     let mk = imp.module_key
                     let eff_mk = if ws_text_list_has(inlined_mod_keys, mk) {
                         mk
+                    } else if ws_text_list_has(inlined_mod_keys, root_mod_key ++ "." ++ mk) {
+                        root_mod_key ++ "." ++ mk
                     } else if ws_text_list_has(inlined_mod_keys, entry_mod_key ++ "." ++ mk) {
                         entry_mod_key ++ "." ++ mk
                     } else { "" }
@@ -1220,8 +1137,11 @@ impl CompilerPipeline {
                 let lf = proj.files[fid]
                 discard LeanDepDiskLoader.check_file_lean_import_gate(lf)?
                 let fmod = ordered_file_mods[fi]
-                let strip_main = fmod != entry_mod_key
-                    || (!norm_entry_file.is_empty() && loader.PathUtil.normalize(lf.path) != norm_entry_file)
+                let strip_main = if !norm_entry_file.is_empty() {
+                    !ws_same_file_path(lf.path, norm_entry_file)
+                } else {
+                    fmod != entry_mod_key
+                }
                 let rewritten = rewrite_inlined_file_ast_aware_indexed(
                     fmod,
                     lf,

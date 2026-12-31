@@ -910,27 +910,7 @@ pure fn cov_any_lean_pin(a sx.AstArena, attrs List[sx.AttrNode]) Option[Result[(
     }
 }
 
-fn cov_walk_up(start Text, rel Text, max_up int) Option[Text]
-    ensures match result { Some(_) => max_up > 0, None => true }
-{
-    if max_up <= 0 { return None }
-    var cur = if start.starts_with("/") { start } else { loader.PathUtil.join(env.Env.cwd(), start) }; var up = 0
-    while up < max_up && !cur.is_empty() {
-        let p = loader.PathUtil.join(cur, rel); if fs.is_file(p) || fs.is_dir(p) { return Some(p) }
-        let par = loader.PathUtil.parent_dir(cur); if par == cur { break }; cur = par; up = d_inc(up)
-    }
-    None
-}
-
 pub record ProofCoverageReporter {}
-
-fn cov_target_dir(target Text) Text
-    ensures target.len() == 0 => result.len() == 0
-{
-    if target.len() == 0 { return target }
-    let norm = loader.PathUtil.normalize(target)
-    if fs.is_dir(norm) { norm } else { loader.PathUtil.parent_dir(norm) }
-}
 
 impl ProofCoverageReporter {
     pub fn audit_external_lean_pin_with_strength(
@@ -1007,7 +987,8 @@ impl ProofCoverageReporter {
             ci = d_inc(ci)
         }
         if has_ens {
-            let ce = ProofCoverageReporter.classify(ctx, d, d.name, nxt, ridx)
+            var lc = LeanPinFileCache.empty()
+            let ce = ProofCoverageReporter.classify_cached(ctx, d, d.name, nxt, ridx, lc)
             return Some(ce)
         }
         let m = CovMeta { rid = "root_" ++ text.from_int(ridx), qn = d.name, file = ctx.target, line = d.span.line }
@@ -1062,10 +1043,39 @@ impl ProofCoverageReporter {
     fn classify(ctx CovCtx, d sx.DeclNode, qn Text, nxt int, ridx int) ProofCoverageEntry
         ensures result.line >= 0
     {
-        ProofCoverageReporter.classify_impl_aware(ctx, d, qn, nxt, ridx, false)
+        var lc = LeanPinFileCache.empty()
+        ProofCoverageReporter.classify_impl_aware_cached(ctx, d, qn, nxt, ridx, false, lc)
+    }
+
+    fn classify_cached(
+        ctx CovCtx,
+        d sx.DeclNode,
+        qn Text,
+        nxt int,
+        ridx int,
+        inout lean_cache LeanPinFileCache
+    ) ProofCoverageEntry
+        ensures result.line >= 0
+    {
+        ProofCoverageReporter.classify_impl_aware_cached(ctx, d, qn, nxt, ridx, false, lean_cache)
     }
 
     fn classify_impl_aware(ctx CovCtx, d sx.DeclNode, qn Text, nxt int, ridx int, mc_step bool) ProofCoverageEntry
+        ensures result.line >= 0
+    {
+        var lc = LeanPinFileCache.empty()
+        ProofCoverageReporter.classify_impl_aware_cached(ctx, d, qn, nxt, ridx, mc_step, lc)
+    }
+
+    fn classify_impl_aware_cached(
+        ctx CovCtx,
+        d sx.DeclNode,
+        qn Text,
+        nxt int,
+        ridx int,
+        mc_step bool,
+        inout lean_cache LeanPinFileCache
+    ) ProofCoverageEntry
         ensures result.line >= 0
     {
         let m = CovMeta { rid = "root_" ++ text.from_int(ridx), qn, file = ctx.target, line = d.span.line }
@@ -1104,7 +1114,7 @@ impl ProofCoverageReporter {
         match cov_lean_pin(ctx.arena, d.attrs) {
             Some(Err(e)) => { return m.gap(CoverageGapReason.BrokenExternalLeanPin, e) }
             Some(Ok((pr, th))) => {
-                let pin_res = ProofCoverageReporter.audit_external_lean_pin_with_strength(
+                let pin_res = lean_cache.audit_pin_with_strength(
                     ctx.root,
                     ctx.fdir,
                     pr,
@@ -1155,7 +1165,7 @@ impl ProofCoverageReporter {
                         return m.gap(CoverageGapReason.NeedsInvariant, "unverified loop missing `invariant` despite `@lean_model`")
                     }
                 }
-                let pin_res = ProofCoverageReporter.audit_external_lean_pin_with_strength(
+                let pin_res = lean_cache.audit_pin_with_strength(
                     ctx.root,
                     ctx.fdir,
                     pr,

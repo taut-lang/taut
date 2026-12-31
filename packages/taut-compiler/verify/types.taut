@@ -490,6 +490,7 @@ pub record TypeTable {
     pub enums              List[EnumInfo]
     pub distincts          List[DistinctInfo]
     pub methods            List[MethodInfo]
+    pub assoc_consts       List[AssocConstInfo]
     pub fns                List[FnSigInfo]
     pub generic_decls      List[GenericDeclEntry]
     record_idx             StrIndex
@@ -515,6 +516,7 @@ impl TypeTable {
             enums = []
             distincts = []
             methods = []
+            assoc_consts = []
             fns = []
             generic_decls = []
             record_idx = StrIndex.new()

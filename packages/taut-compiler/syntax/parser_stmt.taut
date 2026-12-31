@@ -759,6 +759,11 @@ impl Parser {
             Ok(e) => e
             Err(e) => { return Err(e) }
         }
+        var msg_expr = ExprId.none()
+        if self.at(TokKind.Comma) {
+            discard self.bump()
+            msg_expr = self.parse_expr()?
+        }
         var by_body List[StmtId] = []
         if self.peek_non_nl().is_kind(TokKind.Ident) && self.peek_non_nl().text == "by"
             && self.peek_ahead_non_nl(1).is_kind(TokKind.LBrace) {
@@ -774,6 +779,7 @@ impl Parser {
         let nid = self.arena.alloc_node_id()
         var node = StmtNode.make(nid, StmtKind.StAssert, "assert", kw.span)
         node.expr = cond
+        node.lhs = msg_expr
         node.body = by_body
         Ok(self.arena.alloc_stmt(node))
     }

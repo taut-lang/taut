@@ -40,6 +40,7 @@ pub record AstLowerer {
     pub prune_roots        List[Text]
     pub extern_fn_names    List[Text]
     pub skip_std_shim_mods List[Text]
+    pub ghost_record_names List[Text]
     pub bitfields          List[MirBitfieldDef]
     pub self_type       Text
     pub next_blk        int
@@ -139,6 +140,7 @@ impl AstLowerer {
             prune_roots = cfg.prune_roots
             extern_fn_names = cfg.extern_fn_names
             skip_std_shim_mods = cfg.skip_std_shim_mods
+            ghost_record_names = []
             bitfields = []
             self_type = ""
             next_blk = 1
@@ -387,7 +389,9 @@ impl AstLowerer {
         if tname == "Bool" { return MirType.bool_ty() }
         if tname.match("Float32" | "Float16" | "BFloat16") { return MirType.float32() }
         if tname == "Float" || tname == "Float64" { return MirType.float64() }
-        if tname == "Text" || tname == "CStr" { return MirType.text_ty() }
+        if tname == "Text" { return MirType.text_ty() }
+        if tname == "CStr" { return AstLowerer.cstr_mir_ty() }
+        if self.is_ghost_record_name(tname) { return AstLowerer.ghost_erased_mir_ty() }
         if tname == "V128" { return MirType.v128() }
         if tname == "Float32x4" { return MirType.f32x4() }
         if tname == "Float64x2" { return MirType.f64x2() }
@@ -453,6 +457,7 @@ impl AstLowerer {
             tty.elem_name = inner
             return tty
         }
+        match self.try_resolve_container_type_name(tname) { Some(cty) => { return cty }, None => {} }
         if tname == "Bytes" {
             return MirType.bytes_ty()
         }
@@ -499,22 +504,6 @@ impl AstLowerer {
             }
         }
         MirType.int64()
-    }
-
-    pub pure fn mir_type_key(t MirType) Text {
-        if t.kind.tag() == MirTypeKind.MtList.tag() && !t.elem_name.is_empty() {
-            return "List[" ++ t.elem_name ++ "]"
-        }
-        if t.name == "Option" && !t.elem_name.is_empty() {
-            return "Option[" ++ t.elem_name ++ "]"
-        }
-        if t.name == "Result" && (!t.elem_name.is_empty() || !t.err_name.is_empty()) {
-            return "Result[" ++ t.elem_name ++ "," ++ t.err_name ++ "]"
-        }
-        if t.kind.tag() == MirTypeKind.MtTuple.tag() && !t.elem_name.is_empty() {
-            return "Tuple[" ++ t.elem_name ++ "]"
-        }
-        t.name
     }
 
     pure fn tuple_elem_type(self, tty MirType, idx int) MirType {
@@ -613,6 +602,7 @@ impl AstLowerer {
         if mir_is_refinement_wrapper(tn.name) && tn.args.len() == 1 {
             return self.resolve_type_id(tn.args[0], mir_inc(depth))
         }
+        match self.try_resolve_sync_type_node(tn, depth) { Some(st) => { return st }, None => {} }
         match self.try_resolve_ptr_or_span_type_node(tn, depth) { Some(pt) => { return pt }, None => {} }
         match self.try_resolve_alg_type_node(tn, depth) { Some(at) => { return at }, None => {} }
         self.resolve_type_name(tn.name, 0)
@@ -796,6 +786,7 @@ impl AstLowerer {
             }
             ti0 = mir_inc(ti0)
         }
+        self.prescan_erased_ghost_records()
         // Sub-pass 1a: pre-register all non-ghost record & enum names so cross-file / forward references resolve.
         var ti1 = 0
         while ti1 < decls.len() {
@@ -804,7 +795,11 @@ impl AstLowerer {
                 let idx1 = did1.raw() - 1
                 if idx1 >= 0 && idx1 < self.arena.decls.len() {
                     let d1 = self.arena.decls[idx1]
-                    if d1.kind.tag() == syntax.DeclKind.DkRecord.tag() && !d1.is_ghost {
+                    if d1.kind.tag() == syntax.DeclKind.DkRecord.tag() && d1.is_ghost {
+                        if !self.is_ghost_record_name(d1.name) {
+                            self.ghost_record_names.push(d1.name)
+                        }
+                    } else if d1.kind.tag() == syntax.DeclKind.DkRecord.tag() && !d1.is_ghost {
                         if self.try_register_bitfield_record(d1) {
                             ti1 = mir_inc(ti1)
                             continue
@@ -994,6 +989,10 @@ impl AstLowerer {
                         }
                         syntax.DeclKind.DkImpl => {
                             let owner_ty = mir_canonical_scalar_impl_owner(d.name)
+                            if self.is_ghost_record_name(owner_ty) {
+                                i = mir_inc(i)
+                                continue
+                            }
                             let pfx = if !d.target_name.is_empty() {
                                 owner_ty ++ "__" ++ d.target_name ++ "__"
                             } else {
@@ -1006,7 +1005,9 @@ impl AstLowerer {
                                     let midx = mdid.raw() - 1
                                     if midx >= 0 && midx < self.arena.decls.len() {
                                         let md = self.arena.decls[midx]
-                                        if md.kind.tag() == syntax.DeclKind.DkFn.tag() && !md.is_ghost && !md.is_proof {
+                                        if md.kind.tag() == syntax.DeclKind.DkConst.tag() {
+                                            discard self.register_const_decl_named(md, owner_ty ++ "__CONST__" ++ md.name)?
+                                        } else if md.kind.tag() == syntax.DeclKind.DkFn.tag() && !md.is_ghost && !md.is_proof {
                                             let new_mfid = self.module.funcs.len()
                                             let mfull = pfx ++ md.name
                                             let m_ext = mir_text_list_has(self.extern_fn_names, mfull)
@@ -1116,6 +1117,10 @@ impl AstLowerer {
                         }
                         syntax.DeclKind.DkImpl => {
                             let owner_ty = mir_canonical_scalar_impl_owner(d.name)
+                            if self.is_ghost_record_name(owner_ty) {
+                                i = mir_inc(i)
+                                continue
+                            }
                             let pfx = if !d.target_name.is_empty() {
                                 owner_ty ++ "__" ++ d.target_name ++ "__"
                             } else {

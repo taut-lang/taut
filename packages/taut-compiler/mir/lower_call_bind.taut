@@ -1110,7 +1110,11 @@ impl AstLowerer {
 
     /// Registers a top-level scalar, boolean, float, string, or `@embed(...)` static `.rodata` `const` fail-closed.
     pure fn register_const_decl(inout self, d syntax.DeclNode) Result[bool, Text] {
-        if self.register_embed_const_decl(d)? {
+        self.register_const_decl_named(d, d.name)
+    }
+
+    pure fn register_const_decl_named(inout self, d syntax.DeclNode, const_name Text) Result[bool, Text] {
+        if const_name == d.name && self.register_embed_const_decl(d)? {
             return Ok(true)
         }
         if !d.expr.is_some() { return Ok(false) }
@@ -1131,7 +1135,7 @@ impl AstLowerer {
         if !is_array_ty
             && en.kind.match(syntax.ExprKind.ExList | syntax.ExprKind.ExRecordLit | syntax.ExprKind.ExTuple) {
             self.consts.push(ConstBinding {
-                    name = d.name
+                    name = const_name
                     val = d.expr.raw()
                     str_val = "__mir_const_expr__"
                     ty = if has_ret_ty { explicit_ty } else { MirType.unit() }
@@ -1158,7 +1162,7 @@ impl AstLowerer {
             Some(sv) => {
                 let cty = if has_ret_ty { explicit_ty } else { MirType.text_ty() }
                 self.consts.push(ConstBinding {
-                        name = d.name
+                        name = const_name
                         val = 0
                         str_val = sv
                         ty = cty
@@ -1168,7 +1172,7 @@ impl AstLowerer {
             }
             None => {
                 if has_ret_ty && explicit_ty.kind.tag() == MirTypeKind.MtText.tag() {
-                    return Err("MIR lower fail-closed: unsupported non-constant Text expression in `const " ++ d.name ++ "`")
+                    return Err("MIR lower fail-closed: unsupported non-constant Text expression in `const " ++ const_name ++ "`")
                 }
             }
         }
@@ -1177,7 +1181,7 @@ impl AstLowerer {
                 let is_f32 = fv_txt.ends_with("f32") || fv_txt.ends_with("F32")
                 let cty = if has_ret_ty { explicit_ty } else if is_f32 { MirType.float32() } else { MirType.float64() }
                 self.consts.push(ConstBinding {
-                        name = d.name
+                        name = const_name
                         val = 0
                         str_val = fv_txt
                         ty = cty
@@ -1187,12 +1191,12 @@ impl AstLowerer {
             }
             None => {
                 if has_ret_ty && explicit_ty.kind.tag() == MirTypeKind.MtFloat.tag() {
-                    return Err("MIR lower fail-closed: unsupported non-constant Float expression in `const " ++ d.name ++ "`")
+                    return Err("MIR lower fail-closed: unsupported non-constant Float expression in `const " ++ const_name ++ "`")
                 }
             }
         }
         let Some(cv) = self.eval_const_int_val_d(en, 0, self.in_wrapping) else {
-            return Err("MIR lower fail-closed: unsupported or invalid constant expression in `const " ++ d.name ++ "`")
+            return Err("MIR lower fail-closed: unsupported or invalid constant expression in `const " ++ const_name ++ "`")
         }
         let cty = if has_ret_ty {
             explicit_ty
@@ -1217,7 +1221,7 @@ impl AstLowerer {
             cv.val
         }
         self.consts.push(ConstBinding {
-                name = d.name
+                name = const_name
                 val = cval
                 str_val = ""
                 ty = cty

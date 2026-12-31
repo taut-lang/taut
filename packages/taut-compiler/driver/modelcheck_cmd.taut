@@ -34,7 +34,47 @@ impl ModelCheckCliRunner {
         ) || pkg.starts_with("std.os.")
     }
 
-    /// Discovers directly and transitively imported pure `std.*` dependency modules for `entry_src`.
+    /// Resolves a local workspace sibling package directory (e.g. `core`, `arch`, `kernel`)
+    /// relative to `entry_dir` or the enclosing `taut.toml` project root.
+    fn resolve_local_pkg_dir(entry_dir Text, pkg Text) Option[Text]
+        ensures match result { Some(_) => pkg.len() > 0, None => true }
+    {
+        if pkg.len() == 0 || pkg.starts_with("std.") {
+            return None
+        }
+        let rel_sub = pkg.replace_all(".", "/")
+        let direct = loader.PathUtil.join(entry_dir, rel_sub)
+        if direct.len() > 0 && fs.is_dir(direct) {
+            return Some(direct)
+        }
+        match cov_find_enclosing_manifest(entry_dir) {
+            Some(m) => {
+                let under_root = loader.PathUtil.join(m.root_dir, rel_sub)
+                if under_root.len() > 0 && fs.is_dir(under_root) {
+                    return Some(under_root)
+                }
+                let r = loader.ProjectLoader.resolve_module(m, "", entry_dir, pkg)
+                if r.found && r.is_dir && r.path.len() > 0 && fs.is_dir(r.path) {
+                    return Some(r.path)
+                }
+            }
+            None => {}
+        }
+        match cov_walk_up(entry_dir, "taut.toml", 6) {
+            Some(tp) => {
+                let root = loader.PathUtil.parent_dir(tp)
+                let cand = loader.PathUtil.join(root, rel_sub)
+                if cand.len() > 0 && fs.is_dir(cand) {
+                    return Some(cand)
+                }
+            }
+            None => {}
+        }
+        None
+    }
+
+    /// Discovers directly and transitively imported pure `std.*` and local workspace sibling
+    /// dependency modules for `entry_src`.
     fn collect_modelcheck_deps(
         entry_path Text,
         entry_src Text,
@@ -57,29 +97,35 @@ impl ModelCheckCliRunner {
         var ii = 0
         while ii < entry_imps.len() {
             let mk = entry_imps[ii].module_key
-            if mk.starts_with("std.") && !ModelCheckCliRunner.should_skip_std_pkg(mk)
-                && !ModelCheckCliRunner.has_text(queue, mk) {
+            let skip = if mk.starts_with("std.") { ModelCheckCliRunner.should_skip_std_pkg(mk) } else { false }
+            if !mk.is_empty() && !skip && !ModelCheckCliRunner.has_text(queue, mk) {
                 queue.push(mk)
             }
             ii = d_inc(ii)
         }
 
         var head = 0
-        while head < queue.len() && visited.len() < 32
+        while head < queue.len() && visited.len() < 64
             invariant head >= 0
         {
             let pkg = queue[head]
             head = d_inc(head)
-            if ModelCheckCliRunner.has_text(visited, pkg) || ModelCheckCliRunner.should_skip_std_pkg(pkg) {
+            if ModelCheckCliRunner.has_text(visited, pkg) {
+                continue
+            }
+            if pkg.starts_with("std.") && ModelCheckCliRunner.should_skip_std_pkg(pkg) {
                 continue
             }
             visited.push(pkg)
-            if std_root.is_empty() || !pkg.starts_with("std.") {
-                continue
+            let pkg_dir = if pkg.starts_with("std.") {
+                if std_root.is_empty() { "" } else {
+                    let rel_sub = pkg[4..pkg.len()].replace_all(".", "/")
+                    loader.PathUtil.join(std_root, rel_sub)
+                }
+            } else {
+                ModelCheckCliRunner.resolve_local_pkg_dir(entry_dir, pkg) ?? ""
             }
-            let rel_sub = pkg[4..pkg.len()].replace_all(".", "/")
-            let pkg_dir = loader.PathUtil.join(std_root, rel_sub)
-            if !fs.is_dir(pkg_dir) {
+            if pkg_dir.is_empty() || !fs.is_dir(pkg_dir) {
                 continue
             }
             let entries = loader.PathUtil.sort_texts(fs.read_dir(pkg_dir))
@@ -97,8 +143,13 @@ impl ModelCheckCliRunner {
                                 var fi = 0
                                 while fi < fimps.len() {
                                     let sub_mk = fimps[fi].module_key
-                                    if sub_mk.starts_with("std.")
-                                        && !ModelCheckCliRunner.should_skip_std_pkg(sub_mk)
+                                    let sub_skip = if sub_mk.starts_with("std.") {
+                                        ModelCheckCliRunner.should_skip_std_pkg(sub_mk)
+                                    } else {
+                                        false
+                                    }
+                                    if !sub_mk.is_empty()
+                                        && !sub_skip
                                         && !ModelCheckCliRunner.has_text(visited, sub_mk)
                                         && !ModelCheckCliRunner.has_text(queue, sub_mk) {
                                         queue.push(sub_mk)

@@ -152,8 +152,10 @@ pure fn tpkg_scan_std_imports_from_source(src Text) List[Text] {
         invariant i >= 0
     {
         let t = lines[i].trim()
-        if t.starts_with("import std.") {
-            let rest = t[7..t.len()].trim()
+        let is_std_imp = t.starts_with("import std.") || t.starts_with("pub import std.")
+        if is_std_imp {
+            let pfx_len = if t.starts_with("pub import std.") { 11 } else { 7 }
+            let rest = t[pfx_len..t.len()].trim()
             var end_i = 0
             while end_i < rest.len()
                 invariant end_i >= 0
@@ -189,7 +191,9 @@ pure fn tpkg_is_externalized_runtime_sym(mod_key Text, fn_name Text) bool {
     if fn_name.starts_with("__mir_") || fn_name.starts_with("taut_rt_") || fn_name.starts_with("__taut_") {
         return true
     }
-    if mod_key != "std.text" && (fn_name.starts_with("Text__") || fn_name == "__text_eq_at") {
+    if mod_key != "std.text"
+        && (fn_name.starts_with("Text__") || fn_name == "__text_eq_at"
+            || fn_name.match("Bytes__filled" | "Bytes__zeroed" | "Bytes__to_hex" | "Bytes__write_u32_le" | "join_text")) {
         return true
     }
     false
@@ -536,7 +540,7 @@ impl TautPkgStdManager {
             if !fs.write_bytes(ukbc_p, clean_kbc).is_ok() {
                 return Err("failed to write temp .kbc for `" ++ mod_key ++ "`")
             }
-            var kargs List[Text] = ["compile", ukbc_p, target, uobj_p]
+            var kargs List[Text] = ["compile", ukbc_p, LibArtifactLinker.kova_compile_target(target), uobj_p]
             let oflag = opt_level.kova_flag()
             if !oflag.is_empty() { kargs.push(oflag) }
             let kres = process.Process.spawn_capture(kova_bin, kargs)

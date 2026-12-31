@@ -370,8 +370,9 @@ impl CompilerPipeline {
 
     /// Same as `bundle_source_with_local_imports`, also resolving any `@embed("<rel_path>")` assets
     /// against each visited file's own directory before flattening.
-    pub fn bundle_source_with_local_imports_and_embeds(
-        entry_path Text
+    pub fn bundle_source_with_local_imports_and_embeds_ext(
+        entry_path Text,
+        skip_embeds bool
     ) Result[(Text, List[mir.MirEmbedBlob]), Text]
         ensures match result { Ok(_) => entry_path.len() > 0, Err(_) => true }
     {
@@ -415,8 +416,7 @@ impl CompilerPipeline {
                 Err(e) => { return Err("error[E0101]: failed to read `" ++ cur ++ "`: " ++ e.message()) }
             }
             let parsed = syntax.Parser.parse_source_with_recovery(src)
-            let fembeds = EmbedAssetResolver.collect_from_file(cur, parsed.arena, parsed.program)?
-            discard EmbedAssetResolver.merge_unique(all_embeds, fembeds)?
+            if !skip_embeds { let fembeds = EmbedAssetResolver.collect_from_file(cur, parsed.arena, parsed.program)?; discard EmbedAssetResolver.merge_unique(all_embeds, fembeds)? }
             let imps = loader.ImportNormalizer.extract_imports(parsed.arena, parsed.program)
             var deps List[Text] = []
             let cur_dir = loader.PathUtil.parent_dir(cur)
@@ -1128,7 +1128,7 @@ impl CompilerPipeline {
                 cow_mode_lbl = cm.label()
             }
             None => {
-                let kova_target = if target == "wasm32-wasi" { "wasm32" } else { target }
+                let kova_target = LibArtifactLinker.kova_compile_target(target)
                 var kova_args List[Text] = ["compile", kbc_path, kova_target, obj_path]
                 let oflag = opts.opt_level.kova_flag()
                 if !oflag.is_empty() { kova_args.push(oflag) }

@@ -32,10 +32,20 @@ impl AstLowerer {
             syntax.ExprKind.ExBool => {
                 Ok(self.emit_const_bool(e.text == "true"))
             }
-            syntax.ExprKind.ExStr | syntax.ExprKind.ExCStr | syntax.ExprKind.ExByteStr => {
+            syntax.ExprKind.ExStr | syntax.ExprKind.ExByteStr => {
                 let sidx = self.module.intern_string(e.text)
                 let dst = self.fresh_val(MirType.text_ty())
                 var ins = MirInst.make(dst, MirOpKind.OpConstStr, MirType.text_ty())
+                ins.imm_int = sidx
+                ins.imm_str = e.text
+                self.emit_inst(ins)
+                Ok(dst)
+            }
+            syntax.ExprKind.ExCStr => {
+                let sidx = self.module.intern_string(e.text)
+                let cty = AstLowerer.cstr_mir_ty()
+                let dst = self.fresh_val(cty)
+                var ins = MirInst.make(dst, MirOpKind.OpConstStr, cty)
                 ins.imm_int = sidx
                 ins.imm_str = e.text
                 self.emit_inst(ins)
@@ -165,56 +175,6 @@ impl AstLowerer {
             return self.is_unsuffixed_int_lit_expr(en.lhs, mir_inc(depth))
         }
         false
-    }
-
-    pure fn lower_cast_expr(inout self, eid syntax.ExprId, e syntax.ExprNode, depth int) Result[MirValId, Text] {
-        discard self.validate_type_id_supported(e.ty)?
-        let src_v = self.lower_expr(e.lhs, mir_inc(depth))?
-        let dst_ty = self.resolve_type_id(e.ty, 0)
-        let src_ty = self.val_type(src_v)
-        let dst_is_scalar = dst_ty.kind.is_int()
-            || dst_ty.kind.tag() == MirTypeKind.MtBool.tag()
-            || dst_ty.kind.tag() == MirTypeKind.MtFloat.tag()
-            || dst_ty.kind.tag() == MirTypeKind.MtPtr.tag()
-        if !dst_is_scalar {
-            if dst_ty.kind.tag() == MirTypeKind.MtDyn.tag() {
-                if src_ty.kind.tag() == MirTypeKind.MtDyn.tag() && src_ty.name == dst_ty.name {
-                    return Ok(src_v)
-                }
-                return self.lower_dyn_pack(src_v, src_ty, dst_ty.name)
-            }
-            if src_ty.kind.tag() == dst_ty.kind.tag() && src_ty.name == dst_ty.name {
-                return Ok(src_v)
-            }
-            return Err("unsupported cast target `" ++ dst_ty.name ++ "` in MIR lowerer")
-        }
-        if e.text == ".wrapping_as" {
-            if !dst_ty.kind.is_int() || !src_ty.kind.is_int() {
-                return Err("`.wrapping_as` requires integer source and target types")
-            }
-            let dst = self.fresh_val(dst_ty)
-            var ins = MirInst.make(dst, MirOpKind.OpIntCast, dst_ty)
-            ins.a0 = src_v
-            self.emit_inst(ins)
-            return Ok(dst)
-        }
-        if e.text == ".as?" {
-            return self.lower_try_cast_expr(src_v, src_ty, dst_ty)
-        }
-        if e.text == ".as!" {
-            let dst = self.fresh_val(dst_ty)
-            var ins = MirInst.make(dst, MirOpKind.OpIntCastChecked, dst_ty)
-            ins.a0 = src_v
-            self.apply_proved_cast_mode(eid, ins)
-            self.emit_inst(ins)
-            return Ok(dst)
-        }
-        // `.as(T)`: proved lossless / wrapping cast
-        let dst = self.fresh_val(dst_ty)
-        var ins = MirInst.make(dst, MirOpKind.OpIntCast, dst_ty)
-        ins.a0 = src_v
-        self.emit_inst(ins)
-        Ok(dst)
     }
 
     pure fn lower_try_cast_expr(
@@ -709,76 +669,14 @@ impl AstLowerer {
         Ok(self.emit_const_unit())
     }
 
-    pure fn lower_record_lit_expr(inout self, e syntax.ExprNode, depth int) Result[MirValId, Text] {
-        discard self.validate_record_lit_qualifier(e)?
-        var rname = e.text
-        if rname.is_empty() && e.lhs.is_some() {
-            let lidx = e.lhs.raw() - 1
-            if lidx >= 0 && lidx < self.arena.exprs.len() {
-                rname = self.arena.exprs[lidx].text
-            }
-        }
-        match self.try_lower_bitfield_lit(rname, e, depth)? { Some(v) => { return Ok(v) }, None => {} }
-        let has_base = e.rhs.is_some()
-        let base_v = if has_base { self.lower_expr(e.rhs, mir_inc(depth))? } else { MirValId.none() }
-        var raw_vals List[MirValId] = []
-        var i = 0
-        while i < e.args.len() {
-            match self.lower_expr(e.args[i], mir_inc(depth)) {
-                Ok(v) => { raw_vals.push(v) }
-                Err(err) => { return Err(err) }
-            }
-            i = mir_inc(i)
-        }
-        let vals = self.reorder_record_lit_fields(rname, e.arg_names, raw_vals, has_base, base_v)?
-        let rty = self.resolve_type_name(rname, 0)
-        let dst = self.fresh_val(rty)
-        var ins = MirInst.make(dst, MirOpKind.OpAllocRecord, rty)
-        ins.imm_str = rname
-        ins.imm_int = if vals.len() < 1 { 1 } else { vals.len() }
-        ins.args = vals
-        self.emit_inst(ins)
-        Ok(dst)
-    }
-
-    pure fn lower_tuple_expr(inout self, e syntax.ExprNode, depth int) Result[MirValId, Text] {
-        if e.args.len() == 0 {
-            return Ok(self.emit_const_unit())
-        }
-        var vals List[MirValId] = []
-        var i = 0
-        while i < e.args.len() {
-            match self.lower_expr(e.args[i], mir_inc(depth)) {
-                Ok(v) => { vals.push(v) }
-                Err(err) => { return Err(err) }
-            }
-            i = mir_inc(i)
-        }
-        let tb = text.TextBuilder.new()
-        var ti = 0
-        while ti < vals.len() {
-            if ti > 0 {
-                tb.push(";")
-            }
-            tb.push(AstLowerer.mir_type_key(self.val_type(vals[ti])))
-            ti = mir_inc(ti)
-        }
-        var tty = MirType.tuple_ty(vals.len())
-        tty.elem_name = tb.finish()
-        let dst = self.fresh_val(tty)
-        var ins = MirInst.make(dst, MirOpKind.OpAllocRecord, tty)
-        ins.imm_str = "Tuple"
-        ins.imm_int = vals.len()
-        ins.args = vals
-        self.emit_inst(ins)
-        Ok(dst)
-    }
-
     pure fn lower_field_expr(inout self, e syntax.ExprNode, depth int) Result[MirValId, Text] {
         // Check qualified unit enum variant `Enum.Variant` / `mod.Enum.Variant` or module constant `mod.CONST`
         match self.try_lower_qualified_field(e, depth)? { Some(qv) => { return Ok(qv) }, None => {} }
         let base_v = self.lower_expr(e.lhs, mir_inc(depth))?
         let rty = self.val_type(base_v)
+        if self.is_ghost_record_name(rty.name) {
+            return Ok(self.emit_ghost_erased_val())
+        }
         match self.try_lower_bitfield_field_get(base_v, e.text) { Some(v) => { return Ok(v) }, None => {} }
         let foff = self.record_field_index(rty.name, e.text)
         if foff < 0 {
@@ -847,6 +745,26 @@ impl AstLowerer {
         let callee_node = self.arena.exprs[lidx]
         if callee_node.kind.tag() == syntax.ExprKind.ExIdent.tag() {
             let cname = callee_node.text
+            if cname == "c_call_ptr" {
+                return self.try_lower_c_call_ptr(e.args, depth)
+            }
+            if cname == "text_cstr_ptr" && e.args.len() == 1 {
+                let sv = self.lower_expr(e.args[0], mir_inc(depth))?
+                let pty = MirType { kind = MirTypeKind.MtPtr, name = "Ptr", word_len = 1, elem_name = "UInt8", err_name = "" }
+                let dst = self.fresh_val(pty)
+                var cp = MirInst.make(dst, MirOpKind.OpCopy, pty)
+                cp.a0 = sv
+                self.emit_inst(cp)
+                return Ok(dst)
+            }
+            match self.try_lower_chan_ctor_call(cname, callee_node.type_args, e.args, depth)? {
+                Some(cv) => { return Ok(cv) }
+                None => {}
+            }
+            match self.try_lower_ffi_lexical_call(cname, e.args, depth)? {
+                Some(fv) => { return Ok(fv) }
+                None => {}
+            }
             if cname == "push" && e.args.len() == 2 {
                 let val_v = self.lower_expr(e.args[1], mir_inc(depth))?
                 let u_lst = self.ensure_place_unique(e.args[0], mir_inc(depth))?
@@ -966,6 +884,14 @@ impl AstLowerer {
                     return Ok(self.emit_const_unit())
                 }
             }
+            if cname == "mut_ptr_of" || cname == "ptr_of" {
+                let pkind = if cname == "mut_ptr_of" { "MutPtr" } else { "Ptr" }
+                match self.try_lower_ptr_static_call(pkind, e.type_args, "of", e.args, depth)? {
+                    Some(pv) => { return Ok(pv) }
+                    None => {}
+                }
+            }
+            match self.try_lower_raw_atomic_call(cname, e.args, depth)? { Some(av) => { return Ok(av) }, None => {} }
             match self.try_lower_simd_or_hw_call(eid, cname, e.args, depth)? { Some(v) => { return Ok(v) }, None => {} }
             // Check payload enum constructor: `Some(x)`, `Ok(x)`, `Err(e)`
             let (ei, vi) = self.find_enum_variant("", cname)
@@ -1014,6 +940,7 @@ impl AstLowerer {
         if e.text == "len" && e.args.len() == 0 {
             match self.try_lower_embed_len_expr(e.lhs) { Some(v) => { return Ok(v) }, None => {} }
         }
+        match self.try_lower_embed_dir_method(e, depth)? { Some(edv) => { return Ok(edv) }, None => {} }
         // Fast compile-time fold for constant unit-enum `.tag()` (`DeclKind.DkFn.tag()`, `syntax.ExprKind.ExInt.tag()`)
         if e.text == "tag" && e.args.len() == 0 && e.lhs.is_some() {
             let lidx_t = e.lhs.raw() - 1
@@ -1050,6 +977,9 @@ impl AstLowerer {
         // Consume `VerifiedHir` resolved static method call directly when available
         let (rc_kind, rc_target, rc_owner) = self.hint_resolved_call(eid)
         if rc_kind == MirCallHintKind.MchStatic.code() && !rc_owner.is_empty() && !rc_target.is_empty() {
+            if self.is_ghost_record_name(rc_owner) {
+                return Ok(self.emit_ghost_erased_val())
+            }
             let static_name = self.find_method_func(rc_owner, rc_target, 0)?
             if !static_name.is_empty() {
                 let sargs = self.lower_bound_call_args_for_func(eid, static_name, e.args, e.arg_names, 0, None, depth)?
@@ -1061,16 +991,52 @@ impl AstLowerer {
             if lidx >= 0 && lidx < self.arena.exprs.len() {
                 let ln = self.arena.exprs[lidx]
                 if ln.kind.tag() == syntax.ExprKind.ExIdent.tag() && self.find_local(ln.text) < 0 {
+                    if self.is_ghost_record_name(ln.text) {
+                        return Ok(self.emit_ghost_erased_val())
+                    }
+                    if ln.text == "Frozen" && e.text == "new" {
+                        match self.try_lower_frozen_new(e.args, depth)? { Some(fv) => { return Ok(fv) }, None => {} }
+                    }
+                    if ln.text == "MutPtr" || ln.text == "Ptr" {
+                        match self.try_lower_ptr_static_call(ln.text, ln.type_args, e.text, e.args, depth)? {
+                            Some(pv) => { return Ok(pv) }
+                            None => {}
+                        }
+                    }
+                    if ln.text == "ffi" || self.is_import_alias(ln.text) || mir_is_builtin_std_qual(ln.text) {
+                        if e.text == "c_call_ptr" {
+                            return self.try_lower_c_call_ptr(e.args, depth)
+                        }
+                        if e.text == "text_cstr_ptr" && e.args.len() == 1 {
+                            let sv = self.lower_expr(e.args[0], mir_inc(depth))?
+                            let pty = MirType { kind = MirTypeKind.MtPtr, name = "Ptr", word_len = 1, elem_name = "UInt8", err_name = "" }
+                            let dst = self.fresh_val(pty)
+                            var cp = MirInst.make(dst, MirOpKind.OpCopy, pty)
+                            cp.a0 = sv
+                            self.emit_inst(cp)
+                            return Ok(dst)
+                        }
+                        match self.try_lower_ffi_lexical_call(e.text, e.args, depth)? {
+                            Some(fv) => { return Ok(fv) }
+                            None => {}
+                        }
+                        match self.try_lower_chan_ctor_call(e.text, e.type_args, e.args, depth)? {
+                            Some(cv) => { return Ok(cv) }
+                            None => {}
+                        }
+                    }
                     if ln.text.match("Float32x4" | "Float64x2" | "Int32x4" | "Int64x2" | "UInt8x16" | "V128") {
                         let sv_args = self.lower_expr_list(e.args, depth)?
                         let sv = self.try_lower_simd_static(eid, ln.text, e.text, sv_args)?
                         if sv.is_some() { return Ok(sv) }
                     }
-                    match self.try_lower_math_qual_call(ln.text, e.text, e.args, depth)? {
+                    let canon_mod = self.resolve_import_alias_canonical_name(ln.text)
+                    let eff_qual = if !canon_mod.is_empty() { canon_mod } else { ln.text }
+                    match self.try_lower_math_qual_call(eff_qual, e.text, e.args, depth)? {
                         Some(mv) => { return Ok(mv) }
                         None => {}
                     }
-                    if ln.text == "testing" && (e.text == "assert_eq" || e.text == "assert_ne") && e.args.len() == 3 {
+                    if eff_qual == "testing" && (e.text == "assert_eq" || e.text == "assert_ne") && e.args.len() == 3 {
                         let t_args = self.lower_expr_list(e.args, depth)?
                         if t_args.len() >= 3 {
                             let is_t = self.val_type(t_args[0]).kind.tag() == MirTypeKind.MtText.tag()
@@ -1084,7 +1050,14 @@ impl AstLowerer {
                             }
                         }
                     }
-                    let static_name = self.find_method_func(ln.text, e.text, 0)?
+                    let static_name0 = self.find_method_func(ln.text, e.text, 0)?
+                    let static_name = if !static_name0.is_empty() {
+                        static_name0
+                    } else if !canon_mod.is_empty() && canon_mod != ln.text {
+                        self.find_method_func(canon_mod, e.text, 0)?
+                    } else {
+                        ""
+                    }
                     if !static_name.is_empty() {
                         let sargs = self.lower_bound_call_args_for_func(
                             eid,
@@ -1125,7 +1098,7 @@ impl AstLowerer {
                         )
                     }
                     let arg_vals = self.lower_expr_list(e.args, depth)?
-                    let bv = self.try_lower_builtin_static(ln.text, e.text, arg_vals, depth)?
+                    let bv = self.try_lower_builtin_static(eff_qual, e.text, arg_vals, depth)?
                     if bv.is_some() {
                         return Ok(bv)
                     }
@@ -1171,6 +1144,18 @@ impl AstLowerer {
                 } else if ln.kind.tag() == syntax.ExprKind.ExField.tag()
                     && self.infer_place_type(e.lhs, 0).kind.tag() == MirTypeKind.MtUnit.tag() {
                     if self.validate_three_seg_call_qualifier(ln, e.text)? {
+                        if self.is_ghost_record_name(ln.text) {
+                            return Ok(self.emit_ghost_erased_val())
+                        }
+                        if ln.text == "Frozen" && e.text == "new" {
+                            match self.try_lower_frozen_new(e.args, depth)? { Some(fv) => { return Ok(fv) }, None => {} }
+                        }
+                        if ln.text == "MutPtr" || ln.text == "Ptr" {
+                            match self.try_lower_ptr_static_call(ln.text, ln.type_args, e.text, e.args, depth)? {
+                                Some(pv) => { return Ok(pv) }
+                                None => {}
+                            }
+                        }
                         let static_name_q = self.find_method_func(ln.text, e.text, 0)?
                         if !static_name_q.is_empty() {
                             let sargs_q = self.lower_bound_call_args_for_func(
@@ -1209,6 +1194,9 @@ impl AstLowerer {
         }
         // Instance method on a place or rvalue: enforce MVS CoW uniqueness on mutating containers & `inout self`!
         let place_ty = self.infer_place_type(e.lhs, 0)
+        if self.is_ghost_record_name(place_ty.name) {
+            return Ok(self.emit_ghost_erased_val())
+        }
         let is_cow_container_place = (place_ty.kind.tag() == MirTypeKind.MtList.tag()
             && e.text.match("push" | "pop" | "set" | "clear"))
             || (place_ty.kind.tag() == MirTypeKind.MtBytes.tag() && place_ty.name != "TextBuilder"
@@ -1255,6 +1243,9 @@ impl AstLowerer {
         }
         let recv = self.lower_expr(e.lhs, mir_inc(depth))?
         let rty = self.val_type(recv)
+        if self.is_ghost_record_name(rty.name) {
+            return Ok(self.emit_ghost_erased_val())
+        }
         if rty.kind.tag() == MirTypeKind.MtDyn.tag() {
             let dargs = self.lower_expr_list(e.args, depth)?
             return self.lower_dyn_method_call(recv, rty.name, e.text, dargs)

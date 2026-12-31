@@ -165,6 +165,19 @@ impl AstLowerer {
         self.find_local(qual) < 0 && self.find_import_alias(qual) >= 0
     }
 
+    /// Maps an aliased module qualifier (e.g. `os_args` from `import std.os.args as os_args`)
+    /// back to its canonical module leaf name (`args`) so std shims (`impl args`) resolve cleanly.
+    pub pure fn resolve_import_alias_canonical_name(self, qual Text) Text {
+        if self.find_local(qual) >= 0 {
+            return ""
+        }
+        let idx = self.find_import_alias(qual)
+        if idx >= 0 && idx < self.import_aliases.len() {
+            return mir_import_default_alias(self.import_aliases[idx].mod_path)
+        }
+        ""
+    }
+
     /// Returns `true` iff `qual` resolves to exact module path `target_mod`.
     pub pure fn import_alias_is_mod(self, qual Text, target_mod Text) bool
         ensures result => self.import_aliases.len() > 0
@@ -347,10 +360,19 @@ impl AstLowerer {
             if self.find_local(ln.text) >= 0 || self.find_const(ln.text) >= 0 {
                 return Ok(None)
             }
-            if self.module.find_enum(ln.text) >= 0 {
+            let ac_idx = self.find_const(ln.text ++ "__CONST__" ++ e.text)
+            if ac_idx >= 0 && ac_idx < self.consts.len() {
+                let acb = self.consts[ac_idx]
+                return Ok(Some(self.lower_const_binding(acb, depth)?))
+            }
+            let eidx_q = self.module.find_enum(ln.text)
+            if eidx_q >= 0 && eidx_q < self.module.enums.len() {
                 let (ei, vi) = self.find_enum_variant(ln.text, e.text)
                 if ei >= 0 && vi >= 0 {
                     return Ok(Some(self.emit_unit_enum_val(ei, vi)?))
+                }
+                if e.text == "COUNT" {
+                    return Ok(Some(self.emit_const_int(self.module.enums[eidx_q].variant_names.len())))
                 }
                 return Err(
                     "MIR lower fail-closed: unknown variant `" ++ e.text
@@ -382,9 +404,18 @@ impl AstLowerer {
                     && self.find_local(bn.text) < 0 && self.find_const(bn.text) < 0 {
                     let is_known_qual = self.is_import_alias(bn.text) || mir_is_builtin_std_qual(bn.text)
                     if is_known_qual {
+                        let ac3_idx = self.find_const(ln.text ++ "__CONST__" ++ e.text)
+                        if ac3_idx >= 0 && ac3_idx < self.consts.len() {
+                            let acb3 = self.consts[ac3_idx]
+                            return Ok(Some(self.lower_const_binding(acb3, depth)?))
+                        }
                         let (ei, vi) = self.find_enum_variant(ln.text, e.text)
                         if ei >= 0 && vi >= 0 {
                             return Ok(Some(self.emit_unit_enum_val(ei, vi)?))
+                        }
+                        let eidx3 = self.module.find_enum(ln.text)
+                        if eidx3 >= 0 && eidx3 < self.module.enums.len() && e.text == "COUNT" {
+                            return Ok(Some(self.emit_const_int(self.module.enums[eidx3].variant_names.len())))
                         }
                         return Err(
                             "MIR lower fail-closed: unknown qualified enum variant `"

@@ -15,6 +15,67 @@ pub const MAX_EMBED_ASSET_BYTES int = 16777216
 pub record EmbedAssetResolver {}
 
 impl EmbedAssetResolver {
+    fn collect_dir_files_rec(
+        file_path Text,
+        file_dir Text,
+        cur_dir Text,
+        rel_prefix Text,
+        const_name Text,
+        rel_root Text,
+        sec Text,
+        depth int,
+        inout total_bytes int,
+        inout out List[mir.MirEmbedBlob]
+    ) Result[int, Text] {
+        if depth > 32 {
+            return Err("error[E0908]: `@embed(\"" ++ rel_root ++ "\")` directory nesting depth exceeded")
+        }
+        let entries = loader.PathUtil.sort_texts(fs.read_dir(cur_dir))
+        var count = 0
+        var ei = 0
+        while ei < entries.len() {
+            let name = entries[ei]
+            if name.is_empty() || name.match("." | ".." | ".DS_Store") {
+                ei = d_inc(ei)
+                continue
+            }
+            let child_abs = loader.PathUtil.join(cur_dir, name)
+            if !loader.PathUtil.is_within_root(file_dir, child_abs) {
+                return Err(
+                    "error[E0908]: `@embed(\"" ++ rel_root ++ "\")` entry `" ++ child_abs
+                    ++ "` escapes package directory `" ++ file_dir ++ "`"
+                )
+            }
+            let sub_rel = if rel_prefix.is_empty() { name } else { rel_prefix ++ "/" ++ name }
+            if fs.is_dir(child_abs) {
+                let sub_n = EmbedAssetResolver.collect_dir_files_rec(
+                    file_path, file_dir, child_abs, sub_rel, const_name, rel_root, sec, d_inc(depth), total_bytes, out
+                )?
+                count = d_add(count, sub_n)
+            } else if fs.is_file(child_abs) {
+                let raw_bytes = match fs.read_bytes(child_abs) {
+                    Ok(bs) => bs
+                    Err(e) => {
+                        return Err(
+                            "error[E0908]: failed to read `@embed(\"" ++ rel_root
+                            ++ "\")` entry `" ++ child_abs ++ "`: " ++ e.message()
+                        )
+                    }
+                }
+                total_bytes = d_add(total_bytes, raw_bytes.len())
+                if total_bytes > MAX_EMBED_ASSET_BYTES {
+                    return Err(
+                        "error[E0908]: `@embed(\"" ++ rel_root ++ "\")` exceeds 16 MiB limit"
+                    )
+                }
+                out.push(mir.MirEmbedBlob.in_section(const_name ++ "::" ++ sub_rel, rel_root ++ sub_rel, raw_bytes, sec))
+                count = d_inc(count)
+            }
+            ei = d_inc(ei)
+        }
+        Ok(count)
+    }
+
     /// Collects and reads all `@embed("<rel_path>")` assets declared in a parsed source file.
     pub fn collect_from_file(
         file_path Text,
@@ -37,6 +98,32 @@ impl EmbedAssetResolver {
                 if d.kind.tag() == syntax.DeclKind.DkConst.tag() {
                     match mir.mir_extract_embed_attr_path(arena, d.attrs)? {
                         Some(rel_p) => {
+                            let sec = mir.mir_extract_link_section_attr(arena, d.attrs)
+                            if rel_p.ends_with("/") && rel_p.len() > 1 {
+                                let clean_dir = rel_p[0..rel_p.len() - 1]
+                                let abs_dir = loader.PathUtil.join(file_dir, clean_dir)
+                                if !loader.PathUtil.is_within_root(file_dir, abs_dir) {
+                                    return Err(
+                                        "error[E0908]: `@embed(\"" ++ rel_p ++ "\")` in `" ++ file_path
+                                        ++ "` escapes package directory `" ++ file_dir ++ "`"
+                                    )
+                                }
+                                if !fs.is_dir(abs_dir) {
+                                    return Err(
+                                        "error[E0908]: `@embed(\"" ++ rel_p ++ "\")` directory in `" ++ file_path
+                                        ++ "` not found at `" ++ abs_dir ++ "`"
+                                    )
+                                }
+                                var tot_b = 0
+                                let dir_cnt = EmbedAssetResolver.collect_dir_files_rec(
+                                    file_path, file_dir, abs_dir, "", d.name, rel_p, sec, 0, tot_b, out
+                                )?
+                                if dir_cnt == 0 {
+                                    out.push(mir.MirEmbedBlob.in_section(d.name ++ "::__empty__", rel_p, Bytes.new(), sec))
+                                }
+                                i = d_inc(i)
+                                continue
+                            }
                             let abs_p = loader.PathUtil.join(file_dir, rel_p)
                             if !loader.PathUtil.is_within_root(file_dir, abs_p) {
                                 return Err(
@@ -65,7 +152,6 @@ impl EmbedAssetResolver {
                                     ++ text.from_int(raw_bytes.len()) ++ " bytes)"
                                 )
                             }
-                            let sec = mir.mir_extract_link_section_attr(arena, d.attrs)
                             out.push(mir.MirEmbedBlob.in_section(d.name, rel_p, raw_bytes, sec))
                         }
                         None => {}
@@ -127,10 +213,36 @@ impl EmbedAssetResolver {
         var out List[taut_verify_pure.EmbedLenEntry] = []
         var i = 0
         while i < blobs.len() {
-            out.push(taut_verify_pure.EmbedLenEntry {
-                    name = blobs[i].const_name
-                    byte_len = blobs[i].bytes.len()
-            })
+            let nm = blobs[i].const_name
+            match nm.find("::") {
+                Some(dp) => {
+                    let base = if dp > 0 { nm[0..dp] } else { "" }
+                    let sub = if dp + 2 < nm.len() { nm[dp + 2..nm.len()] } else { "" }
+                    if !base.is_empty() {
+                        let add_one = if sub == "__empty__" { 0 } else { 1 }
+                        var found_idx = -1
+                        var oi = 0
+                        while oi < out.len() {
+                            if out[oi].name == base {
+                                found_idx = oi
+                                break
+                            }
+                            oi = d_inc(oi)
+                        }
+                        if found_idx >= 0 && found_idx < out.len() {
+                            out[found_idx].byte_len = d_add(out[found_idx].byte_len, add_one)
+                        } else {
+                            out.push(taut_verify_pure.EmbedLenEntry { name = base, byte_len = add_one })
+                        }
+                    }
+                }
+                None => {
+                    out.push(taut_verify_pure.EmbedLenEntry {
+                            name = nm
+                            byte_len = blobs[i].bytes.len()
+                    })
+                }
+            }
             i = d_inc(i)
         }
         out

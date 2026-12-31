@@ -613,6 +613,7 @@ pub record ImportRef {
     pub alias      Text
     pub line       int
     pub col        int
+    pub is_pub     bool
 }
 
 impl ImportRef {
@@ -623,6 +624,25 @@ impl ImportRef {
             alias = alias
             line = line
             col = col
+            is_pub = false
+        }
+    }
+
+    pub pure fn new_with_vis(
+        raw_path Text,
+        module_key Text,
+        alias Text,
+        line int,
+        col int,
+        is_pub bool
+    ) ImportRef {
+        ImportRef {
+            raw_path = raw_path
+            module_key = module_key
+            alias = alias
+            line = line
+            col = col
+            is_pub = is_pub
         }
     }
 }

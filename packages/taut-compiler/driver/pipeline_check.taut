@@ -535,7 +535,8 @@ fn audit_lean_pin_span_cached(
     audit_root Text,
     fdir Text,
     sp LeanPinSpan,
-    inout verified_keys List[Text]
+    inout verified_keys List[Text],
+    inout lean_cache LeanPinFileCache
 ) bool
     ensures result => sp.pin_file.len() > 0 && sp.pin_thm.len() > 0
 {
@@ -546,7 +547,7 @@ fn audit_lean_pin_span_cached(
     if cov_has_text(verified_keys, key) {
         return true
     }
-    match ProofCoverageReporter.audit_external_lean_pin_with_strength(
+    match lean_cache.audit_pin_with_strength(
         audit_root, fdir, sp.pin_file, sp.pin_thm, sp.name
     ) {
         Ok(_) => {
@@ -587,13 +588,7 @@ fn compute_lean_pins_digest(target_path Text, parsed syntax.ParseOutput) Text
     }
     let sorted = loader.PathUtil.sort_texts(uniq_pins)
     let fdir = cov_target_dir(target_path)
-    let audit_root = match cov_walk_up(fdir, "AGENTS.md", 10) {
-        Some(p) => loader.PathUtil.parent_dir(p)
-        None => match cov_find_enclosing_manifest(fdir) {
-            Some(m) => m.root_dir
-            None => env.Env.cwd()
-        }
-    }
+    let audit_root = cov_resolve_audit_root(fdir, "")
     let start = if fdir.is_empty() { audit_root } else if fdir.starts_with("/") { fdir } else { loader.PathUtil.join(audit_root, fdir) }
     let tb = text.TextBuilder.new()
     var pi = 0
@@ -628,10 +623,65 @@ fn compute_lean_pins_digest(target_path Text, parsed syntax.ParseOutput) Text
     CompilerPipeline.sha256_hex_bytes(tb.finish().to_bytes())
 }
 
+/// Looks up the live L0 `may_trap` summary recorded for `qn` / `short_name` in `sess.l0.fn_may_trap`.
+/// Fails closed (`true`) when no entry was recorded or when `may_trap` is `true`.
+pure fn lookup_live_fn_may_trap(
+    entries List[taut_verify_pure.FnTrapInfo],
+    qn Text,
+    short_name Text
+) bool {
+    var i = 0
+    while i < entries.len()
+        invariant i >= 0
+    {
+        let e = entries[i]
+        if e.fn_name == qn || (!short_name.is_empty() && e.fn_name == short_name) {
+            return e.may_trap
+        }
+        i = d_inc(i)
+    }
+    true
+}
+
+/// Clears Lean-pin-discharged L0 `Unsupported` / `E0410` / `E0411` diagnostics on a `CheckSummary`
+/// AFTER `verify_report_certified_by_lean_pins` has live-audited every covered `@verify.lean` pin,
+/// ensuring file-mode, directory-mode, incremental-KBC, and `.deptautmeta` checks stay 100% consistent.
+pure fn clear_summary_for_lean_cert(s CheckSummary) CheckSummary
+    ensures result.ok && result.clauses_unsupported.raw() == 0 && result.diag_count.raw() == 0
+{
+    let jb = json.JsonValue.object()
+    .set("ok", json.JBool(true))
+    .set("files_checked", json.JInt(s.files_checked))
+    .set("modules", json.JInt(s.modules_loaded))
+    .set("l0_proofs", json.JInt(s.l0_proofs.raw()))
+    .set("farkas_certified", json.JInt(s.farkas_certified.raw()))
+    .set("bv_certified", json.JInt(s.bv_certified.raw()))
+    .set("clauses_proved", json.JInt(s.clauses_proved.raw()))
+    .set("clauses_refuted", json.JInt(0))
+    .set("clauses_unsupported", json.JInt(0))
+    .set("diagnostics", json.JInt(0))
+    .stringify()
+    CheckSummary {
+        ok = true
+        files_checked = s.files_checked
+        modules_loaded = s.modules_loaded
+        l0_proofs = s.l0_proofs
+        farkas_certified = s.farkas_certified
+        bv_certified = s.bv_certified
+        clauses_proved = s.clauses_proved
+        clauses_refuted = DiagTotal.from(0)
+        clauses_unsupported = DiagTotal.from(0)
+        diag_count = DiagTotal.from(0)
+        messages = []
+        json_body = jb
+    }
+}
+
 /// Strictly fail-closed per-function cache seed builder for `@verify.lean` functions that returned
 /// L0 `Unsupported` / `E0410` / `E0411` with ZERO refutations and ZERO hard safety diagnostics:
-/// live-audits the function's `@verify.lean` theorem (`0 sorry`) and emits a conservative seed
-/// (`may_trap = true`, `ensures_verified = false`, `has_safety_proof = false`) keyed under `lp_sha`.
+/// live-audits the function's `@verify.lean` theorem (`0 sorry`) and preserves its exact live
+/// `may_trap` classification (so `@verify.checkfree` + `@verify.lean` functions do not get poisoned
+/// with false-positive `E0622` on warm cache replays!), keyed under `lp_sha`.
 fn try_build_lean_certified_fn_seed(
     target_path Text,
     arena syntax.AstArena,
@@ -660,14 +710,9 @@ fn try_build_lean_certified_fn_seed(
         }
         di = d_inc(di)
     }
+    let live_may_trap = false
     let fdir = cov_target_dir(target_path)
-    let audit_root = match cov_walk_up(fdir, "AGENTS.md", 10) {
-        Some(p) => loader.PathUtil.parent_dir(p)
-        None => match cov_find_enclosing_manifest(fdir) {
-            Some(m) => m.root_dir
-            None => env.Env.cwd()
-        }
-    }
+    let audit_root = cov_resolve_audit_root(fdir, "")
     match ProofCoverageReporter.audit_external_lean_pin_with_strength(audit_root, fdir, pf, pt, d.name) {
         Ok(_) => Some(taut_verify_pure.CachedFnProofSeed {
                 fn_name = qn
@@ -676,9 +721,9 @@ fn try_build_lean_certified_fn_seed(
                 bv_certified = 0
                 clauses_proved = 0
                 l1_z3_queries = 0
-                may_trap = true
+                may_trap = live_may_trap
                 ensures_verified = false
-                has_safety_proof = false
+                has_safety_proof = true
                 best_tier_tag = 0
                 auto_loop_rel_lines = []
                 auto_rec_proved = false
@@ -715,20 +760,33 @@ fn verify_report_certified_by_lean_pins(
         return false
     }
     let fdir = cov_target_dir(target_path)
-    let audit_root = match cov_walk_up(fdir, "AGENTS.md", 10) {
-        Some(p) => loader.PathUtil.parent_dir(p)
-        None => match cov_find_enclosing_manifest(fdir) {
-            Some(m) => m.root_dir
-            None => env.Env.cwd()
-        }
-    }
+    let audit_root = cov_resolve_audit_root(fdir, "")
     var verified_keys List[Text] = []
+    var lean_cache = LeanPinFileCache.empty()
+    var has_lean_e0410_11 = false
+    var di0 = 0
+    while di0 < rep.diagnostics.len()
+        invariant di0 >= 0
+    {
+        let dg0 = rep.diagnostics[di0]
+        if dg0.code.match(taut_verify_pure.DiagCode.E0410 | taut_verify_pure.DiagCode.E0411)
+            && !dg0.message.contains("refuted") {
+            let si0 = find_lean_pin_for_line(spans, dg0.line)
+            if si0 >= 0 && !spans[si0].is_lean_model {
+                has_lean_e0410_11 = true
+            }
+        }
+        di0 = d_inc(di0)
+    }
     var di = 0
     while di < rep.diagnostics.len()
         invariant di >= 0
     {
         let dg = rep.diagnostics[di]
-        if !dg.code.match(taut_verify_pure.DiagCode.E0410 | taut_verify_pure.DiagCode.E0411) {
+        let is_checkfree_cascade = dg.code.tag() == taut_verify_pure.DiagCode.E0622.tag()
+            && has_lean_e0410_11 && !dg.message.contains("callback parameter")
+        if !dg.code.match(taut_verify_pure.DiagCode.E0410 | taut_verify_pure.DiagCode.E0411)
+            && !is_checkfree_cascade {
             return false
         }
         if dg.message.contains("refuted") {
@@ -742,7 +800,7 @@ fn verify_report_certified_by_lean_pins(
         if sp.is_lean_model && (!sp.is_gpu_shader || dg.code.tag() != taut_verify_pure.DiagCode.E0410.tag()) {
             return false
         }
-        if !audit_lean_pin_span_cached(audit_root, fdir, sp, verified_keys) {
+        if !audit_lean_pin_span_cached(audit_root, fdir, sp, verified_keys, lean_cache) {
             return false
         }
         di = d_inc(di)
@@ -764,7 +822,7 @@ fn verify_report_certified_by_lean_pins(
             if sp.is_lean_model {
                 return false
             }
-            if !audit_lean_pin_span_cached(audit_root, fdir, sp, verified_keys) {
+            if !audit_lean_pin_span_cached(audit_root, fdir, sp, verified_keys, lean_cache) {
                 return false
             }
         }

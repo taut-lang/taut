@@ -1331,10 +1331,12 @@ impl AstLowerer {
         arg_names List[Text],
         raw_vals List[MirValId],
         has_base bool,
-        base_v MirValId
+        base_v MirValId,
+        depth int
     ) Result[List[MirValId], Text] {
         let ridx = self.module.find_record(rname)
-        if ridx < 0 || ridx >= len(self.module.records) || (len(arg_names) == 0 && !has_base) {
+        if ridx < 0 || ridx >= self.module.records.len()
+            || (arg_names.len() == 0 && !has_base && raw_vals.len() == self.module.records[ridx].field_names.len()) {
             return Ok(raw_vals)
         }
         let rdef = self.module.records[ridx]
@@ -1347,15 +1349,10 @@ impl AstLowerer {
                 var found_decl = false
                 var di = 0
                 while di < len(fnames) {
-                    if fnames[di] == an {
-                        found_decl = true
-                        break
-                    }
+                    if fnames[di] == an { found_decl = true; break }
                     di = mir_inc(di)
                 }
-                if !found_decl {
-                    return Err("unknown field `" ++ an ++ "` in record literal `" ++ rname ++ "`")
-                }
+                if !found_decl { return Err("unknown field `" ++ an ++ "` in record literal `" ++ rname ++ "`") }
             }
             chk_i = mir_inc(chk_i)
         }
@@ -1382,10 +1379,11 @@ impl AstLowerer {
                 fg.imm_str = fnm
                 self.emit_inst(fg)
                 ordered.push(fv)
-            } else if len(arg_names) == 0 && fi < len(raw_vals) {
+            } else if arg_names.len() == 0 && fi < raw_vals.len() {
                 ordered.push(raw_vals[fi])
             } else {
-                return Err("record literal `" ++ rname ++ "` missing required field `" ++ fnm ++ "`")
+                let def_eid = self.lookup_record_field_default_expr(rname, fnm)
+                if def_eid.is_some() { ordered.push(self.lower_expr(def_eid, mir_inc(depth))?) } else { return Err("record literal `" ++ rname ++ "` missing required field `" ++ fnm ++ "`") }
             }
             fi = mir_inc(fi)
         }

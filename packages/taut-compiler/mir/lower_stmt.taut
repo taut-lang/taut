@@ -804,6 +804,9 @@ impl AstLowerer {
         if lhs_node.kind.tag() == syntax.ExprKind.ExField.tag() {
             let base_val = self.ensure_place_unique(lhs_node.lhs, mir_inc(depth))?
             let rty = self.val_type(base_val)
+            if rty.name == "__GhostErased" {
+                return Ok(self.emit_const_unit())
+            }
             let foff = self.record_field_index(rty.name, lhs_node.text)
             if foff < 0 {
                 return Err("unknown field `" ++ lhs_node.text ++ "` on record `" ++ rty.name ++ "`")
@@ -1076,13 +1079,20 @@ impl AstLowerer {
         self.loops.push(LoopTargets { break_bb = exit_bb, continue_bb = step_bb })
         self.cur_bb = body_bb
         let body_scope = self.scope_env.len()
-        let ev = self.fresh_val(ety)
-        var get_ins = MirInst.make(ev, if is_bytes { MirOpKind.OpBytesGet } else { MirOpKind.OpListGet }, ety)
-        get_ins.a0 = coll
-        get_ins.a1 = cur_i
-        self.emit_inst(get_ins)
-        let elem_lid = self.bind_local(elem_name, ety, false)
-        var est = MirInst.make(MirValId.none(), MirOpKind.OpLocalStore, ety)
+        let ev = match self.try_lower_span_index(syntax.ExprId.none(), coll, cur_i)? {
+            Some(sv) => sv
+            None => {
+                let raw_ev = self.fresh_val(ety)
+                var get_ins = MirInst.make(raw_ev, if is_bytes { MirOpKind.OpBytesGet } else { MirOpKind.OpListGet }, ety)
+                get_ins.a0 = coll
+                get_ins.a1 = cur_i
+                self.emit_inst(get_ins)
+                raw_ev
+            }
+        }
+        let elem_ty = self.val_type(ev)
+        let elem_lid = self.bind_local(elem_name, elem_ty, false)
+        var est = MirInst.make(MirValId.none(), MirOpKind.OpLocalStore, elem_ty)
         est.local_id = elem_lid
         est.a0 = ev
         self.emit_inst(est)

@@ -10536,3 +10536,57 @@ pub proof fn math_int_allowed(x Int, n Nat)
     let r_pos = PureVerifier.check_source(pos_src, false)
     testing.assert_true(r_pos.ok && !r_pos.has_code(DiagCode.E0460), "Positive D-90 zero-legacy + DEF-395 + math Int + enum variants must PASS: " ++ PureVerifier.format_human(r_pos))
 }
+
+@test
+fn test_tautc_next_v2_verifier_gaps_ftdd() {
+    // 1. Associated `pub const` inside `impl Enum` & `Enum.COUNT` + `bool.as(u64)` + unsigned u64 shifts + `assert c, msg`
+    let pos_src = """
+@ffi.repr(u8)
+pub enum Outcome {
+    OkVal  = 0
+    ErrVal = 1
+    Skip   = 2
+}
+
+impl Outcome {
+    pub const MAX_TAG int = 2
+}
+
+pub pure fn v2_pos_kernel(b bool, x u64) u64
+    ensures result <= 1u64
+{
+    let n int = Outcome.COUNT
+    let m int = Outcome.MAX_TAG
+    assert n == 3 && m == 2, "enum const counts must match"
+    let hi u64 = 1u64 << 63u64
+    let packed u64 = (x & 0xFFFFFFFFu64) << 32u64
+    discard hi; discard packed
+    let bu u64 = b.as(u64)
+    assert bu <= 1u64
+    bu
+}
+"""
+    let r_ok = PureVerifier.check_source(pos_src, true)
+    testing.assert_true(r_ok.ok, "v2 positive verifier regressions must PASS under strict_overflow: " ++ PureVerifier.format_human(r_ok))
+
+    // 2. Negative control: out-of-range u64 left shift (`1u64 << 64u64`) MUST fail closed!
+    let bad_shl = """
+@verify.checkfree
+pub pure fn bad_u64_shift() u64 {
+    1u64 << 64u64
+}
+"""
+    let r_shl = PureVerifier.check_source(bad_shl, true)
+    testing.assert_true(!r_shl.ok && r_shl.has_code(DiagCode.E0412), "1u64 << 64u64 MUST fail closed with E0412")
+
+    // 3. Negative control: `bool.as(u64)` is strictly `[0, 1]` (asserting `>= 2u64` MUST fail closed!)
+    let bad_bool_u64 = """
+pub pure fn bad_bool_cast(b bool) u64 {
+    let v u64 = b.as(u64)
+    assert v >= 2u64
+    v
+}
+"""
+    let r_bu = PureVerifier.check_source(bad_bool_u64, false)
+    testing.assert_true(!r_bu.ok, "bool.as(u64) >= 2u64 MUST be refuted/rejected")
+}

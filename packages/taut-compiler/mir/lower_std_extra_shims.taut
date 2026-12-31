@@ -711,6 +711,8 @@ pub pure fn std_shim_stub_source_for_mod(mod_key Text) Text
             ++ "pub record JsonError {\n    pub pos int\n    pub message Text\n}\n"
             ++ "pub enum JsonValue {\n    JNull\n    JBool(bool)\n    JInt(int)\n    JFloat(float)\n    JStr(Text)\n    JArr(List[JsonValue])\n    JObj(List[JsonEntry])\n}\n"
             ++ "pub pure fn parse(src Text) Result[JsonValue, JsonError] {}\n"
+            ++ "pub pure fn escape_string(s Text) Text {}\n"
+            ++ "pub pure fn push_escaped(inout tb TextBuilder, s Text) {}\n"
             ++ "impl JsonValue {\n"
             ++ "    pub pure fn null() JsonValue {}\n"
             ++ "    pub pure fn object() JsonValue {}\n"
@@ -751,6 +753,7 @@ pub pure fn std_shim_stub_source_for_mod(mod_key Text) Text
             ++ "    pub pure fn to_ascii_upper(self) Text {}\n"
             ++ "    pub pure fn trim_end(self) Text {}\n"
             ++ "    pub pure fn parse_int(self) Result[int, Text] {}\n"
+            ++ "    pub pure fn parse_float(self) Result[float, Text] {}\n"
             ++ "    pub pure fn find(self, needle Text) Option[int] {}\n"
             ++ "    pub pure fn find_from(self, needle Text, start int) Option[int] {}\n"
             ++ "    pub pure fn find_byte(self, target int) Option[int] {}\n"
@@ -768,6 +771,7 @@ pub pure fn std_shim_stub_source_for_mod(mod_key Text) Text
             ++ "impl Bytes {\n"
             ++ "    pub pure fn filled(n int, v int) Bytes {}\n"
             ++ "    pub pure fn zeroed(n int) Bytes {}\n"
+            ++ "    pub pure fn to_hex(self) Text {}\n"
             ++ "    pub pure fn write_u32_le(inout self, off int, val u32) {}\n"
             ++ "}\n"
             ++ "pub pure fn join_text(parts List[Text], sep Text) Text {}\n"
@@ -807,6 +811,9 @@ pub pure fn std_shim_stub_source_for_mod(mod_key Text) Text
             ++ "    pub pure fn ct_eq(a Text, b Text) bool {}\n"
             ++ "    pub pure fn crypto_sha256_bytes(msg Bytes) Bytes {}\n"
             ++ "    pub pure fn crypto_sha256_hex(msg Text) Text {}\n"
+            ++ "    pub pure fn bytes_to_hex(data Bytes) Text {}\n"
+            ++ "    pub pure fn sha256_bytes(msg Bytes) Bytes {}\n"
+            ++ "    pub pure fn sha256_hex(msg Text) Text {}\n"
             ++ "}\n"
     }
     ""
@@ -832,6 +839,7 @@ pub pure fn std_shim_extern_fns_for_mod(mod_key Text) List[Text] {
     if mod_key == "std.encoding.json" {
         return [
             "JsonEntry__new", "JsonEntry__entry_key", "JsonEntry__entry_val", "parse",
+            "escape_string", "push_escaped",
             "JsonValue__null", "JsonValue__object", "JsonValue__array", "JsonValue__parse",
             "JsonValue__get", "JsonValue__at", "JsonValue__len", "JsonValue__is_empty",
             "JsonValue__as_str", "JsonValue__as_int", "JsonValue__as_float", "JsonValue__as_bool",
@@ -846,10 +854,10 @@ pub pure fn std_shim_extern_fns_for_mod(mod_key Text) List[Text] {
     if mod_key == "std.text" {
         return [
             "Text__trim", "Text__trim_start", "Text__to_ascii_lower", "Text__to_ascii_upper", "Text__trim_end",
-            "Text__parse_int", "Text__find", "Text__find_from", "Text__find_byte", "Text__count_byte",
+            "Text__parse_int", "Text__parse_float", "Text__find", "Text__find_from", "Text__find_byte", "Text__count_byte",
             "Text__rfind", "Text__contains", "Text__strip_prefix", "Text__strip_suffix", "Text__split",
             "Text__lines", "Text__repeat", "Text__replace_first", "Text__replace_all",
-            "Bytes__filled", "Bytes__zeroed", "Bytes__write_u32_le", "join_text"
+            "Bytes__filled", "Bytes__zeroed", "Bytes__to_hex", "Bytes__write_u32_le", "join_text"
         ]
     }
     if mod_key == "std.os.path" {
@@ -869,7 +877,8 @@ pub pure fn std_shim_extern_fns_for_mod(mod_key Text) List[Text] {
     if mod_key == "std.crypto" {
         return [
             "CryptoError__message", "crypto__random_bytes", "crypto__crypto_bytes_to_hex",
-            "crypto__ct_eq", "crypto__crypto_sha256_bytes", "crypto__crypto_sha256_hex"
+            "crypto__ct_eq", "crypto__crypto_sha256_bytes", "crypto__crypto_sha256_hex",
+            "crypto__bytes_to_hex", "crypto__sha256_bytes", "crypto__sha256_hex"
         ]
     }
     []

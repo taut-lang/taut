@@ -231,7 +231,12 @@ impl VerifyFineCache {
     ) PolicyWorkspaceCheckOutcome
         ensures result.files_checked >= 0
     {
-        let norm_dir = loader.PathUtil.normalize(dir)
+        let norm_raw = loader.PathUtil.normalize(dir)
+        let norm_dir = if norm_raw.starts_with("/") {
+            norm_raw
+        } else {
+            loader.PathUtil.normalize(loader.PathUtil.join(env.Env.cwd(), norm_raw))
+        }
         var agg_stats = VerifyFineCacheStats.empty(false, "target=any")
         var agg_prof = VerifyProfileReport.empty(norm_dir, "target=any", false)
         let man = match loader.ManifestParser.load_dir(norm_dir) {

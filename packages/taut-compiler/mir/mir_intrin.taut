@@ -696,7 +696,8 @@ impl MirModule {
                     && t0.is_float32() == rty.is_float32()
             }
             MirIntrinKind.MiListDataPtr => {
-                ins.cow_guard == MirCowGuard.CgNone && t0.kind.tag() == MirTypeKind.MtList.tag()
+                ins.cow_guard == MirCowGuard.CgNone
+                    && (t0.kind.tag() == MirTypeKind.MtList.tag() || t0.kind.tag() == MirTypeKind.MtBytes.tag())
                     && mir_intrin_is_raw_ptr(rty)
             }
         }

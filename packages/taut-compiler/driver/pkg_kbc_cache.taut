@@ -202,7 +202,8 @@ impl PkgKbcCache {
         pkg_src_sha Text,
         dep_ifaces_sha Text,
         embed_sha Text,
-        simd_ext int
+        simd_ext int,
+        tpkg_mode Text
     ) Text {
         let vmeta_key = crypto.crypto_sha256_hex(
             StoreKeyBuilder.verify_meta_payload(
@@ -212,7 +213,8 @@ impl PkgKbcCache {
         )
         let eff_opt = if is_entry { opt_level } else { spec.OptLevel.OptO2 }
         let eff_test = is_entry && is_test_mode
-        let mode_lbl = if simd_ext > 0 { "kbc-se" ++ text.from_int(simd_ext) } else { "kbc" }
+        let base_lbl = if simd_ext > 0 { "kbc-se" ++ text.from_int(simd_ext) } else { "kbc" }
+        let mode_lbl = if tpkg_mode.is_empty() { base_lbl } else { base_lbl ++ "|" ++ tpkg_mode }
         crypto.crypto_sha256_hex(
             StoreKeyBuilder.codegen_obj_payload(
                 PKG_KBC_CACHE_SCHEMA,
@@ -350,7 +352,8 @@ impl PkgKbcCache {
         is_test_mode bool,
         strict_overflow bool,
         cache_dir Text,
-        simd_ext int
+        simd_ext int,
+        tpkg_mode Text
     ) Result[Option[PkgUnitOutcome], Text]
         ensures match result { Ok(_) => pkg.mod_key.len() > 0, Err(_) => true }
     {
@@ -361,7 +364,7 @@ impl PkgKbcCache {
         let embed_sha = VerifyFineCache.embed_lens_digest(pkg.embeds)
         let key = PkgKbcCache.pkg_kbc_cache_key(
             pkg.mod_key, target, ptr_bits, opt_level, backend_label, is_lib_mode, pkg.is_entry,
-            is_test_mode, strict_overflow, pkg_src_sha, upstream_ifaces_sha, embed_sha, simd_ext
+            is_test_mode, strict_overflow, pkg_src_sha, upstream_ifaces_sha, embed_sha, simd_ext, tpkg_mode
         )
         var corrupt = false
         if !cache_dir.is_empty() {
@@ -566,12 +569,7 @@ impl PkgKbcCache {
         if pkg_dir.len() == 0 {
             return Err("empty package directory")
         }
-        let preloaded = TautPkgStdManager.try_preload_std_for_loader(pkg_dir, opts.std_override, opts)
-        let proj = if preloaded.len() > 0 {
-            loader.ProjectLoader.load_project_with_preloaded_std(pkg_dir, opts.std_override, include_tests, preloaded)
-        } else {
-            loader.ProjectLoader.load_project(pkg_dir, opts.std_override, include_tests)
-        }
+        let proj = TautPkgStdManager.load_project_for_entry_with_tautpkg(pkg_dir, entry_file, opts, include_tests)
         if !proj.is_ok() {
             let eb = text.TextBuilder.new()
             var ei = 0
@@ -582,7 +580,8 @@ impl PkgKbcCache {
             }
             return Err(eb.finish())
         }
-        let entry_mod_key = proj.manifest.name.replace_all("-", "_")
+        let root_mod_key = proj.manifest.name.replace_all("-", "_")
+        let entry_mod_key = ws_resolve_entry_mod_key(proj, pkg_dir, entry_file)
         var inlined_mod_keys List[Text] = []
         var mod_indices List[int] = []
         var sym_tbl = WsSymTable.new()
@@ -631,6 +630,7 @@ impl PkgKbcCache {
             }
             return Ok((None, None))
         }
+        sym_tbl.propagate_pub_reexports(proj, inlined_mod_keys, root_mod_key)
 
         let norm_entry_file = if entry_file.is_empty() { "" } else { loader.PathUtil.normalize(entry_file) }
         let fn_mods = VerifyFineCache.collect_fn_modules_from_project(proj)
@@ -669,6 +669,8 @@ impl PkgKbcCache {
                         let mk = imp.module_key
                         let eff_mk = if ws_text_list_has(inlined_mod_keys, mk) {
                             mk
+                        } else if ws_text_list_has(inlined_mod_keys, root_mod_key ++ "." ++ mk) {
+                            root_mod_key ++ "." ++ mk
                         } else if ws_text_list_has(inlined_mod_keys, entry_mod_key ++ "." ++ mk) {
                             entry_mod_key ++ "." ++ mk
                         } else { "" }
@@ -707,9 +709,13 @@ impl PkgKbcCache {
                         }
                         ii = d_inc(ii)
                     }
-                    let strip_main = !is_entry
-                        || (!extra_entry_tail.is_empty())
-                        || (!norm_entry_file.is_empty() && loader.PathUtil.normalize(lf.path) != norm_entry_file)
+                    let strip_main = if !extra_entry_tail.is_empty() {
+                        true
+                    } else if !norm_entry_file.is_empty() {
+                        !ws_same_file_path(lf.path, norm_entry_file)
+                    } else {
+                        !is_entry
+                    }
                     let rewritten = rewrite_inlined_file_ast_aware_indexed(
                         lm.key, lf, qts, sym_tbl, strip_main
                     )?
@@ -896,7 +902,10 @@ impl PkgKbcCache {
             let clauses_ok = spec.verify_gate_all_clauses_proved(
                 summary.ok, summary.clauses_refuted.raw(), summary.clauses_unsupported.raw()
             )
-            if !clauses_ok || !summary.all_clauses_proved()
+            let lean_cert = !clauses_ok && verify_report_certified_by_lean_pins(in_path, parsed, rep)
+            if lean_cert {
+                summary = clear_summary_for_lean_cert(summary)
+            } else if !clauses_ok || !summary.all_clauses_proved()
                 || !spec.verify_gate_fail_closed(summary.ok)
                 || !spec.verify_gate_allows_emit(clauses_ok, false) {
                 return Err("FAIL-CLOSED verification gate rejected `" ++ mod_name ++ "`:\n" ++ summary.format_human())
@@ -978,10 +987,16 @@ impl PkgKbcCache {
                 StoreKeyBuilder.canonical_dep_digest_input(dep_k_list, dep_v_list)
             )
 
+            let tpkg_mode = if opts.no_tautpkg {
+                "notpkg"
+            } else {
+                let td = TautPkgStdManager.resolve_tautpkg_dir(opts)
+                if td.is_empty() { "notpkg" } else { "tpkg:" ++ td }
+            }
             let uo_opt = PkgKbcCache.compile_or_load_pkg_unit(
                 cur_pkg, cur_stubs, upstream_externs, cur_dep_sha,
                 target, ptr_bits, opts.opt_level, opts.backend.label(),
-                false, include_tests, opts.strict_overflow, kbc_cache_dir, simd_ext
+                false, include_tests, opts.strict_overflow, kbc_cache_dir, simd_ext, tpkg_mode
             )?
             match uo_opt {
                 None => { return Ok((None, None)) }
@@ -1137,7 +1152,7 @@ impl PkgKbcCache {
                     )
                     let fetched_test_obj = ObjCowCache.try_fetch_obj(bopts, test_obj_key, obj_path)
                     if fetched_test_obj.is_none() {
-                        var kova_args List[Text] = ["compile", kbc_path, target, obj_path]
+                        var kova_args List[Text] = ["compile", kbc_path, LibArtifactLinker.kova_compile_target(target), obj_path]
                         let oflag = bopts.opt_level.kova_flag()
                         if !oflag.is_empty() { kova_args.push(oflag) }
                         if bopts.debug_info { kova_args.push("-g") }
@@ -1201,6 +1216,21 @@ impl PkgKbcCache {
             }
         }
         bopts.out_path = harness_bin_path
+        var pre_embs List[PreloadedEmbed] = []
+        var pei = 0
+        while pei < bp.embeds.len()
+            invariant pei >= 0
+        {
+            let eb = bp.embeds[pei]
+            pre_embs.push(PreloadedEmbed {
+                const_name = eb.const_name
+                rel_path = eb.rel_path
+                bytes = eb.bytes
+                section_name = eb.section_name
+            })
+            pei = d_inc(pei)
+        }
+        bopts.preloaded_embeds = pre_embs
         let build_res = CompilerPipeline.compile_file_to_native(harness_src_path, bopts)
         let art = match build_res {
             Ok(a) => a

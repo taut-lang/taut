@@ -38,10 +38,10 @@ impl ReceiptPropertyBuilder {
             ci = d_inc(ci)
         }
         var fs_idx = taut_verify_pure.StrIndex.with_capacity(rep.hir.fn_safety.len())
-        var fsi = 0
-        while fsi < rep.hir.fn_safety.len() {
+        var fsi = rep.hir.fn_safety.len()
+        while fsi > 0 {
+            fsi = fsi - 1
             fs_idx.insert_if_absent(rep.hir.fn_safety[fsi].fn_name, fsi)
-            fsi = d_inc(fsi)
         }
         let fr_sk = if lean_ok { taut_kernel.PropertySolverKind.Lean4 } else { taut_kernel.PropertySolverKind.L0Interval }
         var fi = 0
@@ -294,12 +294,24 @@ pure fn push_uniq_prop_idx(
     dst.push(e)
 }
 
+pure fn cov_bare_fn_name(sname Text) Text {
+    match sname.rfind(".") {
+        Some(pos) => {
+            let nxt = d_inc(pos)
+            if nxt >= 0 && nxt <= sname.len() { sname[nxt..sname.len()] } else { sname }
+        }
+        None => sname
+    }
+}
+
 /// O(N) precomputed hash index over `VerifyReport` + `PropertyEndpoint`s so per-function
 /// proof-coverage classification runs in O(1) per function instead of O(N^2) on large packages.
 pub record CovVerifyIdx {
     pub bad_sf_ep_idx   taut_verify_pure.StrIndex
     pub best_spec_idx   taut_verify_pure.StrIndex
     pub fn_safety_idx   taut_verify_pure.StrIndex
+    pub dup_fn_names    taut_verify_pure.StrIndex
+    pub dup_bare_names  taut_verify_pure.StrIndex
     pub effect_idx      taut_verify_pure.StrIndex
     pub priv_elig_q     taut_verify_pure.StrIndex
     pub priv_rec_q      taut_verify_pure.StrIndex
@@ -332,10 +344,24 @@ impl CovVerifyIdx {
             ei = d_inc(ei)
         }
         var fs_idx = taut_verify_pure.StrIndex.with_capacity(rep.hir.fn_safety.len())
-        var fsi = 0
-        while fsi < rep.hir.fn_safety.len() {
-            fs_idx.insert_if_absent(rep.hir.fn_safety[fsi].fn_name, fsi)
-            fsi = d_inc(fsi)
+        var dup_fns = taut_verify_pure.StrIndex.with_capacity(16)
+        var bare_seen = taut_verify_pure.StrIndex.with_capacity(rep.hir.fn_safety.len())
+        var dup_bares = taut_verify_pure.StrIndex.with_capacity(16)
+        var fsi = rep.hir.fn_safety.len()
+        while fsi > 0 {
+            fsi = fsi - 1
+            let sname = rep.hir.fn_safety[fsi].fn_name
+            if fs_idx.get(sname) >= 0 {
+                dup_fns.insert_if_absent(sname, 1)
+            } else {
+                fs_idx.insert_if_absent(sname, fsi)
+            }
+            let bname = cov_bare_fn_name(sname)
+            if bare_seen.get(bname) >= 0 {
+                dup_bares.insert_if_absent(bname, 1)
+            } else {
+                bare_seen.insert_if_absent(bname, 1)
+            }
         }
         var ef_idx = taut_verify_pure.StrIndex.with_capacity(rep.hir.effects.len())
         var efi = 0
@@ -386,6 +412,8 @@ impl CovVerifyIdx {
             bad_sf_ep_idx = bad_sf
             best_spec_idx = best_sp
             fn_safety_idx = fs_idx
+            dup_fn_names = dup_fns
+            dup_bare_names = dup_bares
             effect_idx = ef_idx
             priv_elig_q = peq
             priv_rec_q = prq
@@ -402,6 +430,7 @@ impl CovVerifyIdx {
         rep taut_verify_pure.VerifyReport,
         key Text,
         match_exact bool,
+        allow_line_zero bool,
         lo int,
         hi int,
         inout ok_cl int,
@@ -418,7 +447,7 @@ impl CovVerifyIdx {
         let lim = rep.clause_outcomes.len()
         while cur >= 0 && cur < lim && cur < self.clause_next.len() && steps < lim {
             let co = rep.clause_outcomes[cur]
-            if match_exact || (co.line >= lo && co.line <= hi) || co.line == 0 {
+            if match_exact || (co.line >= lo && co.line <= hi) || (allow_line_zero && co.line == 0) {
                 if co.status.tag() != taut_verify_pure.ClauseStatus.Proved.tag() {
                     bad_cl = d_inc(bad_cl)
                     if co.status.tag() == taut_verify_pure.ClauseStatus.Refuted.tag() {
@@ -463,10 +492,12 @@ impl CovVerifyIdx {
     ) FnVerifyStatus {
         var ok_cl = 0; var bad_cl = 0; var refuted_cl = 0; var unsup_cl = 0
         let lo = d_add(start_ln, off); let hi = d_add(end_ln, off)
-        let qn_is_qual = qn.contains(".")
-        self.scan_clause_bucket(rep, qn, qn_is_qual, lo, hi, ok_cl, bad_cl, refuted_cl, unsup_cl)
+        let is_dup_qn = self.dup_fn_names.get(qn) >= 0
+        let qn_is_qual = qn.contains(".") && !is_dup_qn
+        self.scan_clause_bucket(rep, qn, qn_is_qual, !is_dup_qn, lo, hi, ok_cl, bad_cl, refuted_cl, unsup_cl)
         if bare != qn {
-            self.scan_clause_bucket(rep, bare, false, lo, hi, ok_cl, bad_cl, refuted_cl, unsup_cl)
+            let is_dup_bare = self.dup_bare_names.get(bare) >= 0
+            self.scan_clause_bucket(rep, bare, false, !is_dup_bare, lo, hi, ok_cl, bad_cl, refuted_cl, unsup_cl)
         }
         let fsi = self.fn_safety_idx.get(qn)
         let fs_bad = if fsi >= 0 && fsi < rep.hir.fn_safety.len() {
@@ -474,7 +505,7 @@ impl CovVerifyIdx {
         } else {
             false
         }
-        var has_diag = self.bad_sf_ep_idx.get(qn) >= 0 || fs_bad
+        var has_diag = (!is_dup_qn && self.bad_sf_ep_idx.get(qn) >= 0) || fs_bad
         var has_refuted_diag = false
         var has_hard_safety_diag = false
         var has_non_bounds_diag = false

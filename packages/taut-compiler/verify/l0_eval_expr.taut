@@ -187,7 +187,7 @@ impl L0Verifier {
                 } else {
                     false
                 }
-                var res_iv = self.eval_binop_with_nz(en.bin_op, a, b, div_nz, en.span)
+                var res_iv = self.eval_binop_shl_or_nz(arena, eid, en, a, b, div_nz, types)
                 if en.bin_op.tag() == syntax.BinOpKind.BinDiv.tag() && !self.in_wrapping && !res_iv.empty
                     && b.is_point() && b.lo > 0 && env.ext.lin_le_facts.len() > 0 {
                     match expr_to_lin(arena, en.lhs, env, None, false, 0) {
@@ -277,6 +277,10 @@ impl L0Verifier {
                         if ln.kind.tag() == syntax.ExprKind.ExIdent.tag() && !env.has_binding_name(ln.text) {
                             match eval_scalar_assoc_const_interval(ln.text, en.text, self.ptr_width_bits) {
                                 Some(sc_iv) => { return sc_iv }
+                                None => {}
+                            }
+                            match self.eval_assoc_const_or_enum_count_l0(arena, ln.text, en.text, env, types, depth) {
+                                Some(ac_iv) => { return ac_iv }
                                 None => {}
                             }
                         }
@@ -467,7 +471,10 @@ impl L0Verifier {
                 elem_iv
             }
             ExCast => {
-                let inner = self.eval_expr(arena, en.lhs, env, types, v_inc(depth))
+                var inner = self.eval_expr(arena, en.lhs, env, types, v_inc(depth))
+                if self.expr_is_bool_typed(arena, en.lhs, types) {
+                    inner = inner.intersect(Interval.range(0, 1))
+                }
                 let tty = types.get(self.resolve_param_ty(arena, en.ty, types))
                 let target_iv = self.initial_interval_for_ty(tty, types)
                 if en.text == ".as!" {
@@ -1210,7 +1217,8 @@ impl L0Verifier {
                 self.record_or_taint_float_site(arena, eid, env, types)
                 Interval.top()
             }
-            ExBool | ExStr | ExCStr | ExByteStr | ExBreak | ExContinue => Interval.top()
+            ExBool => Interval.point(if en.text == "true" { 1 } else { 0 })
+            ExStr | ExCStr | ExByteStr | ExBreak | ExContinue => Interval.top()
             ExTry => self.eval_try_expr_l0(arena, eid, en, env, types, depth)
             ExTupleIdx => {
                 if en.lhs.is_some() {

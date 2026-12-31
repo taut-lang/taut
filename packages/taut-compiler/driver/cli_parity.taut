@@ -338,7 +338,10 @@ impl PinManifestAuditor {
             if did > 0 && did <= arena.decls.len() {
                 let d = arena.decls[did - 1]
                 if d.kind.tag() == syntax.DeclKind.DkFn.tag() && d.name == fn_name {
-                    return PinManifestAuditor.extract_verify_lean_str(arena, d.attrs)
+                    match PinManifestAuditor.extract_verify_lean_str(arena, d.attrs) {
+                        Some(p) => { return Some(p) }
+                        None => {}
+                    }
                 }
                 if d.kind.tag() == syntax.DeclKind.DkImpl.tag() {
                     var mi = 0
@@ -349,7 +352,10 @@ impl PinManifestAuditor {
                             let qn_dot = if !d.name.is_empty() { d.name ++ "." ++ md.name } else { md.name }
                             let qn_col = if !d.name.is_empty() { d.name ++ "::" ++ md.name } else { md.name }
                             if md.name == fn_name || qn_dot == fn_name || qn_col == fn_name {
-                                return PinManifestAuditor.extract_verify_lean_str(arena, md.attrs)
+                                match PinManifestAuditor.extract_verify_lean_str(arena, md.attrs) {
+                                    Some(p) => { return Some(p) }
+                                    None => {}
+                                }
                             }
                         }
                         mi = d_inc(mi)

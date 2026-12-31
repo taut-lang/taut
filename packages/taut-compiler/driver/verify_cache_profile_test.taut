@@ -410,7 +410,7 @@ fn test_step2c_fine_grained_fn_invalidation_and_negative_controls() {
     while fi < fn_files.len() {
         let ffp = loader.PathUtil.join(fns_dir, fn_files[fi])
         if fs.is_file(ffp) {
-            assert fs.write(ffp, "{\"schema\":\"taut-fn-verify-cache-v3\",\"tampered\":true}").is_ok()
+            assert fs.write(ffp, "{\"schema\":\"taut-fn-verify-cache-v4\",\"tampered\":true}").is_ok()
         }
         fi = d_inc(fi)
     }

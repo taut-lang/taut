@@ -170,15 +170,23 @@ impl ProjectLoader {
             }
         }
 
-        // 6. Local submodule relative to current dir or package root
+        // 6. Local submodule relative to current dir (subdir first) or package root (`<root>/<mod>`),
+        //    never letting a sibling `<current_dir>/<mod>.taut` shadow a sibling directory package `<root>/<mod>/`!
         let rel_local = module_key.replace_all(".", "/")
-        let r_cur = ProjectLoader.probe_module_path(current_dir, rel_local, DepOrigin.OriginLocal)
-        if r_cur.found {
-            return r_cur
+        let cur_sub_dir = PathUtil.join(current_dir, rel_local)
+        if fs.is_dir(cur_sub_dir) {
+            let r_cur_dir = ProjectLoader.probe_module_path(current_dir, rel_local, DepOrigin.OriginLocal)
+            if r_cur_dir.found && r_cur_dir.is_dir {
+                return r_cur_dir
+            }
         }
         let r_root = ProjectLoader.probe_module_path(manifest.root_dir, rel_local, DepOrigin.OriginLocal)
         if r_root.found {
             return r_root
+        }
+        let r_cur = ProjectLoader.probe_module_path(current_dir, rel_local, DepOrigin.OriginLocal)
+        if r_cur.found && (r_cur.is_dir || PathUtil.parent_dir(r_cur.path) != PathUtil.normalize(current_dir)) {
+            return r_cur
         }
         ResolvedTarget.missing()
     }
@@ -546,13 +554,22 @@ impl ProjectLoader {
             return ResolvedTarget.missing()
         }
         let r_mod = ProjectLoader.resolve_module(mod_manifest, std_root, current_dir, module_key)
-        if r_mod.found {
+        if r_mod.found && r_mod.origin.tag() != DepOrigin.OriginPathDep.tag() {
             return r_mod
         }
         if mod_manifest.root_dir != manifest.root_dir {
             let r_root = ProjectLoader.resolve_module(manifest, std_root, current_dir, module_key)
-            if r_root.found {
+            if r_root.found && r_root.origin.tag() != DepOrigin.OriginLocal.tag() {
                 return r_root
+            }
+        }
+        if r_mod.found {
+            return r_mod
+        }
+        if mod_manifest.root_dir != manifest.root_dir {
+            let r_root_any = ProjectLoader.resolve_module(manifest, std_root, current_dir, module_key)
+            if r_root_any.found {
+                return r_root_any
             }
         }
         let dot_pos = module_key.find(".") ?? module_key.len()
@@ -775,54 +792,10 @@ impl ProjectLoader {
         out
     }
 
-    /// Loads an entire Taut project (or `[workspace]`) rooted at `root_dir`:
-    ///   - Parses `taut.toml`, expands `[workspace] members` fail-closed, validates `[dependencies]` DAG, & discovers `std/`
-    ///   - Discovers local & workspace member modules + transitive imports (`std.*`, workspace, path/git deps)
-    ///   - Rejects unresolved required imports, missing/cyclic dependencies, conflicting module keys, and budget exhaustion fail-closed
-    ///   - Parses every `.taut` file via `taut_compiler.syntax`
-    ///   - Computes deterministic topological compile order with fail-closed `E0102` cycle detection
-    pub fn load_project(root_dir Text, std_override Text, include_tests bool) LoadedProject
-        ensures result.modules.len() <= 512
-    {
-        ProjectLoader.load_project_with_entry_and_std(root_dir, "", std_override, include_tests, [])
-    }
-
-    /// Loads a project reusing pre-verified binary `.tautpkg` descriptors for `OriginStd` modules
-    /// (zero reading/lexing/parsing of precompiled `std/*/*.taut` source files!).
-    pub fn load_project_with_preloaded_std(
-        root_dir Text,
-        std_override Text,
-        include_tests bool,
-        preloaded_std List[PreloadedStdMod]
-    ) LoadedProject
-        ensures result.modules.len() <= 512
-    {
-        ProjectLoader.load_project_with_entry_and_std(root_dir, "", std_override, include_tests, preloaded_std)
-    }
-
-    /// Loads a standalone `.taut` entry file (e.g. `examples/gpu/linear_relu.taut`) rooted under
-    /// an enclosing `[workspace]`, seeding ONLY `entry_file` (never sibling files) while resolving
-    /// all transitive workspace-member, dependency, and `std.*` imports.
-    pub fn load_single_file_project(entry_file Text, std_override Text) LoadedProject
-        ensures result.modules.len() <= 512
-    {
-        ProjectLoader.load_project_with_entry_and_std(entry_file, entry_file, std_override, false, [])
-    }
-
-    pure fn find_preloaded_std(preloaded List[PreloadedStdMod], mkey Text) Option[PreloadedStdMod] {
-        var i = 0
-        while i < preloaded.len() {
-            if preloaded[i].key == mkey {
-                return Some(preloaded[i])
-            }
-            i = sat_inc(i)
-        }
-        None
-    }
-
-    fn load_project_with_entry_and_std(
+    fn load_project_with_entry_and_std_ext(
         root_dir Text,
         single_entry_file Text,
+        filter_entry_test_file Text,
         std_override Text,
         include_tests bool,
         preloaded_std List[PreloadedStdMod]
@@ -1060,6 +1033,14 @@ impl ProjectLoader {
             }
             let tfiles = if fs.is_file(mdir) {
                 [mdir]
+            } else if include_tests && is_local && !filter_entry_test_file.is_empty() {
+                var filtered_tf = ProjectLoader.list_module_taut_files(mdir, false)
+                let abs_mdir = ManifestParser.resolve_abs_dir(mdir, env.Env.cwd())
+                let abs_ef = ManifestParser.resolve_abs_dir(filter_entry_test_file, env.Env.cwd())
+                if PathUtil.parent_dir(abs_ef) == abs_mdir && fs.is_file(filter_entry_test_file) {
+                    filtered_tf.push(PathUtil.normalize(filter_entry_test_file))
+                }
+                PathUtil.sort_unique(filtered_tf)
             } else {
                 ProjectLoader.list_module_taut_files(mdir, include_tests && is_local)
             }

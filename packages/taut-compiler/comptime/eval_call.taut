@@ -522,7 +522,8 @@ impl ComptimeEvaluator {
                     }
                 } else if rn.kind.tag() == syntax.ExprKind.ExField.tag()
                     && (rn.text == "TextBuilder" || self.ctx.lookup_enum(rn.text).is_some()
-                    || self.ctx.lookup_record(rn.text).is_some()) {
+                    || self.ctx.lookup_record(rn.text).is_some()
+                    || self.ctx.has_type_alias(rn.text)) {
                     let qbase = self.ctx.expr_to_str(rn.lhs)
                     let qroot = match qbase.find(".") {
                         Some(dot) => qbase[0..dot]
@@ -709,6 +710,15 @@ impl ComptimeEvaluator {
                     }
                 }
                 Ok(None) => {}
+            }
+            // Auto-synthesized nominal `type T = Base` constructors (`T.from(v)` / `T.try_from(v)`).
+            if self.ctx.has_type_alias(tname) && vals.len() == 1 {
+                if method == "from" {
+                    return CtFlow.ok(vals[0])
+                }
+                if method == "try_from" {
+                    return CtFlow.ok(self.heap.alloc_enum_in_pkg("", "Result", "Ok", [vals[0]]))
+                }
             }
         }
 

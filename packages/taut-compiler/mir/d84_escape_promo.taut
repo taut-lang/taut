@@ -597,6 +597,16 @@ impl AstLowerer {
     /// Lowers free-function `len(xs)` for `List`, `Bytes`, and `Text`.
     pure fn lower_len_builtin(inout self, av MirValId) MirValId {
         let aty = self.val_type(av)
+        if aty.name.match("Span" | "MutSpan") {
+            let len_ty = MirType.usize_ty(self.ptr_bits)
+            let len_v = self.fresh_val(len_ty)
+            var fg = MirInst.make(len_v, MirOpKind.OpFieldGet, len_ty)
+            fg.a0 = av
+            fg.imm_int = 1
+            fg.imm_str = "__len"
+            self.emit_inst(fg)
+            return self.coerce_mir_int(len_v, MirType.int64())
+        }
         let op = match aty.kind {
             MirTypeKind.MtBytes => MirOpKind.OpBytesLen
             MirTypeKind.MtText => MirOpKind.OpTextLen

@@ -633,9 +633,11 @@ impl CompilerPipeline {
                 summary.ok, summary.clauses_refuted.raw(), summary.clauses_unsupported.raw()
             )
             let lean_cert = !clauses_ok && verify_report_certified_by_lean_pins(in_path, parsed, rep)
-            if !lean_cert && (!clauses_ok || !summary.all_clauses_proved()
+            if lean_cert {
+                summary = clear_summary_for_lean_cert(summary)
+            } else if !clauses_ok || !summary.all_clauses_proved()
                 || !spec.verify_gate_fail_closed(summary.ok)
-                || !spec.verify_gate_allows_emit(clauses_ok, false)) {
+                || !spec.verify_gate_allows_emit(clauses_ok, false) {
                 return Err("FAIL-CLOSED verification gate rejected `" ++ mod_name ++ "`:\n" ++ summary.format_human())
             }
             hir = rep.hir
@@ -734,5 +736,16 @@ impl CompilerPipeline {
                 gate = gate, summary = summary,
                 expanded_src = expanded_src, parsed = parsed, has_report = has_report, report = rep
         })
+    }
+
+    pub fn bundle_source_with_local_imports_and_embeds(
+        entry_path Text
+    ) Result[(Text, List[mir.MirEmbedBlob]), Text]
+        ensures match result { Ok(_) => entry_path.len() > 0, Err(_) => true }
+    {
+        if entry_path.len() == 0 {
+            return Err("error[E0101]: empty entry path")
+        }
+        CompilerPipeline.bundle_source_with_local_imports_and_embeds_ext(entry_path, false)
     }
 }

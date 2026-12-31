@@ -304,7 +304,13 @@ pure fn d84_collect_free_vars_stmts(
                 if st.body.len() > 0 {
                     var inner_b = local_bound
                     if st.kind.tag() == syntax.StmtKind.StFor.tag() && !st.name.is_empty() {
-                        inner_b.push(st.name)
+                        match st.name.find(",") {
+                            Some(cp) => {
+                                if cp > 0 { inner_b.push(st.name[0..cp]) }
+                                if cp + 1 < st.name.len() { inner_b.push(st.name[cp + 1..st.name.len()]) }
+                            }
+                            None => { inner_b.push(st.name) }
+                        }
                     }
                     d84_collect_free_vars_stmts(arena, st.body, inner_b, out, nd)
                 }
@@ -842,7 +848,7 @@ pure fn kbc_emit_d84_inst(
                 let av = kbc_map_v(m2k, ins.args[ai].raw())
                 let at = kbc_map_v(m2k_ty, ins.args[ai].raw())
                 let amt = kbc_map_mty(m2k_mty, ins.args[ai].raw())
-                if ai == 0 {
+                if ai == 0 && ins.imm_int == 0 {
                     cargs.push(KbcEmitter.coerce_val_mir(fb, av, at, amt, K_TY_PTR))
                 } else {
                     cargs.push(av)

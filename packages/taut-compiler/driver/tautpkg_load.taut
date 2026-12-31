@@ -358,8 +358,9 @@ impl TautPkgStdManager {
             }
             ri = d_inc(ri)
         }
-        // `std.encoding.json` depends on `std.text` (`Text.contains`)
-        if ws_text_list_has(wanted, "std.encoding.json") && !ws_text_list_has(wanted, "std.text") {
+        // All non-`std.text` precompiled `.tautpkg` units externalize `Text__*`, `Bytes__filled`/`zeroed`/`write_u32_le`,
+        // and `join_text` into `std.text.o`, so always link `std.text` alongside any other precompiled std `.tautpkg`.
+        if wanted.len() > 0 && !ws_text_list_has(wanted, "std.text") {
             wanted.push("std.text")
         }
 
@@ -621,7 +622,25 @@ impl TautPkgStdManager {
     ) loader.LoadedProject
         ensures result.modules.len() >= 0
     {
+        TautPkgStdManager.load_project_for_entry_with_tautpkg(pkg_dir, "", opts, include_tests)
+    }
+
+    /// Loads a `taut.toml` project for an explicit entry file (isolating single-file `*_test.taut`
+    /// runs from unrelated sibling `*_test.taut` files) with preloaded `.tautpkg` `std/*` metadata.
+    pub fn load_project_for_entry_with_tautpkg(
+        pkg_dir Text,
+        entry_file Text,
+        opts CompileOptions,
+        include_tests bool
+    ) loader.LoadedProject
+        ensures result.modules.len() >= 0
+    {
         let preloaded = TautPkgStdManager.try_preload_std_for_loader(pkg_dir, opts.std_override, opts)
+        if !entry_file.is_empty() {
+            return loader.ProjectLoader.load_project_for_entry_with_preloaded_std(
+                pkg_dir, entry_file, opts.std_override, include_tests, preloaded
+            )
+        }
         if preloaded.len() > 0 {
             loader.ProjectLoader.load_project_with_preloaded_std(pkg_dir, opts.std_override, include_tests, preloaded)
         } else {
@@ -871,7 +890,7 @@ impl TautPkgStdManager {
         let ukbc_p = loader.PathUtil.join(work_dir, "std_rt_abi.kbc")
         let uobj_p = loader.PathUtil.join(work_dir, "std_rt_abi.o")
         if !fs.write_bytes(ukbc_p, clean_kbc).is_ok() { return Err("rt_abi write failed") }
-        var kargs List[Text] = ["compile", ukbc_p, policy.target_triple, uobj_p]
+        var kargs List[Text] = ["compile", ukbc_p, LibArtifactLinker.kova_compile_target(policy.target_triple), uobj_p]
         let oflag = policy.opt_level.kova_flag()
         if !oflag.is_empty() { kargs.push(oflag) }
         let kres = process.Process.spawn_capture(kova_bin, kargs)

@@ -780,7 +780,7 @@ impl PkgObjCache {
                     let ukbc_p = loader.PathUtil.join(work_dir, "pkg_unit_" ++ text.from_int(ui) ++ ".kbc")
                     let uobj_p = loader.PathUtil.join(work_dir, "pkg_unit_" ++ text.from_int(ui) ++ ".o")
                     if !fs.write_bytes(ukbc_p, u_kbc).is_ok() { return None }
-                    var kargs List[Text] = ["compile", ukbc_p, target, uobj_p]
+                    var kargs List[Text] = ["compile", ukbc_p, LibArtifactLinker.kova_compile_target(target), uobj_p]
                     if !oflag.is_empty() { kargs.push(oflag) }
                     if opts.debug_info { kargs.push("-g") }
                     var jlease = JobserverPool.acquire_build_slot_for_opts(opts, JobKind.JobKova)

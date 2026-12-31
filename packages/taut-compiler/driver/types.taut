@@ -276,6 +276,13 @@ impl BuildBackend {
 // Core Driver Configuration & Result Records
 // ============================================================================
 
+pub record PreloadedEmbed {
+    pub const_name   Text
+    pub rel_path     Text
+    pub bytes        Bytes
+    pub section_name Text
+}
+
 pub record CompileOptions {
     pub out_path              Text
     pub emit_kbc_path         Text
@@ -380,6 +387,7 @@ pub record CompileOptions {
     pub pbt_seed                   int
     pub tautpkg_dir                Text
     pub no_tautpkg                 bool
+    pub preloaded_embeds           List[PreloadedEmbed]
 }
 
 impl CompileOptions {
@@ -488,6 +496,7 @@ impl CompileOptions {
             pbt_seed = 42
             tautpkg_dir = ""
             no_tautpkg = false
+            preloaded_embeds = []
         }
     }
 
@@ -604,6 +613,7 @@ impl CompileOptions {
             pbt_seed = self.pbt_seed
             tautpkg_dir = self.tautpkg_dir
             no_tautpkg = self.no_tautpkg
+            preloaded_embeds = self.preloaded_embeds
         }
     }
 }

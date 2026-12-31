@@ -684,7 +684,10 @@ impl TestResultCache {
 
         match pkg_dir_opt {
             Some(pdir) => {
-                let proj = loader.ProjectLoader.load_project(pdir, opts.std_override, include_tests)
+                let entry_f = if is_dir_target { "" } else { canon }
+                let proj = loader.ProjectLoader.load_project_for_entry_with_preloaded_std(
+                    pdir, entry_f, opts.std_override, include_tests, []
+                )
                 if proj.is_ok() {
                     let root_toml = loader.PathUtil.join(pdir, "taut.toml")
                     if fs.is_file(root_toml) {

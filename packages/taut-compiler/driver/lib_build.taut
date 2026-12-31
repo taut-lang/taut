@@ -1252,6 +1252,8 @@ impl LibArtifactLinker {
                 if t.arch == "arm32" { return "thumbv7em" }
                 if t.arch == "xtensa" { return "xtensa" }
                 if t.arch == "wasm32" { return if t.os == "wasi" { "wasm32-wasi" } else { "wasm32" } }
+                if t.arch == "aarch64" && t.freestanding { return "aarch64-none" }
+                if t.arch == "x86_64" && t.freestanding { return "x86_64-none" }
                 if t.triple.match(
                     "aarch64-macos" | "x86_64-macos" | "aarch64-linux" | "x86_64-linux" | "x86_64-windows"
                 ) {
@@ -1261,5 +1263,24 @@ impl LibArtifactLinker {
             }
             Err(_) => trimmed
         }
+    }
+
+    /// Maps a normalized compiler target onto the exact Kova CLI target name (`kova compile <kbc> <target> <obj>`).
+    /// Preserves freestanding ELF64 ABI (`aarch64-none` -> `aarch64-linux`, `x86_64-none` -> `x86_64-linux`)
+    /// while allowing `@target(freestanding)` / `@target(os = "none")` to remain distinct in frontend/comptime.
+    pub pure fn kova_compile_target(target Text) Text
+        ensures target.len() == 0 => result.len() == 0
+    {
+        if target.len() == 0 {
+            return target
+        }
+        if target == "wasm32-wasi" { return "wasm32" }
+        if target.match("aarch64-none" | "aarch64-freestanding" | "aarch64-unknown-none" | "aarch64-unknown-none-elf") {
+            return "aarch64-linux"
+        }
+        if target.match("x86_64-none" | "x86_64-freestanding" | "x86_64-unknown-none" | "x86_64-unknown-none-elf") {
+            return "x86_64-linux"
+        }
+        target
     }
 }

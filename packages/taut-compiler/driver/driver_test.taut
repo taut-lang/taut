@@ -2829,3 +2829,46 @@ pub fn main() Result[int, Text] {
     let s_ghost = CompilerPipeline.check_source(bad_ghost, false)
     assert !s_ghost.ok && messages_contain(s_ghost.messages, "E0703")
 }
+
+@test
+fn test_tautc_next_v2_driver_gaps_ftdd() {
+    // 1. Kova freestanding target mapping (`aarch64-freestanding`, `x86_64-freestanding`, `riscv64-freestanding`)
+    assert LibArtifactLinker.kova_compile_target("aarch64-freestanding") == "aarch64-linux"
+    assert LibArtifactLinker.kova_compile_target("x86_64-freestanding") == "x86_64-linux"
+    assert LibArtifactLinker.kova_compile_target("riscv64-freestanding") == "riscv64-freestanding"
+
+    // 2. P1: Private symbol mangling preserves uppercase record start (`M__...`) so `Ident { ... }` parses!
+    let rec_m = ws_mangle_priv_sym("p9ir_core", "KirBlock")
+    assert rec_m.starts_with("M__") && rec_m.ends_with("__KirBlock")
+    let fn_m = ws_mangle_priv_sym("p9ir_core", "helper_fn")
+    assert fn_m.starts_with("__m_") && fn_m.ends_with("__helper_fn")
+
+    // 3. Bug F / Gantry #2: `impl` method name (`TranslateConfig.arm64`) must NOT shadow `import arch.arm64`!
+    let shadow_src = """
+import arch.arm64
+pub record TranslateConfig { pub bits int }
+impl TranslateConfig {
+    pub pure fn arm64() TranslateConfig { TranslateConfig { bits = 64 } }
+}
+pub pure fn use_it() int { TranslateConfig.arm64().bits }
+"""
+    let parsed_sh = match syntax.Parser.parse_source(shadow_src) {
+        Ok(p) => p
+        Err(_) => { assert false; return }
+    }
+    let bidx = collect_file_bound_names_index(parsed_sh.arena, parsed_sh.program)
+    assert bidx.get("arm64") < 0 && bidx.get("TranslateConfig") >= 0 && bidx.get("use_it") >= 0
+
+    // 4. Negative control: `@verify.checkfree` + `@verify.lean` function calling `panic()` MUST fail closed (`E0622`)!
+    let bad_panic = """
+import std.verify
+@verify.checkfree
+@verify.lean("proofs/lean4/NonExistent.lean#fake")
+pub fn bad_trap(x int) int {
+    panic("boom")
+    x
+}
+"""
+    let s_trap = CompilerPipeline.check_source(bad_panic, false)
+    assert !s_trap.ok && messages_contain(s_trap.messages, "E0622")
+}

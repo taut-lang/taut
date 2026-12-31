@@ -90,11 +90,18 @@ impl AstLowerer {
                 return Ok(if is_text { "Set__items_t" } else { "Set__items_i" })
             }
         }
+        match self.try_resolve_sync_method(recv_ty, method) {
+            Some(sf) => { return Ok(sf) }
+            None => {}
+        }
         self.find_method_func(recv_ty.name, method, 0)
     }
 
-    /// Refines `Map__get_{i,p,t}` / `Map__values_{i,p,t}` / `Set__items_{t,i}` call result `MirType`.
+    /// Refines `Map__get_{i,p,t}` / `Map__values_{i,p,t}` / `Set__items_{t,i}` / `Frozen` / `Channel` call result `MirType`.
     pure fn refine_map_call_result_ty(inout self, dst MirValId, recv_ty MirType, callee Text) {
+        if self.refine_sync_call_result_ty(dst, recv_ty, callee) {
+            return
+        }
         if recv_ty.name == "Set" && !recv_ty.elem_name.is_empty() {
             let idx_s = dst.raw()
             if idx_s >= 0 && idx_s < self.val_tys.len() && callee.match("Set__items_t" | "Set__items_i") {
@@ -143,26 +150,27 @@ impl AstLowerer {
                 if idx >= 0 && idx < self.arena.decls.len() {
                     let d = self.arena.decls[idx]
                     if d.kind.tag() == syntax.DeclKind.DkImport.tag() {
-                        if d.name == "std.os.io" && !shim_mod_skipped(skips, "std.os.io") { n_io = true }
-                        else if d.name == "std.os.args" && !shim_mod_skipped(skips, "std.os.args") { n_args = true }
-                        else if d.name == "std.os.env" && !shim_mod_skipped(skips, "std.os.env") { n_env = true }
-                        else if d.name == "std.os.fs" && !shim_mod_skipped(skips, "std.os.fs") { n_fs = true }
-                        else if d.name == "std.os.process" && !shim_mod_skipped(skips, "std.os.process") {
+                        let mod_p = mir_normalize_import_mod_path(d.name)
+                        if mod_p == "std.os.io" && !shim_mod_skipped(skips, "std.os.io") { n_io = true }
+                        else if mod_p == "std.os.args" && !shim_mod_skipped(skips, "std.os.args") { n_args = true }
+                        else if mod_p == "std.os.env" && !shim_mod_skipped(skips, "std.os.env") { n_env = true }
+                        else if mod_p == "std.os.fs" && !shim_mod_skipped(skips, "std.os.fs") { n_fs = true }
+                        else if mod_p == "std.os.process" && !shim_mod_skipped(skips, "std.os.process") {
                             n_proc = true
                         }
-                        else if d.name == "std.os.vmem" && !shim_mod_skipped(skips, "std.os.vmem") { n_vmem = true }
-                        else if d.name == "std.crypto" && !shim_mod_skipped(skips, "std.crypto") { n_cryp = true }
-                        else if d.name == "std.encoding.json" && !shim_mod_skipped(skips, "std.encoding.json") {
+                        else if mod_p == "std.os.vmem" && !shim_mod_skipped(skips, "std.os.vmem") { n_vmem = true }
+                        else if mod_p == "std.crypto" && !shim_mod_skipped(skips, "std.crypto") { n_cryp = true }
+                        else if mod_p == "std.encoding.json" && !shim_mod_skipped(skips, "std.encoding.json") {
                             n_json = true
                         }
-                        else if d.name == "std.time" && !shim_mod_skipped(skips, "std.time") { n_time = true }
-                        else if d.name == "std.sync" && !shim_mod_skipped(skips, "std.sync") { n_sync = true }
-                        else if d.name == "std.math" && !shim_mod_skipped(skips, "std.math") { n_math = true }
-                        else if d.name == "std.math.fft" && !shim_mod_skipped(skips, "std.math.fft") { n_fft = true }
-                        else if d.name == "std.random" && !shim_mod_skipped(skips, "std.random") { n_rand = true }
-                        else if d.name == "std.os.path" && !shim_mod_skipped(skips, "std.os.path") { n_path = true }
-                        else if d.name == "std.testing" && !shim_mod_skipped(skips, "std.testing") { n_test = true }
-                        else if (d.name == "std.collections" || d.name.starts_with("std.collections."))
+                        else if mod_p == "std.time" && !shim_mod_skipped(skips, "std.time") { n_time = true }
+                        else if mod_p == "std.sync" && !shim_mod_skipped(skips, "std.sync") { n_sync = true }
+                        else if mod_p == "std.math" && !shim_mod_skipped(skips, "std.math") { n_math = true }
+                        else if mod_p == "std.math.fft" && !shim_mod_skipped(skips, "std.math.fft") { n_fft = true }
+                        else if mod_p == "std.random" && !shim_mod_skipped(skips, "std.random") { n_rand = true }
+                        else if mod_p == "std.os.path" && !shim_mod_skipped(skips, "std.os.path") { n_path = true }
+                        else if mod_p == "std.testing" && !shim_mod_skipped(skips, "std.testing") { n_test = true }
+                        else if (mod_p == "std.collections" || mod_p.starts_with("std.collections."))
                             && !shim_mod_skipped(skips, "std.collections") {
                             n_coll = true
                         }
@@ -369,6 +377,35 @@ pure fn builtin_text_helpers_src() Text
         ++ "        }\n"
         ++ "        Ok(if neg { wrapping { 0 - acc } } else { acc })\n"
         ++ "    }\n"
+        ++ "    pub pure fn parse_float(self) Result[float, Text] {\n"
+        ++ "        let s = self.trim()\n"
+        ++ "        let n = s.len()\n"
+        ++ "        if n == 0 { return Err(\"invalid float\") }\n"
+        ++ "        var i = 0\n"
+        ++ "        let b0 = s.byte_at(0)\n"
+        ++ "        if b0 == 45 || b0 == 43 { i = 1 }\n"
+        ++ "        if i >= n { return Err(\"invalid float\") }\n"
+        ++ "        let rest = s.slice(i, n).to_ascii_lower()\n"
+        ++ "        if rest == \"inf\" || rest == \"infinity\" { return Ok(float.parse_lossy(s)) }\n"
+        ++ "        var has_dig = false\n"
+        ++ "        while i < n && s.byte_at(i) >= 48 && s.byte_at(i) <= 57 { has_dig = true; i = i + 1 }\n"
+        ++ "        if i < n && s.byte_at(i) == 46 {\n"
+        ++ "            i = i + 1\n"
+        ++ "            while i < n && s.byte_at(i) >= 48 && s.byte_at(i) <= 57 { has_dig = true; i = i + 1 }\n"
+        ++ "        }\n"
+        ++ "        if !has_dig { return Err(\"invalid float\") }\n"
+        ++ "        if i < n && (s.byte_at(i) == 101 || s.byte_at(i) == 69) {\n"
+        ++ "            i = i + 1\n"
+        ++ "            if i < n && (s.byte_at(i) == 43 || s.byte_at(i) == 45) { i = i + 1 }\n"
+        ++ "            var has_exp = false\n"
+        ++ "            while i < n && s.byte_at(i) >= 48 && s.byte_at(i) <= 57 { has_exp = true; i = i + 1 }\n"
+        ++ "            if !has_exp { return Err(\"invalid float\") }\n"
+        ++ "        }\n"
+        ++ "        if i != n { return Err(\"invalid float\") }\n"
+        ++ "        let v = float.parse_lossy(s)\n"
+        ++ "        if v.is_nan() { return Err(\"invalid float\") }\n"
+        ++ "        Ok(v)\n"
+        ++ "    }\n"
         ++ "    pub pure fn find(self, needle Text) Option[int] {\n"
         ++ "        let nlen = needle.len()\n"
         ++ "        if nlen == 0 { return Some(0) }\n"
@@ -527,6 +564,16 @@ pure fn builtin_text_helpers_src() Text
         ++ "        out\n"
         ++ "    }\n"
         ++ "    pub pure fn zeroed(n int) Bytes { Bytes.filled(n, 0) }\n"
+        ++ "    pub pure fn to_hex(self) Text {\n"
+        ++ "        let n = self.len(); let tb = text.TextBuilder.new(); var i = 0\n"
+        ++ "        while i < n {\n"
+        ++ "            let b = self.get(i).as(int); let hi = (b >> 4) & 15; let lo = b & 15\n"
+        ++ "            tb.push_byte(if hi < 10 { 48 + hi } else { 87 + hi })\n"
+        ++ "            tb.push_byte(if lo < 10 { 48 + lo } else { 87 + lo })\n"
+        ++ "            i = i + 1\n"
+        ++ "        }\n"
+        ++ "        tb.finish()\n"
+        ++ "    }\n"
         ++ "    pub pure fn write_u32_le(inout self, off int, val u32) {\n"
         ++ "        if off < 0 || self.len() < 4 || off > self.len() - 4 { return }\n"
         ++ "        let v = val.as(int)\n"
@@ -547,140 +594,6 @@ pure fn builtin_text_helpers_src() Text
         ++ "        i = i + 1\n"
         ++ "    }\n"
         ++ "    b.finish()\n"
-        ++ "}\n"
-    )
-    b.finish()
-}
-
-pure fn std_shim_io_src() Text {
-    "impl io {\n"
-        ++ "    pub fn print(s Text) { discard __mir_os_write_fd(1, s) }\n"
-        ++ "    pub fn println(s Text) { discard __mir_os_write_fd(1, s); discard __mir_os_write_fd(1, \"\\n\") }\n"
-        ++ "    pub fn eprint(s Text) { discard __mir_os_write_fd(2, s) }\n"
-        ++ "    pub fn eprintln(s Text) { discard __mir_os_write_fd(2, s); discard __mir_os_write_fd(2, \"\\n\") }\n"
-        ++ "}\n"
-}
-
-pure fn std_shim_args_src() Text {
-    let b = text.TextBuilder.new()
-    b.push(
-        "extern \"C\" {\n"
-        ++ "    fn __mir_os_argc() int\n"
-        ++ "    fn __mir_os_argv_at(idx int) Text\n"
-        ++ "}\n"
-        ++ "pub record CliArgs {\n"
-        ++ "    flags       List[Text]\n"
-        ++ "    opt_keys    List[Text]\n"
-        ++ "    opt_vals    List[Text]\n"
-        ++ "    pos         List[Text]\n"
-        ++ "}\n"
-    )
-    b.push(
-        "impl CliArgs {\n"
-        ++ "    pub pure fn has_flag(self, name Text) bool {\n"
-        ++ "        var i = 0\n"
-        ++ "        while i < len(self.flags) { if self.flags[i] == name { return true }; i = i + 1 }\n"
-        ++ "        false\n"
-        ++ "    }\n"
-        ++ "    pub pure fn positionals(self) List[Text] { self.pos }\n"
-        ++ "    pub pure fn get_opt(self, name Text) Option[Text] {\n"
-        ++ "        var i = 0\n"
-        ++ "        while i < len(self.opt_keys) && i < len(self.opt_vals) {\n"
-    )
-    b.push(
-        "            if self.opt_keys[i] == name { return Some(self.opt_vals[i]) }\n"
-        ++ "            i = i + 1\n"
-        ++ "        }\n"
-        ++ "        None\n"
-        ++ "    }\n"
-        ++ "    pub pure fn get_opt_or(self, name Text, def Text) Text { self.get_opt(name) ?? def }\n"
-        ++ "    pub pure fn get_int_opt(self, name Text, def int) Result[int, Text] {\n"
-        ++ "        match self.get_opt(name) {\n"
-        ++ "            None => Ok(def)\n"
-        ++ "            Some(s) => match s.parse_int() {\n"
-    )
-    b.push(
-        "                Ok(v) => Ok(v)\n"
-        ++ "                Err(_) => Err(\"invalid int option: \" ++ s)\n"
-        ++ "            }\n"
-        ++ "        }\n"
-        ++ "    }\n"
-        ++ "}\n"
-        ++ "pure fn __args_wants(name Text, vfs List[Text]) bool {\n"
-        ++ "    var i = 0\n"
-        ++ "    while i < len(vfs) { if vfs[i] == name { return true }; i = i + 1 }\n"
-        ++ "    false\n"
-    )
-    b.push(
-        "}\n"
-        ++ "impl args {\n"
-        ++ "    pub fn raw_args() List[Text] {\n"
-        ++ "        let n = __mir_os_argc()\n"
-        ++ "        var out List[Text] = []\n"
-        ++ "        var i = 0\n"
-        ++ "        while i < n { out.push(__mir_os_argv_at(i)); i = i + 1 }\n"
-        ++ "        out\n"
-        ++ "    }\n"
-        ++ "    pub fn program_args() List[Text] {\n"
-    )
-    b.push(
-        "        let n = __mir_os_argc()\n"
-        ++ "        var out List[Text] = []\n"
-        ++ "        var i = 1\n"
-        ++ "        while i < n { out.push(__mir_os_argv_at(i)); i = i + 1 }\n"
-        ++ "        out\n"
-        ++ "    }\n"
-        ++ "    pub fn parse_current(value_flags List[Text]) CliArgs {\n"
-        ++ "        args.parse_args(args.program_args(), value_flags)\n"
-        ++ "    }\n"
-        ++ "    pub pure fn parse_args(argv List[Text], value_flags List[Text]) CliArgs {\n"
-        ++ "        var flags List[Text] = []\n"
-        ++ "        var okeys List[Text] = []\n"
-        ++ "        var ovals List[Text] = []\n"
-    )
-    b.push(
-        "        var pos List[Text] = []\n"
-        ++ "        var only_pos = false\n"
-        ++ "        var i = 0\n"
-        ++ "        let n = len(argv)\n"
-        ++ "        while i < n {\n"
-        ++ "            let tok = argv[i]\n"
-        ++ "            if only_pos { pos.push(tok); i = i + 1; continue }\n"
-        ++ "            if tok == \"--\" { only_pos = true; i = i + 1; continue }\n"
-        ++ "            if tok.starts_with(\"--\") && tok.len() > 2 {\n"
-        ++ "                let body = tok.slice(2, tok.len())\n"
-    )
-    b.push(
-        "                match body.find(\"=\") {\n"
-        ++ "                    Some(eq) => {\n"
-        ++ "                        let k = body.slice(0, eq)\n"
-        ++ "                        let v = if eq + 1 < body.len() { body.slice(eq + 1, body.len()) } else { \"\" }\n"
-        ++ "                        flags.push(k); okeys.push(k); ovals.push(v)\n"
-        ++ "                    }\n"
-        ++ "                    None => {\n"
-        ++ "                        flags.push(body)\n"
-        ++ "                        if __args_wants(body, value_flags) && i + 1 < n {\n"
-        ++ "                            okeys.push(body); ovals.push(argv[i + 1]); i = i + 2; continue\n"
-    )
-    b.push(
-        "                        }\n"
-        ++ "                    }\n"
-        ++ "                }\n"
-        ++ "            } else if tok.starts_with(\"-\") && tok.len() > 1 {\n"
-        ++ "                let body = tok.slice(1, tok.len())\n"
-        ++ "                flags.push(body)\n"
-        ++ "                if __args_wants(body, value_flags) && i + 1 < n {\n"
-        ++ "                    okeys.push(body); ovals.push(argv[i + 1]); i = i + 2; continue\n"
-        ++ "                }\n"
-        ++ "            } else {\n"
-    )
-    b.push(
-        "                pos.push(tok)\n"
-        ++ "            }\n"
-        ++ "            i = i + 1\n"
-        ++ "        }\n"
-        ++ "        CliArgs { flags = flags, opt_keys = okeys, opt_vals = ovals, pos = pos }\n"
-        ++ "    }\n"
         ++ "}\n"
     )
     b.finish()
@@ -714,6 +627,10 @@ pure fn std_shim_fs_src() Text {
         ++ "    fn __mir_os_write_file_text(path Text, content Text) bool\n"
         ++ "    fn __mir_os_write_file_bytes(path Text, data Bytes) bool\n"
         ++ "    fn __mir_os_read_dir(path Text) List[Text]\n"
+        ++ "    fn __mir_os_open_fd(path Text, flags int, mode int) int\n"
+        ++ "    fn __mir_os_close_fd(fd int) int\n"
+        ++ "    fn __mir_os_write_fd_bytes(fd int, data Bytes) int\n"
+        ++ "    fn __mir_os_lstat_mode(path Text) int\n"
     )
     b.push(
         "}\n"
@@ -740,9 +657,9 @@ pure fn std_shim_fs_src() Text {
     )
     b.push(
         "    }\n"
-        ++ "    pub fn write_fd(fd int, data Bytes) Result[int, FsError] {\n"
-        ++ "        let n = __mir_os_write_fd(fd, data.to_text())\n"
-        ++ "        if n < 0 { Err(FsError.IoFailure(\"write_fd failed\")) } else { Ok(n) }\n"
+        ++ "    pub fn write_fd(fd int, data Bytes) Result[int, PosixError] {\n"
+        ++ "        let n = __mir_os_write_fd_bytes(fd, data)\n"
+        ++ "        if n < 0 { Err(PosixError { errno = 5, kind = 1 }) } else { Ok(n) }\n"
         ++ "    }\n"
         ++ "    pub fn mkdir_all(path Text) bool {\n"
         ++ "        if path.is_empty() { return false }\n"
@@ -809,26 +726,6 @@ pure fn std_shim_fs_src() Text {
         ++ "    pub fn is_file(path Text) bool { fs.is_file(path) }\n    pub fn is_dir(path Text) bool { fs.is_dir(path) }\n}\n"
     )
     b.finish()
-}
-
-pure fn std_shim_process_src() Text {
-    "pub record CommandOutput {\n"
-        ++ "    pub exit_code int\n"
-        ++ "    pub stdout    Text\n"
-        ++ "    pub stderr    Text\n"
-        ++ "}\n"
-        ++ "impl CommandOutput {\n"
-        ++ "    pub pure fn is_ok(self) bool { self.exit_code == 0 }\n"
-        ++ "}\n"
-        ++ "pub record Process { dummy int }\n"
-        ++ "impl Process {\n"
-        ++ "    pub fn spawn_capture(prog Text, args List[Text]) CommandOutput {\n"
-        ++ "        var out_s = \"\"\n"
-        ++ "        var err_s = \"\"\n"
-        ++ "        let code = __mir_os_spawn_capture(prog, args, out_s, err_s)\n"
-        ++ "        CommandOutput { exit_code = code, stdout = out_s, stderr = err_s }\n"
-        ++ "    }\n"
-        ++ "}\n"
 }
 
 pure fn std_shim_crypto_src() Text {
@@ -1033,6 +930,9 @@ pure fn std_shim_crypto_src() Text {
         ++ "    pub pure fn crypto_sha256_hex(msg Text) Text {\n"
         ++ "        crypto.crypto_bytes_to_hex(crypto.crypto_sha256_bytes(msg.to_bytes()))\n"
         ++ "    }\n"
+        ++ "    pub pure fn bytes_to_hex(data Bytes) Text { crypto.crypto_bytes_to_hex(data) }\n"
+        ++ "    pub pure fn sha256_bytes(msg Bytes) Bytes { crypto.crypto_sha256_bytes(msg) }\n"
+        ++ "    pub pure fn sha256_hex(msg Text) Text { crypto.crypto_sha256_hex(msg) }\n"
         ++ "}\n"
     )
     b.finish()
@@ -1392,6 +1292,8 @@ pure fn std_shim_json_src() Text {
         ++ "    pub pure fn display(self) Text { self.stringify() }\n"
         ++ "}\n"
         ++ "pub pure fn parse(src Text) Result[JsonValue, JsonError] { JsonValue.parse(src) }\n"
+        ++ "pub pure fn escape_string(s Text) Text { let tb = TextBuilder.new(); __j_write_esc(tb, s); tb.finish() }\n"
+        ++ "pub pure fn push_escaped(inout tb TextBuilder, s Text) { __j_write_esc(tb, s) }\n"
     )
     b.finish()
 }

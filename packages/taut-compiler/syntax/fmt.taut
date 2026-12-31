@@ -912,8 +912,8 @@ impl SyntaxFmt {
                         if s.name == "assert_block" {
                             SyntaxFmt.fmt_assert_block_as_ghost(arena, s.body, b, depth)
                         } else {
-                            b.push("assert ")
-                            SyntaxFmt.fmt_expr(arena, s.expr, b, step_inc(depth))
+                            b.push("assert "); SyntaxFmt.fmt_expr(arena, s.expr, b, step_inc(depth))
+                            if s.lhs.is_some() { b.push(", "); SyntaxFmt.fmt_expr(arena, s.lhs, b, step_inc(depth)) }
                             if s.body.len() > 0 {
                                 let bidx = s.body[0].raw() - 1
                                 if bidx >= 0 && bidx < arena.stmts.len()

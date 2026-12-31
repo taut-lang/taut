@@ -5,7 +5,7 @@
 
 import std.text
 
-pub const KBC_OS_HELPER_COUNT int = 25
+pub const KBC_OS_HELPER_COUNT int = 28
 pub const KBC_OS_DATA_BLOB_COUNT int = 4
 
 pub record KbcOsSyms {
@@ -34,6 +34,9 @@ pub record KbcOsSyms {
     pub gettimeofday_idx int
     pub drain_fd_idx     int
     pub rename_idx       int
+    pub open_idx         int
+    pub fchmod_idx       int
+    pub lstat_idx        int
     pub cli_args_blob    int
     pub mode_rb_blob     int
     pub mode_wb_blob     int
@@ -41,6 +44,10 @@ pub record KbcOsSyms {
     pub empty_str_blob   int
     pub dirent_name_off  int
     pub readdir_sym      Text
+    pub lstat_sym        Text
+    pub is_linux         bool
+    pub lstat_mode_off   int
+    pub lstat_mode_u16   bool
 }
 
 impl MirModule {
@@ -83,13 +90,17 @@ impl KbcOsSyms {
         let i22 = mir_inc(i21)
         let i23 = mir_inc(i22)
         let i24 = mir_inc(i23)
+        let i25 = mir_inc(i24)
+        let i26 = mir_inc(i25)
+        let i27 = mir_inc(i26)
         let b0 = blob_base
         let b1 = mir_inc(b0)
         let b2 = mir_inc(b1)
         let b3 = mir_inc(b2)
         let is_linux = target_triple.contains("linux")
-        let is_x86_darwin = target_triple.contains("x86_64")
-            && (target_triple.contains("darwin") || target_triple.contains("apple"))
+        let is_x86 = target_triple.contains("x86_64")
+        let is_x86_darwin = is_x86
+            && (target_triple.contains("darwin") || target_triple.contains("apple") || target_triple.contains("macos"))
         KbcOsSyms {
             write_idx = i0
             read_idx = i1
@@ -116,6 +127,9 @@ impl KbcOsSyms {
             gettimeofday_idx = i22
             drain_fd_idx = i23
             rename_idx = i24
+            open_idx = i25
+            fchmod_idx = i26
+            lstat_idx = i27
             cli_args_blob = cli_args_blob
             mode_rb_blob = b0
             mode_wb_blob = b1
@@ -123,6 +137,10 @@ impl KbcOsSyms {
             empty_str_blob = b3
             dirent_name_off = if is_linux { 19 } else { 21 }
             readdir_sym = if is_x86_darwin { "readdir$INODE64" } else { "readdir" }
+            lstat_sym = if is_x86_darwin { "lstat$INODE64" } else { "lstat" }
+            is_linux = is_linux
+            lstat_mode_off = if is_linux { if is_x86 { 24 } else { 16 } } else { 4 }
+            lstat_mode_u16 = !is_linux
         }
     }
 
@@ -178,6 +196,9 @@ impl KbcOsSyms {
             fbs.push(build_os_drain_fd_helper(rt.malloc_idx, rt.realloc_idx, self.read_idx, self.close_idx, rt.rc_stat_alloc_idx))
         }
         fbs.push(KbcFnBuf.new_extern("rename", [K_TY_PTR, K_TY_PTR], [K_TY_I32]))
+        fbs.push(KbcFnBuf.new_extern("open", [K_TY_PTR, K_TY_I32, K_TY_I32], [K_TY_I32]))
+        fbs.push(KbcFnBuf.new_extern("fchmod", [K_TY_I32, K_TY_I32], [K_TY_I32]))
+        fbs.push(KbcFnBuf.new_extern(self.lstat_sym, [K_TY_PTR, K_TY_PTR], [K_TY_I32]))
     }
 }
 
@@ -696,6 +717,16 @@ pure fn kbc_emit_os_helper_for_target(
     if name == "__mir_os_random_bytes" { return Ok(build_os_random_bytes(rt, os_rt)) }
     if name == "__mir_os_now_ms" { return Ok(build_os_now_ms(os_rt.gettimeofday_idx)) }
     if name == "__mir_os_now_ns" { return Ok(build_os_now_ns(os_rt.gettimeofday_idx)) }
+    if name == "__mir_os_open_fd" { return Ok(build_os_open_fd(os_rt.open_idx, os_rt.fchmod_idx, os_rt.is_linux)) }
+    if name == "__mir_os_close_fd" { return Ok(build_os_close_fd(os_rt.close_idx)) }
+    if name == "__mir_os_write_fd_bytes" { return Ok(build_os_write_fd_bytes(os_rt.write_idx)) }
+    if name == "__mir_os_lstat_mode" {
+        return Ok(build_os_lstat_mode(os_rt.lstat_idx, os_rt.lstat_mode_off, os_rt.lstat_mode_u16))
+    }
+    if name == "__mir_os_cell_rmw" { return Ok(build_os_cell_rmw()) }
+    if name == "__mir_os_list_push_shared_i" { return Ok(build_os_list_push_shared_i(rt.list_push_idx)) }
+    if name == "__mir_os_list_push_shared_p" { return Ok(build_os_list_push_shared_p(rt.list_push_idx)) }
+    if name == "__mir_os_list_push_shared_t" { return Ok(build_os_list_push_shared_t(rt.list_push_idx)) }
     Err("unknown `__mir_os_*` helper `" ++ name ++ "`")
 }
 
@@ -1051,78 +1082,6 @@ pure fn build_os_write_file_bytes(os_rt KbcOsSyms) KbcFnBuf {
     fb.switch_to(bb_fail)
     let f1 = fb.const_int(K_TY_I1, 0)
     fb.emit_ret([f1])
-    fb
-}
-
-/// Lists directory entry names (excluding `.` and `..`) into an RC-managed `List[Text]`.
-pure fn build_os_read_dir(rt KbcRtSyms, os_rt KbcOsSyms) KbcFnBuf {
-    var fb = KbcFnBuf.new_defined("__mir_os_read_dir", [K_TY_PTR], [K_TY_PTR])
-    let bb_loop = fb.alloc_bb()
-    let bb_ent = fb.alloc_bb()
-    let bb_chk_dot1 = fb.alloc_bb()
-    let bb_chk_dot2 = fb.alloc_bb()
-    let bb_push = fb.alloc_bb()
-    let bb_close = fb.alloc_bb()
-    let bb_ret = fb.alloc_bb()
-
-    let zero = fb.const_int(K_TY_I64, 0)
-    let one = fb.const_int(K_TY_I64, 1)
-    let two = fb.const_int(K_TY_I64, 2)
-    let txt_fl = fb.const_int(K_TY_I64, KBC_LIST_FLAG_ELEM_TEXT)
-    let lst = fb.emit_call(rt.list_new_idx, K_TY_PTR, [txt_fl])
-    let d = fb.emit_call(os_rt.opendir_idx, K_TY_PTR, [0])
-    let d64 = fb.emit(K_OP_BITCAST, K_FLAG_NONE, K_TY_I64, 0, d, 0, MK_A0_VID)
-    let ok_d = fb.emit(K_OP_ICMP, K_FLAG_NONE, K_TY_I1, K_ICMP_NE, d64, zero, MK_A0_A1_VID)
-    fb.emit_br(ok_d, bb_loop, [], bb_ret, [])
-
-    fb.switch_to(bb_loop)
-    let ent = fb.emit_call(os_rt.readdir_idx, K_TY_PTR, [d])
-    let e64 = fb.emit(K_OP_BITCAST, K_FLAG_NONE, K_TY_I64, 0, ent, 0, MK_A0_VID)
-    let has_e = fb.emit(K_OP_ICMP, K_FLAG_NONE, K_TY_I1, K_ICMP_NE, e64, zero, MK_A0_A1_VID)
-    fb.emit_br(has_e, bb_ent, [], bb_close, [])
-
-    fb.switch_to(bb_ent)
-    let noff = fb.const_int(K_TY_I64, os_rt.dirent_name_off)
-    let np = fb.emit(K_OP_PTR_ADD, K_FLAG_NONE, K_TY_PTR, 0, ent, noff, MK_A0_A1_VID)
-    let b0 = fb.emit(K_OP_LOAD, K_FLAG_NONE, K_TY_I8, 1, np, 0, MK_A0_VID)
-    let dot8 = fb.const_int(K_TY_I8, 46)
-    let is_dot = fb.emit(K_OP_ICMP, K_FLAG_NONE, K_TY_I1, K_ICMP_EQ, b0, dot8, MK_A0_A1_VID)
-    fb.emit_br(is_dot, bb_chk_dot1, [], bb_push, [])
-
-    fb.switch_to(bb_chk_dot1)
-    let p1 = fb.emit(K_OP_PTR_ADD, K_FLAG_NONE, K_TY_PTR, 0, np, one, MK_A0_A1_VID)
-    let b1 = fb.emit(K_OP_LOAD, K_FLAG_NONE, K_TY_I8, 1, p1, 0, MK_A0_VID)
-    let nul8 = fb.const_int(K_TY_I8, 0)
-    let is_self = fb.emit(K_OP_ICMP, K_FLAG_NONE, K_TY_I1, K_ICMP_EQ, b1, nul8, MK_A0_A1_VID)
-    fb.emit_br(is_self, bb_loop, [], bb_chk_dot2, [])
-
-    fb.switch_to(bb_chk_dot2)
-    let is_d2 = fb.emit(K_OP_ICMP, K_FLAG_NONE, K_TY_I1, K_ICMP_EQ, b1, dot8, MK_A0_A1_VID)
-    let bb_chk_dot3 = fb.alloc_bb()
-    fb.emit_br(is_d2, bb_chk_dot3, [], bb_push, [])
-
-    fb.switch_to(bb_chk_dot3)
-    let p2 = fb.emit(K_OP_PTR_ADD, K_FLAG_NONE, K_TY_PTR, 0, np, two, MK_A0_A1_VID)
-    let b2 = fb.emit(K_OP_LOAD, K_FLAG_NONE, K_TY_I8, 1, p2, 0, MK_A0_VID)
-    let is_par = fb.emit(K_OP_ICMP, K_FLAG_NONE, K_TY_I1, K_ICMP_EQ, b2, nul8, MK_A0_A1_VID)
-    fb.emit_br(is_par, bb_loop, [], bb_push, [])
-
-    fb.switch_to(bb_push)
-    let nlen = fb.emit_call(rt.strlen_idx, K_TY_I64, [np])
-    let nsz = fb.emit(K_OP_ADD, K_FLAG_NONE, K_TY_I64, 0, nlen, one, MK_A0_A1_VID)
-    let cp = mir_txt_emit_alloc_hdr16(fb, rt.malloc_idx, rt.rc_stat_alloc_idx, nsz)
-    discard fb.emit_call(rt.memcpy_idx, K_TY_PTR, [cp, np, nsz])
-    let cp64 = fb.emit(K_OP_BITCAST, K_FLAG_NONE, K_TY_I64, 0, cp, 0, MK_A0_VID)
-    discard fb.emit_call(rt.list_push_idx, K_TY_VOID, [lst, cp64, txt_fl])
-    discard fb.emit_call(rt.text_rc_dec_idx, K_TY_VOID, [cp])
-    fb.emit_jmp(bb_loop, [])
-
-    fb.switch_to(bb_close)
-    discard fb.emit_call(os_rt.closedir_idx, K_TY_I32, [d])
-    fb.emit_jmp(bb_ret, [])
-
-    fb.switch_to(bb_ret)
-    fb.emit_ret([lst])
     fb
 }
 

@@ -524,10 +524,14 @@ pure fn validate_embed_rel_path(raw Text, sp syntax.Span) Result[Text, ComptimeE
             )
         }
     }
+    let check_n = if n > 1 && raw.byte_at(n - 1) == b'/' { n - 1 } else { n }
     var seg_start = 0
     var i = 0
-    while i <= n {
-        let at_end = i == n
+    while i <= check_n
+        invariant i >= 0
+        invariant seg_start >= 0
+    {
+        let at_end = i == check_n
         if !at_end {
             let b = raw.byte_at(i)
             if b < 32 || b == 127 {

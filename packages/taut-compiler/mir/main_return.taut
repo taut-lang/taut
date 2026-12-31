@@ -258,7 +258,8 @@ impl MirModule {
             return MirType.int64()
         }
         let nm = mir_canonical_prim_name(raw_name.trim())
-        if nm == "Text" || nm == "CStr" { return MirType.text_ty() }
+        if nm == "Text" { return MirType.text_ty() }
+        if nm == "CStr" { return AstLowerer.cstr_mir_ty() }
         if nm == "Int" || nm == "Int64" { return MirType.int64() }
         if nm == "Int32" || nm == "CInt" { return MirType.int32() }
         if nm == "Int16" { return MirType.int16() }
