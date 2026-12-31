@@ -26,7 +26,7 @@ pub record BakState {
     n1 int
     pc0 int // 0=idle, 1=choosing, 2=waiting, 3=cs
     pc1 int
-    where 0 <= n0 && n0 <= 4 && 0 <= n1 && n1 <= 4 && 0 <= pc0 && pc0 <= 3 && 0 <= pc1 && pc1 <= 3
+        where 0 <= n0 && n0 <= 4 && 0 <= n1 && n1 <= 4 && 0 <= pc0 && pc0 <= 3 && 0 <= pc1 && pc1 <= 3
 }
 
 pub pure fn init_bak() BakState {

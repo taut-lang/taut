@@ -23,7 +23,7 @@ pub record RcuState {
     grace_started bool
     grace_done bool
     old_freed bool
-    where (ptr == 0 || ptr == 1) && -1 <= r_held && r_held <= 1
+        where (ptr == 0 || ptr == 1) && -1 <= r_held && r_held <= 1
 }
 
 pub pure fn init_rcu() RcuState {

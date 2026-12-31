@@ -9,7 +9,7 @@ pub record SettlementSplit {
     gross Cents
     fee Cents
     net Cents
-    where net + fee == gross && fee <= gross
+        where net + fee == gross && fee <= gross
 }
 
 // Exact integer settlement split: no floating-point rounding drift, strict money conservation `net + fee == gross`.

@@ -88,10 +88,10 @@ pub record HttpEarlyReplyState {
     server_wrote_full_reply bool
     client_got_reply        bool
     reply_status            int
-    where self.c2s_sent >= 0 && self.c2s_sent <= 2
-    where self.c2s_read >= 0 && self.c2s_read <= self.c2s_sent
-    where self.s2c_sent >= 0 && self.s2c_sent <= 1
-    where self.s2c_read >= 0 && self.s2c_read <= self.s2c_sent
+        where self.c2s_sent >= 0 && self.c2s_sent <= 2
+        where self.c2s_read >= 0 && self.c2s_read <= self.c2s_sent
+        where self.s2c_sent >= 0 && self.s2c_sent <= 1
+        where self.s2c_read >= 0 && self.s2c_read <= self.s2c_sent
 }
 
 // --- Production `std.net.http` Wire Drivers ---

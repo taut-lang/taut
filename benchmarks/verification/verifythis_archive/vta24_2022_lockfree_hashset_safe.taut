@@ -22,7 +22,7 @@ pub record HsState {
     s1 int
     done0 bool
     done1 bool
-    where 0 <= s0 && s0 <= 2 && 0 <= s1 && s1 <= 2
+        where 0 <= s0 && s0 <= 2 && 0 <= s1 && s1 <= 2
 }
 
 pub pure fn init_hs() HsState {

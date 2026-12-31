@@ -245,12 +245,12 @@ fn run_gemm_cfg(
     let pct16 = (tflops / 16.2) * 100.0
     io.println(
         "ABL_GEMM_2048 cfg=" ++ label
-        ++ " ms=" ++ Text.from_float(ms)
-        ++ " TFLOPS=" ++ Text.from_float(tflops)
-        ++ " pct_16.2T=" ++ Text.from_float(pct16) ++ "%"
-        ++ " pgo_cands=" ++ text.from_int(plan.pgo_cands())
-        ++ " pgo_win=" ++ text.from_int(plan.pgo_winner())
-        ++ " max_err=" ++ Text.from_float(err) ++ " PASS"
+            ++ " ms=" ++ Text.from_float(ms)
+            ++ " TFLOPS=" ++ Text.from_float(tflops)
+            ++ " pct_16.2T=" ++ Text.from_float(pct16) ++ "%"
+            ++ " pgo_cands=" ++ text.from_int(plan.pgo_cands())
+            ++ " pgo_win=" ++ text.from_int(plan.pgo_winner())
+            ++ " max_err=" ++ Text.from_float(err) ++ " PASS"
     )
     bout.destroy()
     plan.destroy()
@@ -293,13 +293,13 @@ fn run_mlp_cfg(
     let pct16 = (tflops / 16.2) * 100.0
     io.println(
         "ABL_MLP_512 cfg=" ++ label
-        ++ " ms=" ++ Text.from_float(ms)
-        ++ " TFLOPS=" ++ Text.from_float(tflops)
-        ++ " pct_16.2T=" ++ Text.from_float(pct16) ++ "%"
-        ++ " dispatches=" ++ text.from_int(plan.num_dispatches())
-        ++ " arena_KB=" ++ text.from_int(plan.arena_bytes() / 1024)
-        ++ " naive_KB=" ++ text.from_int(plan.naive_arena_bytes() / 1024)
-        ++ " ref_diff=" ++ Text.from_float(err) ++ " PASS"
+            ++ " ms=" ++ Text.from_float(ms)
+            ++ " TFLOPS=" ++ Text.from_float(tflops)
+            ++ " pct_16.2T=" ++ Text.from_float(pct16) ++ "%"
+            ++ " dispatches=" ++ text.from_int(plan.num_dispatches())
+            ++ " arena_KB=" ++ text.from_int(plan.arena_bytes() / 1024)
+            ++ " naive_KB=" ++ text.from_int(plan.naive_arena_bytes() / 1024)
+            ++ " ref_diff=" ++ Text.from_float(err) ++ " PASS"
     )
     bout.destroy()
     plan.destroy()
@@ -401,9 +401,9 @@ fn main() int {
     assert(sf_err1 < 0.05)
     io.println(
         "ABL_STREAM_K_32x4096x512 off_ms=" ++ Text.from_float(sf_ms0)
-        ++ " on_ms=" ++ Text.from_float(sf_ms1)
-        ++ " speedup=" ++ Text.from_float(sf_ms0 / sf_ms1) ++ "x"
-        ++ " diff=" ++ Text.from_float(sf_err1) ++ " PASS"
+            ++ " on_ms=" ++ Text.from_float(sf_ms1)
+            ++ " speedup=" ++ Text.from_float(sf_ms0 / sf_ms1) ++ "x"
+            ++ " diff=" ++ Text.from_float(sf_err1) ++ " PASS"
     )
     sf_o0.destroy()
     sf_o1.destroy()
@@ -444,11 +444,11 @@ fn main() int {
     assert(eg_diff < 0.08)
     io.println(
         "ABL_EGRAPH_CHAIN egraph_off_ms=" ++ Text.from_float(eg_ms0)
-        ++ " egraph_on_ms=" ++ Text.from_float(eg_ms1)
-        ++ " speedup=" ++ Text.from_float(eg_ms0 / eg_ms1) ++ "x"
-        ++ " arena_off_KB=" ++ text.from_int(eg_p0.arena_bytes() / 1024)
-        ++ " arena_on_KB=" ++ text.from_int(eg_p1.arena_bytes() / 1024)
-        ++ " max_diff=" ++ Text.from_float(eg_diff) ++ " PASS"
+            ++ " egraph_on_ms=" ++ Text.from_float(eg_ms1)
+            ++ " speedup=" ++ Text.from_float(eg_ms0 / eg_ms1) ++ "x"
+            ++ " arena_off_KB=" ++ text.from_int(eg_p0.arena_bytes() / 1024)
+            ++ " arena_on_KB=" ++ text.from_int(eg_p1.arena_bytes() / 1024)
+            ++ " max_diff=" ++ Text.from_float(eg_diff) ++ " PASS"
     )
     eg_o0.destroy()
     eg_o1.destroy()
@@ -492,13 +492,13 @@ fn main() int {
     let fa1k_tflops = ((2.0 * 1024.0 * 1024.0 * 512.0) / (fa_ms1 / 1000.0)) / 1000000000000.0
     io.println(
         "ABL_FLASH_ATTN_S1024 naive_ms=" ++ Text.from_float(fa_ms0)
-        ++ " flash_amx_ms=" ++ Text.from_float(fa_ms1)
-        ++ " speedup=" ++ Text.from_float(fa_ms0 / fa_ms1) ++ "x"
-        ++ " TFLOPS=" ++ Text.from_float(fa1k_tflops)
-        ++ " pct_16.2T=" ++ Text.from_float((fa1k_tflops / 16.2) * 100.0) ++ "%"
-        ++ " naive_scratch_KB=" ++ text.from_int(fa_p0.arena_bytes() / 1024)
-        ++ " flash_scratch_KB=" ++ text.from_int(fa_p1.arena_bytes() / 1024)
-        ++ " max_diff=" ++ Text.from_float(fa_diff) ++ " PASS"
+            ++ " flash_amx_ms=" ++ Text.from_float(fa_ms1)
+            ++ " speedup=" ++ Text.from_float(fa_ms0 / fa_ms1) ++ "x"
+            ++ " TFLOPS=" ++ Text.from_float(fa1k_tflops)
+            ++ " pct_16.2T=" ++ Text.from_float((fa1k_tflops / 16.2) * 100.0) ++ "%"
+            ++ " naive_scratch_KB=" ++ text.from_int(fa_p0.arena_bytes() / 1024)
+            ++ " flash_scratch_KB=" ++ text.from_int(fa_p1.arena_bytes() / 1024)
+            ++ " max_diff=" ++ Text.from_float(fa_diff) ++ " PASS"
     )
     fa_o0.destroy()
     fa_o1.destroy()
@@ -525,9 +525,9 @@ fn main() int {
     let fa2k_tflops = ((2.0 * 2048.0 * 2048.0 * 512.0) / (fa2_ms / 1000.0)) / 1000000000000.0
     io.println(
         "ABL_FLASH_ATTN_S2048 flash_amx_ms=" ++ Text.from_float(fa2_ms)
-        ++ " TFLOPS=" ++ Text.from_float(fa2k_tflops)
-        ++ " pct_16.2T=" ++ Text.from_float((fa2k_tflops / 16.2) * 100.0) ++ "%"
-        ++ " flash_scratch_KB=" ++ text.from_int(fa2_p.arena_bytes() / 1024) ++ " PASS"
+            ++ " TFLOPS=" ++ Text.from_float(fa2k_tflops)
+            ++ " pct_16.2T=" ++ Text.from_float((fa2k_tflops / 16.2) * 100.0) ++ "%"
+            ++ " flash_scratch_KB=" ++ text.from_int(fa2_p.arena_bytes() / 1024) ++ " PASS"
     )
     fa2_o.destroy()
     fa2_p.destroy()
@@ -592,9 +592,9 @@ fn main() int {
     let bw_mx_phys = (mxfp4_bytes / 1000000000.0) / (d_ms3 / 1000.0)
     io.println(
         "ABL_DECODE_B1 scalar_ms=" ++ Text.from_float(d_ms0) ++ " (" ++ Text.from_float(bw_s) ++ " GB/s)"
-        ++ " | simd_rowmaj_ms=" ++ Text.from_float(d_ms1) ++ " (" ++ Text.from_float(bw_rm) ++ " GB/s)"
-        ++ " | layout_nk_fp16_ms=" ++ Text.from_float(d_ms2) ++ " (" ++ Text.from_float(bw_nk) ++ " GB/s, " ++ Text.from_float((bw_nk / 468.4) * 100.0) ++ "% DRAM, err=" ++ Text.from_float(d_err2) ++ ")"
-        ++ " | mxfp4_ms=" ++ Text.from_float(d_ms3) ++ " (phys=" ++ Text.from_float(bw_mx_phys) ++ " GB/s, " ++ Text.from_float(d_ms2 / d_ms3) ++ "x vs FP16, cos=" ++ Text.from_float(d_cos3) ++ ") PASS"
+            ++ " | simd_rowmaj_ms=" ++ Text.from_float(d_ms1) ++ " (" ++ Text.from_float(bw_rm) ++ " GB/s)"
+            ++ " | layout_nk_fp16_ms=" ++ Text.from_float(d_ms2) ++ " (" ++ Text.from_float(bw_nk) ++ " GB/s, " ++ Text.from_float((bw_nk / 468.4) * 100.0) ++ "% DRAM, err=" ++ Text.from_float(d_err2) ++ ")"
+            ++ " | mxfp4_ms=" ++ Text.from_float(d_ms3) ++ " (phys=" ++ Text.from_float(bw_mx_phys) ++ " GB/s, " ++ Text.from_float(d_ms2 / d_ms3) ++ "x vs FP16, cos=" ++ Text.from_float(d_cos3) ++ ") PASS"
     )
     d_o0.destroy()
     d_o1.destroy()
@@ -686,12 +686,12 @@ fn main() int {
     let ad_tflops = (ad_flops / (ad_ms / 1000.0)) / 1000000000000.0
     io.println(
         "ABL_TRAIN_AD_FWDBWD ms=" ++ Text.from_float(ad_ms)
-        ++ " TFLOPS=" ++ Text.from_float(ad_tflops)
-        ++ " pct_16.2T=" ++ Text.from_float((ad_tflops / 16.2) * 100.0) ++ "%"
-        ++ " dispatches=" ++ text.from_int(ad_p.num_dispatches())
-        ++ " arena_KB=" ++ text.from_int(ad_p.arena_bytes() / 1024)
-        ++ " fwd_err=" ++ Text.from_float(ad_fwd_err)
-        ++ " bwd_dx_err=" ++ Text.from_float(ad_bwd_err) ++ " PASS"
+            ++ " TFLOPS=" ++ Text.from_float(ad_tflops)
+            ++ " pct_16.2T=" ++ Text.from_float((ad_tflops / 16.2) * 100.0) ++ "%"
+            ++ " dispatches=" ++ text.from_int(ad_p.num_dispatches())
+            ++ " arena_KB=" ++ text.from_int(ad_p.arena_bytes() / 1024)
+            ++ " fwd_err=" ++ Text.from_float(ad_fwd_err)
+            ++ " bwd_dx_err=" ++ Text.from_float(ad_bwd_err) ++ " PASS"
     )
     out_y.destroy()
     out_dx.destroy()
@@ -732,9 +732,9 @@ fn main() int {
     assert(rg_diff < 0.02)
     io.println(
         "ABL_RAGGED_50 padded_ms=" ++ Text.from_float(rg_ms0)
-        ++ " compact_ms=" ++ Text.from_float(rg_ms1)
-        ++ " speedup=" ++ Text.from_float(rg_ms0 / rg_ms1) ++ "x"
-        ++ " valid_diff=" ++ Text.from_float(rg_diff) ++ " PASS"
+            ++ " compact_ms=" ++ Text.from_float(rg_ms1)
+            ++ " speedup=" ++ Text.from_float(rg_ms0 / rg_ms1) ++ "x"
+            ++ " valid_diff=" ++ Text.from_float(rg_diff) ++ " PASS"
     )
 
     // 8B: Block-Sparse 1024x2048x2048 (75% zero -> True Compressed BSR-32 -75% weight VRAM + Persistent Work-Stealing Queue!)
@@ -763,9 +763,9 @@ fn main() int {
     assert(sp_diff < 0.02)
     io.println(
         "ABL_BLOCK_SPARSE_25 dense_ms=" ++ Text.from_float(sp_ms0)
-        ++ " sparse_bsr32_ms=" ++ Text.from_float(sp_ms1)
-        ++ " speedup=" ++ Text.from_float(sp_ms0 / sp_ms1) ++ "x"
-        ++ " max_diff=" ++ Text.from_float(sp_diff) ++ " PASS"
+            ++ " sparse_bsr32_ms=" ++ Text.from_float(sp_ms1)
+            ++ " speedup=" ++ Text.from_float(sp_ms0 / sp_ms1) ++ "x"
+            ++ " max_diff=" ++ Text.from_float(sp_diff) ++ " PASS"
     )
 
     rg_o0.destroy()

@@ -76,7 +76,7 @@ pub fn build_and_score_book(n int where self >= 1 && self <= 32, base_px Range[1
     var i = 0
     while i < n
         invariant 0 <= i && i <= n
-        invariant forall k in 0..i: bids[k] >= 1
+        invariant forall k in 0..i { bids[k] >= 1 }
         decreases n - i
     {
         bids[i] = base_px + i * 10
@@ -84,7 +84,7 @@ pub fn build_and_score_book(n int where self >= 1 && self <= 32, base_px Range[1
     }
     ghost {
         assert i == n
-        assert forall k in 0..n: bids[k] >= 1
+        assert forall k in 0..n { bids[k] >= 1 }
     }
 
     var total_px = 0

@@ -34,7 +34,7 @@ pub record SeqlockState {
     r_a int
     r_b int
     r_committed bool
-    where 0 <= seq && seq <= 6
+        where 0 <= seq && seq <= 6
         && 0 <= payload_a && payload_a <= 3
         && 0 <= payload_b && payload_b <= 3
         && 0 <= w_pc && w_pc <= 3

@@ -5,7 +5,7 @@
 pub record KeyCert {
     revoked bool
     sig_mask int
-    where sig_mask >= 0 && sig_mask <= 65535
+        where sig_mask >= 0 && sig_mask <= 65535
 }
 
 // Monotonic join lattice: revocations are sticky and signature bitmask is non-decreasing.

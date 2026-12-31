@@ -23,20 +23,20 @@ pub fn main() int {
     let ch = Channel[int].new()
     let iters = 25000000
     let t0 = sync.thread_start(|| {
-        ch.send(worker_mix(100000007, iters))
-        0
+            ch.send(worker_mix(100000007, iters))
+            0
     })
     let t1 = sync.thread_start(|| {
-        ch.send(worker_mix(200000033, iters))
-        0
+            ch.send(worker_mix(200000033, iters))
+            0
     })
     let t2 = sync.thread_start(|| {
-        ch.send(worker_mix(300000007, iters))
-        0
+            ch.send(worker_mix(300000007, iters))
+            0
     })
     let t3 = sync.thread_start(|| {
-        ch.send(worker_mix(400000009, iters))
-        0
+            ch.send(worker_mix(400000009, iters))
+            0
     })
 
     var total = 0

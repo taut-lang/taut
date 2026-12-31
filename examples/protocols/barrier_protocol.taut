@@ -87,7 +87,7 @@ pub record BarrierProtocol {
     inbox_barrier_timeout bool
     inbox_cancel bool
     llm_result_count int
-    where self.llm_result_count >= 0 && self.llm_result_count <= 3
+        where self.llm_result_count >= 0 && self.llm_result_count <= 3
 }
 
 pub pure fn make_barrier(allow_partial_emit bool) BarrierProtocol {
@@ -149,9 +149,9 @@ impl ops.StateMachine for BarrierProtocol {
                 var ib = self.inbox_tool_done
                 ib.insert(tid)
                 Ok(BarrierProtocol {
-                    ..self,
-                    tool_done = td,
-                    inbox_tool_done = ib,
+                        ..self,
+                        tool_done = td,
+                        inbox_tool_done = ib,
                 })
             }
             SendDeadlineWarn => {
@@ -192,13 +192,13 @@ impl ops.StateMachine for BarrierProtocol {
                     return Err(CancelNotPending)
                 }
                 Ok(BarrierProtocol {
-                    ..self,
-                    agent_state = Cancelled,
-                    barrier_set = set.Set[int].new(),
-                    inbox_tool_done = set.Set[int].new(),
-                    inbox_deadline_warn = false,
-                    inbox_barrier_timeout = false,
-                    inbox_cancel = false,
+                        ..self,
+                        agent_state = Cancelled,
+                        barrier_set = set.Set[int].new(),
+                        inbox_tool_done = set.Set[int].new(),
+                        inbox_deadline_warn = false,
+                        inbox_barrier_timeout = false,
+                        inbox_cancel = false,
                 })
             }
             StepHandleToolDone => {

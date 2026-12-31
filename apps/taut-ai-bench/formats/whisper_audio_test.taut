@@ -8,7 +8,6 @@ import taut_nn.*
 import std.math
 import std.math.fft
 
-
 @test
 fn test_whisper_transcendentals_accuracy() {
     assert(math.approx_eq(ln_f64(1.0), 0.0, 1.0e-12))
@@ -53,7 +52,10 @@ fn test_wav_pcm16_parser_with_extra_chunk() {
 
     let wav = match parse_wav_pcm16_mono(b) {
         Ok(w) => w
-        Err(_) => { assert(false); return }
+        Err(_) => {
+            assert(false)
+            return
+        }
     }
     assert(wav.sample_rate == 16000)
     assert(wav.num_samples == 4)
@@ -94,7 +96,10 @@ fn test_whisper_bpe_vocab_decode_and_utf8() {
     vb.push_text(vocab_json)
     let vocab = match parse_whisper_vocab(vb) {
         Ok(v) => v
-        Err(_) => { assert(false); return }
+        Err(_) => {
+            assert(false)
+            return
+        }
     }
     // Special tokens (50258, 50259, 50359, 50363, 50257) must be skipped cleanly!
     let toks List[int] = [WHISPER_SOT_ID, WHISPER_LANG_EN_ID, WHISPER_TRANSCRIBE_ID, WHISPER_NO_TIMESTAMPS_ID, 100, 200, 13, WHISPER_EOT_ID]
@@ -118,7 +123,10 @@ fn test_safetensors_f32_to_f16_rescaler_with_varbuilder() {
 
     let st_f32 = match parse_safetensors_header(b) {
         Ok(s) => s
-        Err(_) => { assert(false); return }
+        Err(_) => {
+            assert(false)
+            return
+        }
     }
     let st_f16 = st_rescale_f32_to_f16(st_f32)
     let vb = VarBuilder.from_safetensors(99, st_f16)

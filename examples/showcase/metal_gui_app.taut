@@ -278,10 +278,10 @@ pub fn main() int {
             }
         } else if ev.kind == 6 {
             let nh = if hit_rect(ev.a, ev.b, 28, btn_y, 146, 40) { 1 }
-                else if hit_rect(ev.a, ev.b, 188, btn_y, 146, 40) { 2 }
-                else if hit_rect(ev.a, ev.b, 348, btn_y, 175, 40) { 3 }
-                else if hit_rect(ev.a, ev.b, 537, btn_y, 156, 40) { 4 }
-                else { 0 }
+            else if hit_rect(ev.a, ev.b, 188, btn_y, 146, 40) { 2 }
+            else if hit_rect(ev.a, ev.b, 348, btn_y, 175, 40) { 3 }
+            else if hit_rect(ev.a, ev.b, 537, btn_y, 156, 40) { 4 }
+            else { 0 }
             if nh != hover_btn {
                 hover_btn = nh
                 dirty = true
@@ -320,11 +320,30 @@ pub fn main() int {
                 }
             } else {
                 if ev.b == 113 || ev.b == 81 { running = false }
-                else if ev.b == 47 { prompt_focused = true; dirty = true } // '/' focus prompt
-                else if ev.b == 43 || ev.b == 61 { tps += 20; last_action = "Key + (Boosted)"; dirty = true }
-                else if ev.b == 45 && tps > 40 { tps -= 20; last_action = "Key - (Cooled)"; dirty = true }
-                else if ev.b == 32 { stream_cursor = 33; last_action = "Stream Complete"; dirty = true }
-                else if ev.b == 116 || ev.b == 84 { theme = if theme == 0 { 1 } else { 0 }; last_action = "Switched Theme"; dirty = true }
+                else if ev.b == 47 {
+                    prompt_focused = true
+                    dirty = true
+                } // '/' focus prompt
+                else if ev.b == 43 || ev.b == 61 {
+                    tps += 20
+                    last_action = "Key + (Boosted)"
+                    dirty = true
+                }
+                else if ev.b == 45 && tps > 40 {
+                    tps -= 20
+                    last_action = "Key - (Cooled)"
+                    dirty = true
+                }
+                else if ev.b == 32 {
+                    stream_cursor = 33
+                    last_action = "Stream Complete"
+                    dirty = true
+                }
+                else if ev.b == 116 || ev.b == 84 {
+                    theme = if theme == 0 { 1 } else { 0 }
+                    last_action = "Switched Theme"
+                    dirty = true
+                }
             }
         } else if ev.kind == 2 {
             if hit_rect(ev.a, ev.b, 28, prompt_y, inner_w - 134, 38) {
@@ -337,15 +356,28 @@ pub fn main() int {
                 last_action = "AI Generated OpenUI"
                 dirty = true
             } else if hit_rect(ev.a, ev.b, 28, btn_y, 146, 40) {
-                prompt_focused = false; tps += 20; last_action = "Clicked [+ Boost Load]"; dirty = true
+                prompt_focused = false
+                tps += 20
+                last_action = "Clicked [+ Boost Load]"
+                dirty = true
             } else if hit_rect(ev.a, ev.b, 188, btn_y, 146, 40) {
-                prompt_focused = false; if tps > 40 { tps -= 20 }; last_action = "Clicked [- Cool Down]"; dirty = true
+                prompt_focused = false
+                if tps > 40 { tps -= 20 }
+                last_action = "Clicked [- Cool Down]"
+                dirty = true
             } else if hit_rect(ev.a, ev.b, 348, btn_y, 175, 40) {
-                prompt_focused = false; stream_cursor = 33; last_action = "Stream Complete"; dirty = true
+                prompt_focused = false
+                stream_cursor = 33
+                last_action = "Stream Complete"
+                dirty = true
             } else if hit_rect(ev.a, ev.b, 537, btn_y, 156, 40) {
-                prompt_focused = false; theme = if theme == 0 { 1 } else { 0 }; last_action = "Clicked [Switch Theme]"; dirty = true
+                prompt_focused = false
+                theme = if theme == 0 { 1 } else { 0 }
+                last_action = "Clicked [Switch Theme]"
+                dirty = true
             } else {
-                prompt_focused = false; dirty = true
+                prompt_focused = false
+                dirty = true
             }
         }
         if streaming {

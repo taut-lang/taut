@@ -26,7 +26,7 @@ pub record SbState {
     pc1 int
     r0 int
     r1 int
-    where 0 <= mem_x && mem_x <= 1 && 0 <= mem_y && mem_y <= 1
+        where 0 <= mem_x && mem_x <= 1 && 0 <= mem_y && mem_y <= 1
         && -1 <= sb0_x && sb0_x <= 1 && -1 <= sb1_y && sb1_y <= 1
         && 0 <= pc0 && pc0 <= 2 && 0 <= pc1 && pc1 <= 2
         && -1 <= r0 && r0 <= 1 && -1 <= r1 && r1 <= 1

@@ -402,11 +402,11 @@ impl Conv1d {
         let w = vb.tensor_3d("weight", tensor_nn.DTYPE_F16, out_channels, in_channels, 3)?
         let b = vb.tensor_1d("bias", tensor_nn.DTYPE_F16, out_channels)?
         Ok(Conv1d {
-            weight = w,
-            bias = b,
-            in_channels,
-            out_channels,
-            stride,
+                weight = w,
+                bias = b,
+                in_channels,
+                out_channels,
+                stride,
         })
     }
 }
@@ -447,10 +447,10 @@ impl Q8Linear {
     ) Result[Q8Linear, Text] {
         match vb.tensor_2d(name, tensor_nn.DTYPE_Q8_0, out_features, in_features) {
             Ok(w) => Ok(Q8Linear {
-                weight = w,
-                in_features,
-                out_features,
-                k_splits,
+                    weight = w,
+                    in_features,
+                    out_features,
+                    k_splits,
             })
             Err(e) => Err(e)
         }
@@ -768,8 +768,8 @@ impl PagedGQAAttn {
         let wv = Q8Linear.load(vb, "attn_v.weight", d_model, kv_dim, 8)?
         let wo = Q8Linear.load(vb, "attn_output.weight", d_model, d_model, 4)?
         Ok(PagedGQAAttn {
-            wq, wk, wv, wo,
-            layer_idx, n_heads, n_kv, head_dim,
+                wq, wk, wv, wo,
+                layer_idx, n_heads, n_kv, head_dim,
         })
     }
 
@@ -883,12 +883,12 @@ impl LlamaModel {
             l += 1
         }
         Ok(LlamaModel {
-            embed = emb,
-            blocks = seq,
-            out_norm = on,
-            lm_head = lm,
-            vocab = meta.vocab_size,
-            d_model = d,
+                embed = emb,
+                blocks = seq,
+                out_norm = on,
+                lm_head = lm,
+                vocab = meta.vocab_size,
+                d_model = d,
         })
     }
 
@@ -1083,14 +1083,14 @@ impl Conv1dF32 {
         let w = vb.tensor_3d("weight", tensor_nn.DTYPE_F32, out_channels, in_channels, kernel_size)?
         let b = vb.tensor_1d("bias", tensor_nn.DTYPE_F32, out_channels)?
         Ok(Conv1dF32 {
-            weight = w,
-            bias = b,
-            in_channels,
-            out_channels,
-            kernel_size,
-            stride,
-            padding,
-            dilation,
+                weight = w,
+                bias = b,
+                in_channels,
+                out_channels,
+                kernel_size,
+                stride,
+                padding,
+                dilation,
         })
     }
 

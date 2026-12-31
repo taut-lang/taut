@@ -18,7 +18,7 @@ pub record MsState {
     head int
     tail int
     real_tail int
-    where 0 <= head && head <= tail && tail <= real_tail && real_tail <= 5 && real_tail - tail <= 1
+        where 0 <= head && head <= tail && tail <= real_tail && real_tail <= 5 && real_tail - tail <= 1
 }
 
 pub pure fn init_ms() MsState {

@@ -11,7 +11,7 @@ pub record WarehouseStock {
     shipped  int
     total    int
 } where avail >= 0 && reserved >= 0 && shipped >= 0 &&
-    avail + reserved + shipped == total
+avail + reserved + shipped == total
 
 impl WarehouseStock {
     pub pure fn new(initial int) WarehouseStock

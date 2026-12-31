@@ -5,7 +5,7 @@
 pub record BstStats {
     count int
     height int
-    where 0 <= count && count <= 1024 && 0 <= height && height <= count
+        where 0 <= count && count <= 1024 && 0 <= height && height <= count
 }
 
 pub pure fn dll_to_bst_height_and_count(n int) BstStats

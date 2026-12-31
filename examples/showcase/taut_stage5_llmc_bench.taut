@@ -191,13 +191,17 @@ fn main() int {
     var boo1 = gpu.GpuBuffer.uninit(512 * 2003 * 2)
 
     var p_odd0 = gpu.GpuGraphPlan.compile(msl_no_pad, pln_no_pad, "odd_gemm_1003")
-    p_odd0.bind_input(0, boa); p_odd0.bind_input(1, bob); p_odd0.bind_output(0, boo0)
+    p_odd0.bind_input(0, boa)
+    p_odd0.bind_input(1, bob)
+    p_odd0.bind_output(0, boo0)
     let odd_ms0 = p_odd0.bench_ms(4, 25)
     var oh0 List[f16] = List.filled(512 * 2003, 0.0.as!(f16))
     boo0.read_into_f16(oh0)
 
     var p_odd1 = gpu.GpuGraphPlan.compile(msl_def, pln_def, "odd_gemm_1003")
-    p_odd1.bind_input(0, boa); p_odd1.bind_input(1, bob); p_odd1.bind_output(0, boo1)
+    p_odd1.bind_input(0, boa)
+    p_odd1.bind_input(1, bob)
+    p_odd1.bind_output(0, boo1)
     let odd_ms1 = p_odd1.bench_ms(4, 25)
     var oh1 List[f16] = List.filled(512 * 2003, 0.0.as!(f16))
     boo1.read_into_f16(oh1)
@@ -210,10 +214,15 @@ fn main() int {
     let tf_odd1 = (odd_flops / (odd_ms1 / 1000.0)) / 1000000000000.0
     io.println(
         "S5_10A_AUTOPAD_ODD_GEMM off_ms=" ++ Text.from_float(odd_ms0) ++ " (" ++ Text.from_float(tf_odd0) ++ "T)"
-        ++ " | on_ms=" ++ Text.from_float(odd_ms1) ++ " (" ++ Text.from_float(tf_odd1) ++ "T)"
-        ++ " speedup=" ++ Text.from_float(odd_ms0 / odd_ms1) ++ "x diff=" ++ Text.from_float(odd_diff) ++ " cpu_err=" ++ Text.from_float(odd_cpu_err) ++ " PASS"
+            ++ " | on_ms=" ++ Text.from_float(odd_ms1) ++ " (" ++ Text.from_float(tf_odd1) ++ "T)"
+            ++ " speedup=" ++ Text.from_float(odd_ms0 / odd_ms1) ++ "x diff=" ++ Text.from_float(odd_diff) ++ " cpu_err=" ++ Text.from_float(odd_cpu_err) ++ " PASS"
     )
-    boo0.destroy(); boo1.destroy(); p_odd0.destroy(); p_odd1.destroy(); boa.destroy(); bob.destroy()
+    boo0.destroy()
+    boo1.destroy()
+    p_odd0.destroy()
+    p_odd1.destroy()
+    boa.destroy()
+    bob.destroy()
 
     // =========================================================================
     // [1B/4] Facility #10B: GPT-2 Exact Odd-Vocab Cross-Entropy (`128 x 50257` -> `50304` 128-bit `float4`!)
@@ -234,13 +243,17 @@ fn main() int {
     var bgo1 = gpu.GpuBuffer.uninit(g_rows * g_vocab * 4)
 
     var p_gv0 = gpu.GpuGraphPlan.compile(msl_no_pad_ce, pln_no_pad_ce, "gpt2_xent_50257")
-    p_gv0.bind_input(0, bgl); p_gv0.bind_input(1, bgt); p_gv0.bind_output(0, bgo0)
+    p_gv0.bind_input(0, bgl)
+    p_gv0.bind_input(1, bgt)
+    p_gv0.bind_output(0, bgo0)
     let gv_ms0 = p_gv0.bench_ms(4, 25)
     var gh0 List[f32] = List.filled(g_rows * g_vocab, 0.0)
     bgo0.read_into_f32(gh0)
 
     var p_gv1 = gpu.GpuGraphPlan.compile(msl_def, pln_def, "gpt2_xent_50257")
-    p_gv1.bind_input(0, bgl); p_gv1.bind_input(1, bgt); p_gv1.bind_output(0, bgo1)
+    p_gv1.bind_input(0, bgl)
+    p_gv1.bind_input(1, bgt)
+    p_gv1.bind_output(0, bgo1)
     let gv_ms1 = p_gv1.bench_ms(4, 25)
     var gh1 List[f32] = List.filled(g_rows * g_vocab, 0.0)
     bgo1.read_into_f32(gh1)
@@ -248,10 +261,15 @@ fn main() int {
     assert(gv_diff < 1.0e-5)
     io.println(
         "S5_10B_AUTOPAD_GPT2_50257 off_scalar_ms=" ++ Text.from_float(gv_ms0)
-        ++ " | on_pad50304_ms=" ++ Text.from_float(gv_ms1)
-        ++ " speedup=" ++ Text.from_float(gv_ms0 / gv_ms1) ++ "x max_diff=" ++ Text.from_float(gv_diff) ++ " PASS"
+            ++ " | on_pad50304_ms=" ++ Text.from_float(gv_ms1)
+            ++ " speedup=" ++ Text.from_float(gv_ms0 / gv_ms1) ++ "x max_diff=" ++ Text.from_float(gv_diff) ++ " PASS"
     )
-    bgo0.destroy(); bgo1.destroy(); p_gv0.destroy(); p_gv1.destroy(); bgl.destroy(); bgt.destroy()
+    bgo0.destroy()
+    bgo1.destroy()
+    p_gv0.destroy()
+    p_gv1.destroy()
+    bgl.destroy()
+    bgt.destroy()
 
     // =========================================================================
     // [2/4] Facility #11: Stateless Philox Stochastic Rounding — Master-Weight-Free FP16 AdamW!
@@ -286,13 +304,19 @@ fn main() int {
     var b_rtne_m = gpu.GpuBuffer.from_f16_list(sr_m0)
     var b_rtne_v = gpu.GpuBuffer.from_f16_list(sr_v0)
     var p_rtne = gpu.GpuGraphPlan.compile(msl_no_sr, pln_no_sr, "adamw_f16_sr")
-    p_rtne.bind_input(0, b_rtne_p); p_rtne.bind_input(1, b_sr_g); p_rtne.bind_input(2, b_rtne_m); p_rtne.bind_input(3, b_rtne_v)
+    p_rtne.bind_input(0, b_rtne_p)
+    p_rtne.bind_input(1, b_sr_g)
+    p_rtne.bind_input(2, b_rtne_m)
+    p_rtne.bind_input(3, b_rtne_v)
     p_rtne.bench_ms(0, 100)
     var h_rtne List[f16] = List.filled(n_sr, 0.0.as!(f16))
     b_rtne_p.read_into_f16(h_rtne)
     var sum_rtne = 0.0
     var ri = 0
-    while ri < 65536 { sum_rtne += h_rtne[ri].as(float); ri += 1 }
+    while ri < 65536 {
+        sum_rtne += h_rtne[ri].as(float)
+        ri += 1
+    }
     let mean_rtne = sum_rtne / 65536.0
 
     // (B) Stateless Philox Stochastic Rounding (`stochastic_round = true`) — 100 steps
@@ -300,13 +324,19 @@ fn main() int {
     var b_sr_m = gpu.GpuBuffer.from_f16_list(sr_m0)
     var b_sr_v = gpu.GpuBuffer.from_f16_list(sr_v0)
     var p_sr = gpu.GpuGraphPlan.compile(msl_def, pln_def, "adamw_f16_sr")
-    p_sr.bind_input(0, b_sr_p); p_sr.bind_input(1, b_sr_g); p_sr.bind_input(2, b_sr_m); p_sr.bind_input(3, b_sr_v)
+    p_sr.bind_input(0, b_sr_p)
+    p_sr.bind_input(1, b_sr_g)
+    p_sr.bind_input(2, b_sr_m)
+    p_sr.bind_input(3, b_sr_v)
     p_sr.bench_ms(0, 100)
     var h_sr List[f16] = List.filled(n_sr, 0.0.as!(f16))
     b_sr_p.read_into_f16(h_sr)
     var sum_sr = 0.0
     var si = 0
-    while si < 65536 { sum_sr += h_sr[si].as(float); si += 1 }
+    while si < 65536 {
+        sum_sr += h_sr[si].as(float)
+        si += 1
+    }
     let mean_sr = sum_sr / 65536.0
 
     // Steady-state speed: SR-FP16 (56MB traffic) vs FP32 master weights (112MB traffic)!
@@ -320,7 +350,10 @@ fn main() int {
     var b32_m = gpu.GpuBuffer.from_f32_list(fp32_m)
     var b32_v = gpu.GpuBuffer.from_f32_list(fp32_v)
     var p_f32 = gpu.GpuGraphPlan.compile(msl_def, pln_def, "adamw_f32_4m")
-    p_f32.bind_input(0, b32_p); p_f32.bind_input(1, b32_g); p_f32.bind_input(2, b32_m); p_f32.bind_input(3, b32_v)
+    p_f32.bind_input(0, b32_p)
+    p_f32.bind_input(1, b32_g)
+    p_f32.bind_input(2, b32_m)
+    p_f32.bind_input(3, b32_v)
     let f32_ms = p_f32.bench_ms(5, 40)
 
     let rtne_err = abs_f(mean_rtne - ref_p)
@@ -329,13 +362,24 @@ fn main() int {
     assert(rtne_err > 0.05 && sr_err < 0.01)
     io.println(
         "S5_11_STOCHASTIC_ROUND_100STEPS fp64_truth=" ++ Text.from_float(ref_p)
-        ++ " | RTNE_mean=" ++ Text.from_float(mean_rtne) ++ " (STALLED err=" ++ Text.from_float(rtne_err) ++ ")"
-        ++ " | Philox_SR_mean=" ++ Text.from_float(mean_sr) ++ " (err=" ++ Text.from_float(sr_err) ++ ")"
-        ++ " | fp32_master_ms=" ++ Text.from_float(f32_ms) ++ " (64MB) vs sr_f16_ms=" ++ Text.from_float(sr_f16_ms) ++ " (32MB, -50% VRAM, " ++ Text.from_float(f32_ms / sr_f16_ms) ++ "x) PASS"
+            ++ " | RTNE_mean=" ++ Text.from_float(mean_rtne) ++ " (STALLED err=" ++ Text.from_float(rtne_err) ++ ")"
+            ++ " | Philox_SR_mean=" ++ Text.from_float(mean_sr) ++ " (err=" ++ Text.from_float(sr_err) ++ ")"
+            ++ " | fp32_master_ms=" ++ Text.from_float(f32_ms) ++ " (64MB) vs sr_f16_ms=" ++ Text.from_float(sr_f16_ms) ++ " (32MB, -50% VRAM, " ++ Text.from_float(f32_ms / sr_f16_ms) ++ "x) PASS"
     )
-    b_rtne_p.destroy(); b_sr_g.destroy(); b_rtne_m.destroy(); b_rtne_v.destroy(); p_rtne.destroy()
-    b_sr_p.destroy(); b_sr_m.destroy(); b_sr_v.destroy(); p_sr.destroy()
-    b32_p.destroy(); b32_g.destroy(); b32_m.destroy(); b32_v.destroy(); p_f32.destroy()
+    b_rtne_p.destroy()
+    b_sr_g.destroy()
+    b_rtne_m.destroy()
+    b_rtne_v.destroy()
+    p_rtne.destroy()
+    b_sr_p.destroy()
+    b_sr_m.destroy()
+    b_sr_v.destroy()
+    p_sr.destroy()
+    b32_p.destroy()
+    b32_g.destroy()
+    b32_m.destroy()
+    b32_v.destroy()
+    p_f32.destroy()
 
     // =========================================================================
     // [3/4] Facility #12: Liveness-Driven Streaming Cache Hints (`stream_add_64mb` 16.77M FP32 = 192 MB traffic!)
@@ -350,13 +394,17 @@ fn main() int {
     var bso1 = gpu.GpuBuffer.uninit(n_st * 4)
 
     var p_st0 = gpu.GpuGraphPlan.compile(msl_no_stream, pln_no_stream, "stream_add_64mb")
-    p_st0.bind_input(0, bsa); p_st0.bind_input(1, bsb); p_st0.bind_output(0, bso0)
+    p_st0.bind_input(0, bsa)
+    p_st0.bind_input(1, bsb)
+    p_st0.bind_output(0, bso0)
     let st_ms0 = p_st0.bench_ms(5, 30)
     var sh0 List[f32] = List.filled(n_st, 0.0)
     bso0.read_into_f32(sh0)
 
     var p_st1 = gpu.GpuGraphPlan.compile(msl_def, pln_def, "stream_add_64mb")
-    p_st1.bind_input(0, bsa); p_st1.bind_input(1, bsb); p_st1.bind_output(0, bso1)
+    p_st1.bind_input(0, bsa)
+    p_st1.bind_input(1, bsb)
+    p_st1.bind_output(0, bso1)
     let st_ms1 = p_st1.bench_ms(5, 30)
     var sh1 List[f32] = List.filled(n_st, 0.0)
     bso1.read_into_f32(sh1)
@@ -368,10 +416,15 @@ fn main() int {
     let bw_st1 = (bytes_192 / 1000000000.0) / (st_ms1 / 1000.0)
     io.println(
         "S5_12_STREAMING_CACHE_64MB off_ms=" ++ Text.from_float(st_ms0) ++ " (" ++ Text.from_float(bw_st0) ++ " GB/s)"
-        ++ " | on_64B_burst_ms=" ++ Text.from_float(st_ms1) ++ " (" ++ Text.from_float(bw_st1) ++ " GB/s, " ++ Text.from_float((bw_st1 / 468.4) * 100.0) ++ "% DRAM)"
-        ++ " speedup=" ++ Text.from_float(st_ms0 / st_ms1) ++ "x diff=" ++ Text.from_float(st_diff) ++ " PASS"
+            ++ " | on_64B_burst_ms=" ++ Text.from_float(st_ms1) ++ " (" ++ Text.from_float(bw_st1) ++ " GB/s, " ++ Text.from_float((bw_st1 / 468.4) * 100.0) ++ "% DRAM)"
+            ++ " speedup=" ++ Text.from_float(st_ms0 / st_ms1) ++ "x diff=" ++ Text.from_float(st_diff) ++ " PASS"
     )
-    bso0.destroy(); bso1.destroy(); p_st0.destroy(); p_st1.destroy(); bsa.destroy(); bsb.destroy()
+    bso0.destroy()
+    bso1.destroy()
+    p_st0.destroy()
+    p_st1.destroy()
+    bsa.destroy()
+    bsb.destroy()
 
     // =========================================================================
     // [4/4] Facility #13: Automatic ZeRO-1 Optimizer Sharding (`spmd=4`: -75% Opt VRAM + 1/4 Local AdamW!)
@@ -383,7 +436,10 @@ fn main() int {
     var b_ddp_m = gpu.GpuBuffer.from_f32_list(fp32_m)
     var b_ddp_v = gpu.GpuBuffer.from_f32_list(fp32_v)
     var p_ddp = gpu.GpuGraphPlan.compile(msl_ddp4, pln_ddp4, "adamw_f32_4m")
-    p_ddp.bind_input(0, b_ddp_p); p_ddp.bind_input(1, b_ddp_g); p_ddp.bind_input(2, b_ddp_m); p_ddp.bind_input(3, b_ddp_v)
+    p_ddp.bind_input(0, b_ddp_p)
+    p_ddp.bind_input(1, b_ddp_g)
+    p_ddp.bind_input(2, b_ddp_m)
+    p_ddp.bind_input(3, b_ddp_v)
     p_ddp.bench_ms(0, 1)
     var h_ddp List[f32] = List.filled(n_sr, 0.0)
     b_ddp_p.read_into_f32(h_ddp)
@@ -395,7 +451,10 @@ fn main() int {
     var b_z1_m = gpu.GpuBuffer.from_f32_list(fp32_m)
     var b_z1_v = gpu.GpuBuffer.from_f32_list(fp32_v)
     var p_z1 = gpu.GpuGraphPlan.compile(msl_z1_4, pln_z1_4, "adamw_f32_4m")
-    p_z1.bind_input(0, b_z1_p); p_z1.bind_input(1, b_z1_g); p_z1.bind_input(2, b_z1_m); p_z1.bind_input(3, b_z1_v)
+    p_z1.bind_input(0, b_z1_p)
+    p_z1.bind_input(1, b_z1_g)
+    p_z1.bind_input(2, b_z1_m)
+    p_z1.bind_input(3, b_z1_v)
     p_z1.bench_ms(0, 1)
     var h_z1 List[f32] = List.filled(n_sr, 0.0)
     b_z1_p.read_into_f32(h_z1)
@@ -406,11 +465,19 @@ fn main() int {
     assert(z1_diff < 1.0e-6 && p_z1.zero1_saved_bytes() > 0)
     io.println(
         "S5_13_ZERO1_SPMD4 ddp_ms=" ++ Text.from_float(ddp_ms) ++ " (opt_MB_per_rank=32, saved_MB=" ++ text.from_int(p_ddp.zero1_saved_bytes() / (1024 * 1024)) ++ ")"
-        ++ " | zero1_ms=" ++ Text.from_float(z1_ms) ++ " (opt_MB_per_rank=8, saved_MB=" ++ text.from_int(p_z1.zero1_saved_bytes() / (1024 * 1024)) ++ ", -75% VRAM)"
-        ++ " local_speedup=" ++ Text.from_float(ddp_ms / z1_ms) ++ "x shard_diff=" ++ Text.from_float(z1_diff) ++ " PASS"
+            ++ " | zero1_ms=" ++ Text.from_float(z1_ms) ++ " (opt_MB_per_rank=8, saved_MB=" ++ text.from_int(p_z1.zero1_saved_bytes() / (1024 * 1024)) ++ ", -75% VRAM)"
+            ++ " local_speedup=" ++ Text.from_float(ddp_ms / z1_ms) ++ "x shard_diff=" ++ Text.from_float(z1_diff) ++ " PASS"
     )
-    b_ddp_p.destroy(); b_ddp_g.destroy(); b_ddp_m.destroy(); b_ddp_v.destroy(); p_ddp.destroy()
-    b_z1_p.destroy(); b_z1_g.destroy(); b_z1_m.destroy(); b_z1_v.destroy(); p_z1.destroy()
+    b_ddp_p.destroy()
+    b_ddp_g.destroy()
+    b_ddp_m.destroy()
+    b_ddp_v.destroy()
+    p_ddp.destroy()
+    b_z1_p.destroy()
+    b_z1_g.destroy()
+    b_z1_m.destroy()
+    b_z1_v.destroy()
+    p_z1.destroy()
 
     io.println("\nALL 4 STAGE-5 `llm.c`-INSPIRED DEFAULT-ON FACILITIES VERIFIED & BENCHMARKED ON REAL HARDWARE!")
     0

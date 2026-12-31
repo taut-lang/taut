@@ -2930,3 +2930,16 @@ pub fn bad_trap(x int) int {
     let s_trap = CompilerPipeline.check_source(bad_panic, false)
     assert !s_trap.ok && messages_contain(s_trap.messages, "E0622")
 }
+
+@test
+fn test_detect_kova_target_windows_macos_linux_ftdd() {
+    assert CompilerPipeline.classify_host_kova_target(true, false, false, true, "x86_64-linux") == "x86_64-windows"
+    assert CompilerPipeline.classify_host_kova_target(true, false, true, false, "x86_64-linux") == "aarch64-windows"
+    assert CompilerPipeline.classify_host_kova_target(false, true, true, false, "x86_64-linux") == "aarch64-macos"
+    assert CompilerPipeline.classify_host_kova_target(false, true, false, true, "x86_64-linux") == "x86_64-macos"
+    assert CompilerPipeline.classify_host_kova_target(false, false, true, false, "x86_64-linux") == "aarch64-linux"
+    assert CompilerPipeline.classify_host_kova_target(false, false, false, true, "x86_64-linux") == "x86_64-linux"
+    assert LibArtifactLinker.normalize_kova_target("x86_64-pc-windows-msvc") == "x86_64-windows"
+    assert LibArtifactLinker.normalize_kova_target("aarch64-pc-windows-msvc") == "aarch64-windows"
+    assert LibArtifactLinker.normalize_kova_target("windows-arm64") == "aarch64-windows"
+}

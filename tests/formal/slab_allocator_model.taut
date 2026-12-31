@@ -368,60 +368,60 @@ impl StateMachine for SlabPageState {
             OwnerAllocForSelf => {
                 if self.page_state == 0 && self.owner_live + self.remote_live + self.in_thread_free < 2 {
                     Ok(SlabPageState {
-                        page_state = 0,
-                        owner_live = self.owner_live + 1,
-                        remote_live = self.remote_live,
-                        in_thread_free = self.in_thread_free,
-                        local_used = self.local_used + 1,
-                        remote_pc = self.remote_pc,
-                        unmap_count = self.unmap_count,
-                        uaf_detected = self.uaf_detected,
-                        allow_fault = self.allow_fault,
+                            page_state = 0,
+                            owner_live = self.owner_live + 1,
+                            remote_live = self.remote_live,
+                            in_thread_free = self.in_thread_free,
+                            local_used = self.local_used + 1,
+                            remote_pc = self.remote_pc,
+                            unmap_count = self.unmap_count,
+                            uaf_detected = self.uaf_detected,
+                            allow_fault = self.allow_fault,
                     })
                 } else { Err(Disabled) }
             }
             OwnerAllocForRemote => {
                 if self.page_state == 0 && self.owner_live + self.remote_live + self.in_thread_free < 2 {
                     Ok(SlabPageState {
-                        page_state = 0,
-                        owner_live = self.owner_live,
-                        remote_live = self.remote_live + 1,
-                        in_thread_free = self.in_thread_free,
-                        local_used = self.local_used + 1,
-                        remote_pc = self.remote_pc,
-                        unmap_count = self.unmap_count,
-                        uaf_detected = self.uaf_detected,
-                        allow_fault = self.allow_fault,
+                            page_state = 0,
+                            owner_live = self.owner_live,
+                            remote_live = self.remote_live + 1,
+                            in_thread_free = self.in_thread_free,
+                            local_used = self.local_used + 1,
+                            remote_pc = self.remote_pc,
+                            unmap_count = self.unmap_count,
+                            uaf_detected = self.uaf_detected,
+                            allow_fault = self.allow_fault,
                     })
                 } else { Err(Disabled) }
             }
             OwnerLocalFree => {
                 if self.page_state == 0 && self.owner_live > 0 {
                     Ok(SlabPageState {
-                        page_state = 0,
-                        owner_live = self.owner_live - 1,
-                        remote_live = self.remote_live,
-                        in_thread_free = self.in_thread_free,
-                        local_used = self.local_used - 1,
-                        remote_pc = self.remote_pc,
-                        unmap_count = self.unmap_count,
-                        uaf_detected = self.uaf_detected,
-                        allow_fault = self.allow_fault,
+                            page_state = 0,
+                            owner_live = self.owner_live - 1,
+                            remote_live = self.remote_live,
+                            in_thread_free = self.in_thread_free,
+                            local_used = self.local_used - 1,
+                            remote_pc = self.remote_pc,
+                            unmap_count = self.unmap_count,
+                            uaf_detected = self.uaf_detected,
+                            allow_fault = self.allow_fault,
                     })
                 } else { Err(Disabled) }
             }
             OwnerDrainThreadFree => {
                 if self.page_state == 0 && self.in_thread_free > 0 {
                     Ok(SlabPageState {
-                        page_state = 0,
-                        owner_live = self.owner_live,
-                        remote_live = self.remote_live,
-                        in_thread_free = 0,
-                        local_used = self.local_used - self.in_thread_free,
-                        remote_pc = self.remote_pc,
-                        unmap_count = self.unmap_count,
-                        uaf_detected = self.uaf_detected,
-                        allow_fault = self.allow_fault,
+                            page_state = 0,
+                            owner_live = self.owner_live,
+                            remote_live = self.remote_live,
+                            in_thread_free = 0,
+                            local_used = self.local_used - self.in_thread_free,
+                            remote_pc = self.remote_pc,
+                            unmap_count = self.unmap_count,
+                            uaf_detected = self.uaf_detected,
+                            allow_fault = self.allow_fault,
                     })
                 } else { Err(Disabled) }
             }
@@ -429,15 +429,15 @@ impl StateMachine for SlabPageState {
                 // Owner reclaims extra empty page ONLY when `local_used == 0`.
                 if self.page_state == 0 && self.local_used == 0 {
                     Ok(SlabPageState {
-                        page_state = 2,
-                        owner_live = 0,
-                        remote_live = 0,
-                        in_thread_free = 0,
-                        local_used = 0,
-                        remote_pc = self.remote_pc,
-                        unmap_count = self.unmap_count + 1,
-                        uaf_detected = self.uaf_detected,
-                        allow_fault = self.allow_fault,
+                            page_state = 2,
+                            owner_live = 0,
+                            remote_live = 0,
+                            in_thread_free = 0,
+                            local_used = 0,
+                            remote_pc = self.remote_pc,
+                            unmap_count = self.unmap_count + 1,
+                            uaf_detected = self.uaf_detected,
+                            allow_fault = self.allow_fault,
                     })
                 } else { Err(Disabled) }
             }
@@ -448,27 +448,27 @@ impl StateMachine for SlabPageState {
                     let rem_used = self.local_used - self.in_thread_free
                     if rem_used == 0 {
                         Ok(SlabPageState {
-                            page_state = 2,
-                            owner_live = 0,
-                            remote_live = self.remote_live,
-                            in_thread_free = 0,
-                            local_used = 0,
-                            remote_pc = self.remote_pc,
-                            unmap_count = self.unmap_count + 1,
-                            uaf_detected = self.uaf_detected,
-                            allow_fault = self.allow_fault,
+                                page_state = 2,
+                                owner_live = 0,
+                                remote_live = self.remote_live,
+                                in_thread_free = 0,
+                                local_used = 0,
+                                remote_pc = self.remote_pc,
+                                unmap_count = self.unmap_count + 1,
+                                uaf_detected = self.uaf_detected,
+                                allow_fault = self.allow_fault,
                         })
                     } else {
                         Ok(SlabPageState {
-                            page_state = 1,
-                            owner_live = 0,
-                            remote_live = self.remote_live,
-                            in_thread_free = 0,
-                            local_used = rem_used,
-                            remote_pc = self.remote_pc,
-                            unmap_count = self.unmap_count,
-                            uaf_detected = self.uaf_detected,
-                            allow_fault = self.allow_fault,
+                                page_state = 1,
+                                owner_live = 0,
+                                remote_live = self.remote_live,
+                                in_thread_free = 0,
+                                local_used = rem_used,
+                                remote_pc = self.remote_pc,
+                                unmap_count = self.unmap_count,
+                                uaf_detected = self.uaf_detected,
+                                allow_fault = self.allow_fault,
                         })
                     }
                 } else { Err(Disabled) }
@@ -479,39 +479,39 @@ impl StateMachine for SlabPageState {
                     if self.page_state == 2 {
                         // Would be UAF if page were already unmapped while remote holds live block!
                         Ok(SlabPageState {
-                            page_state = self.page_state,
-                            owner_live = self.owner_live,
-                            remote_live = self.remote_live,
-                            in_thread_free = self.in_thread_free,
-                            local_used = self.local_used,
-                            remote_pc = 0,
-                            unmap_count = self.unmap_count,
-                            uaf_detected = true,
-                            allow_fault = self.allow_fault,
+                                page_state = self.page_state,
+                                owner_live = self.owner_live,
+                                remote_live = self.remote_live,
+                                in_thread_free = self.in_thread_free,
+                                local_used = self.local_used,
+                                remote_pc = 0,
+                                unmap_count = self.unmap_count,
+                                uaf_detected = true,
+                                allow_fault = self.allow_fault,
                         })
                     } else if self.page_state == 0 {
                         Ok(SlabPageState {
-                            page_state = self.page_state,
-                            owner_live = self.owner_live,
-                            remote_live = self.remote_live,
-                            in_thread_free = self.in_thread_free,
-                            local_used = self.local_used,
-                            remote_pc = 1,
-                            unmap_count = self.unmap_count,
-                            uaf_detected = self.uaf_detected,
-                            allow_fault = self.allow_fault,
+                                page_state = self.page_state,
+                                owner_live = self.owner_live,
+                                remote_live = self.remote_live,
+                                in_thread_free = self.in_thread_free,
+                                local_used = self.local_used,
+                                remote_pc = 1,
+                                unmap_count = self.unmap_count,
+                                uaf_detected = self.uaf_detected,
+                                allow_fault = self.allow_fault,
                         })
                     } else {
                         Ok(SlabPageState {
-                            page_state = self.page_state,
-                            owner_live = self.owner_live,
-                            remote_live = self.remote_live,
-                            in_thread_free = self.in_thread_free,
-                            local_used = self.local_used,
-                            remote_pc = 3,
-                            unmap_count = self.unmap_count,
-                            uaf_detected = self.uaf_detected,
-                            allow_fault = self.allow_fault,
+                                page_state = self.page_state,
+                                owner_live = self.owner_live,
+                                remote_live = self.remote_live,
+                                in_thread_free = self.in_thread_free,
+                                local_used = self.local_used,
+                                remote_pc = 3,
+                                unmap_count = self.unmap_count,
+                                uaf_detected = self.uaf_detected,
+                                allow_fault = self.allow_fault,
                         })
                     }
                 } else { Err(Disabled) }
@@ -524,41 +524,41 @@ impl StateMachine for SlabPageState {
                         // In fault mode, remote lingers at `remote_pc = 2` to attempt a post-push field update.
                         let next_pc = if self.allow_fault { 2 } else { 0 }
                         Ok(SlabPageState {
-                            page_state = 0,
-                            owner_live = self.owner_live,
-                            remote_live = self.remote_live - 1,
-                            in_thread_free = self.in_thread_free + 1,
-                            local_used = self.local_used,
-                            remote_pc = next_pc,
-                            unmap_count = self.unmap_count,
-                            uaf_detected = self.uaf_detected,
-                            allow_fault = self.allow_fault,
+                                page_state = 0,
+                                owner_live = self.owner_live,
+                                remote_live = self.remote_live - 1,
+                                in_thread_free = self.in_thread_free + 1,
+                                local_used = self.local_used,
+                                remote_pc = next_pc,
+                                unmap_count = self.unmap_count,
+                                uaf_detected = self.uaf_detected,
+                                allow_fault = self.allow_fault,
                         })
                     } else if self.page_state == 1 {
                         // Owner abandoned concurrently! CAS sees ABANDONED bit != 0, fails, transitions to lock wait.
                         Ok(SlabPageState {
-                            page_state = 1,
-                            owner_live = self.owner_live,
-                            remote_live = self.remote_live,
-                            in_thread_free = self.in_thread_free,
-                            local_used = self.local_used,
-                            remote_pc = 3,
-                            unmap_count = self.unmap_count,
-                            uaf_detected = self.uaf_detected,
-                            allow_fault = self.allow_fault,
+                                page_state = 1,
+                                owner_live = self.owner_live,
+                                remote_live = self.remote_live,
+                                in_thread_free = self.in_thread_free,
+                                local_used = self.local_used,
+                                remote_pc = 3,
+                                unmap_count = self.unmap_count,
+                                uaf_detected = self.uaf_detected,
+                                allow_fault = self.allow_fault,
                         })
                     } else {
                         // Page unmapped during in-flight CAS -> UAF!
                         Ok(SlabPageState {
-                            page_state = self.page_state,
-                            owner_live = self.owner_live,
-                            remote_live = self.remote_live,
-                            in_thread_free = self.in_thread_free,
-                            local_used = self.local_used,
-                            remote_pc = 0,
-                            unmap_count = self.unmap_count,
-                            uaf_detected = true,
-                            allow_fault = self.allow_fault,
+                                page_state = self.page_state,
+                                owner_live = self.owner_live,
+                                remote_live = self.remote_live,
+                                in_thread_free = self.in_thread_free,
+                                local_used = self.local_used,
+                                remote_pc = 0,
+                                unmap_count = self.unmap_count,
+                                uaf_detected = true,
+                                allow_fault = self.allow_fault,
                         })
                     }
                 } else { Err(Disabled) }
@@ -573,40 +573,40 @@ impl StateMachine for SlabPageState {
                         let ns = if nu == 0 { 2 } else { 1 }
                         let nm = if nu == 0 { self.unmap_count + 1 } else { self.unmap_count }
                         Ok(SlabPageState {
-                            page_state = ns,
-                            owner_live = self.owner_live,
-                            remote_live = nr,
-                            in_thread_free = self.in_thread_free,
-                            local_used = nu,
-                            remote_pc = 0,
-                            unmap_count = nm,
-                            uaf_detected = self.uaf_detected,
-                            allow_fault = self.allow_fault,
+                                page_state = ns,
+                                owner_live = self.owner_live,
+                                remote_live = nr,
+                                in_thread_free = self.in_thread_free,
+                                local_used = nu,
+                                remote_pc = 0,
+                                unmap_count = nm,
+                                uaf_detected = self.uaf_detected,
+                                allow_fault = self.allow_fault,
                         })
                     } else if self.page_state == 0 {
                         // Adopted concurrently before we got `g_abandoned_mu`! Release lock & retry lock-free CAS.
                         Ok(SlabPageState {
-                            page_state = 0,
-                            owner_live = self.owner_live,
-                            remote_live = self.remote_live,
-                            in_thread_free = self.in_thread_free,
-                            local_used = self.local_used,
-                            remote_pc = 1,
-                            unmap_count = self.unmap_count,
-                            uaf_detected = self.uaf_detected,
-                            allow_fault = self.allow_fault,
+                                page_state = 0,
+                                owner_live = self.owner_live,
+                                remote_live = self.remote_live,
+                                in_thread_free = self.in_thread_free,
+                                local_used = self.local_used,
+                                remote_pc = 1,
+                                unmap_count = self.unmap_count,
+                                uaf_detected = self.uaf_detected,
+                                allow_fault = self.allow_fault,
                         })
                     } else {
                         Ok(SlabPageState {
-                            page_state = self.page_state,
-                            owner_live = self.owner_live,
-                            remote_live = self.remote_live,
-                            in_thread_free = self.in_thread_free,
-                            local_used = self.local_used,
-                            remote_pc = 0,
-                            unmap_count = self.unmap_count,
-                            uaf_detected = true,
-                            allow_fault = self.allow_fault,
+                                page_state = self.page_state,
+                                owner_live = self.owner_live,
+                                remote_live = self.remote_live,
+                                in_thread_free = self.in_thread_free,
+                                local_used = self.local_used,
+                                remote_pc = 0,
+                                unmap_count = self.unmap_count,
+                                uaf_detected = true,
+                                allow_fault = self.allow_fault,
                         })
                     }
                 } else { Err(Disabled) }
@@ -615,15 +615,15 @@ impl StateMachine for SlabPageState {
                 // Live Thread C pops page from `g_abandoned[cls]` under `g_abandoned_mu`, clears ABANDONED bit.
                 if self.page_state == 1 {
                     Ok(SlabPageState {
-                        page_state = 0,
-                        owner_live = self.owner_live,
-                        remote_live = self.remote_live,
-                        in_thread_free = self.in_thread_free,
-                        local_used = self.local_used,
-                        remote_pc = self.remote_pc,
-                        unmap_count = self.unmap_count,
-                        uaf_detected = self.uaf_detected,
-                        allow_fault = self.allow_fault,
+                            page_state = 0,
+                            owner_live = self.owner_live,
+                            remote_live = self.remote_live,
+                            in_thread_free = self.in_thread_free,
+                            local_used = self.local_used,
+                            remote_pc = self.remote_pc,
+                            unmap_count = self.unmap_count,
+                            uaf_detected = self.uaf_detected,
+                            allow_fault = self.allow_fault,
                     })
                 } else { Err(Disabled) }
             }
@@ -632,15 +632,15 @@ impl StateMachine for SlabPageState {
                 // handed the last block back to owner -> UAF if owner drained & unmapped `page`!
                 if self.allow_fault && self.remote_pc == 2 {
                     Ok(SlabPageState {
-                        page_state = self.page_state,
-                        owner_live = self.owner_live,
-                        remote_live = self.remote_live,
-                        in_thread_free = self.in_thread_free,
-                        local_used = self.local_used,
-                        remote_pc = 0,
-                        unmap_count = self.unmap_count,
-                        uaf_detected = self.page_state == 2,
-                        allow_fault = self.allow_fault,
+                            page_state = self.page_state,
+                            owner_live = self.owner_live,
+                            remote_live = self.remote_live,
+                            in_thread_free = self.in_thread_free,
+                            local_used = self.local_used,
+                            remote_pc = 0,
+                            unmap_count = self.unmap_count,
+                            uaf_detected = self.page_state == 2,
+                            allow_fault = self.allow_fault,
                     })
                 } else { Err(Disabled) }
             }
@@ -649,15 +649,15 @@ impl StateMachine for SlabPageState {
                 // / draining `thread_free` -> premature unmap while remote or thread_free holds blocks!
                 if self.allow_fault && self.page_state == 0 && self.owner_live == 0 && self.local_used > 0 {
                     Ok(SlabPageState {
-                        page_state = 2,
-                        owner_live = 0,
-                        remote_live = self.remote_live,
-                        in_thread_free = self.in_thread_free,
-                        local_used = self.local_used,
-                        remote_pc = self.remote_pc,
-                        unmap_count = self.unmap_count + 1,
-                        uaf_detected = self.uaf_detected,
-                        allow_fault = self.allow_fault,
+                            page_state = 2,
+                            owner_live = 0,
+                            remote_live = self.remote_live,
+                            in_thread_free = self.in_thread_free,
+                            local_used = self.local_used,
+                            remote_pc = self.remote_pc,
+                            unmap_count = self.unmap_count + 1,
+                            uaf_detected = self.uaf_detected,
+                            allow_fault = self.allow_fault,
                     })
                 } else { Err(Disabled) }
             }
@@ -666,15 +666,15 @@ impl StateMachine for SlabPageState {
                 // entering `in_thread_free`) -> violates accounting conservation!
                 if self.allow_fault && self.remote_pc == 1 && self.remote_live > 0 && self.page_state == 0 {
                     Ok(SlabPageState {
-                        page_state = 0,
-                        owner_live = self.owner_live,
-                        remote_live = self.remote_live - 1,
-                        in_thread_free = self.in_thread_free,
-                        local_used = self.local_used,
-                        remote_pc = 0,
-                        unmap_count = self.unmap_count,
-                        uaf_detected = self.uaf_detected,
-                        allow_fault = self.allow_fault,
+                            page_state = 0,
+                            owner_live = self.owner_live,
+                            remote_live = self.remote_live - 1,
+                            in_thread_free = self.in_thread_free,
+                            local_used = self.local_used,
+                            remote_pc = 0,
+                            unmap_count = self.unmap_count,
+                            uaf_detected = self.uaf_detected,
+                            allow_fault = self.allow_fault,
                     })
                 } else { Err(Disabled) }
             }

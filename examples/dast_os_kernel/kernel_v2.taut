@@ -337,10 +337,10 @@ pub record ActiveTurnStream {
 @sync.view(
     "session.msg_list",
     durability = "Reconstructible",
-    max_items = 50 turns,
-    max_payload = 16 MiB,
-    max_frame = 4 MiB,
-    journal_budget = 16 MiB,
+    max_items = "50 turns",
+    max_payload = "16 MiB",
+    max_frame = "4 MiB",
+    journal_budget = "16 MiB",
     offline_recovery = "BoundedReset",
     anti_join = true
 )

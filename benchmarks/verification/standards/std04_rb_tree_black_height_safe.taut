@@ -10,7 +10,7 @@ pub record RbSubtree {
     left_bh int
     right_bh int
     bh int
-    where (color == 0 || color == 1)
+        where (color == 0 || color == 1)
         && (left_color == 0 || left_color == 1)
         && (right_color == 0 || right_color == 1)
         && 0 <= left_bh && left_bh <= 50

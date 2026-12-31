@@ -20,7 +20,7 @@ pub record BadPetState {
     flag1 bool
     pc0 int
     pc1 int
-    where 0 <= pc0 && pc0 <= 2 && 0 <= pc1 && pc1 <= 2
+        where 0 <= pc0 && pc0 <= 2 && 0 <= pc1 && pc1 <= 2
 }
 
 pub pure fn init_bad_pet() BadPetState {

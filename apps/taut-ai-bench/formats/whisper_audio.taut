@@ -187,9 +187,9 @@ pub pure fn parse_wav_pcm16_mono(raw Bytes) Result[WavAudio, Text] {
         i += 1
     }
     Ok(WavAudio {
-        sample_rate,
-        num_samples,
-        samples,
+            sample_rate,
+            num_samples,
+            samples,
     })
 }
 
@@ -506,7 +506,10 @@ pub pure fn parse_whisper_vocab(vocab_bytes Bytes) Result[WhisperVocab, Text] {
         if p >= n { break }
         let ch = vocab_bytes[p].as(int)
         if ch == 125 { break }
-        if ch == 44 { p += 1; continue }
+        if ch == 44 {
+            p += 1
+            continue
+        }
         let (tok_str, p1) = bpe.json_bytes_parse_str(vocab_bytes, n, p)
         p = bpe.json_bytes_skip_ws(vocab_bytes, n, p1)
         if p < n && (vocab_bytes[p].as(int)) == 58 { p += 1 }
@@ -521,8 +524,8 @@ pub pure fn parse_whisper_vocab(vocab_bytes Bytes) Result[WhisperVocab, Text] {
         return Err("vocab.json contained zero entries")
     }
     Ok(WhisperVocab {
-        id_to_token = table,
-        u2b = bpe.gpt2_unicode_to_byte_table(),
+            id_to_token = table,
+            u2b = bpe.gpt2_unicode_to_byte_table(),
     })
 }
 

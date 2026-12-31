@@ -37,7 +37,7 @@ pub record WmSafeState {
     turn int
     pc0 int
     pc1 int
-    where (turn == 0 || turn == 1)
+        where (turn == 0 || turn == 1)
         && -1 <= sb0_t && sb0_t <= 1
         && -1 <= sb1_t && sb1_t <= 1
         && 0 <= pc0 && pc0 <= 4

@@ -28,7 +28,7 @@ pub record DekState {
     sb1 bool
     pc0 int // 0=idle, 1=want_buf, 2=fenced, 3=cs
     pc1 int
-    where 0 <= pc0 && pc0 <= 3 && 0 <= pc1 && pc1 <= 3
+        where 0 <= pc0 && pc0 <= 3 && 0 <= pc1 && pc1 <= 3
 }
 
 pub pure fn init_dek() DekState {

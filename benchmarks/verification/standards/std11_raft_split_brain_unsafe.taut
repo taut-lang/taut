@@ -23,7 +23,7 @@ pub record BadRaftState {
     v2 int
     l0 bool
     l1 bool
-    where 0 <= v0 && v0 <= 2 && 0 <= v1 && v1 <= 2 && 0 <= v2 && v2 <= 2
+        where 0 <= v0 && v0 <= 2 && 0 <= v1 && v1 <= 2 && 0 <= v2 && v2 <= 2
 }
 
 pub pure fn init_bad_raft() BadRaftState {

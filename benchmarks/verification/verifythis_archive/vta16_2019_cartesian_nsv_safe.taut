@@ -5,7 +5,7 @@
 pub pure fn left_nearest_smaller(xs List[int]) List[int]
     requires len(xs) <= 4096
     ensures len(result) == len(xs)
-    ensures forall i in 0..len(result): -1 <= result[i] && result[i] < i
+    ensures forall i in 0..len(result) { -1 <= result[i] && result[i] < i }
 {
     let n = len(xs)
     var left List[int] = []
@@ -24,13 +24,13 @@ pub pure fn left_nearest_smaller(xs List[int]) List[int]
         invariant 0 <= i && i <= n
         invariant len(left) == i && len(stack) == n
         invariant 0 <= sp && sp <= i
-        invariant forall k in 0..i: -1 <= left[k] && left[k] < k
-        invariant forall s in 0..sp: 0 <= stack[s] && stack[s] < i
+        invariant forall k in 0..i { -1 <= left[k] && left[k] < k }
+        invariant forall s in 0..sp { 0 <= stack[s] && stack[s] < i }
         decreases n - i
     {
         while sp > 0 && xs[stack[sp - 1]] >= xs[i]
             invariant 0 <= sp && sp <= i && len(stack) == n
-            invariant forall s in 0..sp: 0 <= stack[s] && stack[s] < i
+            invariant forall s in 0..sp { 0 <= stack[s] && stack[s] < i }
             decreases sp
         {
             sp -= 1

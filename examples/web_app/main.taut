@@ -66,9 +66,9 @@ mount_annotated_routes!()
 
 pub fn build_app() WebApp {
     mount_routes(WebApp.new())
-        .use_mw(cors_middleware("*"))
-        .use_mw(security_headers_middleware())
-        .use_mw(timing_middleware())
+    .use_mw(cors_middleware("*"))
+    .use_mw(security_headers_middleware())
+    .use_mw(timing_middleware())
 }
 
 pub fn main() int {
@@ -77,7 +77,7 @@ pub fn main() int {
     let stop_flag = AtomicInt.new(0)
 
     let srv = thread_start(|| {
-        app.serve("127.0.0.1:0", 2, port_box, stop_flag)
+            app.serve("127.0.0.1:0", 2, port_box, stop_flag)
     })
 
     var port = 0

@@ -213,9 +213,9 @@ pub fn wgpu_llama_init(hdr_bytes Bytes, max_ctx int) WgpuLlamaModel {
         let kcache = wgpu_buf_alloc(kv_bytes)
         let vcache = wgpu_buf_alloc(kv_bytes)
         layers.push(WgpuLayer {
-            attn_norm, wq, wq_ty, wk, wk_ty, wv, wv_ty, wo, wo_ty,
-            ffn_norm, wgate, wgate_ty, wup, wup_ty, wdown, wdown_ty,
-            kcache, vcache,
+                attn_norm, wq, wq_ty, wk, wk_ty, wv, wv_ty, wo, wo_ty,
+                ffn_norm, wgate, wgate_ty, wup, wup_ty, wdown, wdown_ty,
+                kcache, vcache,
         })
         l += 1
     }
@@ -348,13 +348,13 @@ record WgpuMetaJson {
 /// Returns compact JSON model metadata extracted by Pure-Taut GGUF parser!
 pub pure fn wgpu_llama_meta_json(m WgpuLlamaModel) Text {
     json.to_json_string(WgpuMetaJson {
-        valid = m.valid,
-        arch = m.meta.arch,
-        nLayers = m.meta.n_layers,
-        d = m.meta.d_model,
-        vocabSize = m.meta.vocab_size,
-        bos = m.meta.bos_id,
-        eos = m.meta.eos_id,
-        embdTy = m.embd_ty,
+            valid = m.valid,
+            arch = m.meta.arch,
+            nLayers = m.meta.n_layers,
+            d = m.meta.d_model,
+            vocabSize = m.meta.vocab_size,
+            bos = m.meta.bos_id,
+            eos = m.meta.eos_id,
+            embdTy = m.embd_ty,
     })
 }

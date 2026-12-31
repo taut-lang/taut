@@ -34,7 +34,7 @@ pub record MpAcqRelState {
     pc0 int
     pc1 int
     obs_data int
-    where (buf_data == 0 || buf_data == 42)
+        where (buf_data == 0 || buf_data == 42)
         && (rel_data_snap == 0 || rel_data_snap == 42)
         && (vis_data == 0 || vis_data == 42)
         && (vis_flag_snap == 0 || vis_flag_snap == 42)

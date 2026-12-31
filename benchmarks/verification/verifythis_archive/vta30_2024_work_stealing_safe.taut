@@ -19,7 +19,7 @@ pub record WsState {
     bot int
     pushed int
     taken int
-    where 0 <= top && top <= bot && bot <= 4
+        where 0 <= top && top <= bot && bot <= 4
         && 0 <= pushed && pushed <= 4 && 0 <= taken && taken <= 4
 }
 

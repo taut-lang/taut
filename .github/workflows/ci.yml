@@ -78,7 +78,7 @@ jobs:
           printf '%s\n' "$CHANGED"
 
           match() {
-            printf '%s\n' "$CHANGED" | grep -Eq "$1" && echo "true" || echo "false"
+            grep -Eq "$1" <<< "$CHANGED" && echo "true" || echo "false"
           }
 
           COMPILER=$(match '^(packages/taut-(compiler|rt|rt-core|kernel)/|std/|api/|skills/|tests/|benchmarks/|scripts/|tools/|examples/(bootstrap|refinements|showcase|dogfood|web_app)/|examples/systems_test\.taut$|\.github/workflows/ci\.yml$|\.github/actions/setup-(stage0|kova|s1-linux)/)')
@@ -1323,6 +1323,8 @@ jobs:
         env:
           TAUT_CACHE_DIR: ${{ runner.temp }}\taut-cache
           TAUT_PRINT_STATS: "1"
+          TAUT_KOVA_TARGET: "x86_64-windows"
+          CC: "clang"
         run: |
           $ErrorActionPreference = "Stop"
           $PSNativeCommandUseErrorActionPreference = $true

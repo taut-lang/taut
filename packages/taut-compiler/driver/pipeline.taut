@@ -93,7 +93,33 @@ impl CompilerPipeline {
 
     pure fn normalize_kova_target(raw Text) Text { LibArtifactLinker.normalize_kova_target(raw) }
 
-    /// Detects host Kova target triple (`aarch64-macos`, `x86_64-macos`, `aarch64-linux`, `x86_64-linux`).
+    /// Pure host-OS/arch classifier mapping normalized OS/arch flags onto canonical Kova targets.
+    pub pure fn classify_host_kova_target(
+        is_win bool,
+        is_darwin bool,
+        is_arm64 bool,
+        is_x86_64 bool,
+        fallback Text
+    ) Text
+        ensures is_win && is_arm64 => result == "aarch64-windows"
+        ensures is_win && !is_arm64 => result == "x86_64-windows"
+        ensures !is_win && is_darwin && is_x86_64 => result == "x86_64-macos"
+        ensures !is_win && is_darwin && !is_x86_64 => result == "aarch64-macos"
+        ensures !is_win && !is_darwin && is_arm64 => result == "aarch64-linux"
+        ensures fallback.len() >= 1 => result.len() >= 1
+    {
+        if is_win {
+            if is_arm64 { "aarch64-windows" } else { "x86_64-windows" }
+        } else if is_darwin {
+            if is_x86_64 { "x86_64-macos" } else { "aarch64-macos" }
+        } else if is_arm64 {
+            "aarch64-linux"
+        } else {
+            fallback
+        }
+    }
+
+    /// Detects host Kova target triple (`aarch64-macos`, `x86_64-macos`, `aarch64-linux`, `x86_64-linux`, `x86_64-windows`, `aarch64-windows`).
     pub fn detect_kova_target(override_target Text, fallback Text = "x86_64-linux") Text
         ensures fallback.len() >= 1 => result.len() >= 1
     {
@@ -104,16 +130,23 @@ impl CompilerPipeline {
             if !env_t.is_empty() {
                 CompilerPipeline.normalize_kova_target(env_t)
             } else {
-                let u_os = process.Process.spawn_capture("uname", ["-s"])
-                let u_arch = process.Process.spawn_capture("uname", ["-m"])
-                let os_s = u_os.stdout.trim()
-                let arch_s = u_arch.stdout.trim()
-                if os_s == "Darwin" {
-                    if arch_s == "x86_64" { "x86_64-macos" } else { "aarch64-macos" }
-                } else if arch_s == "aarch64" || arch_s == "arm64" {
-                    "aarch64-linux"
+                let win_os_raw = (env.Env.get("OS") ?? "").trim()
+                let windir = (env.Env.get("WINDIR") ?? "").trim()
+                let proc_arch = (env.Env.get("PROCESSOR_ARCHITECTURE") ?? "").trim()
+                let env_is_win = win_os_raw == "Windows_NT" || !windir.is_empty()
+                if env_is_win {
+                    let arm64 = proc_arch == "ARM64" || proc_arch == "aarch64" || proc_arch == "arm64"
+                    CompilerPipeline.classify_host_kova_target(true, false, arm64, !arm64, fallback)
                 } else {
-                    fallback
+                    let u_os = process.Process.spawn_capture("uname", ["-s"])
+                    let u_arch = process.Process.spawn_capture("uname", ["-m"])
+                    let os_s = u_os.stdout.trim()
+                    let arch_s = u_arch.stdout.trim()
+                    let is_win = os_s.starts_with("MINGW") || os_s.starts_with("MSYS") || os_s.starts_with("CYGWIN")
+                    let is_darwin = os_s == "Darwin"
+                    let is_arm64 = arch_s == "aarch64" || arch_s == "arm64" || proc_arch == "ARM64" || proc_arch == "aarch64"
+                    let is_x86_64 = arch_s == "x86_64"
+                    CompilerPipeline.classify_host_kova_target(is_win, is_darwin, is_arm64, is_x86_64, fallback)
                 }
             }
         }

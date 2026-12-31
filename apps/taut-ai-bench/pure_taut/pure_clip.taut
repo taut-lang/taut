@@ -37,7 +37,10 @@ pub pure fn parse_clip_tokenizer(vocab_bytes Bytes, merges_bytes Bytes) ClipToke
         if p >= vn { break }
         let ch = vocab_bytes[p].as(int)
         if ch == 125 { break }
-        if ch == 44 { p += 1; continue }
+        if ch == 44 {
+            p += 1
+            continue
+        }
         let (key, p1) = bpe.json_bytes_parse_str(vocab_bytes, vn, p)
         p = bpe.json_bytes_skip_ws(vocab_bytes, vn, p1)
         if p < vn && (vocab_bytes[p].as(int)) == 58 { p += 1 }
@@ -323,7 +326,10 @@ pub fn pure_clip_load(model_dir Text) Result[PureClipModel, Text] {
     let hdr_all = gpu_mmap_read_bytes(mmap_buf, 0, 8 + hlen)
     let st = match pure_safetensors.parse_safetensors_header(hdr_all) {
         Ok(s) => s
-        Err(e) => { gpu_buf_free(mmap_buf); return Err(e) }
+        Err(e) => {
+            gpu_buf_free(mmap_buf)
+            return Err(e)
+        }
     }
 
     let tok_emb = pure_safetensors.st_find_off(st, "text_model.embeddings.token_embedding.weight")
@@ -366,23 +372,23 @@ pub fn pure_clip_load(model_dir Text) Result[PureClipModel, Text] {
     }
 
     Ok(PureClipModel {
-        mmap_buf,
-        tok,
-        tok_emb,
-        pos_emb,
-        final_ln_w,
-        final_ln_b,
-        layers,
-        b_ids  = gpu_buf_alloc(77 * 4),
-        // Allocate 96 rows (zero-padded above 77) so direct-L1 32x32 MMA reads 100% in-bounds!
-        b_x    = gpu_buf_alloc(96 * 1024 * 2),
-        b_xn   = gpu_buf_alloc(96 * 1024 * 2),
-        b_q    = gpu_buf_alloc(96 * 1024 * 2),
-        b_k    = gpu_buf_alloc(96 * 1024 * 2),
-        b_v    = gpu_buf_alloc(96 * 1024 * 2),
-        b_attn = gpu_buf_alloc(96 * 1024 * 2),
-        b_mlp  = gpu_buf_alloc(96 * 4096 * 2),
-        b_out  = gpu_buf_alloc(96 * 1024 * 2),
+            mmap_buf,
+            tok,
+            tok_emb,
+            pos_emb,
+            final_ln_w,
+            final_ln_b,
+            layers,
+            b_ids  = gpu_buf_alloc(77 * 4),
+            // Allocate 96 rows (zero-padded above 77) so direct-L1 32x32 MMA reads 100% in-bounds!
+            b_x    = gpu_buf_alloc(96 * 1024 * 2),
+            b_xn   = gpu_buf_alloc(96 * 1024 * 2),
+            b_q    = gpu_buf_alloc(96 * 1024 * 2),
+            b_k    = gpu_buf_alloc(96 * 1024 * 2),
+            b_v    = gpu_buf_alloc(96 * 1024 * 2),
+            b_attn = gpu_buf_alloc(96 * 1024 * 2),
+            b_mlp  = gpu_buf_alloc(96 * 4096 * 2),
+            b_out  = gpu_buf_alloc(96 * 1024 * 2),
     })
 }
 

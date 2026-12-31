@@ -88,15 +88,15 @@ impl WhisperEncoderBlock {
         let fc1 = Linear.load(vb.pp("fc1"), WHISPER_D_MODEL, WHISPER_D_FF, true)?
         let fc2 = Linear.load(vb.pp("fc2"), WHISPER_D_FF, WHISPER_D_MODEL, true)?
         Ok(WhisperEncoderBlock {
-            self_attn_ln = sa_ln,
-            q_proj = q,
-            k_proj = k,
-            v_proj = v,
-            out_proj = o,
-            final_ln = f_ln,
-            fc1,
-            gelu = GELUExact {},
-            fc2,
+                self_attn_ln = sa_ln,
+                q_proj = q,
+                k_proj = k,
+                v_proj = v,
+                out_proj = o,
+                final_ln = f_ln,
+                fc1,
+                gelu = GELUExact {},
+                fc2,
         })
     }
 }
@@ -174,22 +174,22 @@ impl WhisperDecoderBlock {
         let fc2 = Linear.load(vb.pp("fc2"), WHISPER_D_FF, WHISPER_D_MODEL, true)?
 
         Ok(WhisperDecoderBlock {
-            self_attn_ln = sa_ln,
-            self_q = sq,
-            self_k_proj = sk,
-            self_v_proj = sv,
-            self_out = so,
-            cross_attn_ln = ca_ln,
-            cross_q = cq,
-            cross_out = co,
-            final_ln = f_ln,
-            fc1,
-            gelu = GELUExact {},
-            fc2,
-            self_k_cache,
-            self_v_cache,
-            cross_k_cache,
-            cross_v_cache,
+                self_attn_ln = sa_ln,
+                self_q = sq,
+                self_k_proj = sk,
+                self_v_proj = sv,
+                self_out = so,
+                cross_attn_ln = ca_ln,
+                cross_q = cq,
+                cross_out = co,
+                final_ln = f_ln,
+                fc1,
+                gelu = GELUExact {},
+                fc2,
+                self_k_cache,
+                self_v_cache,
+                cross_k_cache,
+                cross_v_cache,
         })
     }
 }
@@ -366,35 +366,50 @@ pub fn pure_whisper_load(model_dir Text) Result[PureWhisperModel, Text] {
     // 3. Build Composable Whisper Audio Encoder via `Sequential` (10 heterogeneous `dyn GpuModule` layers!)
     let conv1 = match Conv1d.load(enc_vb.pp("conv1"), whisper_audio.WHISPER_N_MELS, WHISPER_D_MODEL, 1) {
         Ok(x) => x
-        Err(e) => { gpu_buf_free(weights_buf); return Err(e) }
+        Err(e) => {
+            gpu_buf_free(weights_buf)
+            return Err(e)
+        }
     }
     let conv2 = match Conv1d.load(enc_vb.pp("conv2"), WHISPER_D_MODEL, WHISPER_D_MODEL, 2) {
         Ok(x) => x
-        Err(e) => { gpu_buf_free(weights_buf); return Err(e) }
+        Err(e) => {
+            gpu_buf_free(weights_buf)
+            return Err(e)
+        }
     }
     let enc_pos = match enc_vb.pp("embed_positions").tensor_2d("weight", tensor_nn.DTYPE_F16, WHISPER_ENC_SEQ, WHISPER_D_MODEL) {
         Ok(x) => x
-        Err(e) => { gpu_buf_free(weights_buf); return Err(e) }
+        Err(e) => {
+            gpu_buf_free(weights_buf)
+            return Err(e)
+        }
     }
     var enc_seq = Sequential.new()
-        .add(conv1)
-        .add(GELUExact {})
-        .add(conv2)
-        .add(GELUExact {})
-        .add(WhisperPosAdd { pos_emb = enc_pos })
+    .add(conv1)
+    .add(GELUExact {})
+    .add(conv2)
+    .add(GELUExact {})
+    .add(WhisperPosAdd { pos_emb = enc_pos })
 
     var el = 0
     while el < WHISPER_ENC_LAYERS {
         let blk = match WhisperEncoderBlock.load(enc_vb.pp("layers").pp(txt.from_int(el))) {
             Ok(b) => b
-            Err(e) => { gpu_buf_free(weights_buf); return Err(e) }
+            Err(e) => {
+                gpu_buf_free(weights_buf)
+                return Err(e)
+            }
         }
         enc_seq = enc_seq.add(blk)
         el += 1
     }
     let enc_ln = match LayerNorm.load(enc_vb.pp("layer_norm"), WHISPER_D_MODEL, WHISPER_LN_EPS) {
         Ok(x) => x
-        Err(e) => { gpu_buf_free(weights_buf); return Err(e) }
+        Err(e) => {
+            gpu_buf_free(weights_buf)
+            return Err(e)
+        }
     }
     enc_seq = enc_seq.add(enc_ln)
 
@@ -408,15 +423,24 @@ pub fn pure_whisper_load(model_dir Text) Result[PureWhisperModel, Text] {
 
     let dec_tok_emb = match dec_vb.pp("embed_tokens").tensor_2d("weight", tensor_nn.DTYPE_F16, WHISPER_VOCAB_SIZE, WHISPER_D_MODEL) {
         Ok(x) => x
-        Err(e) => { gpu_buf_free(weights_buf); return Err(e) }
+        Err(e) => {
+            gpu_buf_free(weights_buf)
+            return Err(e)
+        }
     }
     let dec_pos_emb = match dec_vb.pp("embed_positions").tensor_2d("weight", tensor_nn.DTYPE_F16, WHISPER_DEC_MAX_SEQ, WHISPER_D_MODEL) {
         Ok(x) => x
-        Err(e) => { gpu_buf_free(weights_buf); return Err(e) }
+        Err(e) => {
+            gpu_buf_free(weights_buf)
+            return Err(e)
+        }
     }
     let dec_ln = match LayerNorm.load(dec_vb.pp("layer_norm"), WHISPER_D_MODEL, WHISPER_LN_EPS) {
         Ok(x) => x
-        Err(e) => { gpu_buf_free(weights_buf); return Err(e) }
+        Err(e) => {
+            gpu_buf_free(weights_buf)
+            return Err(e)
+        }
     }
     let lm_head = Linear.from_weight(dec_tok_emb, None, WHISPER_D_MODEL, WHISPER_VOCAB_SIZE)
 
@@ -435,15 +459,24 @@ pub fn pure_whisper_load(model_dir Text) Result[PureWhisperModel, Text] {
 
         let ck_p = match Linear.load(lvb.pp("encoder_attn").pp("k_proj"), WHISPER_D_MODEL, WHISPER_D_MODEL, false) {
             Ok(x) => x
-            Err(e) => { gpu_buf_free(weights_buf); return Err(e) }
+            Err(e) => {
+                gpu_buf_free(weights_buf)
+                return Err(e)
+            }
         }
         let cv_p = match Linear.load(lvb.pp("encoder_attn").pp("v_proj"), WHISPER_D_MODEL, WHISPER_D_MODEL, true) {
             Ok(x) => x
-            Err(e) => { gpu_buf_free(weights_buf); return Err(e) }
+            Err(e) => {
+                gpu_buf_free(weights_buf)
+                return Err(e)
+            }
         }
         let dblk = match WhisperDecoderBlock.load(lvb, sk_v, sv_v, ck_v, cv_v) {
             Ok(b) => b
-            Err(e) => { gpu_buf_free(weights_buf); return Err(e) }
+            Err(e) => {
+                gpu_buf_free(weights_buf)
+                return Err(e)
+            }
         }
         dec_seq = dec_seq.add(dblk)
         cross_k_projs = push(cross_k_projs, ck_p)
@@ -462,33 +495,33 @@ pub fn pure_whisper_load(model_dir Text) Result[PureWhisperModel, Text] {
     let ctx = GpuContext.new(pipes, 32 * 1024 * 1024, 256, 1)
 
     Ok(PureWhisperModel {
-        weights_buf,
-        ctx,
-        vocab,
-        enc_seq,
-        dec_seq,
-        dec_tok_emb,
-        dec_pos_emb,
-        dec_ln,
-        lm_head,
-        cross_k_projs,
-        cross_v_projs,
-        cross_k_views,
-        cross_v_views,
-        b_sig = gpu_buf_alloc((whisper_audio.WHISPER_N_SAMPLES + 400) * 4),
-        b_mel_tbl,
-        b_mel_filters,
-        b_mel_f32 = gpu_buf_alloc(whisper_audio.WHISPER_N_FRAMES * whisper_audio.WHISPER_N_MELS * 4),
-        b_frame_max = gpu_buf_alloc(whisper_audio.WHISPER_N_FRAMES * 4),
-        b_gmax = gpu_buf_alloc(256),
-        b_mel_f16 = gpu_buf_alloc((whisper_audio.WHISPER_N_FRAMES + 64) * whisper_audio.WHISPER_N_MELS * 2),
-        b_self_k,
-        b_self_v,
-        b_cross_k,
-        b_cross_v,
-        b_dec_ids = gpu_buf_alloc(64),
-        b_dec_x = gpu_buf_alloc(64 * WHISPER_D_MODEL * 2),
-        b_logits = gpu_buf_alloc(WHISPER_VOCAB_SIZE * 4),
+            weights_buf,
+            ctx,
+            vocab,
+            enc_seq,
+            dec_seq,
+            dec_tok_emb,
+            dec_pos_emb,
+            dec_ln,
+            lm_head,
+            cross_k_projs,
+            cross_v_projs,
+            cross_k_views,
+            cross_v_views,
+            b_sig = gpu_buf_alloc((whisper_audio.WHISPER_N_SAMPLES + 400) * 4),
+            b_mel_tbl,
+            b_mel_filters,
+            b_mel_f32 = gpu_buf_alloc(whisper_audio.WHISPER_N_FRAMES * whisper_audio.WHISPER_N_MELS * 4),
+            b_frame_max = gpu_buf_alloc(whisper_audio.WHISPER_N_FRAMES * 4),
+            b_gmax = gpu_buf_alloc(256),
+            b_mel_f16 = gpu_buf_alloc((whisper_audio.WHISPER_N_FRAMES + 64) * whisper_audio.WHISPER_N_MELS * 2),
+            b_self_k,
+            b_self_v,
+            b_cross_k,
+            b_cross_v,
+            b_dec_ids = gpu_buf_alloc(64),
+            b_dec_x = gpu_buf_alloc(64 * WHISPER_D_MODEL * 2),
+            b_logits = gpu_buf_alloc(WHISPER_VOCAB_SIZE * 4),
     })
 }
 
@@ -640,13 +673,13 @@ pub fn pure_whisper_transcribe(
     let text = whisper_audio.whisper_decode_tokens(m.vocab, tokens)
 
     Ok(WhisperResult {
-        text,
-        tokens,
-        audio_sec,
-        wav_ms = t_wav - t0,
-        encode_ms = t_enc - t_wav,
-        decode_ms = t_dec - t_enc,
-        total_ms = t_dec - t0,
+            text,
+            tokens,
+            audio_sec,
+            wav_ms = t_wav - t0,
+            encode_ms = t_enc - t_wav,
+            decode_ms = t_dec - t_enc,
+            total_ms = t_dec - t0,
     })
 }
 

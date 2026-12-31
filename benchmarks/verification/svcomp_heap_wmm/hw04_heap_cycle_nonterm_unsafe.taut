@@ -5,7 +5,7 @@
 pub pure fn heap_cycle_bad(next List[int], head int) int
     requires 2 <= len(next) && len(next) <= 1024
     requires 0 <= head && head < len(next)
-    requires forall i in 0..len(next): -1 <= next[i] && next[i] < len(next)
+    requires forall i in 0..len(next) { -1 <= next[i] && next[i] < len(next) }
 {
     let n = len(next)
     var cur = head

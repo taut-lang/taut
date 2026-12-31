@@ -27,7 +27,10 @@ pub fn main() int {
                 let correct_backend = match r.trace.actual_backend { CpuBackend => cpu _ => !cpu }
                 if !correct_backend || len(r.output.data) != n*n { return 2 }
                 var j = 0
-                while j < n*n { if r.output.data[j] != (expected.as!(f32)) { return 3 }; j += 1 }
+                while j < n*n {
+                    if r.output.data[j] != (expected.as!(f32)) { return 3 }
+                    j += 1
+                }
             }
         }
         print(elapsed)

@@ -339,5 +339,3 @@ pub pure fn bench_median(xs List[float]) float {
     }
     arr[n / 2]
 }
-
-

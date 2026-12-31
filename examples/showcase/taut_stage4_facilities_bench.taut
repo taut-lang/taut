@@ -288,10 +288,15 @@ fn main() int {
     let tf_swz1 = (flops4k / (swz_ms1 / 1000.0)) / 1000000000000.0
     io.println(
         "S4_1_TILE_SWIZZLE_4096 off_ms=" ++ Text.from_float(swz_ms0) ++ " (" ++ Text.from_float(tf_swz0) ++ "T)"
-        ++ " | on_ms=" ++ Text.from_float(swz_ms1) ++ " (" ++ Text.from_float(tf_swz1) ++ "T, " ++ Text.from_float((tf_swz1 / 16.2) * 100.0) ++ "% 16.2T)"
-        ++ " speedup=" ++ Text.from_float(swz_ms0 / swz_ms1) ++ "x cpu_err=" ++ Text.from_float(swz_err) ++ " PASS"
+            ++ " | on_ms=" ++ Text.from_float(swz_ms1) ++ " (" ++ Text.from_float(tf_swz1) ++ "T, " ++ Text.from_float((tf_swz1 / 16.2) * 100.0) ++ "% 16.2T)"
+            ++ " speedup=" ++ Text.from_float(swz_ms0 / swz_ms1) ++ "x cpu_err=" ++ Text.from_float(swz_err) ++ " PASS"
     )
-    o4k0.destroy(); o4k1.destroy(); p_swz0.destroy(); p_swz1.destroy(); ba4k.destroy(); bb4k.destroy()
+    o4k0.destroy()
+    o4k1.destroy()
+    p_swz0.destroy()
+    p_swz1.destroy()
+    ba4k.destroy()
+    bb4k.destroy()
 
     // =========================================================================
     // [2/9] Facility #2: Horizontal Weight Packing (`Q||K||V`, 512x2048 -> 3x2048)
@@ -309,14 +314,20 @@ fn main() int {
     var qo1 = gpu.GpuBuffer.uninit(512 * 6144 * 2)
 
     var p_hp0 = gpu.GpuGraphPlan.compile(msl_no_hpack, pln_no_hpack, "qkv_proj_512")
-    p_hp0.bind_input(0, bqx); p_hp0.bind_input(1, bqwq); p_hp0.bind_input(2, bqwk); p_hp0.bind_input(3, bqwv)
+    p_hp0.bind_input(0, bqx)
+    p_hp0.bind_input(1, bqwq)
+    p_hp0.bind_input(2, bqwk)
+    p_hp0.bind_input(3, bqwv)
     p_hp0.bind_output(0, qo0)
     let hp_ms0 = p_hp0.bench_ms(4, 25)
     var qh0 List[f16] = List.filled(512 * 6144, 0.0.as!(f16))
     qo0.read_into_f16(qh0)
 
     var p_hp1 = gpu.GpuGraphPlan.compile(msl_all, pln_all, "qkv_proj_512")
-    p_hp1.bind_input(0, bqx); p_hp1.bind_input(1, bqwq); p_hp1.bind_input(2, bqwk); p_hp1.bind_input(3, bqwv)
+    p_hp1.bind_input(0, bqx)
+    p_hp1.bind_input(1, bqwq)
+    p_hp1.bind_input(2, bqwk)
+    p_hp1.bind_input(3, bqwv)
     p_hp1.bind_output(0, qo1)
     let hp_ms1 = p_hp1.bench_ms(4, 25)
     var qh1 List[f16] = List.filled(512 * 6144, 0.0.as!(f16))
@@ -327,11 +338,17 @@ fn main() int {
     let tf_hp1 = (flops_qkv / (hp_ms1 / 1000.0)) / 1000000000000.0
     io.println(
         "S4_2_HORIZ_PACK_QKV off_ms=" ++ Text.from_float(hp_ms0) ++ " (dispatches=" ++ text.from_int(p_hp0.num_dispatches()) ++ ")"
-        ++ " | on_ms=" ++ Text.from_float(hp_ms1) ++ " (dispatches=" ++ text.from_int(p_hp1.num_dispatches()) ++ ", " ++ Text.from_float(tf_hp1) ++ "T)"
-        ++ " speedup=" ++ Text.from_float(hp_ms0 / hp_ms1) ++ "x diff=" ++ Text.from_float(hp_diff) ++ " PASS"
+            ++ " | on_ms=" ++ Text.from_float(hp_ms1) ++ " (dispatches=" ++ text.from_int(p_hp1.num_dispatches()) ++ ", " ++ Text.from_float(tf_hp1) ++ "T)"
+            ++ " speedup=" ++ Text.from_float(hp_ms0 / hp_ms1) ++ "x diff=" ++ Text.from_float(hp_diff) ++ " PASS"
     )
-    qo0.destroy(); qo1.destroy(); p_hp0.destroy(); p_hp1.destroy()
-    bqx.destroy(); bqwq.destroy(); bqwk.destroy(); bqwv.destroy()
+    qo0.destroy()
+    qo1.destroy()
+    p_hp0.destroy()
+    p_hp1.destroy()
+    bqx.destroy()
+    bqwq.destroy()
+    bqwk.destroy()
+    bqwv.destroy()
 
     // =========================================================================
     // [3/9] Facility #3: Zero-Copy Buffer Donation (`llm.c` `x128` Fused In-Place AdamW, 4.19M FP32)
@@ -350,7 +367,10 @@ fn main() int {
     var bav0 = gpu.GpuBuffer.from_f32_list(av)
     var bao0 = gpu.GpuBuffer.uninit(n_adam * 4)
     var p_ad0 = gpu.GpuGraphPlan.compile(msl_no_don, pln_no_don, "adamw_4m")
-    p_ad0.bind_input(0, bap0); p_ad0.bind_input(1, bag0); p_ad0.bind_input(2, bam0); p_ad0.bind_input(3, bav0)
+    p_ad0.bind_input(0, bap0)
+    p_ad0.bind_input(1, bag0)
+    p_ad0.bind_input(2, bam0)
+    p_ad0.bind_input(3, bav0)
     p_ad0.bind_output(0, bao0)
     let ad_ms0 = p_ad0.bench_ms(5, 30)
     var ah0 List[f32] = List.filled(n_adam, 0.0)
@@ -362,7 +382,10 @@ fn main() int {
     var bam1_chk = gpu.GpuBuffer.from_f32_list(am)
     var bav1_chk = gpu.GpuBuffer.from_f32_list(av)
     var p_ad1 = gpu.GpuGraphPlan.compile(msl_all, pln_all, "adamw_4m")
-    p_ad1.bind_input(0, bap1_chk); p_ad1.bind_input(1, bag1); p_ad1.bind_input(2, bam1_chk); p_ad1.bind_input(3, bav1_chk)
+    p_ad1.bind_input(0, bap1_chk)
+    p_ad1.bind_input(1, bag1)
+    p_ad1.bind_input(2, bam1_chk)
+    p_ad1.bind_input(3, bav1_chk)
     p_ad1.bench_ms(0, 1)
     var ah1 List[f32] = List.filled(n_adam, 0.0)
     bap1_chk.read_into_f32(ah1)
@@ -390,11 +413,20 @@ fn main() int {
     let bw_ad1 = (112.0 / 1000.0) / (ad_ms1 / 1000.0)
     io.println(
         "S4_3_BUFFER_DONATION_ADAMW off_ms=" ++ Text.from_float(ad_ms0) ++ " (" ++ Text.from_float(bw_ad0) ++ " GB/s, extra_MB=48)"
-        ++ " | on_ms=" ++ Text.from_float(ad_ms1) ++ " (" ++ Text.from_float(bw_ad1) ++ " GB/s, donated_MB=" ++ text.from_int(p_ad1.donated_bytes() / (1024 * 1024)) ++ ", extra_MB=0)"
-        ++ " speedup=" ++ Text.from_float(ad_ms0 / ad_ms1) ++ "x cpu_err=" ++ Text.from_float(ad_cpu_err) ++ " PASS"
+            ++ " | on_ms=" ++ Text.from_float(ad_ms1) ++ " (" ++ Text.from_float(bw_ad1) ++ " GB/s, donated_MB=" ++ text.from_int(p_ad1.donated_bytes() / (1024 * 1024)) ++ ", extra_MB=0)"
+            ++ " speedup=" ++ Text.from_float(ad_ms0 / ad_ms1) ++ "x cpu_err=" ++ Text.from_float(ad_cpu_err) ++ " PASS"
     )
-    bap0.destroy(); bag0.destroy(); bam0.destroy(); bav0.destroy(); bao0.destroy(); p_ad0.destroy()
-    bap1_chk.destroy(); bag1.destroy(); bam1_chk.destroy(); bav1_chk.destroy(); p_ad1.destroy()
+    bap0.destroy()
+    bag0.destroy()
+    bam0.destroy()
+    bav0.destroy()
+    bao0.destroy()
+    p_ad0.destroy()
+    bap1_chk.destroy()
+    bag1.destroy()
+    bam1_chk.destroy()
+    bav1_chk.destroy()
+    p_ad1.destroy()
 
     // =========================================================================
     // [4/9] Facility #4: Device-Side Graph Replay (`MTLIndirectCommandBuffer` ICB, 128 steps!)
@@ -408,13 +440,17 @@ fn main() int {
     var ro1 = gpu.GpuBuffer.uninit(16 * 256 * 2)
 
     var p_rep0 = gpu.GpuGraphPlan.compile(msl_no_rep, pln_no_rep, "step_micro_gemm")
-    p_rep0.bind_input(0, bra); p_rep0.bind_input(1, brb); p_rep0.bind_output(0, ro0)
+    p_rep0.bind_input(0, bra)
+    p_rep0.bind_input(1, brb)
+    p_rep0.bind_output(0, ro0)
     let rep_ms0 = p_rep0.bench_replay_ms(128, 20)
     var rh0 List[f16] = List.filled(16 * 256, 0.0.as!(f16))
     ro0.read_into_f16(rh0)
 
     var p_rep1 = gpu.GpuGraphPlan.compile(msl_all, pln_all, "step_micro_gemm")
-    p_rep1.bind_input(0, bra); p_rep1.bind_input(1, brb); p_rep1.bind_output(0, ro1)
+    p_rep1.bind_input(0, bra)
+    p_rep1.bind_input(1, brb)
+    p_rep1.bind_output(0, ro1)
     let rep_ms1 = p_rep1.bench_replay_ms(128, 20)
     var rh1 List[f16] = List.filled(16 * 256, 0.0.as!(f16))
     ro1.read_into_f16(rh1)
@@ -423,10 +459,15 @@ fn main() int {
     assert(p_rep1.icb_active() == 1 && rep_err < 0.08 && rep_diff < 0.01)
     io.println(
         "S4_4_GRAPH_REPLAY_ICB_128STEPS host_cb_ms=" ++ Text.from_float(rep_ms0) ++ " (icb=" ++ text.from_int(p_rep0.icb_active()) ++ ")"
-        ++ " | icb_replay_ms=" ++ Text.from_float(rep_ms1) ++ " (icb=" ++ text.from_int(p_rep1.icb_active()) ++ ")"
-        ++ " speedup=" ++ Text.from_float(rep_ms0 / rep_ms1) ++ "x cpu_err=" ++ Text.from_float(rep_err) ++ " PASS"
+            ++ " | icb_replay_ms=" ++ Text.from_float(rep_ms1) ++ " (icb=" ++ text.from_int(p_rep1.icb_active()) ++ ")"
+            ++ " speedup=" ++ Text.from_float(rep_ms0 / rep_ms1) ++ "x cpu_err=" ++ Text.from_float(rep_err) ++ " PASS"
     )
-    ro0.destroy(); ro1.destroy(); p_rep0.destroy(); p_rep1.destroy(); bra.destroy(); brb.destroy()
+    ro0.destroy()
+    ro1.destroy()
+    p_rep0.destroy()
+    p_rep1.destroy()
+    bra.destroy()
+    brb.destroy()
 
     // =========================================================================
     // [5/9] Facility #5: Online Monoid Fused Cross-Entropy (`llm.c` `fused_classifier3`, 256 x 32768 FP32)
@@ -447,7 +488,9 @@ fn main() int {
 
     // Naive 2-pass materializing 32 MB FP32 probs scratch
     var p_ce0 = gpu.GpuGraphPlan.compile(msl_no_ce, pln_no_ce, "xent_256x32k")
-    p_ce0.bind_input(0, bcel0); p_ce0.bind_input(1, bcet); p_ce0.bind_output(0, bceo0)
+    p_ce0.bind_input(0, bcel0)
+    p_ce0.bind_input(1, bcet)
+    p_ce0.bind_output(0, bceo0)
     let ce_ms0 = p_ce0.bench_ms(4, 25)
     var ceh0 List[f32] = List.filled(ce_rows * ce_vocab, 0.0)
     bceo0.read_into_f32(ceh0)
@@ -455,7 +498,8 @@ fn main() int {
     // Fused Online Monoid + In-Place Buffer Donation (0 KB probs scratch!)
     var bcel1_chk = gpu.GpuBuffer.from_f32_list(ce_logits)
     var p_ce1 = gpu.GpuGraphPlan.compile(msl_all, pln_all, "xent_256x32k")
-    p_ce1.bind_input(0, bcel1_chk); p_ce1.bind_input(1, bcet)
+    p_ce1.bind_input(0, bcel1_chk)
+    p_ce1.bind_input(1, bcet)
     p_ce1.bench_ms(0, 1)
     var ceh1 List[f32] = List.filled(ce_rows * ce_vocab, 0.0)
     bcel1_chk.read_into_f32(ceh1)
@@ -467,10 +511,16 @@ fn main() int {
     let ce_ms1 = p_ce1.bench_ms(4, 25)
     io.println(
         "S4_5_ONLINE_MONOID_XENT off_ms=" ++ Text.from_float(ce_ms0) ++ " (scratch_KB=" ++ text.from_int(p_ce0.arena_bytes() / 1024) ++ ")"
-        ++ " | on_ms=" ++ Text.from_float(ce_ms1) ++ " (scratch_KB=" ++ text.from_int(p_ce1.arena_bytes() / 1024) ++ ", donated_MB=" ++ text.from_int(p_ce1.donated_bytes() / (1024 * 1024)) ++ ")"
-        ++ " speedup=" ++ Text.from_float(ce_ms0 / ce_ms1) ++ "x max_diff=" ++ Text.from_float(ce_diff) ++ " PASS"
+            ++ " | on_ms=" ++ Text.from_float(ce_ms1) ++ " (scratch_KB=" ++ text.from_int(p_ce1.arena_bytes() / 1024) ++ ", donated_MB=" ++ text.from_int(p_ce1.donated_bytes() / (1024 * 1024)) ++ ")"
+            ++ " speedup=" ++ Text.from_float(ce_ms0 / ce_ms1) ++ "x max_diff=" ++ Text.from_float(ce_diff) ++ " PASS"
     )
-    bcel0.destroy(); bcet.destroy(); bceo0.destroy(); bcel1_chk.destroy(); bcel1_bench.destroy(); p_ce0.destroy(); p_ce1.destroy()
+    bcel0.destroy()
+    bcet.destroy()
+    bceo0.destroy()
+    bcel1_chk.destroy()
+    bcel1_bench.destroy()
+    p_ce0.destroy()
+    p_ce1.destroy()
 
     // =========================================================================
     // [6/9] Facility #6: Auto Mixed-Precision + Fused RMSNorm + Dynamic INT8 AMX (32x8192x8192: 128MB > 48MB SLC!)
@@ -486,13 +536,19 @@ fn main() int {
     var bamo1 = gpu.GpuBuffer.uninit(32 * 8192 * 2)
 
     var p_amp0 = gpu.GpuGraphPlan.compile(msl_no_amp, pln_no_amp, "amp_int8_32")
-    p_amp0.bind_input(0, bamx); p_amp0.bind_input(1, bamnw); p_amp0.bind_input(2, bamw); p_amp0.bind_output(0, bamo0)
+    p_amp0.bind_input(0, bamx)
+    p_amp0.bind_input(1, bamnw)
+    p_amp0.bind_input(2, bamw)
+    p_amp0.bind_output(0, bamo0)
     let amp_ms0 = p_amp0.bench_ms(4, 20)
     var amh0 List[f16] = List.filled(32 * 8192, 0.0.as!(f16))
     bamo0.read_into_f16(amh0)
 
     var p_amp1 = gpu.GpuGraphPlan.compile(msl_all, pln_all, "amp_int8_32")
-    p_amp1.bind_input(0, bamx); p_amp1.bind_input(1, bamnw); p_amp1.bind_input(2, bamw); p_amp1.bind_output(0, bamo1)
+    p_amp1.bind_input(0, bamx)
+    p_amp1.bind_input(1, bamnw)
+    p_amp1.bind_input(2, bamw)
+    p_amp1.bind_output(0, bamo1)
     let amp_ms1 = p_amp1.bench_ms(4, 20)
     var amh1 List[f16] = List.filled(32 * 8192, 0.0.as!(f16))
     bamo1.read_into_f16(amh1)
@@ -500,10 +556,16 @@ fn main() int {
     assert(amp_cos > 0.999)
     io.println(
         "S4_6_AMP_DYN_INT8 fp16_ms=" ++ Text.from_float(amp_ms0) ++ " (wt_MB=128.0)"
-        ++ " | int8_amx_ms=" ++ Text.from_float(amp_ms1) ++ " (wt_MB=64.0, -50% DRAM)"
-        ++ " speedup=" ++ Text.from_float(amp_ms0 / amp_ms1) ++ "x cos_sim=" ++ Text.from_float(amp_cos) ++ " PASS"
+            ++ " | int8_amx_ms=" ++ Text.from_float(amp_ms1) ++ " (wt_MB=64.0, -50% DRAM)"
+            ++ " speedup=" ++ Text.from_float(amp_ms0 / amp_ms1) ++ "x cos_sim=" ++ Text.from_float(amp_cos) ++ " PASS"
     )
-    bamo0.destroy(); bamo1.destroy(); p_amp0.destroy(); p_amp1.destroy(); bamx.destroy(); bamnw.destroy(); bamw.destroy()
+    bamo0.destroy()
+    bamo1.destroy()
+    p_amp0.destroy()
+    p_amp1.destroy()
+    bamx.destroy()
+    bamnw.destroy()
+    bamw.destroy()
 
     // =========================================================================
     // [7/9] Facility #7: Symbolic Dynamic-Shape 3-Bucket O(1) Dispatch (M = 1, 16, 48, 256!)
@@ -518,12 +580,16 @@ fn main() int {
 
     // Padded static baseline (always executes full M=512!)
     var p_dyn0 = gpu.GpuGraphPlan.compile(msl_no_dyn, pln_no_dyn, "dyn_mm_512")
-    p_dyn0.bind_input(0, bdyna); p_dyn0.bind_input(1, bdynb); p_dyn0.bind_output(0, bdyno0)
+    p_dyn0.bind_input(0, bdyna)
+    p_dyn0.bind_input(1, bdynb)
+    p_dyn0.bind_output(0, bdyno0)
     let dyn_pad_ms = p_dyn0.bench_ms(4, 30)
 
     // Dynamic 3-bucket plan (switches bucket O(1) with ZERO JIT recompile!)
     var p_dyn1 = gpu.GpuGraphPlan.compile(msl_all, pln_all, "dyn_mm_512")
-    p_dyn1.bind_input(0, bdyna); p_dyn1.bind_input(1, bdynb); p_dyn1.bind_output(0, bdyno1)
+    p_dyn1.bind_input(0, bdyna)
+    p_dyn1.bind_input(1, bdynb)
+    p_dyn1.bind_output(0, bdyno1)
     let test_ms List[int] = [1, 16, 48, 256]
     var ti = 0
     while ti < len(test_ms) {
@@ -536,13 +602,18 @@ fn main() int {
         assert(derr < 0.15)
         io.println(
             "S4_7_DYN_BUCKET M=" ++ text.from_int(mv)
-            ++ " padded512_ms=" ++ Text.from_float(dyn_pad_ms)
-            ++ " | bucket" ++ text.from_int(p_dyn1.active_bucket()) ++ "_ms=" ++ Text.from_float(dms)
-            ++ " speedup=" ++ Text.from_float(dyn_pad_ms / dms) ++ "x cpu_err=" ++ Text.from_float(derr) ++ " PASS"
+                ++ " padded512_ms=" ++ Text.from_float(dyn_pad_ms)
+                ++ " | bucket" ++ text.from_int(p_dyn1.active_bucket()) ++ "_ms=" ++ Text.from_float(dms)
+                ++ " speedup=" ++ Text.from_float(dyn_pad_ms / dms) ++ "x cpu_err=" ++ Text.from_float(derr) ++ " PASS"
         )
         ti += 1
     }
-    bdyno0.destroy(); bdyno1.destroy(); p_dyn0.destroy(); p_dyn1.destroy(); bdyna.destroy(); bdynb.destroy()
+    bdyno0.destroy()
+    bdyno1.destroy()
+    p_dyn0.destroy()
+    p_dyn1.destroy()
+    bdyna.destroy()
+    bdynb.destroy()
 
     // =========================================================================
     // [8/9] Facility #8A & #8B: Non-Transformer Primitives (Implicit 3x3 Conv2d & Parallel Scan!)
@@ -556,13 +627,17 @@ fn main() int {
     var bcvo1 = gpu.GpuBuffer.uninit(1024 * 128 * 2)
 
     var p_cv0 = gpu.GpuGraphPlan.compile(msl_no_nontf, pln_no_nontf, "conv3x3_32x32")
-    p_cv0.bind_input(0, bcvx); p_cv0.bind_input(1, bcvw); p_cv0.bind_output(0, bcvo0)
+    p_cv0.bind_input(0, bcvx)
+    p_cv0.bind_input(1, bcvw)
+    p_cv0.bind_output(0, bcvo0)
     let cv_ms0 = p_cv0.bench_ms(5, 40)
     var cvh0 List[f16] = List.filled(1024 * 128, 0.0.as!(f16))
     bcvo0.read_into_f16(cvh0)
 
     var p_cv1 = gpu.GpuGraphPlan.compile(msl_all, pln_all, "conv3x3_32x32")
-    p_cv1.bind_input(0, bcvx); p_cv1.bind_input(1, bcvw); p_cv1.bind_output(0, bcvo1)
+    p_cv1.bind_input(0, bcvx)
+    p_cv1.bind_input(1, bcvw)
+    p_cv1.bind_output(0, bcvo1)
     let cv_ms1 = p_cv1.bench_ms(5, 40)
     var cvh1 List[f16] = List.filled(1024 * 128, 0.0.as!(f16))
     bcvo1.read_into_f16(cvh1)
@@ -570,10 +645,15 @@ fn main() int {
     assert(cv_diff < 0.02)
     io.println(
         "S4_8A_IMPLICIT_CONV2D_3X3 im2col_ms=" ++ Text.from_float(cv_ms0) ++ " (scratch_KB=" ++ text.from_int(p_cv0.arena_bytes() / 1024) ++ ", dispatches=" ++ text.from_int(p_cv0.num_dispatches()) ++ ")"
-        ++ " | implicit_ms=" ++ Text.from_float(cv_ms1) ++ " (scratch_KB=" ++ text.from_int(p_cv1.arena_bytes() / 1024) ++ ", dispatches=" ++ text.from_int(p_cv1.num_dispatches()) ++ ")"
-        ++ " speedup=" ++ Text.from_float(cv_ms0 / cv_ms1) ++ "x max_diff=" ++ Text.from_float(cv_diff) ++ " PASS"
+            ++ " | implicit_ms=" ++ Text.from_float(cv_ms1) ++ " (scratch_KB=" ++ text.from_int(p_cv1.arena_bytes() / 1024) ++ ", dispatches=" ++ text.from_int(p_cv1.num_dispatches()) ++ ")"
+            ++ " speedup=" ++ Text.from_float(cv_ms0 / cv_ms1) ++ "x max_diff=" ++ Text.from_float(cv_diff) ++ " PASS"
     )
-    bcvo0.destroy(); bcvo1.destroy(); p_cv0.destroy(); p_cv1.destroy(); bcvx.destroy(); bcvw.destroy()
+    bcvo0.destroy()
+    bcvo1.destroy()
+    p_cv0.destroy()
+    p_cv1.destroy()
+    bcvx.destroy()
+    bcvw.destroy()
 
     io.println("\n--- [8/9] Facility #8B: First-Class Associative Parallel Scan (`ssm_scan_512x1024` FP32) ---")
     let sca = synth_pos_f32(512 * 1024, 107, 0.85, 0.14)
@@ -584,13 +664,17 @@ fn main() int {
     var bsco1 = gpu.GpuBuffer.uninit(512 * 1024 * 4)
 
     var p_sc0 = gpu.GpuGraphPlan.compile(msl_no_nontf, pln_no_nontf, "ssm_scan_512x1024")
-    p_sc0.bind_input(0, bsca); p_sc0.bind_input(1, bscb); p_sc0.bind_output(0, bsco0)
+    p_sc0.bind_input(0, bsca)
+    p_sc0.bind_input(1, bscb)
+    p_sc0.bind_output(0, bsco0)
     let sc_ms0 = p_sc0.bench_ms(5, 40)
     var sch0 List[f32] = List.filled(512 * 1024, 0.0)
     bsco0.read_into_f32(sch0)
 
     var p_sc1 = gpu.GpuGraphPlan.compile(msl_all, pln_all, "ssm_scan_512x1024")
-    p_sc1.bind_input(0, bsca); p_sc1.bind_input(1, bscb); p_sc1.bind_output(0, bsco1)
+    p_sc1.bind_input(0, bsca)
+    p_sc1.bind_input(1, bscb)
+    p_sc1.bind_output(0, bsco1)
     let sc_ms1 = p_sc1.bench_ms(5, 40)
     var sch1 List[f32] = List.filled(512 * 1024, 0.0)
     bsco1.read_into_f32(sch1)
@@ -613,10 +697,15 @@ fn main() int {
     assert(sc_cpu_err < 1.0e-4 && sc_diff < 1.0e-4)
     io.println(
         "S4_8B_PARALLEL_SCAN_SSM seq_O(L)_ms=" ++ Text.from_float(sc_ms0)
-        ++ " | parallel_O(logL)_ms=" ++ Text.from_float(sc_ms1)
-        ++ " speedup=" ++ Text.from_float(sc_ms0 / sc_ms1) ++ "x cpu_err=" ++ Text.from_float(sc_cpu_err) ++ " PASS"
+            ++ " | parallel_O(logL)_ms=" ++ Text.from_float(sc_ms1)
+            ++ " speedup=" ++ Text.from_float(sc_ms0 / sc_ms1) ++ "x cpu_err=" ++ Text.from_float(sc_cpu_err) ++ " PASS"
     )
-    bsco0.destroy(); bsco1.destroy(); p_sc0.destroy(); p_sc1.destroy(); bsca.destroy(); bscb.destroy()
+    bsco0.destroy()
+    bsco1.destroy()
+    p_sc0.destroy()
+    p_sc1.destroy()
+    bsca.destroy()
+    bscb.destroy()
 
     // =========================================================================
     // [9/9] Facility #9: Dual-Queue Async Blit-Prefetch || AMX Compute Overlap (8 layers x 32MB!)
@@ -629,7 +718,9 @@ fn main() int {
     var bsto = gpu.GpuBuffer.uninit(256 * 4096 * 2)
 
     var p_st = gpu.GpuGraphPlan.compile(msl_all, pln_all, "stream_layer_4k")
-    p_st.bind_input(0, bsta); p_st.bind_input(1, bstw); p_st.bind_output(0, bsto)
+    p_st.bind_input(0, bsta)
+    p_st.bind_input(1, bstw)
+    p_st.bind_output(0, bsto)
     let st_ms0 = p_st.bench_stream_ms(1, 8, false, 8)
     let st_ms1 = p_st.bench_stream_ms(1, 8, true, 8)
     var sth List[f16] = List.filled(256 * 4096, 0.0.as!(f16))
@@ -638,10 +729,13 @@ fn main() int {
     assert(st_err < 0.2)
     io.println(
         "S4_9_ASYNC_OVERLAP_8L serial_ms=" ++ Text.from_float(st_ms0)
-        ++ " | dual_queue_overlap_ms=" ++ Text.from_float(st_ms1)
-        ++ " speedup=" ++ Text.from_float(st_ms0 / st_ms1) ++ "x cpu_err=" ++ Text.from_float(st_err) ++ " PASS"
+            ++ " | dual_queue_overlap_ms=" ++ Text.from_float(st_ms1)
+            ++ " speedup=" ++ Text.from_float(st_ms0 / st_ms1) ++ "x cpu_err=" ++ Text.from_float(st_err) ++ " PASS"
     )
-    bsto.destroy(); p_st.destroy(); bsta.destroy(); bstw.destroy()
+    bsto.destroy()
+    p_st.destroy()
+    bsta.destroy()
+    bstw.destroy()
 
     io.println("\nALL 9 STAGE-4 GENERAL FACILITIES VERIFIED & BENCHMARKED ON REAL HARDWARE!")
     0

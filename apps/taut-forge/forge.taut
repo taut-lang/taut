@@ -124,7 +124,7 @@ pub pure fn compute_avg_latency_us(
 pub record RateWindowQuota {
     capacity RateCap
     used     types.NonNegative[int]
-    where used <= capacity
+        where used <= capacity
 }
 
 impl RateWindowQuota {

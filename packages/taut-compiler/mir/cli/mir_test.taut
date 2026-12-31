@@ -3362,3 +3362,48 @@ pub fn main() int {
     let bad_rec = "pub record ReqRec { pub req int, pub def_v int = 5 }\npub fn main() int { let r = ReqRec { def_v = 9 }; r.req }\n"
     assert mir.AstLowerer.lower_source("v2_bad_rec_missing", bad_rec).is_err()
 }
+
+@test
+fn test_windows_os_spawn_capture_emits_extern_decl_ftdd() {
+    let src = """
+import std.os.process as process
+pub fn main() int {
+    let r = process.Process.spawn_capture("echo", ["ok"])
+    r.exit_code
+}
+"""
+    var m = match mir.AstLowerer.lower_source("win_spawn_ext", src) {
+        Ok(mm) => mm
+        Err(_) => {
+            assert false
+            return
+        }
+    }
+    let planner = mir.PerceusPlanner.new()
+    assert planner.run_module(m).is_ok()
+    let emitter = mir.KbcEmitter.new()
+    let kbc_win = match emitter.emit_module_for_target(m, "x86_64-windows") {
+        Ok(bs) => bs
+        Err(_) => {
+            assert false
+            return
+        }
+    }
+    let kbc_arm = match emitter.emit_module_for_target(m, "aarch64-windows") {
+        Ok(bs) => bs
+        Err(_) => {
+            assert false
+            return
+        }
+    }
+    let kbc_lin = match emitter.emit_module_for_target(m, "x86_64-linux") {
+        Ok(bs) => bs
+        Err(_) => {
+            assert false
+            return
+        }
+    }
+    // Windows KBC emits `extern __mir_os_spawn_capture` (0 body instructions), so it is strictly smaller
+    // than Linux KBC which emits the defined POSIX pipe/fork/waitpid helper body.
+    assert kbc_win.len() > 0 && kbc_arm.len() > 0 && kbc_win.len() < kbc_lin.len() && kbc_arm.len() < kbc_lin.len()
+}

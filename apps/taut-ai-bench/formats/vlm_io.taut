@@ -330,11 +330,20 @@ pure fn tj_skip_val(buf Bytes, n int, p int) int {
             let c = buf[i].as(int)
             if in_str {
                 if c == b'\\' { i += 2 }
-                else if c == b'"' { in_str = false; i += 1 }
+                else if c == b'"' {
+                    in_str = false
+                    i += 1
+                }
                 else { i += 1 }
             } else {
-                if c == b'"' { in_str = true; i += 1 }
-                else if c == open_c { depth += 1; i += 1 }
+                if c == b'"' {
+                    in_str = true
+                    i += 1
+                }
+                else if c == open_c {
+                    depth += 1
+                    i += 1
+                }
                 else if c == close_c {
                     depth -= 1
                     i += 1
@@ -456,7 +465,10 @@ pub pure fn parse_vlm_tokenizer(json_bytes Bytes) Result[VlmTokenizer, Text] {
         if p >= n { break }
         let ch = json_bytes[p].as(int)
         if ch == b'}' { break }
-        if ch == b',' { p += 1; continue }
+        if ch == b',' {
+            p += 1
+            continue
+        }
 
         let (k, p1) = tj_parse_str(json_bytes, n, p)
         p = tj_skip_ws(json_bytes, n, p1)
@@ -469,9 +481,18 @@ pub pure fn parse_vlm_tokenizer(json_bytes Bytes) Result[VlmTokenizer, Text] {
                 p = tj_skip_ws(json_bytes, n, p)
                 if p >= n { break }
                 let ac = json_bytes[p].as(int)
-                if ac == 93 { p += 1; break }
-                if ac == 44 { p += 1; continue }
-                if ac != 123 { p = tj_skip_val(json_bytes, n, p); continue }
+                if ac == 93 {
+                    p += 1
+                    break
+                }
+                if ac == 44 {
+                    p += 1
+                    continue
+                }
+                if ac != 123 {
+                    p = tj_skip_val(json_bytes, n, p)
+                    continue
+                }
                 p += 1
                 var aid = -1
                 var acontent = ""
@@ -480,8 +501,14 @@ pub pure fn parse_vlm_tokenizer(json_bytes Bytes) Result[VlmTokenizer, Text] {
                     p = tj_skip_ws(json_bytes, n, p)
                     if p >= n { break }
                     let oc = json_bytes[p].as(int)
-                    if oc == 125 { p += 1; break }
-                    if oc == 44 { p += 1; continue }
+                    if oc == 125 {
+                        p += 1
+                        break
+                    }
+                    if oc == 44 {
+                        p += 1
+                        continue
+                    }
                     let (fk, fp1) = tj_parse_str(json_bytes, n, p)
                     p = tj_skip_ws(json_bytes, n, fp1)
                     if p < n && (json_bytes[p].as(int)) == 58 { p += 1 }
@@ -517,8 +544,14 @@ pub pure fn parse_vlm_tokenizer(json_bytes Bytes) Result[VlmTokenizer, Text] {
                 p = tj_skip_ws(json_bytes, n, p)
                 if p >= n { break }
                 let mc = json_bytes[p].as(int)
-                if mc == 125 { p += 1; break }
-                if mc == 44 { p += 1; continue }
+                if mc == 125 {
+                    p += 1
+                    break
+                }
+                if mc == 44 {
+                    p += 1
+                    continue
+                }
                 let (mk, mp1) = tj_parse_str(json_bytes, n, p)
                 p = tj_skip_ws(json_bytes, n, mp1)
                 if p < n && (json_bytes[p].as(int)) == 58 { p += 1 }
@@ -530,8 +563,14 @@ pub pure fn parse_vlm_tokenizer(json_bytes Bytes) Result[VlmTokenizer, Text] {
                         p = tj_skip_ws(json_bytes, n, p)
                         if p >= n { break }
                         let vc = json_bytes[p].as(int)
-                        if vc == 125 { p += 1; break }
-                        if vc == 44 { p += 1; continue }
+                        if vc == 125 {
+                            p += 1
+                            break
+                        }
+                        if vc == 44 {
+                            p += 1
+                            continue
+                        }
                         let (tstr, vp1) = tj_parse_str(json_bytes, n, p)
                         p = tj_skip_ws(json_bytes, n, vp1)
                         if p < n && (json_bytes[p].as(int)) == 58 { p += 1 }
@@ -551,8 +590,14 @@ pub pure fn parse_vlm_tokenizer(json_bytes Bytes) Result[VlmTokenizer, Text] {
                         p = tj_skip_ws(json_bytes, n, p)
                         if p >= n { break }
                         let ec = json_bytes[p].as(int)
-                        if ec == 93 { p += 1; break }
-                        if ec == 44 { p += 1; continue }
+                        if ec == 93 {
+                            p += 1
+                            break
+                        }
+                        if ec == 44 {
+                            p += 1
+                            continue
+                        }
                         var sa = ""
                         var sb = ""
                         if ec == 91 {
@@ -617,17 +662,17 @@ pub pure fn parse_vlm_tokenizer(json_bytes Bytes) Result[VlmTokenizer, Text] {
     }
 
     Ok(VlmTokenizer {
-        vocab_size = max_id + 1,
-        id_to_token,
-        is_special,
-        added_strs,
-        added_ids,
-        tok_buckets,
-        byte_to_tok_id,
-        u2b,
-        merge_keys,
-        merge_ranks,
-        merge_out,
+            vocab_size = max_id + 1,
+            id_to_token,
+            is_special,
+            added_strs,
+            added_ids,
+            tok_buckets,
+            byte_to_tok_id,
+            u2b,
+            merge_keys,
+            merge_ranks,
+            merge_out,
     })
 }
 

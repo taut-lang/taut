@@ -20,7 +20,7 @@ pub record SpscRing {
     cap int
     produced int
     consumed int
-    where 0 <= head && head <= 1000
+        where 0 <= head && head <= 1000
         && 0 <= tail && tail <= 1000
         && 1 <= cap && cap <= 64
         && 0 <= produced && produced <= 1000

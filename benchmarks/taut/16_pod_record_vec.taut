@@ -18,10 +18,10 @@ pub fn main() int {
     while i < n {
         let r = rng.next_int()
         xs = push(xs, Order {
-            id = i,
-            price = (r & 65535) + 100,
-            qty = ((r >> 16) & 1023) + 1,
-            side = (r >> 26) & 1
+                id = i,
+                price = (r & 65535) + 100,
+                qty = ((r >> 16) & 1023) + 1,
+                side = (r >> 26) & 1
         })
         i += 1
     }

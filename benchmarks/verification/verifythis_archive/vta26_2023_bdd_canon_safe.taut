@@ -5,7 +5,7 @@
 pub record BddMkRes {
     node_id int
     vars List[int]
-    where 0 <= node_id && node_id < len(vars) && len(vars) <= 2049
+        where 0 <= node_id && node_id < len(vars) && len(vars) <= 2049
 }
 
 // Terminal nodes: 0 = False, 1 = True; internal nodes live at indices 2..

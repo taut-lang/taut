@@ -183,12 +183,12 @@ pub pure fn parse_gguf_header_json(hdr Bytes) Text {
         let tbytes = if total_el > 0 { gguf.ggml_tensor_bytes(total_el, ggml_ty) } else { 0 }
 
         tensors = push(tensors, GgufTensorJson {
-            name = hdr.slice_to_text(ts, ts + tl),
-            ty = ggml_ty,
-            d0,
-            d1,
-            rel_off,
-            bytes = tbytes,
+                name = hdr.slice_to_text(ts, ts + tl),
+                ty = ggml_ty,
+                d0,
+                d1,
+                rel_off,
+                bytes = tbytes,
         })
         ti += 1
     }
@@ -203,22 +203,22 @@ pub pure fn parse_gguf_header_json(hdr Bytes) Text {
     }
 
     json.to_json_string(GgufHeaderJson {
-        ok = true,
-        version = ver,
-        arch = arch_name,
-        n_layers,
-        d_model,
-        d_ff,
-        n_heads,
-        n_kv = n_kv_heads,
-        head_dim,
-        vocab_size,
-        bos_id,
-        eos_id,
-        rope_theta_u32,
-        rms_eps_u32,
-        tensors,
-        data_start,
+            ok = true,
+            version = ver,
+            arch = arch_name,
+            n_layers,
+            d_model,
+            d_ff,
+            n_heads,
+            n_kv = n_kv_heads,
+            head_dim,
+            vocab_size,
+            bos_id,
+            eos_id,
+            rope_theta_u32,
+            rms_eps_u32,
+            tensors,
+            data_start,
     })
 }
 
@@ -694,14 +694,35 @@ pub pure fn cpu_model_set_layer(inout m CpuModel, layer int, slot int, data Byte
     if layer < 0 || layer >= len(m.layers) { return -1 }
     var ly = m.layers[layer]
     if slot == 0 { ly.attn_norm = data }
-    else if slot == 1 { ly.wq = data; ly.wq_ty = ty }
-    else if slot == 2 { ly.wk = data; ly.wk_ty = ty }
-    else if slot == 3 { ly.wv = data; ly.wv_ty = ty }
-    else if slot == 4 { ly.wo = data; ly.wo_ty = ty }
+    else if slot == 1 {
+        ly.wq = data
+        ly.wq_ty = ty
+    }
+    else if slot == 2 {
+        ly.wk = data
+        ly.wk_ty = ty
+    }
+    else if slot == 3 {
+        ly.wv = data
+        ly.wv_ty = ty
+    }
+    else if slot == 4 {
+        ly.wo = data
+        ly.wo_ty = ty
+    }
     else if slot == 5 { ly.ffn_norm = data }
-    else if slot == 6 { ly.wgate = data; ly.wgate_ty = ty }
-    else if slot == 7 { ly.wup = data; ly.wup_ty = ty }
-    else if slot == 8 { ly.wdown = data; ly.wdown_ty = ty }
+    else if slot == 6 {
+        ly.wgate = data
+        ly.wgate_ty = ty
+    }
+    else if slot == 7 {
+        ly.wup = data
+        ly.wup_ty = ty
+    }
+    else if slot == 8 {
+        ly.wdown = data
+        ly.wdown_ty = ty
+    }
     else if slot == 9 { ly.bq = data }
     else if slot == 10 { ly.bk = data }
     else if slot == 11 { ly.bv = data }

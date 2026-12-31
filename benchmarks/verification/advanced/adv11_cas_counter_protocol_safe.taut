@@ -23,7 +23,7 @@ pub record CasCounter {
     w2_snap int
     w1_done int
     w2_done int
-    where 0 <= shared && shared <= 100
+        where 0 <= shared && shared <= 100
         && -1 <= w1_snap && w1_snap <= 100
         && -1 <= w2_snap && w2_snap <= 100
         && 0 <= w1_done && w1_done <= 10

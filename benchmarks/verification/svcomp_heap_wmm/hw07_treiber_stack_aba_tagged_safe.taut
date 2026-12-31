@@ -23,7 +23,7 @@ pub record TrState {
     t0_obs_ver int
     t0_active bool
     aba_corrupted bool
-    where 0 <= head && head <= 3 && 0 <= ver && ver <= 6 && 0 <= depth && depth <= 3
+        where 0 <= head && head <= 3 && 0 <= ver && ver <= 6 && 0 <= depth && depth <= 3
         && 0 <= t0_obs_head && t0_obs_head <= 3 && 0 <= t0_obs_ver && t0_obs_ver <= 6
 }
 

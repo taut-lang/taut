@@ -12,7 +12,7 @@ pub pure fn compute_mex(xs List[int]) int
     while k <= n
         invariant 0 <= k && k <= n + 1
         invariant len(seen) == k
-        invariant forall j in 0..k: seen[j] == 0
+        invariant forall j in 0..k { seen[j] == 0 }
         decreases n + 1 - k
     {
         seen.push(0)
@@ -36,7 +36,7 @@ pub pure fn compute_mex(xs List[int]) int
         invariant 0 <= m && m <= n
         invariant len(seen) == n + 1
         invariant seen[n] == 0
-        invariant forall j in 0..m: seen[j] != 0
+        invariant forall j in 0..m { seen[j] != 0 }
         decreases n - m
     {
         m += 1

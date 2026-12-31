@@ -31,7 +31,7 @@ pub record SealedHandle {
 
 @verify.gate
 pub pure fn open_unsealed_handle(s SealedHandle) UnsealedHandle
-ensures result.rec_id == s.rec_id && result.a == s.a && result.b == s.b && result.target_sum == s.target_sum
+    ensures result.rec_id == s.rec_id && result.a == s.a && result.b == s.b && result.target_sum == s.target_sum
 {
     UnsealedHandle {
         rec_id = s.rec_id,
@@ -44,7 +44,7 @@ ensures result.rec_id == s.rec_id && result.a == s.a && result.b == s.b && resul
 impl UnsealedHandle {
     // In-place linear mutation via `inout self` keeps `UnsealedHandle` live until `seal(self)`!
     pub fn adjust(inout self, delta int)
-    requires delta > 0 && delta <= self.a && self.b <= self.target_sum - delta
+        requires delta > 0 && delta <= self.a && self.b <= self.target_sum - delta
     {
         self.a = self.a - delta
         self.b = self.b + delta
@@ -69,15 +69,15 @@ impl UnsealedHandle {
 // Any escape sink (`emit_return`, `emit_byval_call`, `emit_channel_send`) accepts ONLY
 // `SealedHandle` — making unsealed record escape a compile-time type error!
 pub pure fn emit_verified_escape(s SealedHandle) int
-ensures result == 0
+    ensures result == 0
 {
     s.a + s.b - s.target_sum
 }
 
 // Demonstrates linear `inout self` mutation -> linear sealing -> verified escape with zero runtime traps.
 pub fn verified_atomic_transfer(s SealedHandle, qty int where self > 0) int
-requires qty <= s.a
-ensures result == 0
+    requires qty <= s.a
+    ensures result == 0
 {
     var h = open_unsealed_handle(s)
     h.adjust(qty)
@@ -98,12 +98,12 @@ pub pure fn check_mir_cfg_well_formed(
     term_t1 List[int],
     term_t2 List[int]
 ) bool
-requires n_blocks > 0 && len(term_t1) == n_blocks && len(term_t2) == n_blocks
+    requires n_blocks > 0 && len(term_t1) == n_blocks && len(term_t2) == n_blocks
 {
     var b = 0
     while b < n_blocks
-    invariant 0 <= b && b <= n_blocks
-    decreases n_blocks - b
+        invariant 0 <= b && b <= n_blocks
+        decreases n_blocks - b
     {
         let t1 = term_t1[b]
         let t2 = term_t2[b]
@@ -125,8 +125,8 @@ requires n_blocks > 0 && len(term_t1) == n_blocks && len(term_t2) == n_blocks
 // Soundness Theorem: if `callee` is non-total (`non_total_callee == 1`) and `caller`
 // is an erased ghost/proof context (`caller_is_ghost == 1`), the gate MUST reject!
 pub ghost pure fn lemma_ghost_call_total_sound(caller_is_ghost Int, callee_non_total Int)
-requires caller_is_ghost == 1 && callee_non_total == 1
-ensures !(caller_is_ghost == 0 || callee_non_total == 0)
+    requires caller_is_ghost == 1 && callee_non_total == 1
+    ensures !(caller_is_ghost == 0 || callee_non_total == 0)
 {
     assert {
         !(caller_is_ghost == 0 || callee_non_total == 0)
@@ -143,14 +143,14 @@ pub pure fn check_mir_ghost_termination_gate(
     edge_caller List[int],
     edge_callee List[int]
 ) bool
-requires n_fns > 0 && len(fn_is_ghost) == n_fns && len(fn_direct_div) == n_fns
-requires len(edge_caller) == len(edge_callee)
+    requires n_fns > 0 && len(fn_is_ghost) == n_fns && len(fn_direct_div) == n_fns
+    requires len(edge_caller) == len(edge_callee)
 {
     var non_total = List.filled(n_fns, 0)
     var i = 0
     while i < n_fns
-    invariant 0 <= i && i <= n_fns && len(non_total) == n_fns
-    decreases n_fns - i
+        invariant 0 <= i && i <= n_fns && len(non_total) == n_fns
+        decreases n_fns - i
     {
         if fn_direct_div[i] != 0 {
             non_total[i] = 1
@@ -162,14 +162,14 @@ requires len(edge_caller) == len(edge_callee)
     var round = 0
     var changed = true
     while round < n_fns && changed
-    invariant 0 <= round && round <= n_fns && len(non_total) == n_fns
-    decreases n_fns - round
+        invariant 0 <= round && round <= n_fns && len(non_total) == n_fns
+        decreases n_fns - round
     {
         changed = false
         var e = 0
         while e < n_edges
-        invariant 0 <= e && e <= n_edges && len(non_total) == n_fns
-        decreases n_edges - e
+            invariant 0 <= e && e <= n_edges && len(non_total) == n_fns
+            decreases n_edges - e
         {
             let u = edge_caller[e]
             let v = edge_callee[e]
@@ -188,8 +188,8 @@ requires len(edge_caller) == len(edge_callee)
     // Reject if ANY ghost/proof function itself is non-total or calls a non-total callee.
     var f = 0
     while f < n_fns
-    invariant 0 <= f && f <= n_fns && len(non_total) == n_fns
-    decreases n_fns - f
+        invariant 0 <= f && f <= n_fns && len(non_total) == n_fns
+        decreases n_fns - f
     {
         if fn_is_ghost[f] == 1 && non_total[f] == 1 {
             return false
@@ -212,7 +212,7 @@ pub pure fn check_mir_store_index_refined(
     req_lo int,
     req_hi int
 ) bool
-ensures result == (list_len > 0 && 0 <= idx_lo && idx_lo <= idx_hi && idx_hi < list_len && val_lo <= val_hi && req_lo <= val_lo && val_hi <= req_hi)
+    ensures result == (list_len > 0 && 0 <= idx_lo && idx_lo <= idx_hi && idx_hi < list_len && val_lo <= val_hi && req_lo <= val_lo && val_hi <= req_hi)
 {
     list_len > 0 && 0 <= idx_lo && idx_lo <= idx_hi && idx_hi < list_len && val_lo <= val_hi && req_lo <= val_lo && val_hi <= req_hi
 }
@@ -228,10 +228,10 @@ pub ghost pure fn lemma_mir_store_index_refined_sound(
     idx Int,
     val Int
 )
-requires check_mir_store_index_refined(list_len, idx_lo, idx_hi, val_lo, val_hi, req_lo, req_hi)
-requires idx_lo <= idx && idx <= idx_hi
-requires val_lo <= val && val <= val_hi
-ensures 0 <= idx && idx < list_len && req_lo <= val && val <= req_hi
+    requires check_mir_store_index_refined(list_len, idx_lo, idx_hi, val_lo, val_hi, req_lo, req_hi)
+    requires idx_lo <= idx && idx <= idx_hi
+    requires val_lo <= val && val <= val_hi
+    ensures 0 <= idx && idx < list_len && req_lo <= val && val <= req_hi
 {
     assert {
         0 <= idx && idx < list_len && req_lo <= val && val <= req_hi
@@ -248,9 +248,9 @@ pub pure fn pack_mir_header(
     op int where self >= 0 && self < 32,
     rd int where self >= 0 && self < 32
 ) int
-ensures (result >> 5) == op
-ensures (result & 31) == rd
-ensures result >= 0 && result < 1024
+    ensures (result >> 5) == op
+    ensures (result & 31) == rd
+    ensures result >= 0 && result < 1024
 {
     assert ((op << 5) & rd) == 0
     let hdr = (op << 5) | rd
@@ -263,8 +263,8 @@ pub pure fn pack_mir_inst_word(
     hdr int where self >= 0 && self < 1024,
     imm12_u int where self >= 0 && self < 4096
 ) int
-ensures (result >> 12) == hdr
-ensures (result & 4095) == imm12_u
+    ensures (result >> 12) == hdr
+    ensures (result & 4095) == imm12_u
 {
     assert ((hdr << 12) & imm12_u) == 0
     let w = (hdr << 12) | imm12_u
@@ -274,7 +274,7 @@ ensures (result & 4095) == imm12_u
 
 // Verifies two's-complement 12-bit signed immediate sign-extension roundtrip (`KernelBvOp::Sext`).
 pub pure fn sign_extend_imm12_roundtrip(imm int where self >= -2048 && self <= 2047) int
-ensures result == imm
+    ensures result == imm
 {
     (imm << 52) >> 52
 }

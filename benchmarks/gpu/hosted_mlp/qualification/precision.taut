@@ -54,7 +54,10 @@ pub fn main() int {
         Ok(run) => {
             var ok = match run.trace.actual_backend { CudaBackend => true _ => false }
             var j = 0
-            while j < 21 { if run.output.data[j] != cpu.data[j] { ok = false }; j += 1 }
+            while j < 21 {
+                if run.output.data[j] != cpu.data[j] { ok = false }
+                j += 1
+            }
             if ok { 0 } else { 3 }
         }
     }

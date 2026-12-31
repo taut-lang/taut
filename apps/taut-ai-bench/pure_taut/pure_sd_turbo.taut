@@ -45,8 +45,14 @@ pure fn sd_exp(x float) float {
     }
     var scale = 1.0
     var k = kf
-    while k > 0 { scale *= 2.0; k -= 1 }
-    while k < 0 { scale *= 0.5; k += 1 }
+    while k > 0 {
+        scale *= 2.0
+        k -= 1
+    }
+    while k < 0 {
+        scale *= 0.5
+        k += 1
+    }
     sum * scale
 }
 
@@ -54,8 +60,14 @@ pure fn sd_ln(x float) float {
     if x <= 0.0 { return -50.0 }
     var v = x
     var k = 0
-    while v >= 2.0 { v *= 0.5; k += 1 }
-    while v < 1.0 { v *= 2.0; k -= 1 }
+    while v >= 2.0 {
+        v *= 0.5
+        k += 1
+    }
+    while v < 1.0 {
+        v *= 2.0
+        k -= 1
+    }
     // atanh series: ln(v) = 2 * (y + y^3/3 + y^5/5 + ...), y = (v - 1)/(v + 1)
     let y = (v - 1.0) / (v + 1.0)
     let y2 = y * y
@@ -193,18 +205,28 @@ pub fn pure_sd_load(model_dir Text) Result[PureSdTurbo, Text] {
     }
     let unet_st = match load_st_index(unet_mmap) {
         Ok(s) => s
-        Err(e) => { gpu_buf_free(unet_mmap); pure_clip_free(clip); return Err(e) }
+        Err(e) => {
+            gpu_buf_free(unet_mmap)
+            pure_clip_free(clip)
+            return Err(e)
+        }
     }
 
     let vae_path = model_dir ++ "/vae/diffusion_pytorch_model.fp16.safetensors"
     let vae_mmap = gpu_mmap_file(vae_path)
     if vae_mmap == 0 {
-        gpu_buf_free(unet_mmap); pure_clip_free(clip)
+        gpu_buf_free(unet_mmap)
+        pure_clip_free(clip)
         return Err("Failed to mmap VAE: " ++ vae_path)
     }
     let vae_st = match load_st_index(vae_mmap) {
         Ok(s) => s
-        Err(e) => { gpu_buf_free(vae_mmap); gpu_buf_free(unet_mmap); pure_clip_free(clip); return Err(e) }
+        Err(e) => {
+            gpu_buf_free(vae_mmap)
+            gpu_buf_free(unet_mmap)
+            pure_clip_free(clip)
+            return Err(e)
+        }
     }
 
     // Allocate 12 exact-sized FP16 NHWC UNet skip connection buffers (13.2 MiB total!)
@@ -224,40 +246,40 @@ pub fn pure_sd_load(model_dir Text) Result[PureSdTurbo, Text] {
 
     let act_bytes = 514 * 514 * 256 * 2 // 135,266,304 B (~129 MiB, fits padded [514, 514, 256] FP16!)
     Ok(PureSdTurbo {
-        pipes,
-        clip,
-        unet_mmap,
-        unet_st,
-        vae_mmap,
-        vae_st,
-        b_latents  = gpu_buf_alloc(4 * 64 * 64 * 4),
-        b_model_in = gpu_buf_alloc(4 * 64 * 64 * 2),
-        b_eps      = gpu_buf_alloc(4 * 64 * 64 * 4),
-        b_eps_f16  = gpu_buf_alloc(4 * 64 * 64 * 2),
-        b_tsin_f32 = gpu_buf_alloc(320 * 4),
-        // Pad M=1 time_emb buffers to 16 rows (zero-padded) for direct-L1 32x32 MMA!
-        b_tsin     = gpu_buf_alloc(16 * 320 * 2),
-        b_th       = gpu_buf_alloc(16 * 1280 * 2),
-        b_temb     = gpu_buf_alloc(16 * 1280 * 2),
-        b_tproj    = gpu_buf_alloc(16 * 1280 * 2),
-        b_va       = gpu_buf_alloc(act_bytes),
-        b_vb       = gpu_buf_alloc(act_bytes),
-        b_vc       = gpu_buf_alloc(act_bytes),
-        b_wtmp     = gpu_buf_alloc(1280 * 2560 * 9 * 2),
-        b_wv       = gpu_buf_alloc(33554432),
-        b_wm       = gpu_buf_alloc(33554432),
-        b_gn_sum   = gpu_buf_alloc(64 * 32 * 4),
-        b_gn_sq    = gpu_buf_alloc(64 * 32 * 4),
-        b_t0       = gpu_buf_alloc(4096 * 512 * 2),
-        b_t1       = gpu_buf_alloc(4096 * 512 * 2),
-        b_q        = gpu_buf_alloc(4096 * 512 * 2),
-        b_k        = gpu_buf_alloc(4096 * 512 * 2),
-        b_v        = gpu_buf_alloc(4096 * 512 * 2),
-        b_attn     = gpu_buf_alloc(4096 * 512 * 2),
-        b_ff       = gpu_buf_alloc(4096 * 2560 * 2),
-        b_geglu    = gpu_buf_alloc(4096 * 1280 * 2),
-        skips,
-        b_rgb      = gpu_buf_alloc(512 * 512 * 3),
+            pipes,
+            clip,
+            unet_mmap,
+            unet_st,
+            vae_mmap,
+            vae_st,
+            b_latents  = gpu_buf_alloc(4 * 64 * 64 * 4),
+            b_model_in = gpu_buf_alloc(4 * 64 * 64 * 2),
+            b_eps      = gpu_buf_alloc(4 * 64 * 64 * 4),
+            b_eps_f16  = gpu_buf_alloc(4 * 64 * 64 * 2),
+            b_tsin_f32 = gpu_buf_alloc(320 * 4),
+            // Pad M=1 time_emb buffers to 16 rows (zero-padded) for direct-L1 32x32 MMA!
+            b_tsin     = gpu_buf_alloc(16 * 320 * 2),
+            b_th       = gpu_buf_alloc(16 * 1280 * 2),
+            b_temb     = gpu_buf_alloc(16 * 1280 * 2),
+            b_tproj    = gpu_buf_alloc(16 * 1280 * 2),
+            b_va       = gpu_buf_alloc(act_bytes),
+            b_vb       = gpu_buf_alloc(act_bytes),
+            b_vc       = gpu_buf_alloc(act_bytes),
+            b_wtmp     = gpu_buf_alloc(1280 * 2560 * 9 * 2),
+            b_wv       = gpu_buf_alloc(33554432),
+            b_wm       = gpu_buf_alloc(33554432),
+            b_gn_sum   = gpu_buf_alloc(64 * 32 * 4),
+            b_gn_sq    = gpu_buf_alloc(64 * 32 * 4),
+            b_t0       = gpu_buf_alloc(4096 * 512 * 2),
+            b_t1       = gpu_buf_alloc(4096 * 512 * 2),
+            b_q        = gpu_buf_alloc(4096 * 512 * 2),
+            b_k        = gpu_buf_alloc(4096 * 512 * 2),
+            b_v        = gpu_buf_alloc(4096 * 512 * 2),
+            b_attn     = gpu_buf_alloc(4096 * 512 * 2),
+            b_ff       = gpu_buf_alloc(4096 * 2560 * 2),
+            b_geglu    = gpu_buf_alloc(4096 * 1280 * 2),
+            skips,
+            b_rgb      = gpu_buf_alloc(512 * 512 * 3),
     })
 }
 

@@ -58,9 +58,9 @@ pub fn main() int {
         let pp_tps = if pp_ms > 0.0 { 512.0 * 1000.0 / pp_ms } else { 0.0 }
         let tg_tps = if tg_ms > 0.0 { 31.0 * 1000.0 / tg_ms } else { 0.0 }
         io.println("trial=" ++ text.from_int(r)
-            ++ " pp512_tps=" ++ Text.from_float(pp_tps)
-            ++ " tg32_tps=" ++ Text.from_float(tg_tps)
-            ++ " ids=" ++ ids_s)
+                ++ " pp512_tps=" ++ Text.from_float(pp_tps)
+                ++ " tg32_tps=" ++ Text.from_float(tg_tps)
+                ++ " ids=" ++ ids_s)
         r += 1
     }
     model.free()

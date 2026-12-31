@@ -23,7 +23,7 @@ pub record TrBadState {
     t0_obs_ver int
     t0_active bool
     aba_corrupted bool
-    where 0 <= head && head <= 3 && 0 <= ver && ver <= 6 && 0 <= depth && depth <= 3
+        where 0 <= head && head <= 3 && 0 <= ver && ver <= 6 && 0 <= depth && depth <= 3
         && 0 <= t0_obs_head && t0_obs_head <= 3 && 0 <= t0_obs_ver && t0_obs_ver <= 6
 }
 
@@ -62,12 +62,12 @@ impl StateMachine for TrBadState {
             T0CasPopUntagged => if self.t0_active && self.head == self.t0_obs_head && self.depth > 0 && self.ver < 6 {
                 let is_aba = self.ver != self.t0_obs_ver
                 Ok(TrBadState {
-                    ..self,
-                    head = if self.head < 3 { self.head + 1 } else { 3 },
-                    ver = self.ver + 1,
-                    depth = self.depth - 1,
-                    t0_active = false,
-                    aba_corrupted = is_aba
+                        ..self,
+                        head = if self.head < 3 { self.head + 1 } else { 3 },
+                        ver = self.ver + 1,
+                        depth = self.depth - 1,
+                        t0_active = false,
+                        aba_corrupted = is_aba
                 })
             } else { Err(Blocked) }
             T1Pop => if self.depth > 0 && self.head < 3 && self.ver < 6 {

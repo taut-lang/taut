@@ -12,7 +12,7 @@ pub pure fn dlx_broken_restore(n int, x int) bool
     var i = 0
     while i < n
         invariant 0 <= i && i <= n && len(left) == i && len(right) == i
-        invariant forall k in 0..i: left[k] == k - 1 && right[k] == k + 1
+        invariant forall k in 0..i { left[k] == k - 1 && right[k] == k + 1 }
         decreases n - i
     {
         left.push(i - 1)

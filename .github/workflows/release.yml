@@ -223,9 +223,11 @@ jobs:
                 docker run --rm \
                   -v "${PWD}:/w" \
                   -v "${RUNNER_TEMP}:/r" \
+                  -e HOST_UID="$(id -u)" \
+                  -e HOST_GID="$(id -g)" \
                   -w /w \
                   ubuntu:24.04 \
-                  bash -c 'set -euo pipefail; apt-get update -qq && apt-get install -y -qq --no-install-recommends clang lld && clang -O2 /r/cli_s1.o -lm -lpthread -ldl -o "/w/'"${PKG_DIR}"'/bin/tautc"'
+                  bash -c 'set -euo pipefail; apt-get update -qq && apt-get install -y -qq --no-install-recommends clang lld && clang -O2 /r/cli_s1.o -lm -lpthread -ldl -o "/w/'"${PKG_DIR}"'/bin/tautc" && chown "${HOST_UID}:${HOST_GID}" "/w/'"${PKG_DIR}"'/bin/tautc"'
                 if readelf -V "${PKG_DIR}/bin/tautc" | grep -qE 'GLIBC_2\.4[0-9]'; then
                   echo "ERROR: ${PKG_DIR}/bin/tautc requires GLIBC_2.4x (incompatible with Ubuntu 24.04 / GLIBC 2.39)!" >&2
                   readelf -V "${PKG_DIR}/bin/tautc" | grep -E 'GLIBC_2\.4[0-9]' >&2
@@ -307,19 +309,44 @@ jobs:
           if (Test-Path "C:\Program Files\LLVM\bin") {
             $env:PATH = "C:\Program Files\LLVM\bin;$env:PATH"
           }
-          Write-Host "Building standalone Pure-Taut compiler (bin/tautc.exe + bin/taut.exe) via 1-hop rolling Pure-Taut seed..."
+          clang --version
+          $KovaTarget = if ($Target -eq "aarch64-pc-windows-msvc") { "aarch64-windows" } else { "x86_64-windows" }
+          Write-Host "Building standalone Pure-Taut compiler (bin/tautc.exe + bin/taut.exe, target=$Target / kova=$KovaTarget) via 1-hop rolling Pure-Taut seed..."
           Remove-Item Env:TAUT_PACKAGES_DIR -ErrorAction SilentlyContinue
           New-Item -ItemType Directory -Force -Path "C:\tc", "C:\t" | Out-Null
           $env:TAUT_CACHE_DIR = "C:\tc"
           $env:TEMP = "C:\t"
           $env:TMP = "C:\t"
           $env:TAUT_KOVA_NO_SPLIT = "1"
+          $env:TAUT_KOVA_TARGET = $KovaTarget
           $env:TAUT_STD_DIR = (Join-Path $PWD "std")
-          & .\target\release\taut.exe build --allow-partial-coverage --no-tautpkg --backend kova --opt O2 --c-src packaging/windows/win_spawn_shim.c --emit-obj "C:\t\cli_s1.o" packages/taut-compiler/driver/cli.taut -o "C:\t\tautc_unwrapped.exe"
-          if ($LASTEXITCODE -ne 0) { throw "failed to build standalone Pure-Taut cli_s1.o (exit=$LASTEXITCODE)" }
-          $mingwCc = if (Test-Path "C:\mingw64\bin\gcc.exe") { "C:\mingw64\bin\gcc.exe" } elseif (Get-Command gcc -ErrorAction SilentlyContinue) { "gcc" } else { "cc" }
-          & $mingwCc -O2 "C:\t\cli_s1.o" "packaging\windows\win_spawn_shim.c" "-Wl,--wrap=__mir_os_spawn_capture" -o "$PkgDir\bin\tautc.exe"
-          if ($LASTEXITCODE -ne 0) { throw "failed to link wrapped Win32 bin/tautc.exe (exit=$LASTEXITCODE)" }
+          $env:CC = "clang"
+
+          # Transitional 1-hop v0.9.0-seed bridge (retired once v0.9.0-next.1 replaces v0.9.0-seed):
+          # v0.9.0-seed still emits a defined POSIX `__mir_os_spawn_capture` body; `kova_win_wrap.exe`
+          # invokes `patch_win_kbc.py` to flip that single KBC function to `extern` before calling
+          # the real `kova.exe` once, emitting real PE-COFF relocations to `win_spawn_shim.c`.
+          Copy-Item "packaging\windows\patch_win_kbc.py" "C:\t\patch_win_kbc.py" -Force
+          & clang -O2 "packaging\windows\kova_win_wrap.c" -o "C:\t\kova_win_wrap.exe"
+          if ($LASTEXITCODE -ne 0) { throw "failed to build kova_win_wrap.exe (exit=$LASTEXITCODE)" }
+
+          $RealKovaBin = $env:KOVA_BIN
+          $env:TAUT_REAL_KOVA_BIN = $RealKovaBin
+          $env:TAUT_PATCH_WIN_KBC_PY = "C:\t\patch_win_kbc.py"
+          $env:KOVA_BIN = "C:\t\kova_win_wrap.exe"
+          $prevEap = $ErrorActionPreference
+          $ErrorActionPreference = "Continue"
+          & .\target\release\taut.exe build --allow-partial-coverage --skip-verify --no-tautpkg --backend kova --opt O2 --target $KovaTarget --emit-obj "C:\t\cli_s1.o" packages/taut-compiler/driver/cli.taut -o "C:\t\tautc_unwrapped.exe"
+          $buildRc = $LASTEXITCODE
+          $ErrorActionPreference = $prevEap
+          $env:KOVA_BIN = $RealKovaBin
+          Remove-Item Env:TAUT_REAL_KOVA_BIN -ErrorAction SilentlyContinue
+          Remove-Item Env:TAUT_PATCH_WIN_KBC_PY -ErrorAction SilentlyContinue
+          if (-not (Test-Path "C:\t\cli_s1.o") -or (Get-Item "C:\t\cli_s1.o").Length -eq 0) {
+            throw "failed to emit standalone Pure-Taut cli_s1.o (exit=$buildRc)"
+          }
+          & clang "--target=$Target" -O2 "C:\t\cli_s1.o" "packaging\windows\win_spawn_shim.c" -o "$PkgDir\bin\tautc.exe"
+          if ($LASTEXITCODE -ne 0) { throw "failed to link Win32 PE-COFF bin/tautc.exe for $Target (exit=$LASTEXITCODE)" }
           Copy-Item "$PkgDir\bin\tautc.exe" "$PkgDir\bin\taut.exe"
           & "$PkgDir\bin\tautc.exe" --self-test
           if ($LASTEXITCODE -ne 0) { throw "standalone Pure-Taut bin/tautc.exe --self-test failed (exit=$LASTEXITCODE)" }
@@ -327,6 +354,12 @@ jobs:
           $env:TAUT_STD_DIR = (Join-Path $PWD "$PkgDir\share\taut\std")
           & "$PkgDir\bin\taut.exe" --version
           & "$PkgDir\bin\taut.exe" check --allow-partial-coverage examples/refinements/percent.taut
+          if ($LASTEXITCODE -ne 0) { throw "standalone Pure-Taut bin/taut.exe check failed (exit=$LASTEXITCODE)" }
+          & "$PkgDir\bin\tautc.exe" build --allow-partial-coverage --skip-verify --backend kova --opt O2 benchmarks/taut/01_fib.taut -o "C:\t\fib_smoke.exe"
+          if ($LASTEXITCODE -ne 0) { throw "standalone Pure-Taut bin/tautc.exe build 01_fib.taut failed (exit=$LASTEXITCODE)" }
+          $fibSmoke = (& "C:\t\fib_smoke.exe") -join "`n"
+          Write-Host "fib_smoke.exe => $fibSmoke"
+          if (-not ($fibSmoke -match "102334155")) { throw "unexpected fib_smoke.exe output: $fibSmoke" }
           & "$PkgDir\bin\tautc.exe" pkg precompile-std --std "$env:TAUT_STD_DIR" --out-dir "$PkgDir\share\taut\tautpkg" --opt O2
           if ($LASTEXITCODE -ne 0) { Write-Host "WARN: precompile-std skipped on $Target (exit=$LASTEXITCODE)" }
 

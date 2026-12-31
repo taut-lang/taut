@@ -222,9 +222,21 @@ impl ProjectLoader {
         PathUtil.sort_unique(found)
     }
 
+    /// Returns `true` for reserved non-submodule directories (including standalone `fixtures/`).
+    pub pure fn is_excluded_submodule_dir(name Text) bool
+        ensures name.len() == 0 => !result
+    {
+        if name.len() == 0 {
+            false
+        } else {
+            name.match(".git" | ".lake" | ".taut" | "target" | "build" | ".taut-cache" | "proofs" | "fixtures")
+        }
+    }
+
     /// Recursively discovers all local subdirectories of `root_dir` containing `.taut` files,
-    /// skipping nested independent sub-packages (dirs with their own `taut.toml`) and `fixtures`
-    /// when `!include_tests`, failing closed if directory nesting exceeds the traversal depth budget (`16`).
+    /// skipping nested independent sub-packages (dirs with their own `taut.toml`) and reserved
+    /// directories (`fixtures`, `proofs`, `target`, `build`, etc.), failing closed if directory
+    /// nesting exceeds the traversal depth budget (`16`).
     fn discover_local_submodules(
         pkg_name Text,
         root_dir Text,
@@ -271,9 +283,7 @@ impl ProjectLoader {
         var j = 0
         while j < ents.len() {
             let name = ents[j]
-            if name != ".git" && name != ".lake" && name != ".taut" && name != "target" && name != "build"
-                && name != ".taut-cache" && name != "proofs"
-                && (include_tests || name != "fixtures") {
+            if !ProjectLoader.is_excluded_submodule_dir(name) {
                 let child = PathUtil.join(cur_dir, name)
                 if fs.is_dir(child)
                     && !fs.is_file(PathUtil.join(child, "taut.toml"))

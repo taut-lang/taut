@@ -39,7 +39,7 @@ pub record PngFrameSpec {
     width    ImageDim
     height   ImageDim
     channels int
-    where channels == 3 && width * height * channels >= 12288
+        where channels == 3 && width * height * channels >= 12288
 }
 
 /// Computes exact RFC 2083 raw scanline byte size (`height * (1 + width * 3)`), statically proved positive.

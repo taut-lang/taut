@@ -25,7 +25,7 @@ pub record LogViewport {
     visible_rows int
     errors_only  bool
 } where total_lines > 0 && visible_rows > 0 && visible_rows <= 64 &&
-    scroll_top >= 0 && scroll_top < total_lines
+scroll_top >= 0 && scroll_top < total_lines
 
 impl LogViewport {
     pub pure fn new(total int where self > 0, rows int where 1 <= self && self <= 64) LogViewport {

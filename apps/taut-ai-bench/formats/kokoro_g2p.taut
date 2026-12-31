@@ -206,15 +206,27 @@ pure fn g2p_parse_json_str(buf Bytes, n int, p int) (Text, int) {
             if nb == 117 && i + 5 < n {
                 // \uXXXX
                 let cp = (hex_val(buf[i + 2].as(int)) << 12) |
-                         (hex_val(buf[i + 3].as(int)) << 8) |
-                         (hex_val(buf[i + 4].as(int)) << 4) |
-                         hex_val(buf[i + 5].as(int))
+                (hex_val(buf[i + 3].as(int)) << 8) |
+                (hex_val(buf[i + 4].as(int)) << 4) |
+                hex_val(buf[i + 5].as(int))
                 push_utf8_cp(h, cp)
                 i += 6
-            } else if nb == 110 { h.push_byte(10); i += 2 }
-            else if nb == 114 { h.push_byte(13); i += 2 }
-            else if nb == 116 { h.push_byte(9); i += 2 }
-            else { h.push_byte(nb); i += 2 }
+            } else if nb == 110 {
+                h.push_byte(10)
+                i += 2
+            }
+            else if nb == 114 {
+                h.push_byte(13)
+                i += 2
+            }
+            else if nb == 116 {
+                h.push_byte(9)
+                i += 2
+            }
+            else {
+                h.push_byte(nb)
+                i += 2
+            }
         } else {
             h.push_byte(b)
             i += 1
@@ -255,11 +267,20 @@ pure fn g2p_skip_json_val(buf Bytes, n int, p int) int {
             let c = buf[i].as(int)
             if in_str {
                 if c == b'\\' { i += 2 }
-                else if c == b'"' { in_str = false; i += 1 }
+                else if c == b'"' {
+                    in_str = false
+                    i += 1
+                }
                 else { i += 1 }
             } else {
-                if c == b'"' { in_str = true; i += 1 }
-                else if c == open_c { depth += 1; i += 1 }
+                if c == b'"' {
+                    in_str = true
+                    i += 1
+                }
+                else if c == open_c {
+                    depth += 1
+                    i += 1
+                }
                 else if c == close_c {
                     depth -= 1
                     i += 1
@@ -296,7 +317,10 @@ pub pure fn parse_kokoro_vocab(cfg_bytes Bytes) Result[KokoroVocab, Text] {
         if p >= n { break }
         let ch = cfg_bytes[p].as(int)
         if ch == b'}' { break }
-        if ch == b',' { p += 1; continue }
+        if ch == b',' {
+            p += 1
+            continue
+        }
 
         let (k, p1) = g2p_parse_json_str(cfg_bytes, n, p)
         p = g2p_skip_ws(cfg_bytes, n, p1)
@@ -310,8 +334,14 @@ pub pure fn parse_kokoro_vocab(cfg_bytes Bytes) Result[KokoroVocab, Text] {
                 p = g2p_skip_ws(cfg_bytes, n, p)
                 if p >= n { break }
                 let c2 = cfg_bytes[p].as(int)
-                if c2 == b'}' { p += 1; break }
-                if c2 == b',' { p += 1; continue }
+                if c2 == b'}' {
+                    p += 1
+                    break
+                }
+                if c2 == b',' {
+                    p += 1
+                    continue
+                }
                 let (vk, p2) = g2p_parse_json_str(cfg_bytes, n, p)
                 p = g2p_skip_ws(cfg_bytes, n, p2)
                 if p < n && (cfg_bytes[p].as(int)) == 58 { p += 1 }
@@ -763,32 +793,147 @@ pub pure fn english_lts_fallback(word Text) Text {
         let b3 = if i + 3 < n { w.byte_at(i + 3) } else { 0 }
 
         // Common 4-letter suffixes: tion, sion
-        if b0 == b't' && b1 == b'i' && b2 == b'o' && b3 == b'n' { tb.push("ʃən"); i += 4; continue }
-        if b0 == b's' && b1 == b'i' && b2 == b'o' && b3 == b'n' { tb.push("ʒən"); i += 4; continue }
+        if b0 == b't' && b1 == b'i' && b2 == b'o' && b3 == b'n' {
+            tb.push("ʃən")
+            i += 4
+            continue
+        }
+        if b0 == b's' && b1 == b'i' && b2 == b'o' && b3 == b'n' {
+            tb.push("ʒən")
+            i += 4
+            continue
+        }
 
         // Digraphs (consonants)
-        if b0 == b's' && b1 == b'h' { tb.push("ʃ"); i += 2; continue } // sh
-        if b0 == b'c' && b1 == b'h'  { tb.push("ʧ"); i += 2; continue } // ch
-        if b0 == b't' && b1 == b'h' { tb.push("θ"); i += 2; continue } // th
-        if b0 == b'p' && b1 == b'h' { tb.push("f"); i += 2; continue } // ph
-        if b0 == b'w' && b1 == b'h' { tb.push("w"); i += 2; continue } // wh
-        if b0 == b'n' && b1 == b'g' { tb.push("ŋ"); i += 2; continue } // ng
-        if b0 == b'c' && b1 == b'k'  { tb.push("k"); i += 2; continue } // ck
-        if b0 == b'q' && b1 == b'u' { tb.push("kw"); i += 2; continue } // qu
+        if b0 == b's' && b1 == b'h' {
+            tb.push("ʃ")
+            i += 2
+            continue
+        } // sh
+        if b0 == b'c' && b1 == b'h' {
+            tb.push("ʧ")
+            i += 2
+            continue
+        } // ch
+        if b0 == b't' && b1 == b'h' {
+            tb.push("θ")
+            i += 2
+            continue
+        } // th
+        if b0 == b'p' && b1 == b'h' {
+            tb.push("f")
+            i += 2
+            continue
+        } // ph
+        if b0 == b'w' && b1 == b'h' {
+            tb.push("w")
+            i += 2
+            continue
+        } // wh
+        if b0 == b'n' && b1 == b'g' {
+            tb.push("ŋ")
+            i += 2
+            continue
+        } // ng
+        if b0 == b'c' && b1 == b'k' {
+            tb.push("k")
+            i += 2
+            continue
+        } // ck
+        if b0 == b'q' && b1 == b'u' {
+            tb.push("kw")
+            i += 2
+            continue
+        } // qu
 
         // Digraphs (vowels & r-colored vowels)
-        if b0 == b'e' && b1 == b'e' { if !stressed { tb.push("ˈ"); stressed = true }; tb.push("i"); i += 2; continue } // ee
-        if b0 == b'e' && b1 == b'a'  { if !stressed { tb.push("ˈ"); stressed = true }; tb.push("i"); i += 2; continue } // ea
-        if b0 == b'o' && b1 == b'o' { if !stressed { tb.push("ˈ"); stressed = true }; tb.push("u"); i += 2; continue } // oo
-        if b0 == b'a' && (b1 == b'i' || b1 == b'y') { if !stressed { tb.push("ˈ"); stressed = true }; tb.push("A"); i += 2; continue } // ai/ay
-        if b0 == b'o' && (b1 == b'i' || b1 == b'y') { if !stressed { tb.push("ˈ"); stressed = true }; tb.push("Y"); i += 2; continue } // oi/oy
-        if b0 == b'o' && (b1 == b'u' || b1 == b'w') { if !stressed { tb.push("ˈ"); stressed = true }; tb.push("W"); i += 2; continue } // ou/ow
-        if b0 == b'a' && b1 == b'r'  { if !stressed { tb.push("ˈ"); stressed = true }; tb.push("ɑɹ"); i += 2; continue } // ar
-        if b0 == b'o' && b1 == b'r' { if !stressed { tb.push("ˈ"); stressed = true }; tb.push("ɔɹ"); i += 2; continue } // or
-        if (b0 == b'e' || b0 == b'i' || b0 == b'u') && b1 == b'r' { if !stressed { tb.push("ˈ"); stressed = true }; tb.push("ɜɹ"); i += 2; continue } // er/ir/ur
+        if b0 == b'e' && b1 == b'e' {
+            if !stressed {
+                tb.push("ˈ")
+                stressed = true
+            }
+            tb.push("i")
+            i += 2
+            continue
+        } // ee
+        if b0 == b'e' && b1 == b'a' {
+            if !stressed {
+                tb.push("ˈ")
+                stressed = true
+            }
+            tb.push("i")
+            i += 2
+            continue
+        } // ea
+        if b0 == b'o' && b1 == b'o' {
+            if !stressed {
+                tb.push("ˈ")
+                stressed = true
+            }
+            tb.push("u")
+            i += 2
+            continue
+        } // oo
+        if b0 == b'a' && (b1 == b'i' || b1 == b'y') {
+            if !stressed {
+                tb.push("ˈ")
+                stressed = true
+            }
+            tb.push("A")
+            i += 2
+            continue
+        } // ai/ay
+        if b0 == b'o' && (b1 == b'i' || b1 == b'y') {
+            if !stressed {
+                tb.push("ˈ")
+                stressed = true
+            }
+            tb.push("Y")
+            i += 2
+            continue
+        } // oi/oy
+        if b0 == b'o' && (b1 == b'u' || b1 == b'w') {
+            if !stressed {
+                tb.push("ˈ")
+                stressed = true
+            }
+            tb.push("W")
+            i += 2
+            continue
+        } // ou/ow
+        if b0 == b'a' && b1 == b'r' {
+            if !stressed {
+                tb.push("ˈ")
+                stressed = true
+            }
+            tb.push("ɑɹ")
+            i += 2
+            continue
+        } // ar
+        if b0 == b'o' && b1 == b'r' {
+            if !stressed {
+                tb.push("ˈ")
+                stressed = true
+            }
+            tb.push("ɔɹ")
+            i += 2
+            continue
+        } // or
+        if (b0 == b'e' || b0 == b'i' || b0 == b'u') && b1 == b'r' {
+            if !stressed {
+                tb.push("ˈ")
+                stressed = true
+            }
+            tb.push("ɜɹ")
+            i += 2
+            continue
+        } // er/ir/ur
 
         // Silent final 'e' (for words of len >= 3)
-        if b0 == b'e' && i == n - 1 && n >= 3 { i += 1; continue }
+        if b0 == b'e' && i == n - 1 && n >= 3 {
+            i += 1
+            continue
+        }
 
         // Skip duplicate consecutive consonants
         if i + 1 < n && b0 == b1 && b0 != b'a' && b0 != b'e' && b0 != b'i' && b0 != b'o' && b0 != b'u' {
@@ -797,27 +942,57 @@ pub pure fn english_lts_fallback(word Text) Text {
         }
 
         // Single letters
-        if b0 == b'a' { if !stressed { tb.push("ˈ"); stressed = true }; tb.push("æ") }
+        if b0 == b'a' {
+            if !stressed {
+                tb.push("ˈ")
+                stressed = true
+            }
+            tb.push("æ")
+        }
         else if b0 == b'b' { tb.push("b") }
         else if b0 == b'c' { if b1 == b'e' || b1 == b'i' || b1 == b'y' { tb.push("s") } else { tb.push("k") } }
         else if b0 == b'd' { tb.push("d") }
-        else if b0 == b'e' { if !stressed { tb.push("ˈ"); stressed = true }; tb.push("ɛ") }
+        else if b0 == b'e' {
+            if !stressed {
+                tb.push("ˈ")
+                stressed = true
+            }
+            tb.push("ɛ")
+        }
         else if b0 == b'f' { tb.push("f") }
         else if b0 == b'g' { if b1 == b'e' || b1 == b'i' || b1 == b'y' { tb.push("ʤ") } else { tb.push("ɡ") } }
         else if b0 == b'h' { tb.push("h") }
-        else if b0 == b'i' { if !stressed { tb.push("ˈ"); stressed = true }; tb.push("ɪ") }
+        else if b0 == b'i' {
+            if !stressed {
+                tb.push("ˈ")
+                stressed = true
+            }
+            tb.push("ɪ")
+        }
         else if b0 == b'j' { tb.push("ʤ") }
         else if b0 == b'k' { tb.push("k") }
         else if b0 == b'l' { tb.push("l") }
         else if b0 == b'm' { tb.push("m") }
         else if b0 == b'n' { tb.push("n") }
-        else if b0 == b'o' { if !stressed { tb.push("ˈ"); stressed = true }; tb.push("ɑ") }
+        else if b0 == b'o' {
+            if !stressed {
+                tb.push("ˈ")
+                stressed = true
+            }
+            tb.push("ɑ")
+        }
         else if b0 == b'p' { tb.push("p") }
         else if b0 == b'q' { tb.push("k") }
         else if b0 == b'r' { tb.push("ɹ") }
         else if b0 == b's' { tb.push("s") }
         else if b0 == b't' { tb.push("t") }
-        else if b0 == b'u' { if !stressed { tb.push("ˈ"); stressed = true }; tb.push("ʌ") }
+        else if b0 == b'u' {
+            if !stressed {
+                tb.push("ˈ")
+                stressed = true
+            }
+            tb.push("ʌ")
+        }
         else if b0 == b'v' { tb.push("v") }
         else if b0 == b'w' { tb.push("w") }
         else if b0 == b'x' { tb.push("ks") }

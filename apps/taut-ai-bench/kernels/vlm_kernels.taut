@@ -366,10 +366,14 @@ pub fn k_gemv_f16_fast(
         let k_lim128 = (k_u32 / 128) * 128
         var j = lane
         while j < k_lim128 {
-            let xu0 = x[j];       let w0 = w[wb + j]
-            let xu1 = x[j + 32];  let w1 = w[wb + j + 32]
-            let xu2 = x[j + 64];  let w2 = w[wb + j + 64]
-            let xu3 = x[j + 96];  let w3 = w[wb + j + 96]
+            let xu0 = x[j]
+            let w0 = w[wb + j]
+            let xu1 = x[j + 32]
+            let w1 = w[wb + j + 32]
+            let xu2 = x[j + 64]
+            let w2 = w[wb + j + 64]
+            let xu3 = x[j + 96]
+            let w3 = w[wb + j + 96]
             a0 = gpu_fma(gpu_u16_bits_to_f32(w0.as(int)), gpu_u16_bits_to_f32(xu0.as(int)), a0)
             a1 = gpu_fma(
                 gpu_u16_bits_to_f32((w0 >> (16u32)).as(int)),
@@ -397,7 +401,8 @@ pub fn k_gemv_f16_fast(
             j += 128
         }
         while j < k_u32 {
-            let xu0 = x[j]; let w0 = w[wb + j]
+            let xu0 = x[j]
+            let w0 = w[wb + j]
             a0 = gpu_fma(gpu_u16_bits_to_f32(w0.as(int)), gpu_u16_bits_to_f32(xu0.as(int)), a0)
             a1 = gpu_fma(
                 gpu_u16_bits_to_f32((w0 >> (16u32)).as(int)),
@@ -443,13 +448,16 @@ pub fn k_gemv_f16_f32_fast(
         var j = lane
         while j < k_lim64 {
             let j2 = j + 32
-            let xu0 = x[j]; let xu1 = x[j2]
+            let xu0 = x[j]
+            let xu1 = x[j2]
             let x0l = gpu_u16_bits_to_f32(xu0.as(int))
             let x0h = gpu_u16_bits_to_f32((xu0 >> (16u32)).as(int))
             let x1l = gpu_u16_bits_to_f32(xu1.as(int))
             let x1h = gpu_u16_bits_to_f32((xu1 >> (16u32)).as(int))
-            let w00 = w[wb0 + j]; let w01 = w[wb0 + j2]
-            let w10 = w[wb1 + j]; let w11 = w[wb1 + j2]
+            let w00 = w[wb0 + j]
+            let w01 = w[wb0 + j2]
+            let w10 = w[wb1 + j]
+            let w11 = w[wb1 + j2]
             a0 = gpu_fma(gpu_u16_bits_to_f32(w00.as(int)), x0l, a0)
             a1 = gpu_fma(gpu_u16_bits_to_f32((w00 >> (16u32)).as(int)), x0h, a1)
             a0 = gpu_fma(gpu_u16_bits_to_f32(w01.as(int)), x1l, a0)
@@ -464,7 +472,8 @@ pub fn k_gemv_f16_f32_fast(
             let xu0 = x[j]
             let x0l = gpu_u16_bits_to_f32(xu0.as(int))
             let x0h = gpu_u16_bits_to_f32((xu0 >> (16u32)).as(int))
-            let w00 = w[wb0 + j]; let w10 = w[wb1 + j]
+            let w00 = w[wb0 + j]
+            let w10 = w[wb1 + j]
             a0 = gpu_fma(gpu_u16_bits_to_f32(w00.as(int)), x0l, a0)
             a1 = gpu_fma(gpu_u16_bits_to_f32((w00 >> (16u32)).as(int)), x0h, a1)
             b0 = gpu_fma(gpu_u16_bits_to_f32(w10.as(int)), x0l, b0)
@@ -514,10 +523,14 @@ pub fn k_gemv_qkv_f16(
             let wb = row * k_u32
             var j = lane
             while j < k_lim128 {
-                let xu0 = x[j];      let w0 = wq[wb + j]
-                let xu1 = x[j + 32]; let w1 = wq[wb + j + 32]
-                let xu2 = x[j + 64]; let w2 = wq[wb + j + 64]
-                let xu3 = x[j + 96]; let w3 = wq[wb + j + 96]
+                let xu0 = x[j]
+                let w0 = wq[wb + j]
+                let xu1 = x[j + 32]
+                let w1 = wq[wb + j + 32]
+                let xu2 = x[j + 64]
+                let w2 = wq[wb + j + 64]
+                let xu3 = x[j + 96]
+                let w3 = wq[wb + j + 96]
                 a0 = gpu_fma(gpu_u16_bits_to_f32(w0.as(int)), gpu_u16_bits_to_f32(xu0.as(int)), a0)
                 a1 = gpu_fma(
                     gpu_u16_bits_to_f32((w0 >> (16u32)).as(int)),
@@ -545,7 +558,8 @@ pub fn k_gemv_qkv_f16(
                 j += 128
             }
             while j < k_u32 {
-                let xu0 = x[j]; let w0 = wq[wb + j]
+                let xu0 = x[j]
+                let w0 = wq[wb + j]
                 a0 = gpu_fma(gpu_u16_bits_to_f32(w0.as(int)), gpu_u16_bits_to_f32(xu0.as(int)), a0)
                 a1 = gpu_fma(
                     gpu_u16_bits_to_f32((w0 >> (16u32)).as(int)),
@@ -558,10 +572,14 @@ pub fn k_gemv_qkv_f16(
             let wb = (row - n_q) * k_u32
             var j = lane
             while j < k_lim128 {
-                let xu0 = x[j];      let w0 = wk[wb + j]
-                let xu1 = x[j + 32]; let w1 = wk[wb + j + 32]
-                let xu2 = x[j + 64]; let w2 = wk[wb + j + 64]
-                let xu3 = x[j + 96]; let w3 = wk[wb + j + 96]
+                let xu0 = x[j]
+                let w0 = wk[wb + j]
+                let xu1 = x[j + 32]
+                let w1 = wk[wb + j + 32]
+                let xu2 = x[j + 64]
+                let w2 = wk[wb + j + 64]
+                let xu3 = x[j + 96]
+                let w3 = wk[wb + j + 96]
                 a0 = gpu_fma(gpu_u16_bits_to_f32(w0.as(int)), gpu_u16_bits_to_f32(xu0.as(int)), a0)
                 a1 = gpu_fma(
                     gpu_u16_bits_to_f32((w0 >> (16u32)).as(int)),
@@ -589,7 +607,8 @@ pub fn k_gemv_qkv_f16(
                 j += 128
             }
             while j < k_u32 {
-                let xu0 = x[j]; let w0 = wk[wb + j]
+                let xu0 = x[j]
+                let w0 = wk[wb + j]
                 a0 = gpu_fma(gpu_u16_bits_to_f32(w0.as(int)), gpu_u16_bits_to_f32(xu0.as(int)), a0)
                 a1 = gpu_fma(
                     gpu_u16_bits_to_f32((w0 >> (16u32)).as(int)),
@@ -602,10 +621,14 @@ pub fn k_gemv_qkv_f16(
             let wb = (row - n_q - n_kv) * k_u32
             var j = lane
             while j < k_lim128 {
-                let xu0 = x[j];      let w0 = wv[wb + j]
-                let xu1 = x[j + 32]; let w1 = wv[wb + j + 32]
-                let xu2 = x[j + 64]; let w2 = wv[wb + j + 64]
-                let xu3 = x[j + 96]; let w3 = wv[wb + j + 96]
+                let xu0 = x[j]
+                let w0 = wv[wb + j]
+                let xu1 = x[j + 32]
+                let w1 = wv[wb + j + 32]
+                let xu2 = x[j + 64]
+                let w2 = wv[wb + j + 64]
+                let xu3 = x[j + 96]
+                let w3 = wv[wb + j + 96]
                 a0 = gpu_fma(gpu_u16_bits_to_f32(w0.as(int)), gpu_u16_bits_to_f32(xu0.as(int)), a0)
                 a1 = gpu_fma(
                     gpu_u16_bits_to_f32((w0 >> (16u32)).as(int)),
@@ -633,7 +656,8 @@ pub fn k_gemv_qkv_f16(
                 j += 128
             }
             while j < k_u32 {
-                let xu0 = x[j]; let w0 = wv[wb + j]
+                let xu0 = x[j]
+                let w0 = wv[wb + j]
                 a0 = gpu_fma(gpu_u16_bits_to_f32(w0.as(int)), gpu_u16_bits_to_f32(xu0.as(int)), a0)
                 a1 = gpu_fma(
                     gpu_u16_bits_to_f32((w0 >> (16u32)).as(int)),
@@ -676,23 +700,36 @@ pub fn k_gemv_swiglu_f16(
         var j = lane
         while j < k_lim64 {
             let j2 = j + 32
-            let xu0 = x[j]; let xu1 = x[j2]
-            let x0l = gpu_u16_bits_to_f32(xu0.as(int)); let x0h = gpu_u16_bits_to_f32((xu0 >> (16u32)).as(int))
-            let x1l = gpu_u16_bits_to_f32(xu1.as(int)); let x1h = gpu_u16_bits_to_f32((xu1 >> (16u32)).as(int))
-            let wg0 = wg[wb + j]; let wg1 = wg[wb + j2]
-            let wu0 = wu[wb + j]; let wu1 = wu[wb + j2]
-            g0 = gpu_fma(gpu_u16_bits_to_f32(wg0.as(int)), x0l, g0); g1 = gpu_fma(gpu_u16_bits_to_f32((wg0 >> (16u32)).as(int)), x0h, g1)
-            g0 = gpu_fma(gpu_u16_bits_to_f32(wg1.as(int)), x1l, g0); g1 = gpu_fma(gpu_u16_bits_to_f32((wg1 >> (16u32)).as(int)), x1h, g1)
-            u0 = gpu_fma(gpu_u16_bits_to_f32(wu0.as(int)), x0l, u0); u1 = gpu_fma(gpu_u16_bits_to_f32((wu0 >> (16u32)).as(int)), x0h, u1)
-            u0 = gpu_fma(gpu_u16_bits_to_f32(wu1.as(int)), x1l, u0); u1 = gpu_fma(gpu_u16_bits_to_f32((wu1 >> (16u32)).as(int)), x1h, u1)
+            let xu0 = x[j]
+            let xu1 = x[j2]
+            let x0l = gpu_u16_bits_to_f32(xu0.as(int))
+            let x0h = gpu_u16_bits_to_f32((xu0 >> (16u32)).as(int))
+            let x1l = gpu_u16_bits_to_f32(xu1.as(int))
+            let x1h = gpu_u16_bits_to_f32((xu1 >> (16u32)).as(int))
+            let wg0 = wg[wb + j]
+            let wg1 = wg[wb + j2]
+            let wu0 = wu[wb + j]
+            let wu1 = wu[wb + j2]
+            g0 = gpu_fma(gpu_u16_bits_to_f32(wg0.as(int)), x0l, g0)
+            g1 = gpu_fma(gpu_u16_bits_to_f32((wg0 >> (16u32)).as(int)), x0h, g1)
+            g0 = gpu_fma(gpu_u16_bits_to_f32(wg1.as(int)), x1l, g0)
+            g1 = gpu_fma(gpu_u16_bits_to_f32((wg1 >> (16u32)).as(int)), x1h, g1)
+            u0 = gpu_fma(gpu_u16_bits_to_f32(wu0.as(int)), x0l, u0)
+            u1 = gpu_fma(gpu_u16_bits_to_f32((wu0 >> (16u32)).as(int)), x0h, u1)
+            u0 = gpu_fma(gpu_u16_bits_to_f32(wu1.as(int)), x1l, u0)
+            u1 = gpu_fma(gpu_u16_bits_to_f32((wu1 >> (16u32)).as(int)), x1h, u1)
             j += 64
         }
         while j < k_u32 {
             let xu0 = x[j]
-            let x0l = gpu_u16_bits_to_f32(xu0.as(int)); let x0h = gpu_u16_bits_to_f32((xu0 >> (16u32)).as(int))
-            let wg0 = wg[wb + j]; let wu0 = wu[wb + j]
-            g0 = gpu_fma(gpu_u16_bits_to_f32(wg0.as(int)), x0l, g0); g1 = gpu_fma(gpu_u16_bits_to_f32((wg0 >> (16u32)).as(int)), x0h, g1)
-            u0 = gpu_fma(gpu_u16_bits_to_f32(wu0.as(int)), x0l, u0); u1 = gpu_fma(gpu_u16_bits_to_f32((wu0 >> (16u32)).as(int)), x0h, u1)
+            let x0l = gpu_u16_bits_to_f32(xu0.as(int))
+            let x0h = gpu_u16_bits_to_f32((xu0 >> (16u32)).as(int))
+            let wg0 = wg[wb + j]
+            let wu0 = wu[wb + j]
+            g0 = gpu_fma(gpu_u16_bits_to_f32(wg0.as(int)), x0l, g0)
+            g1 = gpu_fma(gpu_u16_bits_to_f32((wg0 >> (16u32)).as(int)), x0h, g1)
+            u0 = gpu_fma(gpu_u16_bits_to_f32(wu0.as(int)), x0l, u0)
+            u1 = gpu_fma(gpu_u16_bits_to_f32((wu0 >> (16u32)).as(int)), x0h, u1)
             j += 32
         }
         let g = gpu_simd_sum(g0 + g1)

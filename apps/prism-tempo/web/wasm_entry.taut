@@ -284,24 +284,24 @@ pure fn prism_decode_state(s Text) core.PrismWorld {
     var ei = 0
     while ei < ne && cur + 18 <= len(nums) {
         enemies = push(enemies, core.EnemyUnit {
-            id = get_num(nums, cur),
-            kind = get_num(nums, cur + 1),
-            weapon = get_num(nums, cur + 2),
-            x = m2f(get_num(nums, cur + 3)),
-            y = m2f(get_num(nums, cur + 4)),
-            z = m2f(get_num(nums, cur + 5)),
-            vx = m2f(get_num(nums, cur + 6)),
-            vz = m2f(get_num(nums, cur + 7)),
-            yaw = m2f(get_num(nums, cur + 8)),
-            hp = get_num(nums, cur + 9),
-            max_hp = get_num(nums, cur + 10),
-            radius = m2f(get_num(nums, cur + 11)),
-            fire_cd = m2f(get_num(nums, cur + 12)),
-            telegraph = m2f(get_num(nums, cur + 13)),
-            stunned = m2f(get_num(nums, cur + 14)),
-            strafe = m2f(get_num(nums, cur + 15)),
-            alive = get_num(nums, cur + 16) != 0,
-            disarmed = get_num(nums, cur + 17) != 0,
+                id = get_num(nums, cur),
+                kind = get_num(nums, cur + 1),
+                weapon = get_num(nums, cur + 2),
+                x = m2f(get_num(nums, cur + 3)),
+                y = m2f(get_num(nums, cur + 4)),
+                z = m2f(get_num(nums, cur + 5)),
+                vx = m2f(get_num(nums, cur + 6)),
+                vz = m2f(get_num(nums, cur + 7)),
+                yaw = m2f(get_num(nums, cur + 8)),
+                hp = get_num(nums, cur + 9),
+                max_hp = get_num(nums, cur + 10),
+                radius = m2f(get_num(nums, cur + 11)),
+                fire_cd = m2f(get_num(nums, cur + 12)),
+                telegraph = m2f(get_num(nums, cur + 13)),
+                stunned = m2f(get_num(nums, cur + 14)),
+                strafe = m2f(get_num(nums, cur + 15)),
+                alive = get_num(nums, cur + 16) != 0,
+                disarmed = get_num(nums, cur + 17) != 0,
         })
         cur += 18
         ei += 1
@@ -313,19 +313,19 @@ pure fn prism_decode_state(s Text) core.PrismWorld {
     var wi = 0
     while wi < nw && cur + 13 <= len(nums) {
         weapons = push(weapons, core.WorldWeapon {
-            id = get_num(nums, cur),
-            kind = get_num(nums, cur + 1),
-            ammo = clamp_ammo(get_num(nums, cur + 2)),
-            x = m2f(get_num(nums, cur + 3)),
-            y = m2f(get_num(nums, cur + 4)),
-            z = m2f(get_num(nums, cur + 5)),
-            vx = m2f(get_num(nums, cur + 6)),
-            vy = m2f(get_num(nums, cur + 7)),
-            vz = m2f(get_num(nums, cur + 8)),
-            yaw = m2f(get_num(nums, cur + 9)),
-            mode = get_num(nums, cur + 10),
-            age = m2f(get_num(nums, cur + 11)),
-            alive = get_num(nums, cur + 12) != 0,
+                id = get_num(nums, cur),
+                kind = get_num(nums, cur + 1),
+                ammo = clamp_ammo(get_num(nums, cur + 2)),
+                x = m2f(get_num(nums, cur + 3)),
+                y = m2f(get_num(nums, cur + 4)),
+                z = m2f(get_num(nums, cur + 5)),
+                vx = m2f(get_num(nums, cur + 6)),
+                vy = m2f(get_num(nums, cur + 7)),
+                vz = m2f(get_num(nums, cur + 8)),
+                yaw = m2f(get_num(nums, cur + 9)),
+                mode = get_num(nums, cur + 10),
+                age = m2f(get_num(nums, cur + 11)),
+                alive = get_num(nums, cur + 12) != 0,
         })
         cur += 13
         wi += 1
@@ -337,19 +337,19 @@ pure fn prism_decode_state(s Text) core.PrismWorld {
     var bi = 0
     while bi < nb && cur + 13 <= len(nums) {
         bullets = push(bullets, core.Bullet {
-            id = get_num(nums, cur),
-            owner = get_num(nums, cur + 1),
-            x = m2f(get_num(nums, cur + 2)),
-            y = m2f(get_num(nums, cur + 3)),
-            z = m2f(get_num(nums, cur + 4)),
-            px = m2f(get_num(nums, cur + 5)),
-            py = m2f(get_num(nums, cur + 6)),
-            pz = m2f(get_num(nums, cur + 7)),
-            vx = m2f(get_num(nums, cur + 8)),
-            vy = m2f(get_num(nums, cur + 9)),
-            vz = m2f(get_num(nums, cur + 10)),
-            age = m2f(get_num(nums, cur + 11)),
-            alive = get_num(nums, cur + 12) != 0,
+                id = get_num(nums, cur),
+                owner = get_num(nums, cur + 1),
+                x = m2f(get_num(nums, cur + 2)),
+                y = m2f(get_num(nums, cur + 3)),
+                z = m2f(get_num(nums, cur + 4)),
+                px = m2f(get_num(nums, cur + 5)),
+                py = m2f(get_num(nums, cur + 6)),
+                pz = m2f(get_num(nums, cur + 7)),
+                vx = m2f(get_num(nums, cur + 8)),
+                vy = m2f(get_num(nums, cur + 9)),
+                vz = m2f(get_num(nums, cur + 10)),
+                age = m2f(get_num(nums, cur + 11)),
+                alive = get_num(nums, cur + 12) != 0,
         })
         cur += 13
         bi += 1
@@ -361,17 +361,17 @@ pure fn prism_decode_state(s Text) core.PrismWorld {
     var si = 0
     while si < ns && cur + 11 <= len(nums) {
         shards = push(shards, core.Shard {
-            x = m2f(get_num(nums, cur)),
-            y = m2f(get_num(nums, cur + 1)),
-            z = m2f(get_num(nums, cur + 2)),
-            vx = m2f(get_num(nums, cur + 3)),
-            vy = m2f(get_num(nums, cur + 4)),
-            vz = m2f(get_num(nums, cur + 5)),
-            yaw = m2f(get_num(nums, cur + 6)),
-            scale = m2f(get_num(nums, cur + 7)),
-            mat = get_num(nums, cur + 8),
-            age = m2f(get_num(nums, cur + 9)),
-            alive = get_num(nums, cur + 10) != 0,
+                x = m2f(get_num(nums, cur)),
+                y = m2f(get_num(nums, cur + 1)),
+                z = m2f(get_num(nums, cur + 2)),
+                vx = m2f(get_num(nums, cur + 3)),
+                vy = m2f(get_num(nums, cur + 4)),
+                vz = m2f(get_num(nums, cur + 5)),
+                yaw = m2f(get_num(nums, cur + 6)),
+                scale = m2f(get_num(nums, cur + 7)),
+                mat = get_num(nums, cur + 8),
+                age = m2f(get_num(nums, cur + 9)),
+                alive = get_num(nums, cur + 10) != 0,
         })
         cur += 11
         si += 1

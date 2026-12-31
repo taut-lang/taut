@@ -6,7 +6,7 @@ pub record RopeSplit {
     left List[int]
     right List[int]
     weight int
-    where weight == len(left) && len(left) <= 10000 && len(right) <= 10000
+        where weight == len(left) && len(left) <= 10000 && len(right) <= 10000
 }
 
 pub pure fn rope_concat(l List[int], r List[int]) RopeSplit
@@ -20,7 +20,7 @@ pub pure fn rope_concat(l List[int], r List[int]) RopeSplit
 pub pure fn rope_get(rp RopeSplit, idx int) int
     requires 0 <= idx && idx < len(rp.left) + len(rp.right)
     ensures (!(idx < rp.weight) || result == rp.left[idx])
-        && (!(idx >= rp.weight) || result == rp.right[idx - rp.weight])
+    && (!(idx >= rp.weight) || result == rp.right[idx - rp.weight])
 {
     if idx < rp.weight {
         rp.left[idx]

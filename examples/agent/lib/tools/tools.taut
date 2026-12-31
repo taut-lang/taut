@@ -22,11 +22,11 @@ pub trait Tool {
 
     pure fn openai_schema(self) json.JsonValue {
         json.JsonValue.object()
-            .set("type", JStr("function"))
-            .set("name", JStr(self.name()))
-            .set("description", JStr(self.description()))
-            .set("strict", JBool(false))
-            .set("parameters", self.params_schema())
+        .set("type", JStr("function"))
+        .set("name", JStr(self.name()))
+        .set("description", JStr(self.description()))
+        .set("strict", JBool(false))
+        .set("parameters", self.params_schema())
     }
 }
 

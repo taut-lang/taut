@@ -5,7 +5,7 @@
 pub pure fn find_duplet(xs List[int]) (int, int)
     requires len(xs) >= 2 && len(xs) <= 10000
     ensures (result.0 == -1 && result.1 == -1)
-        || (0 <= result.0 && result.0 < result.1 && result.1 < len(xs) && xs[result.0] == xs[result.1])
+    || (0 <= result.0 && result.0 < result.1 && result.1 < len(xs) && xs[result.0] == xs[result.1])
 {
     var i = 0
     while i < len(xs)

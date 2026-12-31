@@ -10,7 +10,7 @@ pub record GapBuf {
     cap CapBound
     l CursorIdx
     r CursorIdx
-    where len(buf) == cap && l <= r && r <= cap
+        where len(buf) == cap && l <= r && r <= cap
 }
 
 pub pure fn gb_new(cap CapBound) GapBuf

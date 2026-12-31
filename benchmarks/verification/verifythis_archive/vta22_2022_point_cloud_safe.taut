@@ -28,7 +28,7 @@ pub pure fn downsample_counts(xs List[Coord], min_x int, step int, bins int) Lis
     var b = 0
     while b < bins
         invariant 0 <= b && b <= bins && len(hist) == b
-        invariant forall k in 0..b: hist[k] == 0
+        invariant forall k in 0..b { hist[k] == 0 }
         decreases bins - b
     {
         hist.push(0)
@@ -38,7 +38,7 @@ pub pure fn downsample_counts(xs List[Coord], min_x int, step int, bins int) Lis
     var i = 0
     while i < n
         invariant 0 <= i && i <= n && len(hist) == bins
-        invariant forall k in 0..bins: 0 <= hist[k] && hist[k] <= i
+        invariant forall k in 0..bins { 0 <= hist[k] && hist[k] <= i }
         decreases n - i
     {
         let idx = voxel_bin_index(xs[i], min_x, step, bins)

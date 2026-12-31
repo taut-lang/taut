@@ -46,6 +46,7 @@ pub record KbcOsSyms {
     pub readdir_sym      Text
     pub lstat_sym        Text
     pub is_linux         bool
+    pub is_win           bool
     pub lstat_mode_off   int
     pub lstat_mode_u16   bool
 }
@@ -98,6 +99,8 @@ impl KbcOsSyms {
         let b2 = mir_inc(b1)
         let b3 = mir_inc(b2)
         let is_linux = target_triple.contains("linux")
+        let is_win = target_triple.contains("windows") || target_triple.contains("win64")
+            || target_triple.contains("msvc") || target_triple.contains("mingw")
         let is_x86 = target_triple.contains("x86_64")
         let is_x86_darwin = is_x86
             && (target_triple.contains("darwin") || target_triple.contains("apple") || target_triple.contains("macos"))
@@ -139,6 +142,7 @@ impl KbcOsSyms {
             readdir_sym = if is_x86_darwin { "readdir$INODE64" } else { "readdir" }
             lstat_sym = if is_x86_darwin { "lstat$INODE64" } else { "lstat" }
             is_linux = is_linux
+            is_win = is_win
             lstat_mode_off = if is_linux { if is_x86 { 24 } else { 16 } } else { 4 }
             lstat_mode_u16 = !is_linux
         }
@@ -752,7 +756,13 @@ pure fn kbc_emit_os_helper_for_target(
     if name == "__mir_os_write_file_text" { return Ok(build_os_write_file_text(rt.strlen_idx, os_rt)) }
     if name == "__mir_os_write_file_bytes" { return Ok(build_os_write_file_bytes(os_rt)) }
     if name == "__mir_os_read_dir" { return Ok(build_os_read_dir(rt, os_rt)) }
-    if name == "__mir_os_spawn_capture" { return Ok(build_os_spawn_capture(rt, os_rt)) }
+    if name == "__mir_os_spawn_capture" {
+        return Ok(if os_rt.is_win {
+                KbcFnBuf.new_extern("__mir_os_spawn_capture", [K_TY_PTR, K_TY_PTR, K_TY_PTR, K_TY_PTR], [K_TY_I64])
+            } else {
+                build_os_spawn_capture(rt, os_rt)
+        })
+    }
     if name == "__mir_os_random_bytes" { return Ok(build_os_random_bytes(rt, os_rt)) }
     if name == "__mir_os_now_ms" { return Ok(build_os_now_ms(os_rt.gettimeofday_idx)) }
     if name == "__mir_os_now_ns" { return Ok(build_os_now_ns(os_rt.gettimeofday_idx)) }

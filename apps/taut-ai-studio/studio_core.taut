@@ -24,7 +24,7 @@ pub record InferenceBudget {
     max_tokens       MaxTokensPts
     prompt_tokens    PromptTokensPts
     generated_tokens types.NonNegative[int]
-    where generated_tokens <= max_tokens
+        where generated_tokens <= max_tokens
 }
 
 impl InferenceBudget {

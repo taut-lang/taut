@@ -406,3 +406,11 @@ fn test_p5a_lean_deps_manifest_lock_and_lean_import_graph() {
 
     discard process.Process.spawn_capture("rm", ["-rf", base])
 }
+
+@test
+fn test_loader_excludes_fixtures_dir_even_with_include_tests() {
+    assert ProjectLoader.is_excluded_submodule_dir("fixtures")
+    assert ProjectLoader.is_excluded_submodule_dir("proofs")
+    assert ProjectLoader.is_excluded_submodule_dir("target")
+    assert !ProjectLoader.is_excluded_submodule_dir("spec")
+}

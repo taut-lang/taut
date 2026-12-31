@@ -26,7 +26,7 @@ pub record PetersonState {
     turn int
     pc0 int
     pc1 int
-    where (turn == 0 || turn == 1) && 0 <= pc0 && pc0 <= 3 && 0 <= pc1 && pc1 <= 3
+        where (turn == 0 || turn == 1) && 0 <= pc0 && pc0 <= 3 && 0 <= pc1 && pc1 <= 3
 }
 
 pub pure fn init_peterson() PetersonState {

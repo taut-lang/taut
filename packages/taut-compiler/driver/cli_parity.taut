@@ -88,6 +88,10 @@ impl CompanionBuildHelper {
             if target == "x86_64-macos" {
                 cc_args.push("-arch")
                 cc_args.push("x86_64")
+            } else if target == "aarch64-windows" && cc_bin.contains("clang") {
+                cc_args.push("--target=aarch64-pc-windows-msvc")
+            } else if target == "x86_64-windows" && cc_bin.contains("clang") {
+                cc_args.push("--target=x86_64-pc-windows-msvc")
             }
             if opts.lib_kind == BuildLibKind.LibShared && !is_win {
                 cc_args.push("-fPIC")

@@ -6,7 +6,7 @@ pub record GapBufBad {
     buf List[int]
     l int
     r int
-    where 0 <= l && l <= r && r <= len(buf)
+        where 0 <= l && l <= r && r <= len(buf)
 }
 
 pub pure fn gb_insert_unchecked(g GapBufBad, ch int) GapBufBad {

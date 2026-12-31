@@ -12,7 +12,7 @@ pub pure fn dll_splice_disjoint(n int, mid int) bool
     var i = 0
     while i < n
         invariant 0 <= i && i <= n && len(prev) == i && len(next) == i
-        invariant forall k in 0..i: prev[k] == k - 1 && next[k] == k + 1
+        invariant forall k in 0..i { prev[k] == k - 1 && next[k] == k + 1 }
         decreases n - i
     {
         prev.push(i - 1)

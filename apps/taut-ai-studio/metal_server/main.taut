@@ -43,12 +43,12 @@ fn write_all(fd int, s Text) bool {
 
 fn send_http(fd int, status int, reason Text, ctype Text, body Text) {
     let hdr = "HTTP/1.1 " ++ text.from_int(status) ++ " " ++ reason ++
-        "\r\nContent-Type: " ++ ctype ++
-        "\r\nAccess-Control-Allow-Origin: *" ++
-        "\r\nAccess-Control-Allow-Methods: GET, POST, OPTIONS" ++
-        "\r\nAccess-Control-Allow-Headers: Content-Type, Authorization" ++
-        "\r\nContent-Length: " ++ text.from_int(len(body)) ++
-        "\r\nConnection: close\r\n\r\n"
+    "\r\nContent-Type: " ++ ctype ++
+    "\r\nAccess-Control-Allow-Origin: *" ++
+    "\r\nAccess-Control-Allow-Methods: GET, POST, OPTIONS" ++
+    "\r\nAccess-Control-Allow-Headers: Content-Type, Authorization" ++
+    "\r\nContent-Length: " ++ text.from_int(len(body)) ++
+    "\r\nConnection: close\r\n\r\n"
     write_all(fd, hdr)
     if len(body) > 0 {
         write_all(fd, body)
@@ -230,47 +230,47 @@ pub fn main() int {
                     send_http(cfd, 200, "OK", "text/html; charset=utf-8", studio_core.studio_ui_html(llm_name, has_diff))
                 } else if m == "GET" && p == "/health" {
                     let body = json.to_json_string(StudioHealthResp {
-                        status = "ok",
-                        llm = StudioLlmHealth {
-                            model = llm_name,
-                            arch,
-                            layers = n_layers,
-                            d_model,
-                            vram_mb,
-                        },
-                        image = StudioImageHealth {
-                            diffusion_worker = img_worker,
-                            mps_enabled = has_diff,
-                            native_pbr_fallback = true,
-                        },
+                            status = "ok",
+                            llm = StudioLlmHealth {
+                                model = llm_name,
+                                arch,
+                                layers = n_layers,
+                                d_model,
+                                vram_mb,
+                            },
+                            image = StudioImageHealth {
+                                diffusion_worker = img_worker,
+                                mps_enabled = has_diff,
+                                native_pbr_fallback = true,
+                            },
                     })
                     send_http(cfd, 200, "OK", "application/json", body)
                 } else if m == "GET" && p == "/v1/models" {
                     let body = json.to_json_string(MetalModelsResp {
-                        object = "list",
-                        data = [
-                            MetalModelCard {
-                                id = llm_name,
-                                object = "model",
-                                owned_by = "taut-metal-gguf",
-                                kind = "llm",
-                                available = None,
-                            },
-                            MetalModelCard {
-                                id = "sd-turbo",
-                                object = "model",
-                                owned_by = "apple-mps-diffusers",
-                                kind = "image",
-                                available = Some(has_diff),
-                            },
-                            MetalModelCard {
-                                id = "taut-raytracer",
-                                object = "model",
-                                owned_by = "taut-native-pbr",
-                                kind = "image",
-                                available = Some(true),
-                            },
-                        ],
+                            object = "list",
+                            data = [
+                                MetalModelCard {
+                                    id = llm_name,
+                                    object = "model",
+                                    owned_by = "taut-metal-gguf",
+                                    kind = "llm",
+                                    available = None,
+                                },
+                                MetalModelCard {
+                                    id = "sd-turbo",
+                                    object = "model",
+                                    owned_by = "apple-mps-diffusers",
+                                    kind = "image",
+                                    available = Some(has_diff),
+                                },
+                                MetalModelCard {
+                                    id = "taut-raytracer",
+                                    object = "model",
+                                    owned_by = "taut-native-pbr",
+                                    kind = "image",
+                                    available = Some(true),
+                                },
+                            ],
                     })
                     send_http(cfd, 200, "OK", "application/json", body)
                 } else if m == "GET" && p == "/metrics" {
@@ -394,17 +394,17 @@ pub fn main() int {
                                                 let png_bytes = crypto.base64_decode_any(b64)
                                                 png_gallery = push(png_gallery, png_bytes.to_text())
                                                 let out_json = json.to_json_string(MetalImageResp {
-                                                    created = 1764660000,
-                                                    backend = f"{wmod} ({dev})",
-                                                    width = iw,
-                                                    height = ih,
-                                                    latency_ms = lat,
-                                                    bytes = nbytes,
-                                                    data = [MetalImageData {
-                                                        b64_json = b64,
-                                                        url = img_url,
-                                                        revised_prompt = prompt,
-                                                    }],
+                                                        created = 1764660000,
+                                                        backend = f"{wmod} ({dev})",
+                                                        width = iw,
+                                                        height = ih,
+                                                        latency_ms = lat,
+                                                        bytes = nbytes,
+                                                        data = [MetalImageData {
+                                                                b64_json = b64,
+                                                                url = img_url,
+                                                                revised_prompt = prompt,
+                                                        }],
                                                 })
                                                 send_http(cfd, 200, "OK", "application/json", out_json)
                                                 io.println(f"[taut-ai-studio] image #{img_id} via {wmod} ({dev}) {iw}x{ih} in {lat}ms ({nbytes} bytes)")

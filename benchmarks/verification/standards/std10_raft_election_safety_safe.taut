@@ -34,7 +34,7 @@ pub record RaftTermState {
     l0 bool
     l1 bool
     l2 bool
-    where 0 <= v0 && v0 <= 3 && 0 <= v1 && v1 <= 3 && 0 <= v2 && v2 <= 3
+        where 0 <= v0 && v0 <= 3 && 0 <= v1 && v1 <= 3 && 0 <= v2 && v2 <= 3
 }
 
 pub pure fn init_raft() RaftTermState {

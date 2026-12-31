@@ -24,7 +24,7 @@ pub record LlscState {
     c_loaded bool
     enq_total int
     deq_total int
-    where 0 <= count && count <= 3 && 0 <= ver && ver <= 8
+        where 0 <= count && count <= 3 && 0 <= ver && ver <= 8
         && 0 <= p_obs_ver && p_obs_ver <= 8 && 0 <= c_obs_ver && c_obs_ver <= 8
         && 0 <= enq_total && enq_total <= 8 && 0 <= deq_total && deq_total <= 8
 }

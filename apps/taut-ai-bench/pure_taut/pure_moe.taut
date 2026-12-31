@@ -409,8 +409,16 @@ pub fn run_pure_moe_bench() int {
 
     moe_lru_free(cache)
     gpu_fd_close(fd)
-    gpu_buf_free(b_rw); gpu_buf_free(b_rb); gpu_buf_free(b_x); gpu_buf_free(b_logits)
-    gpu_buf_free(b_top_ids); gpu_buf_free(b_top_wts); gpu_buf_free(b_gate); gpu_buf_free(b_up)
-    gpu_buf_free(b_swi); gpu_buf_free(b_exp_out); gpu_buf_free(b_y)
+    gpu_buf_free(b_rw)
+    gpu_buf_free(b_rb)
+    gpu_buf_free(b_x)
+    gpu_buf_free(b_logits)
+    gpu_buf_free(b_top_ids)
+    gpu_buf_free(b_top_wts)
+    gpu_buf_free(b_gate)
+    gpu_buf_free(b_up)
+    gpu_buf_free(b_swi)
+    gpu_buf_free(b_exp_out)
+    gpu_buf_free(b_y)
     if ok_lru && max_err < 0.0001 { 0 } else { 1 }
 }

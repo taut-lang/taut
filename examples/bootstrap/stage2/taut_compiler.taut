@@ -92,19 +92,19 @@ pub pure fn s2_lex(src Text) List[S2Tok] {
                 i += 2
             } else {
                 let k = if b == 40 { 20 }
-                    else if b == 41 { 21 }
-                    else if b == 123 { 22 }
-                    else if b == 125 { 23 }
-                    else if b == 44 { 24 }
-                    else if b == 61 { 25 }
-                    else if b == 43 { 26 }
-                    else if b == 45 { 27 }
-                    else if b == 42 { 28 }
-                    else if b == 47 { 29 }
-                    else if b == 37 { 30 }
-                    else if b == 60 { 33 }
-                    else if b == 62 { 35 }
-                    else { 0 }
+                else if b == 41 { 21 }
+                else if b == 123 { 22 }
+                else if b == 125 { 23 }
+                else if b == 44 { 24 }
+                else if b == 61 { 25 }
+                else if b == 43 { 26 }
+                else if b == 45 { 27 }
+                else if b == 42 { 28 }
+                else if b == 47 { 29 }
+                else if b == 37 { 30 }
+                else if b == 60 { 33 }
+                else if b == 62 { 35 }
+                else { 0 }
                 toks = push(toks, S2Tok { kind = k, text = str_slice(src, i, i + 1), ival = 0, line = line })
                 i += 1
             }
@@ -352,8 +352,14 @@ pub pure fn s2_parse_program(src Text) List[S2Fn] {
                     if p_peek(st).kind == 1 { p_advance(st) } // `self`
                     let cmpk = p_advance(st).kind
                     let bound = p_advance(st).ival
-                    if cmpk == 36 { has_min = true; min_val = bound }
-                    else if cmpk == 35 { has_min = true; min_val = bound + 1 }
+                    if cmpk == 36 {
+                        has_min = true
+                        min_val = bound
+                    }
+                    else if cmpk == 35 {
+                        has_min = true
+                        min_val = bound + 1
+                    }
                 }
                 params = push(params, S2Param { name = pname, min_val = min_val, has_min = has_min })
                 if p_peek(st).kind == 24 { p_advance(st) }
@@ -588,11 +594,11 @@ pure fn ir_emit_expr(inout g IrGen, e S2Expr, depth int) Text {
             else if b.op == "%" { g.tb.push_str("  " ++ dst ++ " = srem i64 " ++ lv ++ ", " ++ rv ++ "\n") }
             else {
                 let pred = if b.op == "==" { "eq" }
-                    else if b.op == "!=" { "ne" }
-                    else if b.op == "<" { "slt" }
-                    else if b.op == "<=" { "sle" }
-                    else if b.op == ">" { "sgt" }
-                    else { "sge" }
+                else if b.op == "!=" { "ne" }
+                else if b.op == "<" { "slt" }
+                else if b.op == "<=" { "sle" }
+                else if b.op == ">" { "sgt" }
+                else { "sge" }
                 let cmp = ir_fresh_reg(g)
                 g.tb.push_str("  " ++ cmp ++ " = icmp " ++ pred ++ " i64 " ++ lv ++ ", " ++ rv ++ "\n")
                 g.tb.push_str("  " ++ dst ++ " = zext i1 " ++ cmp ++ " to i64\n")

@@ -578,22 +578,22 @@ pub fn main() int {
     let total_orders = n_throughput + n_batch_orders + n_single_orders
     io.print(
         "LOB mode=" ++ mode
-        ++ " orders=" ++ text.from_int(n_throughput)
-        ++ " total_orders=" ++ text.from_int(total_orders)
-        ++ " elapsed_ms=" ++ text.from_int(elapsed_ns / 1000000)
-        ++ " throughput_ops=" ++ text.from_int(orders_per_sec)
-        ++ " avg_ns=" ++ text.from_int(ns_per_order)
-        ++ " batch64_p50_ns=" ++ text.from_int(batch64_p50)
-        ++ " batch64_p95_ns=" ++ text.from_int(batch64_p95)
-        ++ " batch64_p99_ns=" ++ text.from_int(batch64_p99)
-        ++ " order_p50_ns=" ++ text.from_int(order_p50)
-        ++ " order_p95_ns=" ++ text.from_int(order_p95)
-        ++ " order_p99_ns=" ++ text.from_int(order_p99)
-        ++ " clock_p50_ns=" ++ text.from_int(clock_p50)
-        ++ " checksum=" ++ text.from_int(cs)
-        ++ " batch_checksum=" ++ text.from_int(cs_batch)
-        ++ " single_checksum=" ++ text.from_int(cs_single)
-        ++ "\n"
+            ++ " orders=" ++ text.from_int(n_throughput)
+            ++ " total_orders=" ++ text.from_int(total_orders)
+            ++ " elapsed_ms=" ++ text.from_int(elapsed_ns / 1000000)
+            ++ " throughput_ops=" ++ text.from_int(orders_per_sec)
+            ++ " avg_ns=" ++ text.from_int(ns_per_order)
+            ++ " batch64_p50_ns=" ++ text.from_int(batch64_p50)
+            ++ " batch64_p95_ns=" ++ text.from_int(batch64_p95)
+            ++ " batch64_p99_ns=" ++ text.from_int(batch64_p99)
+            ++ " order_p50_ns=" ++ text.from_int(order_p50)
+            ++ " order_p95_ns=" ++ text.from_int(order_p95)
+            ++ " order_p99_ns=" ++ text.from_int(order_p99)
+            ++ " clock_p50_ns=" ++ text.from_int(clock_p50)
+            ++ " checksum=" ++ text.from_int(cs)
+            ++ " batch_checksum=" ++ text.from_int(cs_batch)
+            ++ " single_checksum=" ++ text.from_int(cs_single)
+            ++ "\n"
     )
     0
 }

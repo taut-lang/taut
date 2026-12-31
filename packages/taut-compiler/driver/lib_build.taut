@@ -984,6 +984,10 @@ impl LibArtifactLinker {
             if target == "x86_64-macos" {
                 cc_args.push("-arch")
                 cc_args.push("x86_64")
+            } else if target == "aarch64-windows" && cc_bin.contains("clang") {
+                cc_args.push("--target=aarch64-pc-windows-msvc")
+            } else if target == "x86_64-windows" && cc_bin.contains("clang") {
+                cc_args.push("--target=x86_64-pc-windows-msvc")
             }
             CompanionBuildHelper.append_pre_obj_link_flags(cc_args, target, opts)
             CompanionBuildHelper.append_size_link_flags(cc_args, target, opts)
@@ -1256,6 +1260,7 @@ impl LibArtifactLinker {
                 if t.arch == "x86_64" && t.freestanding { return "x86_64-none" }
                 if t.triple.match(
                     "aarch64-macos" | "x86_64-macos" | "aarch64-linux" | "x86_64-linux" | "x86_64-windows"
+                        | "aarch64-windows"
                 ) {
                     return t.triple
                 }

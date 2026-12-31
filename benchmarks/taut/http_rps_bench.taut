@@ -40,7 +40,7 @@ pub fn main() int {
     let per_worker = 1000
 
     let srv_thread = sync.thread_start(|| {
-        http.http_serve_reactor("127.0.0.1:0", 4, port_box, stop_flag, |req| bench_handler(req))
+            http.http_serve_reactor("127.0.0.1:0", 4, port_box, stop_flag, |req| bench_handler(req))
     })
 
     var port = 0

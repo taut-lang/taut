@@ -1,22 +1,36 @@
 /* packaging/windows/win_spawn_shim.c
  *
- * MinGW / Windows native shim for Pure-Taut Stage-3 compiler `cli_s1.o`.
- * Linked on Windows x86_64 & ARM64 with:
- *   -Wl,--wrap=__mir_os_spawn_capture
+ * Native Windows (MSVC & MinGW, x86_64 & ARM64) PAL shim for Pure-Taut
+ * Stage-3 compiler `cli_s1.o` (`tautc.exe`).
  *
- * Replaces the POSIX fork/pipe/execvp/waitpid implementation of
- * `__mir_os_spawn_capture` inside `cli_s1.o` with a real Win32
- * CreatePipe + CreateProcessA + concurrent CreateThread pipe-draining
- * implementation matching Taut's 16-byte headered Perceus Text ABI.
- *
- * Also supplies fail-closed POSIX stubs for `pipe`/`fork`/`waitpid`
- * referenced only by the unreachable `__real___mir_os_spawn_capture` body.
+ * Provides:
+ *   1. `__mir_os_spawn_capture` via Win32 `CreatePipe` + `CreateProcessA` +
+ *      concurrent `CreateThread` stdout/stderr draining matching Taut's
+ *      16-byte headered Perceus `Text` ABI.
+ *   2. `opendir` / `readdir` / `closedir` via Win32 `GetFileAttributesA` +
+ *      `FindFirstFileA` / `FindNextFileA` / `FindClose` with `d_name` at
+ *      exact byte offset 21 (`_Static_assert`) matching `kbc_os_abi.taut`.
+ *   3. `gettimeofday` via `GetSystemTimeAsFileTime` (`int64_t sec` @ +0,
+ *      `int32_t usec` @ +8) matching `build_os_now_ms` / `build_os_now_ns`.
+ *   4. 64-bit sign-extended `read` / `write` and `close` / `mkdir` / `unlink`
+ *      / `getcwd` forwarding cleanly to MSVC UCRT `_read` / `_write` /
+ *      `_close` / `_mkdir` / `_unlink` / `_getcwd`.
+ *   5. Fail-closed stubs for unreachable POSIX symbols (`pipe`, `fork`,
+ *      `dup2`, `execvp`, `waitpid`) if referenced by unpatched objects.
  */
 
 #ifdef _WIN32
 
+#define _CRT_DECLARE_NONSTDC_NAMES 0
+#define _CRT_NONSTDC_NO_DEPRECATE 1
+#define _CRT_SECURE_NO_WARNINGS 1
 #define WIN32_LEAN_AND_MEAN
+
 #include <windows.h>
+#include <direct.h>
+#include <io.h>
+#include <limits.h>
+#include <stddef.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
@@ -142,7 +156,7 @@ static DWORD WINAPI drain_pipe_thread(LPVOID param) {
     return 0;
 }
 
-int64_t __wrap___mir_os_spawn_capture(
+int64_t __mir_os_spawn_capture(
     const char *prog,
     void *args_list,
     char **out_slot,
@@ -291,13 +305,155 @@ int64_t __wrap___mir_os_spawn_capture(
     return (int64_t)exit_code;
 }
 
-/* Unreachable POSIX stubs referenced only by wrapped `__real___mir_os_spawn_capture`. */
+/* Directory traversal matching `kbc_os_abi.taut` (`dirent_name_off == 21`). */
+struct taut_win_dirent {
+    uint8_t pad[21];
+    char d_name[MAX_PATH];
+};
+
+_Static_assert(offsetof(struct taut_win_dirent, d_name) == 21,
+               "taut_win_dirent.d_name offset must equal 21");
+
+typedef struct {
+    HANDLE handle;
+    int first;
+    int done;
+    WIN32_FIND_DATAA data;
+    struct taut_win_dirent ent;
+} TautWinDir;
+
+void *opendir(const char *path) {
+    if (!path || !path[0]) {
+        return NULL;
+    }
+    DWORD attrs = GetFileAttributesA(path);
+    if (attrs == INVALID_FILE_ATTRIBUTES || !(attrs & FILE_ATTRIBUTE_DIRECTORY)) {
+        return NULL;
+    }
+    size_t len = strlen(path);
+    char *pattern = (char *)malloc(len + 4);
+    if (!pattern) {
+        return NULL;
+    }
+    memcpy(pattern, path, len);
+    if (len > 0 && pattern[len - 1] != '\\' && pattern[len - 1] != '/') {
+        pattern[len++] = '\\';
+    }
+    pattern[len++] = '*';
+    pattern[len] = '\0';
+
+    TautWinDir *d = (TautWinDir *)calloc(1, sizeof(TautWinDir));
+    if (!d) {
+        free(pattern);
+        return NULL;
+    }
+    d->handle = FindFirstFileA(pattern, &d->data);
+    free(pattern);
+    if (d->handle == INVALID_HANDLE_VALUE) {
+        if (GetLastError() == ERROR_FILE_NOT_FOUND) {
+            d->done = 1;
+            return d;
+        }
+        free(d);
+        return NULL;
+    }
+    d->first = 1;
+    d->done = 0;
+    return d;
+}
+
+void *readdir(void *dir_raw) {
+    TautWinDir *d = (TautWinDir *)dir_raw;
+    if (!d || d->done) {
+        return NULL;
+    }
+    if (d->first) {
+        d->first = 0;
+    } else if (!FindNextFileA(d->handle, &d->data)) {
+        d->done = 1;
+        return NULL;
+    }
+    strncpy(d->ent.d_name, d->data.cFileName, MAX_PATH - 1);
+    d->ent.d_name[MAX_PATH - 1] = '\0';
+    return &d->ent;
+}
+
+int closedir(void *dir_raw) {
+    TautWinDir *d = (TautWinDir *)dir_raw;
+    if (!d) {
+        return -1;
+    }
+    if (d->handle != INVALID_HANDLE_VALUE) {
+        FindClose(d->handle);
+    }
+    free(d);
+    return 0;
+}
+
+/* Wall-clock time matching `build_os_now_ms`/`build_os_now_ns` (`int64_t sec` @ +0, `int32_t usec` @ +8). */
+int gettimeofday(void *tv_raw, void *tz) {
+    (void)tz;
+    if (!tv_raw) {
+        return -1;
+    }
+    FILETIME ft;
+    GetSystemTimeAsFileTime(&ft);
+    uint64_t t100ns = ((uint64_t)ft.dwHighDateTime << 32) | (uint64_t)ft.dwLowDateTime;
+    const uint64_t epoch_delta = 116444736000000000ULL;
+    uint64_t unix_100ns = (t100ns >= epoch_delta) ? (t100ns - epoch_delta) : 0ULL;
+    *(int64_t *)((char *)tv_raw + 0) = (int64_t)(unix_100ns / 10000000ULL);
+    *(int32_t *)((char *)tv_raw + 8) = (int32_t)((unix_100ns % 10000000ULL) / 10ULL);
+    return 0;
+}
+
+/* 64-bit sign-extended I/O & filesystem wrappers over MSVC UCRT. */
+int64_t read(int fd, void *buf, size_t n) {
+    unsigned int chunk = (n > (size_t)INT_MAX) ? (unsigned int)INT_MAX : (unsigned int)n;
+    return (int64_t)_read(fd, buf, chunk);
+}
+
+int64_t write(int fd, const void *buf, size_t n) {
+    unsigned int chunk = (n > (size_t)INT_MAX) ? (unsigned int)INT_MAX : (unsigned int)n;
+    return (int64_t)_write(fd, buf, chunk);
+}
+
+int close(int fd) {
+    return _close(fd);
+}
+
+int mkdir(const char *path, int mode) {
+    (void)mode;
+    return _mkdir(path);
+}
+
+int unlink(const char *path) {
+    return _unlink(path);
+}
+
+char *getcwd(char *buf, size_t size) {
+    int cap = (size > (size_t)INT_MAX) ? INT_MAX : (int)size;
+    return _getcwd(buf, cap);
+}
+
+/* Fail-closed stubs for unreachable POSIX symbols in unpatched objects. */
 int pipe(int fds[2]) {
     (void)fds;
     return -1;
 }
 
 int fork(void) {
+    return -1;
+}
+
+int dup2(int oldfd, int newfd) {
+    (void)oldfd;
+    (void)newfd;
+    return -1;
+}
+
+int execvp(const char *file, char *const argv[]) {
+    (void)file;
+    (void)argv;
     return -1;
 }
 

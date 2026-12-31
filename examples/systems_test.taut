@@ -323,17 +323,17 @@ pub fn main() int {
     while tid < 4 {
         let my_id = tid
         let t = sync.thread_start(|| {
-            var k = 0
-            while k < 250 {
-                counter.fetch_add(1, sync.ORDER_SEQ_CST)
-                k += 1
-            }
-            shared_mu.lock()
-            let cur = shared_mu.get()
-            shared_mu.set(cur + my_id + 1)
-            shared_mu.unlock()
-            ch.send((my_id + 1) * 10)
-            my_id + 1
+                var k = 0
+                while k < 250 {
+                    counter.fetch_add(1, sync.ORDER_SEQ_CST)
+                    k += 1
+                }
+                shared_mu.lock()
+                let cur = shared_mu.get()
+                shared_mu.set(cur + my_id + 1)
+                shared_mu.unlock()
+                ch.send((my_id + 1) * 10)
+                my_id + 1
         })
         workers = push(workers, t)
         tid += 1
@@ -372,15 +372,15 @@ pub fn main() int {
     let addr = f"127.0.0.1:{text.from_int(port)}"
 
     let srv_thread = sync.thread_start(|| {
-        match listener.accept() {
-            Ok(conn) => {
-                let req = conn.read(64)
-                conn.write(req)
-                conn.close()
-                req.len()
+            match listener.accept() {
+                Ok(conn) => {
+                    let req = conn.read(64)
+                    conn.write(req)
+                    conn.close()
+                    req.len()
+                }
+                Err(_) => -1
             }
-            Err(_) => -1
-        }
     })
 
     let client = match net.tcp_connect(addr) {

@@ -67,7 +67,7 @@ pub record PubOrderState {
     r_result            int
     r_missed_published  bool
     r_uninit_read       bool
-    where (buf_bloom == 0 || buf_bloom == 1)
+        where (buf_bloom == 0 || buf_bloom == 1)
         && (buf_head == 0 || buf_head == 1)
         && (rel_head_snap_bloom == 0 || rel_head_snap_bloom == 1)
         && (vis_bloom == 0 || vis_bloom == 1)
@@ -310,7 +310,7 @@ pub record OverrideState {
     r_fn     int
     r_io     int
     r_uaf    bool
-    where (head == 1 || head == 2)
+        where (head == 1 || head == 2)
         && (n1_fn == 1 || n1_fn == 2)
         && (n1_io == 0 || n1_io == 1)
         && (n2_fn == 0 || n2_fn == 2)

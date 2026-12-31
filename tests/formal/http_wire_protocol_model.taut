@@ -103,13 +103,13 @@ pub record HttpWireState {
     client_decoded_replies        int
     first_status                  int
     second_status                 int
-    where self.c2s_sent >= 0 && self.c2s_sent <= 3
-    where self.c2s_read >= 0 && self.c2s_read <= self.c2s_sent
-    where self.s2c_sent >= 0 && self.s2c_sent <= 1
-    where self.s2c_read >= 0 && self.s2c_read <= self.s2c_sent
-    where self.parsed_frames >= 0 && self.parsed_frames <= 3
-    where self.server_expected_replies >= 0 && self.server_expected_replies <= 2
-    where self.client_decoded_replies >= 0 && self.client_decoded_replies <= 2
+        where self.c2s_sent >= 0 && self.c2s_sent <= 3
+        where self.c2s_read >= 0 && self.c2s_read <= self.c2s_sent
+        where self.s2c_sent >= 0 && self.s2c_sent <= 1
+        where self.s2c_read >= 0 && self.s2c_read <= self.s2c_sent
+        where self.parsed_frames >= 0 && self.parsed_frames <= 3
+        where self.server_expected_replies >= 0 && self.server_expected_replies <= 2
+        where self.client_decoded_replies >= 0 && self.client_decoded_replies <= 2
 }
 
 // --- Real Production `std.net.http` Wire Drivers ---
@@ -127,14 +127,14 @@ pub pure fn wire_pipeline_prefix(scenario WireScenario, frames int) Bytes
             // Frame 1 + Frame 2: pipelined RFC 9112 §6.3 CL+TE smuggling request -> WireBadRequest (400)
             Bytes.from_text(
                 "GET /ping HTTP/1.1\r\nHost: local\r\n\r\n"
-                ++ "POST /upload HTTP/1.1\r\nHost: local\r\nContent-Length: 16\r\nTransfer-Encoding: chunked\r\n\r\n"
+                    ++ "POST /upload HTTP/1.1\r\nHost: local\r\nContent-Length: 16\r\nTransfer-Encoding: chunked\r\n\r\n"
             )
         } else {
             // Frame 1 + Frame 2 + Frame 3: trailing pipelined request that MUST NOT be dispatched after 400!
             Bytes.from_text(
                 "GET /ping HTTP/1.1\r\nHost: local\r\n\r\n"
-                ++ "POST /upload HTTP/1.1\r\nHost: local\r\nContent-Length: 16\r\nTransfer-Encoding: chunked\r\n\r\n"
-                ++ "GET /after-error HTTP/1.1\r\nHost: local\r\n\r\n"
+                    ++ "POST /upload HTTP/1.1\r\nHost: local\r\nContent-Length: 16\r\nTransfer-Encoding: chunked\r\n\r\n"
+                    ++ "GET /after-error HTTP/1.1\r\nHost: local\r\n\r\n"
             )
         }
         OversizedHeader431 => if frames == 0 {
@@ -147,7 +147,7 @@ pub pure fn wire_pipeline_prefix(scenario WireScenario, frames int) Bytes
         } else {
             Bytes.from_text(
                 "POST /big HTTP/1.1\r\nHost: local\r\nX-Pad: 0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ\r\n\r\n"
-                ++ "trailing-upload-body-bytes"
+                    ++ "trailing-upload-body-bytes"
             )
         }
     }
@@ -331,7 +331,7 @@ pub pure fn fault_continue_pipeline_wire_events(s HttpWireState) List[HttpWireEv
 /// (`200 + 400` or `431`), client MUST NOT terminate without decoding every response in that batch.
 pub pure fn inv_no_lost_wire_replies(s HttpWireState) bool {
     !(s.server_wrote_batch && is_wire_client_terminal(s.client_phase)
-        && s.client_decoded_replies < s.server_expected_replies)
+            && s.client_decoded_replies < s.server_expected_replies)
 }
 
 /// Pipelining safety: once `WireBadRequest` / `WireHeaderTooLarge` / `Connection: close` sets

@@ -6,7 +6,7 @@ pub record AvlNode {
     lh int
     rh int
     height int
-    where 0 <= lh && lh <= 60
+        where 0 <= lh && lh <= 60
         && 0 <= rh && rh <= 60
         && lh - rh >= -1 && lh - rh <= 1
         && height == 1 + (if lh >= rh { lh } else { rh })

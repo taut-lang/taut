@@ -8,13 +8,13 @@ pub pure fn longest_common_prefix(a List[int], x int, y int) int
     requires 0 <= y && y <= len(a)
     ensures 0 <= result
     ensures x + result <= len(a) && y + result <= len(a)
-    ensures forall k in 0..result: a[x + k] == a[y + k]
+    ensures forall k in 0..result { a[x + k] == a[y + k] }
 {
     var l = 0
     let n = len(a)
     while x + l < n && y + l < n && a[x + l] == a[y + l]
         invariant 0 <= l && l <= n && x + l <= n && y + l <= n
-        invariant forall k in 0..l: a[x + k] == a[y + k]
+        invariant forall k in 0..l { a[x + k] == a[y + k] }
         decreases n - (x + l)
     {
         l += 1

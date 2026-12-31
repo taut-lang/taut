@@ -72,7 +72,7 @@ jobs:
         run: |
           set -euo pipefail
           if ! ./target/release/taut build --allow-partial-coverage --backend kova --opt O2 tools/sync_site/main.taut -o "$RUNNER_TEMP/sync_site"; then
-            ./target/release/taut build --allow-partial-coverage --skip-verify --backend kova --opt O0 packages/taut-compiler/driver/cli.taut -o "$RUNNER_TEMP/tautc-pages"
+            ./target/release/taut build --allow-partial-coverage --skip-verify --no-tautpkg --backend kova --opt O2 packages/taut-compiler/driver/cli.taut -o "$RUNNER_TEMP/tautc-pages"
             "$RUNNER_TEMP/tautc-pages" build --allow-partial-coverage --backend kova --opt O2 tools/sync_site/main.taut -o "$RUNNER_TEMP/sync_site"
           fi
           "$RUNNER_TEMP/sync_site" --check

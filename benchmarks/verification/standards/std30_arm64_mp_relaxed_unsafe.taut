@@ -30,7 +30,7 @@ pub record MpRelState {
     pc0 int
     pc1 int
     obs_data int
-    where (buf_data == 0 || buf_data == 42)
+        where (buf_data == 0 || buf_data == 42)
         && (vis_data == 0 || vis_data == 42)
         && (obs_data == 0 || obs_data == 42)
         && 0 <= pc0 && pc0 <= 2

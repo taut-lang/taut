@@ -23,7 +23,7 @@ pub record MpscState {
     sent_p1 int
     received int
     closed bool
-    where 0 <= buffered && buffered <= 3
+        where 0 <= buffered && buffered <= 3
         && 0 <= sent_p0 && sent_p0 <= 4
         && 0 <= sent_p1 && sent_p1 <= 4
         && 0 <= received && received <= 8

@@ -23,7 +23,7 @@ pub record PagedBlockPool {
     pub cache_hits          int
     pub cache_misses        int
     pub cached_tokens_saved int
-    where num_blocks >= 1
+        where num_blocks >= 1
         && clock >= 1
         && cache_hits >= 0
         && cache_misses >= 0
@@ -33,7 +33,7 @@ pub record PagedBlockPool {
 /// Linear typestate lease guaranteeing every acquired KV block index is explicitly released or sealed (`E0821`).
 @linear pub record KvBlockLease {
     block_id int
-    where block_id >= 0
+        where block_id >= 0
 }
 
 impl KvBlockLease {
@@ -109,7 +109,7 @@ pub pure fn kv_pool_free_blocks(pool PagedBlockPool) int
 
 /// Proves physical KV block conservation: `used + free == num_blocks`.
 pub ghost pure fn lemma_kv_pool_block_conservation(pool PagedBlockPool) bool
-ensures result
+    ensures result
 {
     let u = kv_pool_used_blocks(pool)
     let f = pool.num_blocks - u

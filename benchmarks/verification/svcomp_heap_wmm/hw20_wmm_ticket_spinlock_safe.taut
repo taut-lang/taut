@@ -24,7 +24,7 @@ pub record TktState {
     t0 int
     pc1 int
     t1 int
-    where 0 <= next_tkt && next_tkt <= 6 && 0 <= serving && serving <= next_tkt
+        where 0 <= next_tkt && next_tkt <= 6 && 0 <= serving && serving <= next_tkt
         && 0 <= pc0 && pc0 <= 2 && 0 <= pc1 && pc1 <= 2
         && 0 <= t0 && t0 <= 6 && 0 <= t1 && t1 <= 6
 }

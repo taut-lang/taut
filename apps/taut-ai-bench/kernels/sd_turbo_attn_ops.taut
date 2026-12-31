@@ -313,14 +313,23 @@ pub fn k_flash_attn_d64_mma(
         }
         gpu_simd_barrier()
 
-        gpu_mma_zero(0); gpu_mma_zero(1); gpu_mma_zero(2); gpu_mma_zero(3)
-        gpu_mma_zero(4); gpu_mma_zero(5); gpu_mma_zero(6); gpu_mma_zero(7)
+        gpu_mma_zero(0)
+        gpu_mma_zero(1)
+        gpu_mma_zero(2)
+        gpu_mma_zero(3)
+        gpu_mma_zero(4)
+        gpu_mma_zero(5)
+        gpu_mma_zero(6)
+        gpu_mma_zero(7)
 
         let q_base = q0 * stride + h * 64
         let h_off = h * 64
         var kv0 = 0
         while kv0 < seq_kv {
-            gpu_mma_zero(8); gpu_mma_zero(9); gpu_mma_zero(10); gpu_mma_zero(11)
+            gpu_mma_zero(8)
+            gpu_mma_zero(9)
+            gpu_mma_zero(10)
+            gpu_mma_zero(11)
             var kk = 0
             while kk < 64 {
                 gpu_mma_load_a(0, q, q_base + kk, stride, 0)
@@ -329,14 +338,22 @@ pub fn k_flash_attn_d64_mma(
                 let kb1 = (kv0 + 8) * stride + h_off + kk
                 let kb2 = (kv0 + 16) * stride + h_off + kk
                 let kb3 = (kv0 + 24) * stride + h_off + kk
-                gpu_mma_load_b(0, k, kb0, stride, 1); gpu_mma_load_b(1, k, kb0 + 8, stride, 1)
-                gpu_mma_mad(8, 0, 0); gpu_mma_mad(8, 1, 1)
-                gpu_mma_load_b(0, k, kb1, stride, 1); gpu_mma_load_b(1, k, kb1 + 8, stride, 1)
-                gpu_mma_mad(9, 0, 0); gpu_mma_mad(9, 1, 1)
-                gpu_mma_load_b(0, k, kb2, stride, 1); gpu_mma_load_b(1, k, kb2 + 8, stride, 1)
-                gpu_mma_mad(10, 0, 0); gpu_mma_mad(10, 1, 1)
-                gpu_mma_load_b(0, k, kb3, stride, 1); gpu_mma_load_b(1, k, kb3 + 8, stride, 1)
-                gpu_mma_mad(11, 0, 0); gpu_mma_mad(11, 1, 1)
+                gpu_mma_load_b(0, k, kb0, stride, 1)
+                gpu_mma_load_b(1, k, kb0 + 8, stride, 1)
+                gpu_mma_mad(8, 0, 0)
+                gpu_mma_mad(8, 1, 1)
+                gpu_mma_load_b(0, k, kb1, stride, 1)
+                gpu_mma_load_b(1, k, kb1 + 8, stride, 1)
+                gpu_mma_mad(9, 0, 0)
+                gpu_mma_mad(9, 1, 1)
+                gpu_mma_load_b(0, k, kb2, stride, 1)
+                gpu_mma_load_b(1, k, kb2 + 8, stride, 1)
+                gpu_mma_mad(10, 0, 0)
+                gpu_mma_mad(10, 1, 1)
+                gpu_mma_load_b(0, k, kb3, stride, 1)
+                gpu_mma_load_b(1, k, kb3 + 8, stride, 1)
+                gpu_mma_mad(11, 0, 0)
+                gpu_mma_mad(11, 1, 1)
                 kk += 16
             }
             gpu_mma_store_sh(8, sh_s, my_s + 0, 32)
@@ -412,14 +429,18 @@ pub fn k_flash_attn_d64_mma(
                 gpu_mma_load_b(1, v, vp + 8, stride, 0)
                 gpu_mma_load_b(2, v, vp + 16, stride, 0)
                 gpu_mma_load_b(3, v, vp + 24, stride, 0)
-                gpu_mma_mad(0, 0, 0); gpu_mma_mad(1, 0, 1)
-                gpu_mma_mad(2, 0, 2); gpu_mma_mad(3, 0, 3)
+                gpu_mma_mad(0, 0, 0)
+                gpu_mma_mad(1, 0, 1)
+                gpu_mma_mad(2, 0, 2)
+                gpu_mma_mad(3, 0, 3)
                 gpu_mma_load_b(0, v, vp + 32, stride, 0)
                 gpu_mma_load_b(1, v, vp + 40, stride, 0)
                 gpu_mma_load_b(2, v, vp + 48, stride, 0)
                 gpu_mma_load_b(3, v, vp + 56, stride, 0)
-                gpu_mma_mad(4, 0, 0); gpu_mma_mad(5, 0, 1)
-                gpu_mma_mad(6, 0, 2); gpu_mma_mad(7, 0, 3)
+                gpu_mma_mad(4, 0, 0)
+                gpu_mma_mad(5, 0, 1)
+                gpu_mma_mad(6, 0, 2)
+                gpu_mma_mad(7, 0, 3)
                 kp += 8
             }
             gpu_simd_barrier()

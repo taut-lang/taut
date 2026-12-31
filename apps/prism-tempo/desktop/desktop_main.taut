@@ -61,8 +61,8 @@ fn draw_hud(w core.PrismWorld, bot_on bool, gpu_name Text) {
     let title = "PRISM TEMPO · 棱镜节拍   [" ++ core.arena_title(w.arena) ++ "]"
     let ts_pct = ((w.time_scale * 100.0 + 0.5).as!(int))
     let stats = "SCORE " ++ text.from_int(w.player.score) ++ "   COMBO x" ++ text.from_int(w.player.combo) ++
-        "   HOSTILES " ++ text.from_int(core.prism_alive_enemies(w.enemies)) ++
-        "   TIME " ++ text.from_int(ts_pct) ++ "%"
+    "   HOSTILES " ++ text.from_int(core.prism_alive_enemies(w.enemies)) ++
+    "   TIME " ++ text.from_int(ts_pct) ++ "%"
     let mode_lbl = if bot_on { "AUTO-DEMO [TAB]" } else { "MANUAL FPS [WASD+MOUSE]" }
     let sub = gpu_name ++ "  |  " ++ mode_lbl
     unsafe {
@@ -96,7 +96,7 @@ fn draw_hud(w core.PrismWorld, bot_on bool, gpu_name Text) {
 
     // Bottom-left Health & Shield Panel
     let hp_txt = "VITALS  HP " ++ text.from_int(w.player.hp) ++ "/" ++ text.from_int(w.player.max_hp) ++
-        "   SHIELD " ++ text.from_int(w.player.shield)
+    "   SHIELD " ++ text.from_int(w.player.shield)
     unsafe {
         p3d_hud_rect(22, 636, 270, 62, 12, 18, 30, 195, 12, 1)
         p3d_hud_text(hp_txt.as_cstr_ptr(), 36, 646, 13, 1, 244, 248, 255)

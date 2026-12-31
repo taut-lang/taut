@@ -6,7 +6,7 @@ pub pure fn find_min_index(xs List[int], start int) int
     requires len(xs) >= 1 && len(xs) <= 10000
     requires 0 <= start && start < len(xs)
     ensures start <= result && result < len(xs)
-    ensures forall k in start..len(xs): xs[result] <= xs[k]
+    ensures forall k in start..len(xs) { xs[result] <= xs[k] }
 {
     let n = len(xs)
     var best = start
@@ -14,7 +14,7 @@ pub pure fn find_min_index(xs List[int], start int) int
     while j < n
         invariant start <= best && best < j
         invariant start + 1 <= j && j <= n
-        invariant forall k in start..j: xs[best] <= xs[k]
+        invariant forall k in start..j { xs[best] <= xs[k] }
         decreases n - j
     {
         if xs[j] < xs[best] {

@@ -142,7 +142,7 @@ pub record ArenaAlloc {
     pub slab_cap   int
     pub next_slab  int
     pub peak_bytes int
-    where slab_cap >= 0 && next_slab >= 0 && peak_bytes >= 0
+        where slab_cap >= 0 && next_slab >= 0 && peak_bytes >= 0
 }
 
 /// Linear scratch scope token guaranteeing every `enter_scope()` is paired with `exit_scope()` (`E0821`).

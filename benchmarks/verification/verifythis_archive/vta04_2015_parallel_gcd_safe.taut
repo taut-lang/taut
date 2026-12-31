@@ -17,7 +17,7 @@ pub record GcdState {
     a int
     b int
     g int
-    where a >= 1 && b >= 1 && g >= 1 && a <= 24 && b <= 24
+        where a >= 1 && b >= 1 && g >= 1 && a <= 24 && b <= 24
 }
 
 pub pure fn init_gcd() GcdState {

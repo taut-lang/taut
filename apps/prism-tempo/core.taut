@@ -185,7 +185,7 @@ pub record ArenaKillConservation {
     total_enemies int
     alive         int
     killed        int
-    where total_enemies >= 0 && alive >= 0 && killed >= 0 && alive + killed == total_enemies
+        where total_enemies >= 0 && alive >= 0 && killed >= 0 && alive + killed == total_enemies
 }
 
 impl ArenaKillConservation {
@@ -1163,7 +1163,12 @@ pub pure fn prism_step(w PrismWorld, inp FrameInput) PrismWorld {
                                         alive = nhp > 0,
                                         disarmed = true
                                 })
-                                if it.kind == WEAPON_BOTTLE { nalive = false } else { nmode = 1; nvx = -nvx * 0.25; nvz = -nvz * 0.25; nvy = 3.5 }
+                                if it.kind == WEAPON_BOTTLE { nalive = false } else {
+                                    nmode = 1
+                                    nvx = -nvx * 0.25
+                                    nvz = -nvz * 0.25
+                                    nvy = 3.5
+                                }
                             } else {
                                 // Disarm enemy: pop their weapon into slow-mo mid-air toward player!
                                 if !e.disarmed && e.weapon != WEAPON_FISTS {

@@ -33,7 +33,7 @@ pub record MtRaftState {
     v0_n2 int
     committed_v0 int
     leader_t2 int
-    where 0 <= t0_n0 && t0_n0 <= 2 && 0 <= v0_n0 && v0_n0 <= 2
+        where 0 <= t0_n0 && t0_n0 <= 2 && 0 <= v0_n0 && v0_n0 <= 2
         && 0 <= t0_n1 && t0_n1 <= 2 && 0 <= v0_n1 && v0_n1 <= 2
         && 0 <= t0_n2 && t0_n2 <= 2 && 0 <= v0_n2 && v0_n2 <= 2
         && 0 <= committed_v0 && committed_v0 <= 2

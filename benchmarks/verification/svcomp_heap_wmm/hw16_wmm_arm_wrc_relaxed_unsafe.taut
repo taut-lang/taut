@@ -25,7 +25,7 @@ pub record WrcBadState {
     pc2 int
     r1 int
     r2 int
-    where 0 <= x_vis1 && x_vis1 <= 1 && 0 <= x_vis2 && x_vis2 <= 1 && 0 <= y_vis2 && y_vis2 <= 1
+        where 0 <= x_vis1 && x_vis1 <= 1 && 0 <= x_vis2 && x_vis2 <= 1 && 0 <= y_vis2 && y_vis2 <= 1
         && 0 <= pc0 && pc0 <= 1 && 0 <= pc1 && pc1 <= 2 && 0 <= pc2 && pc2 <= 2
         && -1 <= r1 && r1 <= 1 && -1 <= r2 && r2 <= 1
 }

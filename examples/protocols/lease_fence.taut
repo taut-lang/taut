@@ -78,9 +78,9 @@ pub record LeaseFence {
     finished set.Set[int]
     stale_write bool
     terminal_write bool
-    where self.epoch >= 1 && self.epoch <= 3
-    where self.owner == 1 || self.owner == 2
-    where self.cur_run == 0 || self.cur_run == 1
+        where self.epoch >= 1 && self.epoch <= 3
+        where self.owner == 1 || self.owner == 2
+        where self.cur_run == 0 || self.cur_run == 1
 }
 
 pub pure fn make_lease_fence(check_epoch bool, check_run bool) LeaseFence {
@@ -166,11 +166,11 @@ impl ops.StateMachine for LeaseFence {
                 var le = self.local_epoch
                 le.set(w, next_epoch)
                 Ok(LeaseFence {
-                    ..self,
-                    epoch = next_epoch,
-                    owner = w,
-                    lease_expired = false,
-                    local_epoch = le,
+                        ..self,
+                        epoch = next_epoch,
+                        owner = w,
+                        lease_expired = false,
+                        local_epoch = le,
                 })
             }
             Stop => {
@@ -178,9 +178,9 @@ impl ops.StateMachine for LeaseFence {
                     return Err(NotRunning)
                 }
                 Ok(LeaseFence {
-                    ..self,
-                    cur_run = 0,
-                    terminal = Stopped,
+                        ..self,
+                        cur_run = 0,
+                        terminal = Stopped,
                 })
             }
             Commit(w) => {
@@ -202,12 +202,12 @@ impl ops.StateMachine for LeaseFence {
                 let is_stale = w_epoch != self.epoch
                 let is_term = !is_running(self.terminal)
                 Ok(LeaseFence {
-                    ..self,
-                    cur_run = 0,
-                    terminal = Done,
-                    finished = fin,
-                    stale_write = self.stale_write || is_stale,
-                    terminal_write = self.terminal_write || is_term,
+                        ..self,
+                        cur_run = 0,
+                        terminal = Done,
+                        finished = fin,
+                        stale_write = self.stale_write || is_stale,
+                        terminal_write = self.terminal_write || is_term,
                 })
             }
         }
