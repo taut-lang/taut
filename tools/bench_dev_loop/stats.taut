@@ -205,11 +205,11 @@ impl BenchReport {
         let b = text.TextBuilder.new()
         b.push_line(
             "Taut Dev-Loop Baseline (" ++ self.compiler ++ " @ " ++ self.commit ++ ", "
-            ++ self.host ++ ", " ++ self.trials.to_text() ++ " trials median):"
+                ++ self.host ++ ", " ++ self.trials.to_text() ++ " trials median):"
         )
         b.push_line(
             "Path".pad_right(30, 32) ++ " " ++ "Cold (ms)".pad_left(10, 32) ++ " "
-            ++ "Warm (ms)".pad_left(10, 32) ++ " " ++ "Edit-1L (ms)".pad_left(13, 32)
+                ++ "Warm (ms)".pad_left(10, 32) ++ " " ++ "Edit-1L (ms)".pad_left(13, 32)
         )
         b.push_line("-".repeat(66))
         var i = 0
@@ -222,7 +222,7 @@ impl BenchReport {
             let e_str = BenchStats.format_fixed_2(r.edit_ms_hundredths())
             b.push_line(
                 r.name.pad_right(30, 32) ++ " " ++ c_str.pad_left(10, 32) ++ " "
-                ++ w_str.pad_left(10, 32) ++ " " ++ e_str.pad_left(13, 32)
+                    ++ w_str.pad_left(10, 32) ++ " " ++ e_str.pad_left(13, 32)
             )
             i += 1
         }
@@ -236,9 +236,9 @@ impl BenchReport {
                 let a = self.wasm_artifacts[j]
                 b.push_line(
                     "  " ++ a.label ++ ": " ++ BenchStats.format_commas(a.raw_bytes)
-                    ++ " B raw (" ++ BenchStats.format_kib_1(a.raw_bytes) ++ " KiB) | "
-                    ++ BenchStats.format_commas(a.gzip_bytes) ++ " B gzip ("
-                    ++ BenchStats.format_kib_1(a.gzip_bytes) ++ " KiB)"
+                        ++ " B raw (" ++ BenchStats.format_kib_1(a.raw_bytes) ++ " KiB) | "
+                        ++ BenchStats.format_commas(a.gzip_bytes) ++ " B gzip ("
+                        ++ BenchStats.format_kib_1(a.gzip_bytes) ++ " KiB)"
                 )
                 j += 1
             }
@@ -265,15 +265,15 @@ impl BenchReport {
                 b.push_line("    \"" ++ json.escape_string(r.name) ++ "\": {")
                 b.push_line(
                     "      \"cold_median_ms\": "
-                    ++ BenchStats.format_json_ms(r.cold_ms_hundredths()) ++ ","
+                        ++ BenchStats.format_json_ms(r.cold_ms_hundredths()) ++ ","
                 )
                 b.push_line(
                     "      \"warm_median_ms\": "
-                    ++ BenchStats.format_json_ms(r.warm_ms_hundredths()) ++ ","
+                        ++ BenchStats.format_json_ms(r.warm_ms_hundredths()) ++ ","
                 )
                 b.push_line(
                     "      \"edit_median_ms\": "
-                    ++ BenchStats.format_json_ms(r.edit_ms_hundredths()) ++ ","
+                        ++ BenchStats.format_json_ms(r.edit_ms_hundredths()) ++ ","
                 )
                 b.push_line("      \"trials\": " ++ r.trials.to_text())
                 if i + 1 < self.benchmarks.len() {

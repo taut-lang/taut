@@ -127,7 +127,7 @@ impl DevLoopRunner {
         if !res.is_ok() {
             return Err(
                 "Command failed (" ++ res.exit_code.to_text() ++ "): " ++ prog ++ "\nstdout:\n"
-                ++ res.stdout ++ "\nstderr:\n" ++ res.stderr
+                    ++ res.stdout ++ "\nstderr:\n" ++ res.stderr
             )
         }
         Ok((elapsed_ns, res.stdout))

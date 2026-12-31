@@ -1,5 +1,5 @@
-name: 'Setup Frozen Taut Stage-0 Seed'
-description: 'Download, SHA-256 verify, and cache the frozen Rust Stage-0 bootstrap seed (`taut-lang/taut-stage0` v0.6.1-stage0-frozen) with zero local compiler builds.'
+name: 'Setup Rolling Pure-Taut Bootstrap Seed'
+description: 'Download, SHA-256 verify, and cache the rolling 1-hop Pure-Taut bootstrap seed (`taut-lang/taut` v0.9.0-seed `bin/tautc`) with zero Rust Stage-0 and zero local compiler builds.'
 author: 'Taut Language'
 
 inputs:
@@ -47,30 +47,32 @@ outputs:
 runs:
   using: 'composite'
   steps:
-    - name: Resolve Stage-0 target & cache directory
+    - name: Resolve rolling Pure-Taut seed tag, target & cache directory
       id: prep
       shell: bash
       run: |
         set -euo pipefail
         PY="python3"
         if ! "$PY" --version >/dev/null 2>&1; then PY="python"; fi
-        CACHE_DIR="$("$PY" -c 'import os, pathlib; p = pathlib.Path(os.environ["RUNNER_TEMP"]) / "taut-stage0-archive-cache"; p.mkdir(parents=True, exist_ok=True); print(p.resolve())')"
-        PREFIX_DIR="$("$PY" -c 'import os, pathlib; p = pathlib.Path(os.environ["RUNNER_TEMP"]) / "taut-stage0-prefix"; print(p.resolve())')"
+        CACHE_DIR="$("$PY" -c 'import os, pathlib; p = pathlib.Path(os.environ["RUNNER_TEMP"]) / "taut-seed-archive-cache"; p.mkdir(parents=True, exist_ok=True); print(p.resolve())')"
+        PREFIX_DIR="$("$PY" -c 'import os, pathlib; p = pathlib.Path(os.environ["RUNNER_TEMP"]) / "taut-seed-prefix"; print(p.resolve())')"
+        TAG="$("$PY" scripts/fetch_stage0.py --print-tag)"
         TARGET="$("$PY" scripts/fetch_stage0.py --target "${{ inputs.target }}" --print-target)"
         SHA="$("$PY" scripts/fetch_stage0.py --target "${TARGET}" --print-sha256)"
         {
           echo "py=${PY}"
+          echo "tag=${TAG}"
           echo "target=${TARGET}"
           echo "sha=${SHA}"
           echo "cache_dir=${CACHE_DIR}"
           echo "prefix_dir=${PREFIX_DIR}"
         } >> "$GITHUB_OUTPUT"
 
-    - name: Restore cached Stage-0 release archive
+    - name: Restore cached rolling Pure-Taut seed release archive
       uses: actions/cache@v4
       with:
         path: ${{ steps.prep.outputs.cache_dir }}
-        key: taut-stage0-v1-v0.6.1-stage0-frozen-${{ steps.prep.outputs.target }}-${{ steps.prep.outputs.sha }}
+        key: taut-seed-v2-${{ steps.prep.outputs.tag }}-${{ steps.prep.outputs.target }}-${{ steps.prep.outputs.sha }}
 
     - name: Fetch, SHA-256 verify & install Stage-0 seed compiler
       id: fetch

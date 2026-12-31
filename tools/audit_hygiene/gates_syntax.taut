@@ -273,7 +273,7 @@ impl SyntaxGates {
                     if SyntaxGates.has_retired_discard(txt) {
                         errors.push(
                             "[H9:retired-syntax] " ++ f.rel_path
-                            ++ ": retired standalone `let _ =` / `_ =`; use `discard`"
+                                ++ ": retired standalone `let _ =` / `_ =`; use `discard`"
                         )
                     }
                 }
@@ -486,7 +486,7 @@ impl SyntaxGates {
                     {
                         errors.push(
                             "[H10:oop-builtins] " ++ f.rel_path
-                            ++ ": legacy int/float/f32/byte_to_text call; use Text.from_* / text.from_* / .to_text()"
+                                ++ ": legacy int/float/f32/byte_to_text call; use Text.from_* / text.from_* / .to_text()"
                         )
                     }
                     if (txt_ns.contains("mask16") || txt_ns.contains("x4_") || txt_ns.contains("x8_") || txt_ns.contains("x16_"))
@@ -494,7 +494,7 @@ impl SyntaxGates {
                     {
                         errors.push(
                             "[H10:oop-builtins] " ++ f.rel_path
-                            ++ ": retired free SIMD helper; use Float32x4/Float32x8/Float64x4/UInt8x16/Bytes/Text OOP methods"
+                                ++ ": retired free SIMD helper; use Float32x4/Float32x8/Float64x4/UInt8x16/Bytes/Text OOP methods"
                         )
                     }
                     if !RepoWalker.has_any_prefix(f.rel_path, exempt_prefixes) {
@@ -503,7 +503,7 @@ impl SyntaxGates {
                             Some(found) => {
                                 errors.push(
                                     "[H10:oop-builtins] " ++ f.rel_path ++ ": raw StdIntrinsic `"
-                                    ++ found.trim() ++ "` outside std/; use OOP / std.* API"
+                                        ++ found.trim() ++ "` outside std/; use OOP / std.* API"
                                 )
                             }
                             None => {}
@@ -756,8 +756,8 @@ impl SyntaxGates {
                             let lineno = li + 1
                             errors.push(
                                 "[H13:stdlib-oop-api] " ++ rel ++ ":" ++ lineno.to_text()
-                                ++ ": top-level `pub fn " ++ prefix
-                                ++ "_new` duplicates `impl` type; define `pub fn new(...)` inside `impl` (AGENTS.md §3)"
+                                    ++ ": top-level `pub fn " ++ prefix
+                                    ++ "_new` duplicates `impl` type; define `pub fn new(...)` inside `impl` (AGENTS.md §3)"
                             )
                         }
                     }
@@ -791,7 +791,7 @@ impl SyntaxGates {
                         Some(name) => {
                             errors.push(
                                 "[H13:stdlib-oop-api] " ++ f.rel_path ++ ": retired procedural API `" ++ name
-                                ++ "`; use canonical OOP `Type.new()` / `JsonValue.*` methods (see AGENTS.md §3)"
+                                    ++ "`; use canonical OOP `Type.new()` / `JsonValue.*` methods (see AGENTS.md §3)"
                             )
                         }
                         None => {}

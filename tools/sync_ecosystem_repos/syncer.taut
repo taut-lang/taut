@@ -76,8 +76,8 @@ impl EcosystemSyncer {
         if !res.is_ok() {
             return Err(
                 "Command failed (rc=" ++ res.exit_code.to_text() ++ "): "
-                ++ EcosystemSyncer.format_cmd(prog, argv) ++ "\nSTDOUT:\n" ++ res.stdout
-                ++ "\nSTDERR:\n" ++ res.stderr
+                    ++ EcosystemSyncer.format_cmd(prog, argv) ++ "\nSTDOUT:\n" ++ res.stdout
+                    ++ "\nSTDERR:\n" ++ res.stderr
             )
         }
         Ok(res.stdout)
@@ -165,7 +165,7 @@ impl EcosystemSyncer {
         let audit_first = EcosystemSyncer.first_line_trimmed(a_out)
         Ok(
             "  [VERIFIED] " ++ pkg.repo_name ++ ": " ++ v_out.trim() ++ " | " ++ audit_first
-            ++ " | " ++ summary_line
+                ++ " | " ++ summary_line
         )
     }
 

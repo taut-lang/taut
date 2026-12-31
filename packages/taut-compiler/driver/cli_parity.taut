@@ -122,7 +122,7 @@ impl CompanionBuildHelper {
             if !res.is_ok() {
                 return Err(
                     "C companion compile failed for `" ++ c_path ++ "` (exit="
-                    ++ text.from_int(res.exit_code) ++ "):\n" ++ res.stderr ++ res.stdout
+                        ++ text.from_int(res.exit_code) ++ "):\n" ++ res.stderr ++ res.stdout
                 )
             }
             out_objs.push(c_obj)
@@ -418,7 +418,7 @@ impl PinManifestAuditor {
                     return Err((
                             1,
                             "FAIL-CLOSED `--pins` malformed line " ++ text.from_int(d_inc(li))
-                            ++ " in `" ++ pins_path ++ "` (expected `<file>::<fn> <sha256> <lean>#<thm>`)"
+                                ++ " in `" ++ pins_path ++ "` (expected `<file>::<fn> <sha256> <lean>#<thm>`)"
                     ))
                 }
                 let lhs = cols[0]
@@ -476,7 +476,7 @@ impl PinManifestAuditor {
                     return Err((
                             1,
                             "FAIL-CLOSED `--pins`: `" ++ ent.rel_file ++ "::" ++ ent.fn_name
-                            ++ "` missing `@verify.lean` declaration"
+                                ++ "` missing `@verify.lean` declaration"
                     ))
                 }
                 Some(got_ref) => {
@@ -484,7 +484,7 @@ impl PinManifestAuditor {
                         return Err((
                                 1,
                                 "FAIL-CLOSED `--pins`: pin drift on `" ++ ent.rel_file ++ "::" ++ ent.fn_name
-                                ++ "` (manifest=`" ++ ent.proof_ref ++ "`, source=`" ++ got_ref ++ "`)"
+                                    ++ "` (manifest=`" ++ ent.proof_ref ++ "`, source=`" ++ got_ref ++ "`)"
                         ))
                     }
                 }
@@ -529,7 +529,7 @@ impl PinManifestAuditor {
                     return Err((
                             1,
                             "FAIL-CLOSED `--pins`: theorem `" ++ ent.thm_name
-                            ++ "` missing/invalid in `" ++ ent.lean_file ++ "`: " ++ e
+                                ++ "` missing/invalid in `" ++ ent.lean_file ++ "`: " ++ e
                     ))
                 }
             }
@@ -754,9 +754,9 @@ impl RedundantCheckAuditor {
                                                     let kind_s = if always_true { "always true" } else { "always false" }
                                                     io.eprintln(
                                                         "warning[W0451] " ++ file ++ ":" ++ text.from_int(en.span.line)
-                                                        ++ ": redundant check on `" ++ vnm ++ "` is " ++ kind_s
-                                                        ++ " by refinement `" ++ rb.ty_name
-                                                        ++ "` (suppress with `@allow(redundant_check)`)"
+                                                            ++ ": redundant check on `" ++ vnm ++ "` is " ++ kind_s
+                                                            ++ " by refinement `" ++ rb.ty_name
+                                                            ++ "` (suppress with `@allow(redundant_check)`)"
                                                     )
                                                     warnings = d_inc(warnings)
                                                 }
@@ -970,6 +970,42 @@ impl CliMultiPathRunner {
             || name.match("target" | "build" | "dist" | "node_modules")
     }
 
+    fn dir_has_direct_taut_files(dir_path Text) bool
+        ensures dir_path.len() == 0 => !result
+    {
+        if dir_path.len() == 0 {
+            return false
+        }
+        let ents = fs.read_dir(dir_path)
+        var i = 0
+        while i < ents.len()
+            invariant i >= 0
+        {
+            let nm = ents[i]
+            if nm.ends_with(".taut") && fs.is_file(loader.PathUtil.join(dir_path, nm)) {
+                return true
+            }
+            i = d_inc(i)
+        }
+        false
+    }
+
+    fn is_skip_fmt_subdir(name Text, full_path Text) bool
+        ensures name.len() == 0 => result
+    {
+        if name.len() == 0 {
+            return true
+        }
+        if name.starts_with(".")
+            || name.match("build" | "dist" | "node_modules") {
+            return true
+        }
+        if name == "target" {
+            return !CliMultiPathRunner.dir_has_direct_taut_files(full_path)
+        }
+        false
+    }
+
     fn discover_fmt_files_rec(cur_dir Text, depth int, inout out List[Text]) int
         ensures result >= 0
     {
@@ -985,7 +1021,7 @@ impl CliMultiPathRunner {
             let nm = ents[i]
             let full = loader.PathUtil.join(cur_dir, nm)
             if fs.is_dir(full) {
-                if !CliMultiPathRunner.is_skip_fmt_dir(nm) {
+                if !CliMultiPathRunner.is_skip_fmt_subdir(nm, full) {
                     let sub = CliMultiPathRunner.discover_fmt_files_rec(full, d_inc(depth), out)
                     added = d_add(added, sub)
                 }

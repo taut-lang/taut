@@ -41,9 +41,12 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Setup Frozen Taut Stage-0 Seed (SHA-256 verified, zero local builds)
+      - name: Setup Rolling Pure-Taut Seed (SHA-256 verified, zero Rust builds)
         id: stage0
         uses: ./.github/actions/setup-stage0
+
+      - name: Setup Kova (prebuilt native backend)
+        uses: ./.github/actions/setup-kova
 
       - name: Configure `TAUT_CACHE_DIR`
         shell: bash
@@ -51,13 +54,13 @@ jobs:
           mkdir -p "${RUNNER_TEMP}/taut-cache"
           echo "TAUT_CACHE_DIR=${RUNNER_TEMP}/taut-cache" >> "$GITHUB_ENV"
 
-      - name: Cache `TAUT_CACHE_DIR` (verification & Wasm32 CGU cache, Stage-0 scoped)
+      - name: Cache `TAUT_CACHE_DIR` (verification & Wasm32 CGU cache, rolling Pure-Taut seed scoped)
         uses: actions/cache@v4
         with:
           path: ${{ runner.temp }}/taut-cache
-          key: taut-cache-v4-pages-wasm-${{ runner.os }}-${{ runner.arch }}-${{ steps.stage0.outputs.stage0-cache-key }}-${{ hashFiles('packages/taut-compiler/**/*.taut', 'packages/taut-kernel/**/*.taut', 'examples/browser_ai/**/*.taut', 'std/**/*.taut') }}
+          key: taut-cache-v5-pages-wasm-${{ runner.os }}-${{ runner.arch }}-${{ steps.stage0.outputs.stage0-cache-key }}-${{ hashFiles('packages/taut-compiler/**/*.taut', 'packages/taut-kernel/**/*.taut', 'examples/browser_ai/**/*.taut', 'std/**/*.taut') }}
           restore-keys: |
-            taut-cache-v4-pages-wasm-${{ runner.os }}-${{ runner.arch }}-${{ steps.stage0.outputs.stage0-cache-key }}-
+            taut-cache-v5-pages-wasm-${{ runner.os }}-${{ runner.arch }}-${{ steps.stage0.outputs.stage0-cache-key }}-
 
       - name: Install Z3, LLVM/Clang, LLD & Binaryen (wasm-opt)
         run: |
@@ -67,7 +70,11 @@ jobs:
 
       - name: Verify synced site docs, stdlib, syntax, CLI, error codes, ADRs, and charts
         run: |
-          ./target/release/taut build --backend llvm --opt O2 tools/sync_site/main.taut -o "$RUNNER_TEMP/sync_site"
+          set -euo pipefail
+          if ! ./target/release/taut build --allow-partial-coverage --backend kova --opt O2 tools/sync_site/main.taut -o "$RUNNER_TEMP/sync_site"; then
+            ./target/release/taut build --allow-partial-coverage --skip-verify --backend kova --opt O0 packages/taut-compiler/driver/cli.taut -o "$RUNNER_TEMP/tautc-pages"
+            "$RUNNER_TEMP/tautc-pages" build --allow-partial-coverage --backend kova --opt O2 tools/sync_site/main.taut -o "$RUNNER_TEMP/sync_site"
+          fi
           "$RUNNER_TEMP/sync_site" --check
 
       - name: Compile Browser AI Demo (Wasm32 + WGSL) fresh

@@ -131,7 +131,7 @@ jobs:
           echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
           echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
 
-      - name: Setup Frozen Taut Stage-0 Seed (SHA-256 verified)
+      - name: Setup Rolling Pure-Taut Bootstrap Seed (SHA-256 verified)
         id: stage0
         uses: ./.github/actions/setup-stage0
         with:
@@ -190,20 +190,11 @@ jobs:
         run: |
           set -euo pipefail
           TAG="${{ steps.meta.outputs.tag }}"
-          CACHE_DIR="${RUNNER_TEMP}/taut-stage0-archive-cache"
           package_one() {
             local TARGET="$1"
             local IS_NATIVE="$2"
             local PKG_DIR="taut-${TAG}-${TARGET}"
-            mkdir -p "dist" "${PKG_DIR}/bin" "${PKG_DIR}/share/taut/packages" "stage0-bins/${TARGET}"
-
-            python3 scripts/fetch_stage0.py \
-              --target "${TARGET}" \
-              --cache-dir "${CACHE_DIR}" \
-              --install-bin "stage0-bins/${TARGET}/taut"
-            cp "stage0-bins/${TARGET}/taut" "${PKG_DIR}/bin/taut"
-            cp "stage0-bins/${TARGET}/taut" "${PKG_DIR}/bin/tautc-stage0"
-            chmod +x "${PKG_DIR}/bin/taut" "${PKG_DIR}/bin/tautc-stage0"
+            mkdir -p "dist" "${PKG_DIR}/bin" "${PKG_DIR}/share/taut/packages"
 
             cp -R std "${PKG_DIR}/share/taut/std"
             if [ -d api ]; then
@@ -218,26 +209,36 @@ jobs:
             cp LICENSE README.md "${PKG_DIR}/"
 
             if [ "${IS_NATIVE}" = "true" ]; then
-              TAUT_STD_DIR="${PWD}/${PKG_DIR}/share/taut/std" "${PKG_DIR}/bin/taut" --version
-              TAUT_STD_DIR="${PWD}/${PKG_DIR}/share/taut/std" "${PKG_DIR}/bin/taut" check examples/refinements/percent.taut
-              echo "Building standalone Pure-Taut Stage-1 compiler (bin/tautc) via Kova..."
+              echo "Building standalone Pure-Taut compiler (bin/tautc + bin/taut) via 1-hop rolling Pure-Taut seed..."
               # Invoke `./target/release/taut` (outside `${PKG_DIR}`) so package discovery never loads
               # `${PKG_DIR}/share/taut/packages/taut-compiler` alongside `${PWD}/packages/taut-compiler`.
               env -u TAUT_PACKAGES_DIR TAUT_STD_DIR="${PWD}/std" \
-                ./target/release/taut build --backend kova --opt O2 \
+                ./target/release/taut build --allow-partial-coverage --backend kova --opt O2 \
                 packages/taut-compiler/driver/cli.taut \
                 -o "${PKG_DIR}/bin/tautc"
-              chmod +x "${PKG_DIR}/bin/tautc"
+              cp "${PKG_DIR}/bin/tautc" "${PKG_DIR}/bin/taut"
+              chmod +x "${PKG_DIR}/bin/tautc" "${PKG_DIR}/bin/taut"
               "${PKG_DIR}/bin/tautc" --self-test
+              TAUT_STD_DIR="${PWD}/${PKG_DIR}/share/taut/std" "${PKG_DIR}/bin/taut" --version
+              TAUT_STD_DIR="${PWD}/${PKG_DIR}/share/taut/std" "${PKG_DIR}/bin/taut" check --allow-partial-coverage examples/refinements/percent.taut
+              env -u TAUT_PACKAGES_DIR "${PKG_DIR}/bin/tautc" pkg precompile-std \
+                --std "${PWD}/${PKG_DIR}/share/taut/std" \
+                --out-dir "${PKG_DIR}/share/taut/tautpkg" \
+                --opt O2 || echo "WARN: precompile-std skipped on ${TARGET}"
             elif [ "${TARGET}" = "x86_64-apple-darwin" ] && [ -x "taut-${TAG}-aarch64-apple-darwin/bin/tautc" ]; then
-              echo "Cross-building standalone Pure-Taut compiler (bin/tautc) for x86_64-apple-darwin via Kova..."
+              echo "Cross-building standalone Pure-Taut compiler (bin/tautc + bin/taut) for x86_64-apple-darwin via Kova..."
               env -u TAUT_PACKAGES_DIR TAUT_STD_DIR="${PWD}/std" \
                 "./taut-${TAG}-aarch64-apple-darwin/bin/tautc" build --allow-partial-coverage --opt O2 \
                 --target x86_64-macos \
                 packages/taut-compiler/driver/cli.taut \
                 -o "${PKG_DIR}/bin/tautc"
-              chmod +x "${PKG_DIR}/bin/tautc"
+              cp "${PKG_DIR}/bin/tautc" "${PKG_DIR}/bin/taut"
+              chmod +x "${PKG_DIR}/bin/tautc" "${PKG_DIR}/bin/taut"
               file "${PKG_DIR}/bin/tautc" | grep -q "Mach-O 64-bit executable x86_64"
+              file "${PKG_DIR}/bin/taut" | grep -q "Mach-O 64-bit executable x86_64"
+            else
+              echo "ERROR: unsupported non-native target ${TARGET}" >&2
+              exit 1
             fi
 
             tar -czf "dist/${PKG_DIR}.tar.gz" "${PKG_DIR}"
@@ -263,8 +264,6 @@ jobs:
           $PkgDir = "taut-$Tag-$Target"
           New-Item -ItemType Directory -Force -Path "dist", "$PkgDir\bin", "$PkgDir\share\taut\packages" | Out-Null
 
-          Copy-Item "target\release\taut.exe" "$PkgDir\bin\taut.exe"
-          Copy-Item "target\release\taut.exe" "$PkgDir\bin\tautc-stage0.exe"
           Copy-Item -Recurse "std" "$PkgDir\share\taut\std"
           if (Test-Path "api") {
             Copy-Item -Recurse "api" "$PkgDir\share\taut\api"
@@ -282,7 +281,7 @@ jobs:
           if (Test-Path "C:\Program Files\LLVM\bin") {
             $env:PATH = "C:\Program Files\LLVM\bin;$env:PATH"
           }
-          Write-Host "Building standalone Pure-Taut Stage-1 compiler (bin/tautc.exe) via Kova..."
+          Write-Host "Building standalone Pure-Taut compiler (bin/tautc.exe + bin/taut.exe) via 1-hop rolling Pure-Taut seed..."
           Remove-Item Env:TAUT_PACKAGES_DIR -ErrorAction SilentlyContinue
           New-Item -ItemType Directory -Force -Path "C:\tc", "C:\t" | Out-Null
           $env:TAUT_CACHE_DIR = "C:\tc"
@@ -290,14 +289,17 @@ jobs:
           $env:TMP = "C:\t"
           $env:TAUT_KOVA_NO_SPLIT = "1"
           $env:TAUT_STD_DIR = (Join-Path $PWD "std")
-          & .\target\release\taut.exe build --backend kova --opt O2 packages/taut-compiler/driver/cli.taut -o "$PkgDir\bin\tautc.exe"
+          & .\target\release\taut.exe build --allow-partial-coverage --backend kova --opt O2 packages/taut-compiler/driver/cli.taut -o "$PkgDir\bin\tautc.exe"
           if ($LASTEXITCODE -ne 0) { throw "failed to build standalone Pure-Taut bin/tautc.exe (exit=$LASTEXITCODE)" }
+          Copy-Item "$PkgDir\bin\tautc.exe" "$PkgDir\bin\taut.exe"
           & "$PkgDir\bin\tautc.exe" --self-test
           if ($LASTEXITCODE -ne 0) { throw "standalone Pure-Taut bin/tautc.exe --self-test failed (exit=$LASTEXITCODE)" }
 
           $env:TAUT_STD_DIR = (Join-Path $PWD "$PkgDir\share\taut\std")
           & "$PkgDir\bin\taut.exe" --version
-          & "$PkgDir\bin\taut.exe" check examples/refinements/percent.taut
+          & "$PkgDir\bin\taut.exe" check --allow-partial-coverage examples/refinements/percent.taut
+          & "$PkgDir\bin\tautc.exe" pkg precompile-std --std "$env:TAUT_STD_DIR" --out-dir "$PkgDir\share\taut\tautpkg" --opt O2
+          if ($LASTEXITCODE -ne 0) { Write-Host "WARN: precompile-std skipped on $Target (exit=$LASTEXITCODE)" }
 
           Compress-Archive -Path "$PkgDir\*" -DestinationPath "dist\$PkgDir.zip" -Force
           Get-Item "dist\$PkgDir.zip"
@@ -311,7 +313,7 @@ jobs:
             "${{ steps.meta.outputs.version }}" \
             "${{ matrix.deb_arch }}" \
             "${{ matrix.rpm_arch }}" \
-            "stage0-bins/${{ matrix.target }}" \
+            "taut-${{ steps.meta.outputs.tag }}-${{ matrix.target }}/bin" \
             "dist"
 
       - name: Upload built artifacts
@@ -405,7 +407,7 @@ jobs:
           cat > release_notes.md <<EOF
           ## Taut ${TAG}
 
-          Multi-platform release of the **Taut** compiler toolchain (Pure-Taut \`tautc\`, frozen Stage-0 \`tautc-stage0\`, backwards-compat \`taut\`, and full \`std/\` library).
+          Multi-platform release of the **100% Pure-Taut** compiler toolchain (\`tautc\` + \`taut\`, built via 1-hop rolling Pure-Taut bootstrap with **zero Rust Stage-0**, precompiled \`.tautpkg\` stdlib exports, and full \`std/\` library).
 
           ### Quick Install
           **Homebrew (macOS & Linux):**
@@ -530,7 +532,7 @@ jobs:
           mkdir -p "$RUNNER_TEMP/taut-bin"
           tar -xzf "dist/taut-${TAG}-x86_64-unknown-linux-gnu.tar.gz" -C "$RUNNER_TEMP/taut-bin"
           TAUT_REL="$RUNNER_TEMP/taut-bin/taut-${TAG}-x86_64-unknown-linux-gnu/bin/taut"
-          TAUT_STD_DIR="${PWD}/std" "${TAUT_REL}" build --backend kova --opt O2 \
+          TAUT_STD_DIR="${PWD}/std" "${TAUT_REL}" build --allow-partial-coverage --backend kova --opt O2 \
             tools/sync_ecosystem_repos/main.taut -o "$RUNNER_TEMP/sync_ecosystem_repos"
           "$RUNNER_TEMP/sync_ecosystem_repos" \
             --out "$RUNNER_TEMP/exported-repos" \

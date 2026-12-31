@@ -71,7 +71,7 @@ impl SyncSkillsCli {
             }
             io.println(
                 "Skills sync CHECK PASSED: " ++ n_skills.to_text()
-                ++ " skills in `skills/*/SKILL.md` match `" ++ OUT_REL_PATH ++ "` (0 drift)."
+                    ++ " skills in `skills/*/SKILL.md` match `" ++ OUT_REL_PATH ++ "` (0 drift)."
             )
             return 0
         }
@@ -79,7 +79,7 @@ impl SyncSkillsCli {
             Ok(n_lines) => {
                 io.println(
                     "  [SYNC] wrote " ++ OUT_REL_PATH ++ " (" ++ n_skills.to_text()
-                    ++ " skills, " ++ n_lines.to_text() ++ " lines)"
+                        ++ " skills, " ++ n_lines.to_text() ++ " lines)"
                 )
                 0
             }

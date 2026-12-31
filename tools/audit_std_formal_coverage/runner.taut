@@ -331,15 +331,15 @@ impl CoverageAuditor {
                 let status = if ok { "PASS" } else { "FAIL" }
                 io.println(
                     "  " ++ status ++ "  " ++ FormatUtil.pad_right(tgt.path, col_width) ++ " "
-                    ++ FormatUtil.pad_left(proved.to_text(), 3) ++ "/"
-                    ++ FormatUtil.pad_right(data.total_fns.to_text(), 3)
-                    ++ " (100.0% req, needs=" ++ data.needs_proof.to_text() ++ ")"
+                        ++ FormatUtil.pad_left(proved.to_text(), 3) ++ "/"
+                        ++ FormatUtil.pad_right(data.total_fns.to_text(), 3)
+                        ++ " (100.0% req, needs=" ++ data.needs_proof.to_text() ++ ")"
                 )
                 if !ok {
                     failures.push(
                         tgt.path ++ ": rc=" ++ rc.to_text() ++ " proved=" ++ proved.to_text()
-                        ++ "/" ++ data.total_fns.to_text() ++ " (min_fns=" ++ tgt.min_count.to_text()
-                        ++ ") needs=" ++ data.needs_proof.to_text()
+                            ++ "/" ++ data.total_fns.to_text() ++ " (min_fns=" ++ tgt.min_count.to_text()
+                            ++ ") needs=" ++ data.needs_proof.to_text()
                     )
                 }
             }
@@ -380,10 +380,10 @@ impl CoverageAuditor {
                 let status = if ok { "PASS" } else { "FAIL" }
                 io.println(
                     "  " ++ status ++ "  " ++ FormatUtil.pad_right(tgt.path, 24) ++ " "
-                    ++ FormatUtil.pad_left(proved.to_text(), 3) ++ "/"
-                    ++ FormatUtil.pad_right(data.total_fns.to_text(), 3)
-                    ++ " (" ++ FormatUtil.pad_left(pct, 5) ++ "%, floor>="
-                    ++ tgt.min_count.to_text() ++ ")"
+                        ++ FormatUtil.pad_left(proved.to_text(), 3) ++ "/"
+                        ++ FormatUtil.pad_right(data.total_fns.to_text(), 3)
+                        ++ " (" ++ FormatUtil.pad_left(pct, 5) ++ "%, floor>="
+                        ++ tgt.min_count.to_text() ++ ")"
                 )
                 if !ok {
                     failures.push(
@@ -400,19 +400,19 @@ impl CoverageAuditor {
         let agg_pct = FormatUtil.format_pct_2(agg_proved, agg_den)
         io.println(
             "\n  -> Aggregate across checked packages: " ++ agg_proved.to_text() ++ "/"
-            ++ agg.total_fns.to_text() ++ " (" ++ agg_pct ++ "%), exact_auto_contracts="
-            ++ agg_exact.to_text()
+                ++ agg.total_fns.to_text() ++ " (" ++ agg_pct ++ "%), exact_auto_contracts="
+                ++ agg_exact.to_text()
         )
         if agg_proved < AGGREGATE_MIN_PROVED {
             failures.push(
                 "aggregate proved " ++ agg_proved.to_text() ++ " < floor "
-                ++ AGGREGATE_MIN_PROVED.to_text()
+                    ++ AGGREGATE_MIN_PROVED.to_text()
             )
         }
         if agg_exact < AGGREGATE_MIN_EXACT_CONTRACTS {
             failures.push(
                 "aggregate exact_auto_contracts " ++ agg_exact.to_text() ++ " < floor "
-                ++ AGGREGATE_MIN_EXACT_CONTRACTS.to_text()
+                    ++ AGGREGATE_MIN_EXACT_CONTRACTS.to_text()
             )
         }
     }
@@ -507,10 +507,10 @@ impl CoverageAuditor {
         let ok_line = if inv_errs.len() == 0 && pkg_failures == 0 { "PASS" } else { "FAIL" }
         io.println(
             "  " ++ ok_line ++ "  Rule A-12 allowlist (" ++ scope_label ++ "): LOCKED_100="
-            ++ policy.locked_count().to_text() ++ "/" ++ expected_pkgs.len().to_text()
-            ++ ", ALLOWLIST=" ++ policy.allowlist_count().to_text()
-            ++ ", ffi=" ++ total_ffi.to_text() ++ "/" ++ policy.ffi_cap_total().to_text()
-            ++ ", safe_gaps_observed=" ++ total_safe_gaps.to_text()
+                ++ policy.locked_count().to_text() ++ "/" ++ expected_pkgs.len().to_text()
+                ++ ", ALLOWLIST=" ++ policy.allowlist_count().to_text()
+                ++ ", ffi=" ++ total_ffi.to_text() ++ "/" ++ policy.ffi_cap_total().to_text()
+                ++ ", safe_gaps_observed=" ++ total_safe_gaps.to_text()
         )
         json.JsonValue.object()
         .set("locked_100_count", json.JInt(policy.locked_count()))
@@ -581,8 +581,8 @@ impl CoverageAuditor {
         )
         io.println(
             "  -> Certified 100.0% packages: "
-            ++ self.inventory.certified_packages.len().to_text() ++ " pkgs, "
-            ++ cert_tot.to_text() ++ " fns"
+                ++ self.inventory.certified_packages.len().to_text() ++ " pkgs, "
+                ++ cert_tot.to_text() ++ " fns"
         )
 
         io.println("\n=== 2. Certified 100.0% Standalone `std/` Modules (`--require-full-coverage`) ===")

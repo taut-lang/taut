@@ -51,7 +51,9 @@ impl AstLowerer {
         None
     }
 
-    pub pure fn mir_type_key(t MirType) Text {
+    pub pure fn mir_type_key(t MirType) Text
+        ensures t.name.len() > 0 => result.len() > 0
+    {
         if t.kind.tag() == MirTypeKind.MtList.tag() && !t.elem_name.is_empty() {
             return "List[" ++ t.elem_name ++ "]"
         }
@@ -319,5 +321,293 @@ impl AstLowerer {
         ins.args = vals
         self.emit_inst(ins)
         Ok(dst)
+    }
+
+    /// Ensures a C-ABI `extern "C"` declaration exists in `self.module.funcs` (reusing any
+    /// existing matching extern declaration without duplicating symbols).
+    pure fn ensure_libc_extern_fn(
+        inout self,
+        name Text,
+        param_tys List[MirType],
+        ret_ty MirType
+    ) Text {
+        let existing = self.module.find_func(name)
+        if existing >= 0 && existing < self.module.funcs.len() {
+            return name
+        }
+        let fid = MirFuncId.from(self.module.funcs.len())
+        var lf = MirFunc.new(fid, name, ret_ty, true)
+        var pi = 0
+        while pi < param_tys.len() {
+            let pv = lf.alloc_val()
+            lf.params.push(MirParam {
+                    name = "p" ++ text.from_int(pi)
+                    ty = param_tys[pi]
+                    val = pv
+                    is_inout = false
+            })
+            pi = mir_inc(pi)
+        }
+        self.module.funcs.push(lf)
+        name
+    }
+
+    /// Lowers qualified `std.mem.*` calls (`mem.alloc`, `mem.free`, `mem.memcpy`, `mem.memset`,
+    /// `mem.memcmp`, `mem.take`, `mem.swap`, `mem.{cow_count,reset_cow_count,immortal_count}`)
+    /// BEFORE local-function lookup so local `extern "C" fn free`/`memset`/`memcpy` never shadows `mem.*`!
+    pure fn try_lower_std_mem_qual_call(
+        inout self,
+        eff_qual Text,
+        raw_qual Text,
+        fn_name Text,
+        arg_eids List[syntax.ExprId],
+        depth int
+    ) Result[Option[MirValId], Text] {
+        if eff_qual != "mem" && !self.import_alias_is_mod(raw_qual, "std.mem") {
+            return Ok(None)
+        }
+        let u8_mptr = MirType { kind = MirTypeKind.MtPtr, name = "MutPtr", word_len = 1, elem_name = "UInt8", err_name = "" }
+        let usize_ty = MirType.usize_ty(self.ptr_bits)
+        if fn_name == "alloc" && arg_eids.len() == 1 {
+            let sz_v = self.coerce_mir_int(self.lower_expr(arg_eids[0], mir_inc(depth))?, usize_ty)
+            let callee = self.ensure_libc_extern_fn("malloc", [usize_ty], u8_mptr)
+            let raw_p = self.emit_direct_call(callee, [sz_v])?
+            let dst = self.fresh_val(u8_mptr)
+            var cp = MirInst.make(dst, MirOpKind.OpCopy, u8_mptr)
+            cp.a0 = raw_p
+            self.emit_inst(cp)
+            return Ok(Some(dst))
+        }
+        if fn_name == "free" && arg_eids.len() == 2 {
+            let ptr_v = self.lower_expr(arg_eids[0], mir_inc(depth))?
+            discard self.lower_expr(arg_eids[1], mir_inc(depth))?
+            let callee = self.ensure_libc_extern_fn("free", [MirType.ptr_ty()], MirType.unit())
+            discard self.emit_direct_call(callee, [ptr_v])?
+            return Ok(Some(self.emit_const_unit()))
+        }
+        if fn_name == "memset" && arg_eids.len() == 3 {
+            let dst_v = self.lower_expr(arg_eids[0], mir_inc(depth))?
+            let val_v = self.coerce_mir_int(self.lower_expr(arg_eids[1], mir_inc(depth))?, MirType.int32())
+            let cnt_v = self.coerce_mir_int(self.lower_expr(arg_eids[2], mir_inc(depth))?, usize_ty)
+            let callee = self.ensure_libc_extern_fn("memset", [MirType.ptr_ty(), MirType.int32(), usize_ty], u8_mptr)
+            let raw_p = self.emit_direct_call(callee, [dst_v, val_v, cnt_v])?
+            let dst = self.fresh_val(u8_mptr)
+            var cp = MirInst.make(dst, MirOpKind.OpCopy, u8_mptr)
+            cp.a0 = raw_p
+            self.emit_inst(cp)
+            return Ok(Some(dst))
+        }
+        if fn_name == "memcpy" && arg_eids.len() == 3 {
+            let dst_v = self.lower_expr(arg_eids[0], mir_inc(depth))?
+            let src_v = self.lower_expr(arg_eids[1], mir_inc(depth))?
+            let cnt_v = self.coerce_mir_int(self.lower_expr(arg_eids[2], mir_inc(depth))?, usize_ty)
+            let callee = self.ensure_libc_extern_fn("memcpy", [MirType.ptr_ty(), MirType.ptr_ty(), usize_ty], u8_mptr)
+            let raw_p = self.emit_direct_call(callee, [dst_v, src_v, cnt_v])?
+            let dst = self.fresh_val(u8_mptr)
+            var cp = MirInst.make(dst, MirOpKind.OpCopy, u8_mptr)
+            cp.a0 = raw_p
+            self.emit_inst(cp)
+            return Ok(Some(dst))
+        }
+        if fn_name == "memcmp" && arg_eids.len() == 3 {
+            let a_v = self.lower_expr(arg_eids[0], mir_inc(depth))?
+            let b_v = self.lower_expr(arg_eids[1], mir_inc(depth))?
+            let cnt_v = self.coerce_mir_int(self.lower_expr(arg_eids[2], mir_inc(depth))?, usize_ty)
+            let callee = self.ensure_libc_extern_fn("memcmp", [MirType.ptr_ty(), MirType.ptr_ty(), usize_ty], MirType.int32())
+            let r32 = self.emit_direct_call(callee, [a_v, b_v, cnt_v])?
+            return Ok(Some(self.coerce_mir_int(r32, MirType.int64())))
+        }
+        if fn_name == "take" && arg_eids.len() == 2 {
+            let prev = self.lower_expr(arg_eids[0], mir_inc(depth))?
+            let fb = self.lower_expr(arg_eids[1], mir_inc(depth))?
+            discard self.lower_assign_val_to_place(arg_eids[0], fb, syntax.AssignOpKind.AssignEq, mir_inc(depth))?
+            return Ok(Some(prev))
+        }
+        if fn_name == "swap" && arg_eids.len() == 2 {
+            let va = self.lower_expr(arg_eids[0], mir_inc(depth))?
+            let vb = self.lower_expr(arg_eids[1], mir_inc(depth))?
+            discard self.lower_assign_val_to_place(arg_eids[0], vb, syntax.AssignOpKind.AssignEq, mir_inc(depth))?
+            discard self.lower_assign_val_to_place(arg_eids[1], va, syntax.AssignOpKind.AssignEq, mir_inc(depth))?
+            return Ok(Some(self.emit_const_unit()))
+        }
+        if fn_name == "cow_count" && arg_eids.len() == 0 {
+            let callee = self.ensure_libc_extern_fn("taut_cow_count", [], MirType.int64())
+            return Ok(Some(self.emit_direct_call(callee, [])?))
+        }
+        if fn_name == "reset_cow_count" && arg_eids.len() == 0 {
+            let callee = self.ensure_libc_extern_fn("taut_reset_cow_count", [], MirType.unit())
+            discard self.emit_direct_call(callee, [])?
+            return Ok(Some(self.emit_const_unit()))
+        }
+        if fn_name == "immortal_count" && arg_eids.len() == 0 {
+            let callee = self.ensure_libc_extern_fn("taut_rc_immortal_count", [], MirType.int64())
+            return Ok(Some(self.emit_direct_call(callee, [])?))
+        }
+        Ok(None)
+    }
+
+    /// Wraps an optional-chaining (`??.` / `??[`) body result into `Option[U]` (flat-mapping if already `Option`).
+    pure fn finish_opt_chain(
+        inout self,
+        res_v MirValId,
+        none_bb MirBlockId,
+        merge_bb MirBlockId
+    ) MirValId {
+        let res_ty = self.val_type(res_v)
+        let already_opt = res_ty.kind.tag() == MirTypeKind.MtEnum.tag() && res_ty.name == "Option"
+        let out_opt_ty = if already_opt {
+            res_ty
+        } else {
+            MirType.enum_of("Option", AstLowerer.mir_type_key(res_ty))
+        }
+        let res_p = self.cur_fn.add_block_param(merge_bb, out_opt_ty)
+        while self.val_tys.len() <= res_p.raw() {
+            self.val_tys.push(out_opt_ty)
+        }
+        self.val_tys[res_p.raw()] = out_opt_ty
+        let some_out = if already_opt {
+            res_v
+        } else {
+            let sv = self.fresh_val(out_opt_ty)
+            var si = MirInst.make(sv, MirOpKind.OpEnumNew, out_opt_ty)
+            si.imm_int = 1
+            si.imm_str = "Option"
+            si.args = [res_v]
+            self.emit_inst(si)
+            sv
+        }
+        self.emit_term(MirTerm.jump(merge_bb, [some_out]))
+
+        self.cur_bb = none_bb
+        let nv = self.fresh_val(out_opt_ty)
+        var ni = MirInst.make(nv, MirOpKind.OpEnumNew, out_opt_ty)
+        ni.imm_int = 0
+        ni.imm_str = "Option"
+        self.emit_inst(ni)
+        self.emit_term(MirTerm.jump(merge_bb, [nv]))
+
+        self.cur_bb = merge_bb
+        res_p
+    }
+
+    /// Evaluates the `Option[T]` receiver of `??.` / `??[` and enters the `some_bb` with unpacked payload.
+    pure fn begin_opt_chain(
+        inout self,
+        lhs_eid syntax.ExprId,
+        depth int
+    ) Result[(MirValId, MirBlockId, MirBlockId), Text] {
+        let opt_v = self.lower_expr(lhs_eid, mir_inc(depth))?
+        let opt_ty = self.val_type(opt_v)
+        if opt_ty.kind.tag() != MirTypeKind.MtEnum.tag() || opt_ty.name != "Option" {
+            return Err("`??.` / `??[` requires `Option`, got `" ++ opt_ty.name ++ "`")
+        }
+        let inner_ty = if !opt_ty.elem_name.is_empty() {
+            self.resolve_type_name(opt_ty.elem_name, 0)
+        } else {
+            MirType.int64()
+        }
+        let tag_v = self.fresh_val(MirType.int64())
+        var tg = MirInst.make(tag_v, MirOpKind.OpEnumTag, MirType.int64())
+        tg.a0 = opt_v
+        self.emit_inst(tg)
+        let z = self.emit_const_int(0)
+        let is_some = self.fresh_val(MirType.bool_ty())
+        var cmp = MirInst.make_int_cmp(is_some, MirOpKind.OpNe, MirType.int64())
+        cmp.a0 = tag_v
+        cmp.a1 = z
+        self.emit_inst(cmp)
+
+        let some_bb = self.fresh_block("opt_chain_some")
+        let none_bb = self.fresh_block("opt_chain_none")
+        let merge_bb = self.fresh_block("opt_chain_merge")
+        self.emit_term(MirTerm.branch(is_some, some_bb, [], none_bb, []))
+
+        self.cur_bb = some_bb
+        let inner_v = self.fresh_val(inner_ty)
+        var pg = MirInst.make(inner_v, MirOpKind.OpEnumPayload, inner_ty)
+        pg.a0 = opt_v
+        pg.imm_int = 0
+        self.emit_inst(pg)
+        Ok((inner_v, none_bb, merge_bb))
+    }
+
+    pure fn lower_opt_chain_method(inout self, eid syntax.ExprId, e syntax.ExprNode, depth int) Result[MirValId, Text] {
+        let (inner_v, none_bb, merge_bb) = self.begin_opt_chain(e.lhs, depth)?
+        let res_v = self.lower_instance_method_on_val(eid, inner_v, e, depth)?
+        Ok(self.finish_opt_chain(res_v, none_bb, merge_bb))
+    }
+
+    pure fn lower_opt_chain_field(inout self, e syntax.ExprNode, depth int) Result[MirValId, Text] {
+        let (inner_v, none_bb, merge_bb) = self.begin_opt_chain(e.lhs, depth)?
+        let rty = self.val_type(inner_v)
+        let res_v = if self.is_ghost_record_name(rty.name) {
+            self.emit_ghost_erased_val()
+        } else {
+            match self.try_lower_bitfield_field_get(inner_v, e.text) {
+                Some(bv) => bv
+                None => {
+                    let foff = self.record_field_index(rty.name, e.text)
+                    if foff < 0 {
+                        return Err("unknown field `" ++ e.text ++ "` on type `" ++ rty.name ++ "`")
+                    }
+                    let fty = self.record_field_type(rty.name, foff)
+                    let dst = self.fresh_val(fty)
+                    var ins = MirInst.make(dst, MirOpKind.OpFieldGet, fty)
+                    ins.a0 = inner_v
+                    ins.imm_int = foff
+                    ins.imm_str = e.text
+                    self.emit_inst(ins)
+                    dst
+                }
+            }
+        }
+        Ok(self.finish_opt_chain(res_v, none_bb, merge_bb))
+    }
+
+    pure fn lower_opt_chain_tuple_idx(inout self, e syntax.ExprNode, depth int) Result[MirValId, Text] {
+        let (inner_v, none_bb, merge_bb) = self.begin_opt_chain(e.lhs, depth)?
+        let foff = AstLowerer.parse_int_literal(e.text)
+        let idx = if foff < 0 { 0 } else { foff }
+        let ety = self.tuple_elem_type(self.val_type(inner_v), idx)
+        let dst = self.fresh_val(ety)
+        var ins = MirInst.make(dst, MirOpKind.OpFieldGet, ety)
+        ins.a0 = inner_v
+        ins.imm_int = idx
+        ins.imm_str = e.text
+        self.emit_inst(ins)
+        Ok(self.finish_opt_chain(dst, none_bb, merge_bb))
+    }
+
+    pure fn lower_opt_chain_index(inout self, eid syntax.ExprId, e syntax.ExprNode, depth int) Result[MirValId, Text] {
+        let (inner_v, none_bb, merge_bb) = self.begin_opt_chain(e.lhs, depth)?
+        let bty = self.val_type(inner_v)
+        let idx = self.lower_expr(e.rhs, mir_inc(depth))?
+        let res_v = match self.try_lower_span_index(eid, inner_v, idx)? {
+            Some(sv) => sv
+            None => if bty.kind.tag() == MirTypeKind.MtBytes.tag() {
+                let dst = self.fresh_val(MirType.uint8())
+                var ins = MirInst.make(dst, MirOpKind.OpBytesGet, MirType.uint8())
+                ins.a0 = inner_v
+                ins.a1 = idx
+                self.emit_inst(ins)
+                dst
+            } else if bty.kind.tag() == MirTypeKind.MtText.tag() {
+                let dst = self.fresh_val(MirType.int64())
+                var ins = MirInst.make(dst, MirOpKind.OpTextByteAt, MirType.int64())
+                ins.a0 = inner_v
+                ins.a1 = idx
+                self.emit_inst(ins)
+                dst
+            } else {
+                let ety = if !bty.elem_name.is_empty() { self.resolve_type_name(bty.elem_name, 0) } else { MirType.int64() }
+                let dst = self.fresh_val(ety)
+                var ins = MirInst.make(dst, MirOpKind.OpListGet, ety)
+                ins.a0 = inner_v
+                ins.a1 = idx
+                self.emit_inst(ins)
+                dst
+            }
+        }
+        Ok(self.finish_opt_chain(res_v, none_bb, merge_bb))
     }
 }

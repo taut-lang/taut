@@ -768,13 +768,13 @@ pure fn ws_validate_selective_import(
         if sidx < 0 || sidx >= all_syms.len() {
             return Err(
                 "error[E0104]: selective import `" ++ target_mod ++ "." ++ sym
-                ++ "` not found in `" ++ target_mod ++ "` (from `" ++ lf_path ++ "`)"
+                    ++ "` not found in `" ++ target_mod ++ "` (from `" ++ lf_path ++ "`)"
             )
         }
-        if target_mod != cur_mod && !all_syms[sidx].is_pub {
+        if !ws_sym_visible_from(all_syms[sidx], cur_mod) {
             return Err(
                 "error[E0104]: selective import `" ++ target_mod ++ "." ++ sym
-                ++ "` references private symbol in `" ++ target_mod ++ "` (from `" ++ lf_path ++ "`)"
+                    ++ "` references private symbol in `" ++ target_mod ++ "` (from `" ++ lf_path ++ "`)"
             )
         }
         i = d_inc(i)
@@ -970,14 +970,14 @@ pure fn cov_render_markdown_impl(rep ProofCoverageReport) Text {
     b.push_line("### Proof Coverage Report — `" ++ rep.target ++ "`")
     b.push_line(
         "- Total functions: **" ++ text.from_int(rep.total_fns)
-        ++ "** | `AutoProvedByKernel`: **" ++ text.from_int(rep.auto_proved) ++ "** ("
-        ++ text.from_int((rep.auto_proved * 100) / d) ++ "%, exact="
-        ++ text.from_int(rep.exact_auto_contracts) ++ ", incl. "
-        ++ text.from_int(rep.transparent_pure_defs) ++ " `transparent_pure_def`) | `ExternalLeanProved`: **"
-        ++ text.from_int(rep.external_lean) ++ "** (" ++ text.from_int((rep.external_lean * 100) / d)
-        ++ "%, exact=" ++ text.from_int(rep.external_lean_exact) ++ ", weakened="
-        ++ text.from_int(rep.external_lean_weakened) ++ ") | `NeedsProofOrSpec`: **"
-        ++ text.from_int(rep.needs_proof) ++ "** (" ++ text.from_int((rep.needs_proof * 100) / d) ++ "%)"
+            ++ "** | `AutoProvedByKernel`: **" ++ text.from_int(rep.auto_proved) ++ "** ("
+            ++ text.from_int((rep.auto_proved * 100) / d) ++ "%, exact="
+            ++ text.from_int(rep.exact_auto_contracts) ++ ", incl. "
+            ++ text.from_int(rep.transparent_pure_defs) ++ " `transparent_pure_def`) | `ExternalLeanProved`: **"
+            ++ text.from_int(rep.external_lean) ++ "** (" ++ text.from_int((rep.external_lean * 100) / d)
+            ++ "%, exact=" ++ text.from_int(rep.external_lean_exact) ++ ", weakened="
+            ++ text.from_int(rep.external_lean_weakened) ++ ") | `NeedsProofOrSpec`: **"
+            ++ text.from_int(rep.needs_proof) ++ "** (" ++ text.from_int((rep.needs_proof * 100) / d) ++ "%)"
     )
     b.push_line("- `--require-full-coverage`: " ++ rep.gate_detail ++ "\n")
     b.push_line("| Root | Bucket | Strength | Function | Line | Endpoint / Gap | Solvers / Detail |\n|---|---|---|---|---|---|---|")
@@ -998,11 +998,11 @@ pure fn cov_range_has_collision_diag(rep taut_verify_pure.VerifyReport, start_ln
         let d = rep.diagnostics[i]
         if d.line >= start_ln && d.line <= end_ln && (
             d.code.tag() == taut_verify_pure.DiagCode.E0001.tag()
-            || d.code.tag() == taut_verify_pure.DiagCode.E0201.tag()
-            || d.code.tag() == taut_verify_pure.DiagCode.E0202.tag()
-            || d.code.tag() == taut_verify_pure.DiagCode.E0205.tag()
-            || d.code.tag() == taut_verify_pure.DiagCode.E0206.tag()
-            || d.code.tag() == taut_verify_pure.DiagCode.E0207.tag()
+                || d.code.tag() == taut_verify_pure.DiagCode.E0201.tag()
+                || d.code.tag() == taut_verify_pure.DiagCode.E0202.tag()
+                || d.code.tag() == taut_verify_pure.DiagCode.E0205.tag()
+                || d.code.tag() == taut_verify_pure.DiagCode.E0206.tag()
+                || d.code.tag() == taut_verify_pure.DiagCode.E0207.tag()
         ) {
             return true
         }

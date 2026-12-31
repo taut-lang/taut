@@ -260,14 +260,14 @@ impl SiteSyncer {
         let mode_lbl = if check_only { "CHECK PASSED" } else { "COMPLETE" }
         io.println(
             "\nSite sync " ++ mode_lbl ++ ": "
-            ++ summary.std_ns.len().to_text() ++ " stdlib namespaces ("
-            ++ summary.total_mods.to_text() ++ " modules), "
-            ++ summary.n_keywords.to_text() ++ " lexer keywords, "
-            ++ summary.n_attrs.to_text() ++ " domain attrs, "
-            ++ summary.n_cli_cmds.to_text() ++ " CLI commands, "
-            ++ summary.n_errors.to_text() ++ " error codes, "
-            ++ summary.n_adrs.to_text() ++ " ADRs, "
-            ++ summary.n_benches.to_text() ++ " benchmarks."
+                ++ summary.std_ns.len().to_text() ++ " stdlib namespaces ("
+                ++ summary.total_mods.to_text() ++ " modules), "
+                ++ summary.n_keywords.to_text() ++ " lexer keywords, "
+                ++ summary.n_attrs.to_text() ++ " domain attrs, "
+                ++ summary.n_cli_cmds.to_text() ++ " CLI commands, "
+                ++ summary.n_errors.to_text() ++ " error codes, "
+                ++ summary.n_adrs.to_text() ++ " ADRs, "
+                ++ summary.n_benches.to_text() ++ " benchmarks."
         )
         0
     }

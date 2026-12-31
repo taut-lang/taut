@@ -26,14 +26,18 @@ impl EmbedAssetResolver {
         depth int,
         inout total_bytes int,
         inout out List[mir.MirEmbedBlob]
-    ) Result[int, Text] {
+    ) Result[int, Text]
+        ensures match result { Ok(n) => n >= 0, Err(_) => true }
+    {
         if depth > 32 {
             return Err("error[E0908]: `@embed(\"" ++ rel_root ++ "\")` directory nesting depth exceeded")
         }
         let entries = loader.PathUtil.sort_texts(fs.read_dir(cur_dir))
         var count = 0
         var ei = 0
-        while ei < entries.len() {
+        while ei < entries.len()
+            invariant ei >= 0 && count >= 0
+        {
             let name = entries[ei]
             if name.is_empty() || name.match("." | ".." | ".DS_Store") {
                 ei = d_inc(ei)
@@ -43,7 +47,7 @@ impl EmbedAssetResolver {
             if !loader.PathUtil.is_within_root(file_dir, child_abs) {
                 return Err(
                     "error[E0908]: `@embed(\"" ++ rel_root ++ "\")` entry `" ++ child_abs
-                    ++ "` escapes package directory `" ++ file_dir ++ "`"
+                        ++ "` escapes package directory `" ++ file_dir ++ "`"
                 )
             }
             let sub_rel = if rel_prefix.is_empty() { name } else { rel_prefix ++ "/" ++ name }
@@ -58,7 +62,7 @@ impl EmbedAssetResolver {
                     Err(e) => {
                         return Err(
                             "error[E0908]: failed to read `@embed(\"" ++ rel_root
-                            ++ "\")` entry `" ++ child_abs ++ "`: " ++ e.message()
+                                ++ "\")` entry `" ++ child_abs ++ "`: " ++ e.message()
                         )
                     }
                 }
@@ -105,13 +109,13 @@ impl EmbedAssetResolver {
                                 if !loader.PathUtil.is_within_root(file_dir, abs_dir) {
                                     return Err(
                                         "error[E0908]: `@embed(\"" ++ rel_p ++ "\")` in `" ++ file_path
-                                        ++ "` escapes package directory `" ++ file_dir ++ "`"
+                                            ++ "` escapes package directory `" ++ file_dir ++ "`"
                                     )
                                 }
                                 if !fs.is_dir(abs_dir) {
                                     return Err(
                                         "error[E0908]: `@embed(\"" ++ rel_p ++ "\")` directory in `" ++ file_path
-                                        ++ "` not found at `" ++ abs_dir ++ "`"
+                                            ++ "` not found at `" ++ abs_dir ++ "`"
                                     )
                                 }
                                 var tot_b = 0
@@ -128,13 +132,13 @@ impl EmbedAssetResolver {
                             if !loader.PathUtil.is_within_root(file_dir, abs_p) {
                                 return Err(
                                     "error[E0908]: `@embed(\"" ++ rel_p ++ "\")` in `" ++ file_path
-                                    ++ "` escapes package directory `" ++ file_dir ++ "`"
+                                        ++ "` escapes package directory `" ++ file_dir ++ "`"
                                 )
                             }
                             if !fs.is_file(abs_p) {
                                 return Err(
                                     "error[E0908]: `@embed(\"" ++ rel_p ++ "\")` in `" ++ file_path
-                                    ++ "` not found at `" ++ abs_p ++ "`"
+                                        ++ "` not found at `" ++ abs_p ++ "`"
                                 )
                             }
                             let raw_bytes = match fs.read_bytes(abs_p) {
@@ -142,14 +146,14 @@ impl EmbedAssetResolver {
                                 Err(e) => {
                                     return Err(
                                         "error[E0908]: failed to read `@embed(\"" ++ rel_p
-                                        ++ "\")` at `" ++ abs_p ++ "`: " ++ e.message()
+                                            ++ "\")` at `" ++ abs_p ++ "`: " ++ e.message()
                                     )
                                 }
                             }
                             if raw_bytes.len() > MAX_EMBED_ASSET_BYTES {
                                 return Err(
                                     "error[E0908]: `@embed(\"" ++ rel_p ++ "\")` exceeds 16 MiB limit ("
-                                    ++ text.from_int(raw_bytes.len()) ++ " bytes)"
+                                        ++ text.from_int(raw_bytes.len()) ++ " bytes)"
                                 )
                             }
                             out.push(mir.MirEmbedBlob.in_section(d.name, rel_p, raw_bytes, sec))
@@ -192,7 +196,7 @@ impl EmbedAssetResolver {
                     if dst[j].rel_path != nb.rel_path || dst[j].bytes.len() != nb.bytes.len() {
                         return Err(
                             "error[E0908]: conflicting `@embed` declarations for constant `"
-                            ++ nb.const_name ++ "` (`" ++ dst[j].rel_path ++ "` vs `" ++ nb.rel_path ++ "`)"
+                                ++ nb.const_name ++ "` (`" ++ dst[j].rel_path ++ "` vs `" ++ nb.rel_path ++ "`)"
                         )
                     }
                     found = true

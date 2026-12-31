@@ -192,7 +192,12 @@ pure fn std_shim_sync_full_src() Text {
             ++ "    pub fn join_all(self) List[int] { self.results }\n"
             ++ "    pub fn cancel_and_join(self) List[int] { self.cancelled.store(1, 2); self.results }\n"
             ++ "}\n"
+            ++ "pub record Thread { pub val int }\n"
+            ++ "impl Thread {\n"
+            ++ "    pub fn join(self) int { self.val }\n"
+            ++ "}\n"
             ++ "impl sync {\n"
+            ++ "    pub fn thread_start(f fn() int) Thread { Thread { val = f() } }\n"
             ++ "    pub fn hw_concurrency() int { 4 }\n"
             ++ "    pub fn sleep_ms(ms int) {\n"
             ++ "        if ms <= 0 { return }\n"
@@ -385,8 +390,8 @@ impl AstLowerer {
         Ok(dst)
     }
 
-    /// Lowers `ffi.with_bytes_slice(buf, f)`, `ffi.with_bytes_mut_slice(buf, f)`, and
-    /// `ffi.with_text_cstr(s, f)` inline with exact `(Ptr[u8]/MutPtr[u8], int)` bindings!
+    /// Lowers `ffi.with_bytes_slice`, `ffi.with_bytes_mut_slice`, `ffi.with_text_cstr`, and
+    /// `ffi.with_list_*_slice` / `with_list_*_mut_slice` inline with exact `(Ptr[T]/MutPtr[T], int)` bindings!
     pure fn try_lower_ffi_lexical_call(
         inout self,
         method Text,
@@ -396,19 +401,34 @@ impl AstLowerer {
         let is_bs = method == "with_bytes_slice"
         let is_bms = method == "with_bytes_mut_slice"
         let is_tc = method == "with_text_cstr"
-        if (!is_bs && !is_bms && !is_tc) || arg_exprs.len() != 2 {
+        let is_ls = method.starts_with("with_list_") && (method.ends_with("_slice") || method.ends_with("_mut_slice"))
+        let is_mut = is_bms || (is_ls && method.ends_with("_mut_slice"))
+        if (!is_bs && !is_bms && !is_tc && !is_ls) || arg_exprs.len() != 2 {
             return Ok(None)
         }
-        let data_v = if is_bms {
+        let data_v = if is_mut {
             self.ensure_place_unique(arg_exprs[0], mir_inc(depth))?
         } else {
             self.lower_expr(arg_exprs[0], mir_inc(depth))?
         }
+        let elem_nm = if !is_ls {
+            "UInt8"
+        } else if method.contains("_u64_") {
+            "UInt64"
+        } else if method.contains("_i64_") || method.contains("_int_") {
+            "Int64"
+        } else if method.contains("_f32_") {
+            "Float32"
+        } else if method.contains("_f64_") {
+            "Float64"
+        } else {
+            "UInt8"
+        }
         let p_ty = MirType {
             kind = MirTypeKind.MtPtr
-            name = if is_bms { "MutPtr" } else { "Ptr" }
+            name = if is_mut { "MutPtr" } else { "Ptr" }
             word_len = 1
-            elem_name = "UInt8"
+            elem_name = elem_nm
             err_name = ""
         }
         let ptr_v = if is_tc {
@@ -421,7 +441,14 @@ impl AstLowerer {
             self.emit_mir_intrin(MirIntrinKind.MiListDataPtr, p_ty, [data_v], false, MirCowGuard.CgNone)
         }
         let len_v = self.fresh_val(MirType.int64())
-        var l_ins = MirInst.make(len_v, if is_tc { MirOpKind.OpTextLen } else { MirOpKind.OpBytesLen }, MirType.int64())
+        let len_op = if is_tc {
+            MirOpKind.OpTextLen
+        } else if is_ls {
+            MirOpKind.OpListLen
+        } else {
+            MirOpKind.OpBytesLen
+        }
+        var l_ins = MirInst.make(len_v, len_op, MirType.int64())
         l_ins.a0 = data_v
         self.emit_inst(l_ins)
 
@@ -587,7 +614,12 @@ impl AstLowerer {
                         && (pty.kind.tag() != MirTypeKind.MtEnum.tag() || pty.name == src_ty.name))
                     || (pty.kind.is_int() && src_ty.kind.is_int())
                 if arg_compat {
-                    let call_v = self.emit_direct_call(cand_fn, [src_v])?
+                    let arg_v = if pty.kind.is_int() && src_ty.kind.is_int() {
+                        self.coerce_mir_int(src_v, pty)
+                    } else {
+                        src_v
+                    }
+                    let call_v = self.emit_direct_call(cand_fn, [arg_v])?
                     let cty = self.val_type(call_v)
                     if cty.name == "Option" {
                         return Ok(Some(call_v))

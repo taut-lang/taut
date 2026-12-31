@@ -87,8 +87,12 @@ impl AstLowerer {
                 self.lower_list_lit_expr(eid, e, depth)
             }
             syntax.ExprKind.ExIndex => {
-                self.record_bounds_vc(eid, e.span, e.id)
-                match self.try_lower_embed_index(eid, e, depth)? { Some(v) => Ok(v), None => self.lower_index_expr(eid, e, depth) }
+                if e.flag {
+                    self.lower_opt_chain_index(eid, e, depth)
+                } else {
+                    self.record_bounds_vc(eid, e.span, e.id)
+                    match self.try_lower_embed_index(eid, e, depth)? { Some(v) => Ok(v), None => self.lower_index_expr(eid, e, depth) }
+                }
             }
             syntax.ExprKind.ExSlice => {
                 self.lower_slice_expr(e, depth)
@@ -109,16 +113,16 @@ impl AstLowerer {
                 self.lower_tuple_expr(e, depth)
             }
             syntax.ExprKind.ExTupleIdx => {
-                self.lower_tuple_idx_expr(e, depth)
+                if e.flag { self.lower_opt_chain_tuple_idx(e, depth) } else { self.lower_tuple_idx_expr(e, depth) }
             }
             syntax.ExprKind.ExField => {
-                self.lower_field_expr(e, depth)
+                if e.flag { self.lower_opt_chain_field(e, depth) } else { self.lower_field_expr(e, depth) }
             }
             syntax.ExprKind.ExCall => {
                 self.lower_call_expr(eid, e, depth)
             }
             syntax.ExprKind.ExMethodCall => {
-                self.lower_method_call_expr(eid, e, depth)
+                if e.flag { self.lower_opt_chain_method(eid, e, depth) } else { self.lower_method_call_expr(eid, e, depth) }
             }
             syntax.ExprKind.ExLambda => {
                 self.lower_lambda_expr(eid, e, depth)
@@ -183,88 +187,98 @@ impl AstLowerer {
         src_ty MirType,
         dst_ty MirType
     ) Result[MirValId, Text] {
-        if !src_ty.kind.is_int() || !dst_ty.kind.is_int() {
-            return Err("`.as?` currently supports integer conversions only")
+        let src_is_float = src_ty.kind.tag() == MirTypeKind.MtFloat.tag()
+        if (!src_ty.kind.is_int() && !src_is_float) || !dst_ty.kind.is_int() {
+            return Err("`.as?` currently supports integer and float-to-integer conversions only")
         }
         let opt_ty = MirType.enum_of("Option", dst_ty.name)
-        let s_signed = src_ty.kind.is_signed_int()
-        let s_bits = src_ty.kind.int_bits()
-        let d_signed = dst_ty.kind.is_signed_int()
-        let d_bits = dst_ty.kind.int_bits()
         var ok_cond = self.emit_const_bool(true)
-        if s_signed && !d_signed {
-            let z = self.emit_const_int_typed(0, src_ty)
-            let ge0 = self.fresh_val(MirType.bool_ty())
-            var c0 = MirInst.make_int_cmp(ge0, MirOpKind.OpGe, src_ty)
-            c0.a0 = src_v
-            c0.a1 = z
-            self.emit_inst(c0)
-            ok_cond = ge0
-            if d_bits < s_bits {
+        if src_is_float {
+            let not_nan = self.fresh_val(MirType.bool_ty())
+            var c_nan = MirInst.make(not_nan, MirOpKind.OpEq, MirType.bool_ty())
+            c_nan.a0 = src_v
+            c_nan.a1 = src_v
+            self.emit_inst(c_nan)
+            ok_cond = not_nan
+        } else {
+            let s_signed = src_ty.kind.is_signed_int()
+            let s_bits = src_ty.kind.int_bits()
+            let d_signed = dst_ty.kind.is_signed_int()
+            let d_bits = dst_ty.kind.int_bits()
+            if s_signed && !d_signed {
+                let z = self.emit_const_int_typed(0, src_ty)
+                let ge0 = self.fresh_val(MirType.bool_ty())
+                var c0 = MirInst.make_int_cmp(ge0, MirOpKind.OpGe, src_ty)
+                c0.a0 = src_v
+                c0.a1 = z
+                self.emit_inst(c0)
+                ok_cond = ge0
+                if d_bits < s_bits {
+                    let hi_c = self.emit_const_int_typed(dst_ty.kind.int_max_i64(), src_ty)
+                    let le_hi = self.fresh_val(MirType.bool_ty())
+                    var c1 = MirInst.make_int_cmp(le_hi, MirOpKind.OpLe, src_ty)
+                    c1.a0 = src_v
+                    c1.a1 = hi_c
+                    self.emit_inst(c1)
+                    ok_cond = self.emit_bool_and_val(ok_cond, le_hi)
+                }
+            } else if !s_signed && !d_signed {
+                if d_bits < s_bits {
+                    let hi_c = self.emit_const_int_typed(dst_ty.kind.int_max_i64(), src_ty)
+                    let le_hi = self.fresh_val(MirType.bool_ty())
+                    var c1 = MirInst.make_int_cmp(le_hi, MirOpKind.OpLe, src_ty)
+                    c1.a0 = src_v
+                    c1.a1 = hi_c
+                    self.emit_inst(c1)
+                    ok_cond = le_hi
+                }
+            } else if !s_signed && d_signed {
+                if d_bits <= s_bits {
+                    let hi_c = self.emit_const_int_typed(dst_ty.kind.int_max_i64(), src_ty)
+                    let le_hi = self.fresh_val(MirType.bool_ty())
+                    var c1 = MirInst.make_int_cmp(le_hi, MirOpKind.OpLe, src_ty)
+                    c1.a0 = src_v
+                    c1.a1 = hi_c
+                    self.emit_inst(c1)
+                    ok_cond = le_hi
+                }
+            } else if d_bits < s_bits {
+                let lo_c = self.emit_const_int_typed(dst_ty.kind.int_min_i64(), src_ty)
                 let hi_c = self.emit_const_int_typed(dst_ty.kind.int_max_i64(), src_ty)
-                let le_hi = self.fresh_val(MirType.bool_ty())
-                var c1 = MirInst.make_int_cmp(le_hi, MirOpKind.OpLe, src_ty)
-                c1.a0 = src_v
-                c1.a1 = hi_c
-                self.emit_inst(c1)
-                ok_cond = self.emit_bool_and_val(ok_cond, le_hi)
-            }
-        } else if !s_signed && !d_signed {
-            if d_bits < s_bits {
-                let hi_c = self.emit_const_int_typed(dst_ty.kind.int_max_i64(), src_ty)
-                let le_hi = self.fresh_val(MirType.bool_ty())
-                var c1 = MirInst.make_int_cmp(le_hi, MirOpKind.OpLe, src_ty)
-                c1.a0 = src_v
-                c1.a1 = hi_c
-                self.emit_inst(c1)
-                ok_cond = le_hi
-            }
-        } else if !s_signed && d_signed {
-            if d_bits <= s_bits {
-                let hi_c = self.emit_const_int_typed(dst_ty.kind.int_max_i64(), src_ty)
-                let le_hi = self.fresh_val(MirType.bool_ty())
-                var c1 = MirInst.make_int_cmp(le_hi, MirOpKind.OpLe, src_ty)
-                c1.a0 = src_v
-                c1.a1 = hi_c
-                self.emit_inst(c1)
-                ok_cond = le_hi
-            }
-        } else if d_bits < s_bits {
-            let lo_c = self.emit_const_int_typed(dst_ty.kind.int_min_i64(), src_ty)
-            let hi_c = self.emit_const_int_typed(dst_ty.kind.int_max_i64(), src_ty)
-            let ge_lo = self.fresh_val(MirType.bool_ty())
-            var c0 = MirInst.make_int_cmp(ge_lo, MirOpKind.OpGe, src_ty)
-            c0.a0 = src_v
-            c0.a1 = lo_c
-            self.emit_inst(c0)
-            let le_hi = self.fresh_val(MirType.bool_ty())
-            var c1 = MirInst.make_int_cmp(le_hi, MirOpKind.OpLe, src_ty)
-            c1.a0 = src_v
-            c1.a1 = hi_c
-            self.emit_inst(c1)
-            ok_cond = self.emit_bool_and_val(ge_lo, le_hi)
-        }
-        // Apply nominal `@distinct` `where` bounds if `dst_ty` is a nominal type
-        let didx = self.module.find_distinct(dst_ty.name)
-        if didx >= 0 && didx < self.module.distincts.len() {
-            let dd = self.module.distincts[didx]
-            if dd.has_lo {
-                let lo_c = self.emit_const_int_typed(dd.lo, src_ty)
                 let ge_lo = self.fresh_val(MirType.bool_ty())
-                var c_lo = MirInst.make_int_cmp(ge_lo, MirOpKind.OpGe, src_ty)
-                c_lo.a0 = src_v
-                c_lo.a1 = lo_c
-                self.emit_inst(c_lo)
-                ok_cond = self.emit_bool_and_val(ok_cond, ge_lo)
-            }
-            if dd.has_hi {
-                let hi_c = self.emit_const_int_typed(dd.hi, src_ty)
+                var c0 = MirInst.make_int_cmp(ge_lo, MirOpKind.OpGe, src_ty)
+                c0.a0 = src_v
+                c0.a1 = lo_c
+                self.emit_inst(c0)
                 let le_hi = self.fresh_val(MirType.bool_ty())
-                var c_hi = MirInst.make_int_cmp(le_hi, MirOpKind.OpLe, src_ty)
-                c_hi.a0 = src_v
-                c_hi.a1 = hi_c
-                self.emit_inst(c_hi)
-                ok_cond = self.emit_bool_and_val(ok_cond, le_hi)
+                var c1 = MirInst.make_int_cmp(le_hi, MirOpKind.OpLe, src_ty)
+                c1.a0 = src_v
+                c1.a1 = hi_c
+                self.emit_inst(c1)
+                ok_cond = self.emit_bool_and_val(ge_lo, le_hi)
+            }
+            // Apply nominal `@distinct` `where` bounds if `dst_ty` is a nominal type
+            let didx = self.module.find_distinct(dst_ty.name)
+            if didx >= 0 && didx < self.module.distincts.len() {
+                let dd = self.module.distincts[didx]
+                if dd.has_lo {
+                    let lo_c = self.emit_const_int_typed(dd.lo, src_ty)
+                    let ge_lo = self.fresh_val(MirType.bool_ty())
+                    var c_lo = MirInst.make_int_cmp(ge_lo, MirOpKind.OpGe, src_ty)
+                    c_lo.a0 = src_v
+                    c_lo.a1 = lo_c
+                    self.emit_inst(c_lo)
+                    ok_cond = self.emit_bool_and_val(ok_cond, ge_lo)
+                }
+                if dd.has_hi {
+                    let hi_c = self.emit_const_int_typed(dd.hi, src_ty)
+                    let le_hi = self.fresh_val(MirType.bool_ty())
+                    var c_hi = MirInst.make_int_cmp(le_hi, MirOpKind.OpLe, src_ty)
+                    c_hi.a0 = src_v
+                    c_hi.a1 = hi_c
+                    self.emit_inst(c_hi)
+                    ok_cond = self.emit_bool_and_val(ok_cond, le_hi)
+                }
             }
         }
         let ok_bb = self.fresh_block("tcast_some")
@@ -784,8 +798,8 @@ impl AstLowerer {
             }
             if cname.match(
                 "len" | "list_filled" | "byte_at" | "panic" | "unreachable" | "tg_host_unsupported"
-                | "buf_new" | "buf_push_byte" | "buf_push_str" | "buf_push_int" | "buf_finish"
-                | "block_on" | "yield_val" | "is_prime" | "print" | "println"
+                    | "buf_new" | "buf_push_byte" | "buf_push_str" | "buf_push_int" | "buf_finish"
+                    | "block_on" | "yield_val" | "is_prime" | "print" | "println"
             ) {
                 let arg_vals = self.lower_expr_list(e.args, depth)?
                 if cname == "len" && arg_vals.len() == 1 {
@@ -1036,6 +1050,10 @@ impl AstLowerer {
                         Some(mv) => { return Ok(mv) }
                         None => {}
                     }
+                    match self.try_lower_std_mem_qual_call(eff_qual, ln.text, e.text, e.args, depth)? {
+                        Some(mv) => { return Ok(mv) }
+                        None => {}
+                    }
                     if eff_qual == "testing" && (e.text == "assert_eq" || e.text == "assert_ne") && e.args.len() == 3 {
                         let t_args = self.lower_expr_list(e.args, depth)?
                         if t_args.len() >= 3 {
@@ -1055,6 +1073,8 @@ impl AstLowerer {
                         static_name0
                     } else if !canon_mod.is_empty() && canon_mod != ln.text {
                         self.find_method_func(canon_mod, e.text, 0)?
+                    } else if ln.text == "types" || canon_mod == "types" {
+                        self.find_method_func("core", e.text, 0)?
                     } else {
                         ""
                     }
@@ -1068,7 +1088,8 @@ impl AstLowerer {
                             None,
                             depth
                         )?
-                        let sv_res = self.emit_direct_call(static_name, sargs)?; return Ok(self.refine_map_new_val(static_name, ln.type_args, sv_res))
+                        let sv_res = self.emit_direct_call(static_name, sargs)?
+                        return Ok(self.refine_map_new_val(static_name, ln.type_args, sv_res))
                     }
                     let is_mod_qual = self.is_import_alias(ln.text) || mir_is_builtin_std_qual(ln.text)
                     if is_mod_qual && self.module.find_func(e.text) >= 0 {
@@ -1094,7 +1115,7 @@ impl AstLowerer {
                         && self.find_const(ln.text) < 0 && self.module.find_func(e.text) >= 0 {
                         return Err(
                             "MIR lower fail-closed: unbound module qualifier `" ++ ln.text
-                            ++ "` in call `" ++ ln.text ++ "." ++ e.text ++ "`"
+                                ++ "` in call `" ++ ln.text ++ "." ++ e.text ++ "`"
                         )
                     }
                     let arg_vals = self.lower_expr_list(e.args, depth)?
@@ -1167,7 +1188,8 @@ impl AstLowerer {
                                 None,
                                 depth
                             )?
-                            let sv_q = self.emit_direct_call(static_name_q, sargs_q)?; return Ok(self.refine_map_new_val(static_name_q, ln.type_args, sv_q))
+                            let sv_q = self.emit_direct_call(static_name_q, sargs_q)?
+                            return Ok(self.refine_map_new_val(static_name_q, ln.type_args, sv_q))
                         }
                         let arg_vals_q = self.lower_expr_list(e.args, depth)?
                         let bv_q = self.try_lower_builtin_static(ln.text, e.text, arg_vals_q, depth)?
@@ -1198,9 +1220,9 @@ impl AstLowerer {
             return Ok(self.emit_ghost_erased_val())
         }
         let is_cow_container_place = (place_ty.kind.tag() == MirTypeKind.MtList.tag()
-            && e.text.match("push" | "pop" | "set" | "clear"))
+                && e.text.match("push" | "pop" | "set" | "clear"))
             || (place_ty.kind.tag() == MirTypeKind.MtBytes.tag() && place_ty.name != "TextBuilder"
-            && (mir_is_mutating_bytes_method(e.text) || e.text.match("store_v128" | "store_u8x16")))
+                && (mir_is_mutating_bytes_method(e.text) || e.text.match("store_v128" | "store_u8x16")))
         if is_cow_container_place {
             let arg_vals = self.lower_expr_list(e.args, depth)?
             let u_recv = self.ensure_place_unique(e.lhs, mir_inc(depth))?
@@ -1211,7 +1233,7 @@ impl AstLowerer {
         }
         if (place_ty.is_v128() && e.text != "set_lane")
             || ((place_ty.kind.tag() == MirTypeKind.MtBytes.tag() || place_ty.kind.tag() == MirTypeKind.MtText.tag())
-            && e.text.match("cmpeq_mask16" | "cmplt_mask16" | "cmpgt_mask16")) {
+                && e.text.match("cmpeq_mask16" | "cmplt_mask16" | "cmpgt_mask16")) {
             let s_recv = self.lower_expr(e.lhs, mir_inc(depth))?
             let s_args = self.lower_expr_list(e.args, depth)?
             let sv = self.try_lower_simd_method(eid, s_recv, e.text, s_args, MirCowGuard.CgNone)?
@@ -1242,6 +1264,16 @@ impl AstLowerer {
             }
         }
         let recv = self.lower_expr(e.lhs, mir_inc(depth))?
+        self.lower_instance_method_on_val(eid, recv, e, depth)
+    }
+
+    pure fn lower_instance_method_on_val(
+        inout self,
+        eid syntax.ExprId,
+        recv MirValId,
+        e syntax.ExprNode,
+        depth int
+    ) Result[MirValId, Text] {
         let rty = self.val_type(recv)
         if self.is_ghost_record_name(rty.name) {
             return Ok(self.emit_ghost_erased_val())
@@ -1252,7 +1284,7 @@ impl AstLowerer {
         }
         let is_cow_rval = (rty.kind.tag() == MirTypeKind.MtList.tag() && e.text.match("push" | "pop" | "set" | "clear"))
             || (rty.kind.tag() == MirTypeKind.MtBytes.tag() && rty.name != "TextBuilder"
-            && mir_is_mutating_bytes_method(e.text))
+                && mir_is_mutating_bytes_method(e.text))
         if is_cow_rval {
             let arg_vals = self.lower_expr_list(e.args, depth)?
             let tmp_lid = self.cur_fn.add_local_ext("__cow_mval_" ++ text.from_int(recv.raw()), rty, true, false)

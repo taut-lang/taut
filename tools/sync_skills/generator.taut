@@ -397,7 +397,7 @@ impl SkillGenerator {
             var errs List[Text] = []
             errs.push(
                 "`" ++ OUT_REL_PATH ++ "` has drifted from `skills/*/SKILL.md` "
-                ++ "(run `tools/sync_skills` to regenerate)"
+                    ++ "(run `tools/sync_skills` to regenerate)"
             )
             return errs
         }

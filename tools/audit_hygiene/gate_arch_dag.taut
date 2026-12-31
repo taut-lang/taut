@@ -200,7 +200,7 @@ impl ArchDagGate {
                 if !ArchDagGate.is_valid_dag_prefix(from_p) || !ArchDagGate.is_valid_dag_prefix(to_p) {
                     errors.push(
                         "[H24:arch-dag] arch_dag.txt:" ++ lineno.to_text()
-                        ++ ": invalid module prefix in `" ++ from_p ++ " -> " ++ to_p ++ "`"
+                            ++ ": invalid module prefix in `" ++ from_p ++ " -> " ++ to_p ++ "`"
                     )
                     return None
                 }
@@ -504,8 +504,8 @@ impl ArchDagGate {
                                 let w = witness.get(wkey) ?? EdgeWitness.new(u, 1, v)
                                 errors.push(
                                     "[H24:arch-dag] " ++ w.rel ++ ":" ++ w.line.to_text()
-                                    ++ ": import cycle detected: " ++ chain
-                                    ++ " (offending `import " ++ w.target ++ "` violates `forbid_cycles`)"
+                                        ++ ": import cycle detected: " ++ chain
+                                        ++ " (offending `import " ++ w.target ++ "` violates `forbid_cycles`)"
                                 )
                             }
                         } else if sv == 0 {
@@ -606,9 +606,9 @@ impl ArchDagGate {
                 if ArchDagGate.prefix_matches_pre(imp_norm, rule.to_norm, rule.to_dot) {
                     errors.push(
                         "[H24:arch-dag] " ++ rel ++ ":" ++ imp.line.to_text()
-                        ++ ": forbidden dependency `" ++ pkg ++ "` -> `" ++ imp.target
-                        ++ "` (violates `forbid " ++ rule.from_prefix ++ " -> " ++ rule.to_prefix
-                        ++ "`: " ++ rule.reason ++ ")"
+                            ++ ": forbidden dependency `" ++ pkg ++ "` -> `" ++ imp.target
+                            ++ "` (violates `forbid " ++ rule.from_prefix ++ " -> " ++ rule.to_prefix
+                            ++ "`: " ++ rule.reason ++ ")"
                     )
                 }
                 ai += 1

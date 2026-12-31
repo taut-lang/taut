@@ -116,7 +116,9 @@ impl KbcEmitter {
         let is_wasi = kbc_target_is_wasi(target_triple)
         let has_os = m.uses_os_abi() || is_wasi
         let rt_extra = KbcRtSyms.extra_helper_count(user_save, user_argc, user_argv)
-        let os_rt = KbcOsSyms.allocate(user_nf + rt_extra, mir_inc(rt.cli_args_blob), target_triple, rt.cli_args_blob)
+        var os_rt = KbcOsSyms.allocate(user_nf + rt_extra, mir_inc(rt.cli_args_blob), target_triple, rt.cli_args_blob)
+        rt.bind_user_libc_externs(m, is_wasi)
+        os_rt.bind_user_os_externs(m, is_wasi)
 
         // Build only the small fixed runtime/OS helper tail first so `total_nf` is exact without buffering user fns.
         var helper_fbs List[KbcFnBuf] = []
@@ -477,7 +479,10 @@ pub pure fn kbc_build_simd_ext_probe(level int) Result[Bytes, Text]
     }
     var kbc = Bytes.with_capacity(256)
     let magic = b"KBC"
-    kbc.push(magic[0]); kbc.push(magic[1]); kbc.push(magic[2]); kbc.push(0u8)
+    kbc.push(magic[0])
+    kbc.push(magic[1])
+    kbc.push(magic[2])
+    kbc.push(0u8)
     discard kbc_push_u32_le_checked(kbc, KBC_VERSION_VAL, "probe version")?
     discard kbc_push_u32_le_checked(kbc, KBC_FLAG_EXT_META, "probe flags")?
     discard kbc_push_u32_le_checked(kbc, 1, "probe fn_count")?
@@ -577,7 +582,8 @@ pure fn mir_try_opt_one_outer_v128_loop(inout f MirFunc, hdr_bi int, preds List[
     while vi0 < bn {
         let ins0 = bblk.insts[vi0]
         if ins0.op.tag() == MirOpKind.OpIntrin.tag() && ins0.ty.is_v128() {
-            has_v128_work = true; break
+            has_v128_work = true
+            break
         }
         vi0 = mir_inc(vi0)
     }
@@ -707,8 +713,11 @@ pure fn mir_try_opt_one_outer_v128_loop(inout f MirFunc, hdr_bi int, preds List[
                                 if lok && (cand_top_lid < 0 || (cand_top_lid == lid && cand_vec.raw() == lvec.raw())) {
                                     cand_top_lid = lid
                                     cand_vec = lvec
-                                    cand_sel.push(s_ii); cand_st.push(ii); cand_ld.push(t_ii)
-                                    cand_lane.push(lane); cand_tmp.push(tlid)
+                                    cand_sel.push(s_ii)
+                                    cand_st.push(ii)
+                                    cand_ld.push(t_ii)
+                                    cand_lane.push(lane)
+                                    cand_tmp.push(tlid)
                                 }
                             }
                         }
@@ -739,7 +748,8 @@ pure fn mir_try_opt_one_outer_v128_loop(inout f MirFunc, hdr_bi int, preds List[
                 let cins = f.blocks[bi_c].insts[ci]
                 if cins.op.uses_local_slot() && cins.local_id.raw() == cand_top_lid {
                     if cins.op.tag() == MirOpKind.OpLocalAddr.tag() || bi_c == hdr_bi {
-                        top_clean = false; break
+                        top_clean = false
+                        break
                     }
                 }
                 ci = mir_inc(ci)
@@ -798,11 +808,13 @@ pure fn mir_try_opt_one_outer_v128_loop(inout f MirFunc, hdr_bi int, preds List[
                 if ins.dst.is_some() && ins.dst.raw() < orig_cap && need_inv[ins.dst.raw()] {
                     if ins.a0.is_some() && ins.a0.raw() < def_b.len() && def_b[ins.a0.raw()] == body_bi
                         && ins.a0.raw() < orig_cap && !need_inv[ins.a0.raw()] {
-                        need_inv[ins.a0.raw()] = true; chg = true
+                        need_inv[ins.a0.raw()] = true
+                        chg = true
                     }
                     if ins.a1.is_some() && ins.a1.raw() < def_b.len() && def_b[ins.a1.raw()] == body_bi
                         && ins.a1.raw() < orig_cap && !need_inv[ins.a1.raw()] {
-                        need_inv[ins.a1.raw()] = true; chg = true
+                        need_inv[ins.a1.raw()] = true
+                        chg = true
                     }
                 }
                 ii = mir_inc(ii)

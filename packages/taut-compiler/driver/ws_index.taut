@@ -2,7 +2,10 @@
 // O(1) indexed symbol, private-rename, and per-declaration local-binding tables for
 // AST/token-aware package bundling (`workspace_cmd.taut`, `pkg_kbc_cache.taut`).
 
+import std.os.fs
+import std.text
 import taut_compiler.loader
+import taut_compiler.mir
 import taut_compiler.syntax
 import taut_verify_pure
 
@@ -114,7 +117,7 @@ impl WsSymTable {
             let si = buk[i]
             if si >= 0 && si < self.syms.len() {
                 let s = self.syms[si]
-                if s.mod_key != cur_mod && !s.is_pub && s.reexport_from.is_empty() {
+                if s.mod_key != cur_mod && !ws_sym_visible_from(s, cur_mod) && s.reexport_from.is_empty() {
                     return s.mod_key
                 }
             }
@@ -158,7 +161,8 @@ impl WsSymTable {
         entry_mod_key Text,
         mod_key Text,
         sym_name Text,
-        is_pub bool
+        is_pub bool,
+        is_pub_pkg bool
     ) Result[bool, Text] {
         if sym_name.is_empty() || sym_name == "main" {
             return Ok(true)
@@ -166,17 +170,19 @@ impl WsSymTable {
         let other_idx = self.find_sym_other_mod_idx(mod_key, sym_name)
         if other_idx >= 0 && other_idx < self.syms.len() {
             let other = self.syms[other_idx]
-            if other.is_pub && is_pub && (other.mod_key == entry_mod_key || mod_key == entry_mod_key) {
+            let vis_a = other.is_pub || (other.is_pub_pkg && ws_same_pkg_root(other.mod_key, mod_key))
+            let vis_b = is_pub || (is_pub_pkg && ws_same_pkg_root(other.mod_key, mod_key))
+            if vis_a && vis_b && (other.mod_key == entry_mod_key || mod_key == entry_mod_key) {
                 return Err(
                     "error[E0104]: ambiguous top-level symbol `" ++ sym_name
-                    ++ "` declared in both `" ++ other.mod_key ++ "` and `" ++ mod_key
-                    ++ "` cannot be soundly flattened"
+                        ++ "` declared in both `" ++ other.mod_key ++ "` and `" ++ mod_key
+                        ++ "` cannot be soundly flattened"
                 )
             }
-            if !other.is_pub || (other.is_pub && is_pub) {
+            if !vis_a || (vis_a && vis_b) {
                 self.add_priv_rename(other.mod_key, sym_name)
             }
-            if !is_pub || (other.is_pub && is_pub) {
+            if !vis_b || (vis_a && vis_b) {
                 self.add_priv_rename(mod_key, sym_name)
             }
         }
@@ -184,7 +190,7 @@ impl WsSymTable {
         if existing < 0 || existing >= self.syms.len() {
             let sidx = self.syms.len()
             self.syms.push(ModSymEntry {
-                    mod_key = mod_key, sym_name = sym_name, is_pub = is_pub, reexport_from = ""
+                    mod_key = mod_key, sym_name = sym_name, is_pub = is_pub, is_pub_pkg = is_pub_pkg, reexport_from = ""
             })
             self.mod_sym_idx.insert_if_absent(mod_key, sym_name, sidx)
             let bidx = self.sym_name_idx.get(sym_name)
@@ -203,9 +209,13 @@ impl WsSymTable {
                     self.has_multi_priv_mods = true
                 }
             }
-        } else if is_pub && !self.syms[existing].is_pub {
+        } else if (is_pub && !self.syms[existing].is_pub) || (is_pub_pkg && !self.syms[existing].is_pub_pkg) {
             self.syms[existing] = ModSymEntry {
-                mod_key = mod_key, sym_name = sym_name, is_pub = true, reexport_from = ""
+                mod_key = mod_key
+                sym_name = sym_name
+                is_pub = self.syms[existing].is_pub || is_pub
+                is_pub_pkg = self.syms[existing].is_pub_pkg || is_pub_pkg
+                reexport_from = ""
             }
         }
         Ok(true)
@@ -221,7 +231,7 @@ impl WsSymTable {
         }
         let sidx = self.syms.len()
         self.syms.push(ModSymEntry {
-                mod_key = dst_mod, sym_name = sym_name, is_pub = true, reexport_from = origin_mod
+                mod_key = dst_mod, sym_name = sym_name, is_pub = true, is_pub_pkg = false, reexport_from = origin_mod
         })
         self.mod_sym_idx.insert_if_absent(dst_mod, sym_name, sidx)
         let bidx = self.sym_name_idx.get(sym_name)
@@ -324,6 +334,7 @@ impl WsSymTable {
             if did > 0 && did <= arena.decls.len() {
                 let d = arena.decls[did - 1]
                 let is_pub = d.vis.tag() == syntax.VisKind.VisPub.tag()
+                let is_pub_pkg = d.vis.tag() == syntax.VisKind.VisPubPkg.tag()
                 let dk = d.kind.tag()
                 if dk == syntax.DeclKind.DkFn.tag()
                     || dk == syntax.DeclKind.DkRecord.tag()
@@ -333,7 +344,7 @@ impl WsSymTable {
                     || dk == syntax.DeclKind.DkConst.tag()
                     || dk == syntax.DeclKind.DkStaticVar.tag()
                     || dk == syntax.DeclKind.DkMacro.tag() {
-                    discard self.push_sym_checked(entry_mod_key, mod_key, d.name, is_pub)?
+                    discard self.push_sym_checked(entry_mod_key, mod_key, d.name, is_pub, is_pub_pkg)?
                 } else if dk == syntax.DeclKind.DkExtern.tag() {
                     var mi = 0
                     while mi < d.methods.len() {
@@ -341,7 +352,8 @@ impl WsSymTable {
                         if mdid > 0 && mdid <= arena.decls.len() {
                             let md = arena.decls[mdid - 1]
                             let m_pub = md.vis.tag() == syntax.VisKind.VisPub.tag()
-                            discard self.push_sym_checked(entry_mod_key, mod_key, md.name, m_pub)?
+                            let m_pub_pkg = md.vis.tag() == syntax.VisKind.VisPubPkg.tag()
+                            discard self.push_sym_checked(entry_mod_key, mod_key, md.name, m_pub, m_pub_pkg)?
                         }
                         mi = d_inc(mi)
                     }
@@ -460,7 +472,7 @@ impl WsDeclLocalsIndex {
             let st = arena.stmts[si]
             let sk = st.kind.tag()
             if (sk == syntax.StmtKind.StLet.tag() || sk == syntax.StmtKind.StVar.tag()
-                || sk == syntax.StmtKind.StFor.tag()) && !st.name.is_empty() {
+                    || sk == syntax.StmtKind.StFor.tag()) && !st.name.is_empty() {
                 let slot = WsDeclLocalsIndex.find_slot(starts, ends, st.span.start.raw())
                 if slot >= 0 && slot < locals.len() {
                     locals[slot].insert_if_absent(st.name, 1)
@@ -569,7 +581,7 @@ pure fn collect_file_bound_names_index(arena syntax.AstArena, prog syntax.Progra
         let st = arena.stmts[si]
         let sk = st.kind.tag()
         if (sk == syntax.StmtKind.StLet.tag() || sk == syntax.StmtKind.StVar.tag()
-            || sk == syntax.StmtKind.StFor.tag()) && !st.name.is_empty() {
+                || sk == syntax.StmtKind.StFor.tag()) && !st.name.is_empty() {
             idx.insert_if_absent(st.name, 1)
         }
         si = d_inc(si)
@@ -640,26 +652,42 @@ pure fn extract_fstr_interpolation_spans_with_offsets(raw Text) List[(int, Text)
         invariant i >= 0
     {
         let ch = raw.byte_at(i)
-        if ch == b'\\' && d_inc(i) < end_lim { i = d_add(i, 2); continue }
+        if ch == b'\\' && d_inc(i) < end_lim {
+            i = d_add(i, 2)
+            continue
+        }
         if ch == b'{' {
-            if d_inc(i) < end_lim && raw.byte_at(d_inc(i)) == b'{' { i = d_add(i, 2); continue }
+            if d_inc(i) < end_lim && raw.byte_at(d_inc(i)) == b'{' {
+                i = d_add(i, 2)
+                continue
+            }
             let expr_start = d_inc(i)
-            var j = expr_start; var depth = 1; var in_str = false; var str_esc = false
+            var j = expr_start
+            var depth = 1
+            var in_str = false
+            var str_esc = false
             while j < end_lim && depth > 0 {
                 let cb = raw.byte_at(j)
                 if in_str {
                     if str_esc { str_esc = false } else if cb == b'\\' { str_esc = true } else if cb == b'"' { in_str = false }
                 } else {
                     if cb == b'"' { in_str = true } else if cb == b'{' { depth = d_inc(depth) } else if cb == b'}' {
-                        depth = d_dec(depth); if depth == 0 { break }
+                        depth = d_dec(depth)
+                        if depth == 0 { break }
                     }
                 }
                 j = d_inc(j)
             }
-            if depth == 0 && j >= expr_start { out.push((expr_start, raw[expr_start..j])); i = d_inc(j) } else { break }
+            if depth == 0 && j >= expr_start {
+                out.push((expr_start, raw[expr_start..j]))
+                i = d_inc(j)
+            } else { break }
             continue
         }
-        if ch == b'}' && d_inc(i) < end_lim && raw.byte_at(d_inc(i)) == b'}' { i = d_add(i, 2); continue }
+        if ch == b'}' && d_inc(i) < end_lim && raw.byte_at(d_inc(i)) == b'}' {
+            i = d_add(i, 2)
+            continue
+        }
         i = d_inc(i)
     }
     out
@@ -678,16 +706,26 @@ pure fn check_fstr_interp_tokens_indexed(
     prog syntax.ProgramNode,
     tstart int,
     inout cuts List[WsByteEdit]
-) Result[bool, Text] {
+) Result[bool, Text]
+    ensures match result { Ok(_) => true, Err(_) => interp_src.len() > 0 }
+{
+    if interp_src.len() == 0 {
+        return Ok(true)
+    }
     let itoks = match syntax.Lexer.tokenize(interp_src) {
         Ok(ts) => ts
         Err(se) => { return Err("error[E0104]: malformed f-string interpolation in `" ++ fpath ++ "`: " ++ se.message) }
     }
     var prev_dot = false
     var i = 0
-    while i < itoks.len() {
+    while i < itoks.len()
+        invariant i >= 0
+    {
         let t = itoks[i]
-        if ws_is_trivia_tok(t) { i = d_inc(i); continue }
+        if ws_is_trivia_tok(t) {
+            i = d_inc(i)
+            continue
+        }
         if !prev_dot && t.is_kind(syntax.TokKind.Ident) {
             let target_mod = ws_find_qual_target(qts, t.text)
             if !target_mod.is_empty() {
@@ -704,7 +742,7 @@ pure fn check_fstr_interp_tokens_indexed(
                     if !is_contig_dot || mi < 0 || mi >= itoks.len() {
                         return Err(
                             "error[E0104]: f-string interpolation referencing inlined module qualifier `"
-                            ++ t.text ++ ".` in `" ++ fpath ++ "` cannot be soundly flattened"
+                                ++ t.text ++ ".` in `" ++ fpath ++ "` cannot be soundly flattened"
                         )
                     }
                     let mem_name = itoks[mi].text
@@ -712,13 +750,13 @@ pure fn check_fstr_interp_tokens_indexed(
                     if sym_idx < 0 || sym_idx >= sym_tbl.syms.len() {
                         return Err(
                             "error[E0104]: unresolved cross-package symbol `"
-                            ++ t.text ++ "." ++ mem_name ++ "` in `" ++ target_mod ++ "` (referenced from `" ++ fpath ++ "`)"
+                                ++ t.text ++ "." ++ mem_name ++ "` in `" ++ target_mod ++ "` (referenced from `" ++ fpath ++ "`)"
                         )
                     }
-                    if target_mod != cur_mod && !sym_tbl.syms[sym_idx].is_pub {
+                    if !ws_sym_visible_from(sym_tbl.syms[sym_idx], cur_mod) {
                         return Err(
                             "error[E0104]: cross-package access `"
-                            ++ t.text ++ "." ++ mem_name ++ "` references private symbol in `" ++ target_mod ++ "` (from `" ++ fpath ++ "`)"
+                                ++ t.text ++ "." ++ mem_name ++ "` references private symbol in `" ++ target_mod ++ "` (from `" ++ fpath ++ "`)"
                         )
                     }
                     let orig_mod = if sym_tbl.syms[sym_idx].reexport_from.is_empty() { target_mod } else { sym_tbl.syms[sym_idx].reexport_from }
@@ -727,7 +765,7 @@ pure fn check_fstr_interp_tokens_indexed(
                     if dlocals.has_local_at(arena, prog, tstart, eff_mem) {
                         return Err(
                             "error[E0104]: rewriting `" ++ t.text ++ "." ++ mem_name
-                            ++ "` would be captured by local binding `" ++ eff_mem ++ "` in `" ++ fpath ++ "`"
+                                ++ "` would be captured by local binding `" ++ eff_mem ++ "` in `" ++ fpath ++ "`"
                         )
                     }
                     if target_renamed.is_empty() {
@@ -744,7 +782,7 @@ pure fn check_fstr_interp_tokens_indexed(
             if !fpriv.is_empty() && !dlocals.has_local_at(arena, prog, tstart, t.text) {
                 return Err(
                     "error[E0104]: f-string interpolation in `" ++ fpath
-                    ++ "` references private symbol `" ++ t.text ++ "` from `" ++ fpriv ++ "`"
+                        ++ "` references private symbol `" ++ t.text ++ "` from `" ++ fpriv ++ "`"
                 )
             }
         }
@@ -752,4 +790,264 @@ pure fn check_fstr_interp_tokens_indexed(
         i = d_inc(i)
     }
     Ok(true)
+}
+
+/// Returns `true` iff `src` declares a top-level `fn main(...)`.
+pure fn ws_src_has_top_level_main(src Text) bool {
+    if !src.contains("fn main") {
+        return false
+    }
+    let parsed = syntax.Parser.parse_source_with_recovery(src)
+    var di = 0
+    while di < parsed.program.decls.len() {
+        let did = parsed.program.decls[di].raw()
+        if did > 0 && did <= parsed.arena.decls.len() {
+            let d = parsed.arena.decls[did - 1]
+            if d.kind.tag() == syntax.DeclKind.DkFn.tag() && d.name == "main" {
+                return true
+            }
+        }
+        di = d_inc(di)
+    }
+    false
+}
+
+/// Returns `true` iff `pdir` contains at least one non-test sibling `.taut` file (other than `entry_fname`)
+/// that does NOT declare top-level `fn main` (distinguishes D-26 multi-file binaries from independent
+/// benchmark/example directories where every file has its own `fn main`).
+pub fn ws_dir_has_d26_non_main_siblings(pdir Text, entry_fname Text) bool
+    ensures pdir.len() == 0 => !result
+{
+    if pdir.len() == 0 {
+        return false
+    }
+    if !fs.is_dir(pdir) {
+        return false
+    }
+    let ents = fs.read_dir(pdir)
+    var i = 0
+    while i < ents.len()
+        invariant i >= 0
+    {
+        let nm = ents[i]
+        if nm != entry_fname && nm != "main.taut" && nm.ends_with(".taut") && !nm.ends_with("_test.taut") {
+            let fp = loader.PathUtil.join(pdir, nm)
+            if fs.is_file(fp) {
+                match fs.read(fp) {
+                    Ok(s) => {
+                        if !ws_src_has_top_level_main(s) {
+                            return true
+                        }
+                    }
+                    Err(_) => {}
+                }
+            }
+        }
+        i = d_inc(i)
+    }
+    false
+}
+
+/// Returns `true` iff any D-26 sibling file in `pdir` imports a non-`std.*` package resolved by an enclosing `taut.toml`.
+pub fn ws_dir_uses_enclosing_manifest(pdir Text, entry_fname Text) bool
+    ensures pdir.len() == 0 => !result
+{
+    if pdir.len() == 0 {
+        return false
+    }
+    if !fs.is_dir(pdir) {
+        return false
+    }
+    let has_anc = match loader.ManifestParser.find_enclosing_package_manifest(pdir) {
+        Ok(Some(_)) => true
+        Ok(None) | Err(_) => match loader.ManifestParser.find_enclosing_workspace_manifest(pdir) {
+            Ok(Some(_)) => true
+            Ok(None) | Err(_) => false
+        }
+    }
+    if !has_anc {
+        return false
+    }
+    let ents = fs.read_dir(pdir)
+    var i = 0
+    while i < ents.len()
+        invariant i >= 0
+    {
+        let nm = ents[i]
+        if nm.ends_with(".taut") && (nm == entry_fname || !nm.ends_with("_test.taut")) {
+            let fp = loader.PathUtil.join(pdir, nm)
+            if fs.is_file(fp) {
+                match fs.read(fp) {
+                    Ok(s) => {
+                        let parsed = syntax.Parser.parse_source_with_recovery(s)
+                        let imps = loader.ImportNormalizer.extract_imports(parsed.arena, parsed.program)
+                        var ii = 0
+                        while ii < imps.len() {
+                            let mk = imps[ii].module_key
+                            if !mk.is_empty() && !mk.starts_with("std.") && mk != "std"
+                                && !mk.starts_with("./") && !mk.starts_with("../") && !mk.ends_with(".taut") {
+                                return true
+                            }
+                            ii = d_inc(ii)
+                        }
+                    }
+                    Err(_) => {}
+                }
+            }
+        }
+        i = d_inc(i)
+    }
+    false
+}
+
+/// Bundles a standalone D-26 multi-file directory (`main.taut` + non-test sibling `.taut` files,
+/// or a single `*_test.taut` + non-test siblings) whose imports are strictly `std.*`, without
+/// pulling in an unrelated enclosing manifest's compiler/git dependencies.
+pub fn ws_bundle_standalone_d26_dir(
+    pdir Text,
+    entry_path Text,
+    include_tests bool
+) Result[BundledPackage, Text]
+    ensures match result { Ok(bp) => bp.files_bundled >= 1, Err(_) => true }
+{
+    let norm_entry = loader.PathUtil.normalize(entry_path)
+    let entry_fname = loader.PathUtil.file_name(norm_entry)
+    let pol_errs = loader.ManifestParser.check_file_enclosing_policies_path(norm_entry)
+    if pol_errs.len() > 0 {
+        return Err(pol_errs[0].display())
+    }
+    var file_paths List[Text] = []
+    let types_p = loader.PathUtil.join(pdir, "types.taut")
+    if entry_fname != "types.taut" && fs.is_file(types_p) {
+        file_paths.push(loader.PathUtil.normalize(types_p))
+    }
+    let ents = loader.PathUtil.sort_texts(fs.read_dir(pdir))
+    var ei = 0
+    while ei < ents.len()
+        invariant ei >= 0
+    {
+        let nm = ents[ei]
+        if nm.ends_with(".taut") && nm != entry_fname && nm != "types.taut"
+            && (!nm.ends_with("_test.taut") || (include_tests && !entry_fname.ends_with("_test.taut"))) {
+            let fp = loader.PathUtil.normalize(loader.PathUtil.join(pdir, nm))
+            if fs.is_file(fp) {
+                file_paths.push(fp)
+            }
+        }
+        ei = d_inc(ei)
+    }
+    file_paths.push(norm_entry)
+
+    var seen_imports List[Text] = []
+    var stripped_bodies List[Text] = []
+    var all_embeds List[mir.MirEmbedBlob] = []
+    var all_c_srcs List[Text] = []
+    var all_link_libs List[Text] = []
+    var all_link_fws List[Text] = []
+    var fi = 0
+    while fi < file_paths.len()
+        invariant fi >= 0
+    {
+        let fp = file_paths[fi]
+        let fsrc = match fs.read(fp) {
+            Ok(s) => s
+            Err(e) => { return Err("failed to read `" ++ fp ++ "`: " ++ e.message()) }
+        }
+        let parsed = syntax.Parser.parse_source_with_recovery(fsrc)
+        let fembeds = EmbedAssetResolver.collect_from_file(fp, parsed.arena, parsed.program)?
+        discard EmbedAssetResolver.merge_unique(all_embeds, fembeds)?
+        ws_collect_ffi_build_attrs(fp, parsed.arena, parsed.program, all_c_srcs, all_link_libs, all_link_fws)
+        let imps = loader.ImportNormalizer.extract_imports(parsed.arena, parsed.program)
+        var ii = 0
+        while ii < imps.len() {
+            let imp = imps[ii]
+            let mk = imp.module_key
+            if !mk.is_empty() && !mk.starts_with("./") && !mk.starts_with("../") && !mk.ends_with(".taut") {
+                let imp_stmt = if !imp.raw_path.is_empty() && (imp.raw_path.contains("{") || imp.raw_path.contains(".*")) {
+                    "import " ++ imp.raw_path
+                } else if !imp.alias.is_empty() {
+                    "import " ++ mk ++ " as " ++ imp.alias
+                } else {
+                    "import " ++ mk
+                }
+                if !ws_text_list_has(seen_imports, imp_stmt) {
+                    seen_imports.push(imp_stmt)
+                }
+            }
+            ii = d_inc(ii)
+        }
+        var cuts List[WsByteEdit] = []
+        let strip_main = !ws_same_file_path(fp, norm_entry)
+        var di = 0
+        while di < parsed.program.decls.len() {
+            let did = parsed.program.decls[di].raw()
+            if did > 0 && did <= parsed.arena.decls.len() {
+                let d = parsed.arena.decls[did - 1]
+                let is_imp = d.kind.tag() == syntax.DeclKind.DkImport.tag()
+                let is_non_entry_main = strip_main && d.kind.tag() == syntax.DeclKind.DkFn.tag() && d.name == "main"
+                if is_imp || is_non_entry_main {
+                    let s0 = d.span.start.raw()
+                    let e0 = d.span.end.raw()
+                    if s0 >= 0 && e0 >= s0 && e0 <= fsrc.len() {
+                        cuts.push(WsByteEdit { start = s0, end = e0, repl = ws_keep_newlines(fsrc[s0..e0]) })
+                    }
+                }
+            }
+            di = d_inc(di)
+        }
+        stripped_bodies.push(ws_apply_byte_edits(fsrc, cuts))
+        fi = d_inc(fi)
+    }
+
+    let b = text.TextBuilder.new()
+    var cur_line = 0
+    var cur_byte = 0
+    var si = 0
+    while si < seen_imports.len() {
+        b.push_line(seen_imports[si])
+        cur_line = d_inc(cur_line)
+        cur_byte = d_add(cur_byte, d_inc(seen_imports[si].len()))
+        si = d_inc(si)
+    }
+    if seen_imports.len() > 0 {
+        b.push_line("")
+        cur_line = d_inc(cur_line)
+        cur_byte = d_inc(cur_byte)
+    }
+    var file_spans List[CovFileSpan] = []
+    fi = 0
+    while fi < file_paths.len() && fi < stripped_bodies.len() {
+        let body = stripped_bodies[fi]
+        let nl = d_inc(ws_count_newlines(body))
+        let nb = d_inc(body.len())
+        file_spans.push(CovFileSpan {
+                path = file_paths[fi]
+                start_off = cur_line
+                line_cnt = nl
+                start_byte = cur_byte
+                end_byte = d_add(cur_byte, nb)
+        })
+        b.push(body)
+        b.push_line("")
+        cur_line = d_add(cur_line, nl)
+        cur_byte = d_add(cur_byte, nb)
+        fi = d_inc(fi)
+    }
+    let dir_name = loader.PathUtil.file_name(loader.PathUtil.normalize(pdir))
+    let pkg_nm = if !dir_name.is_empty() && dir_name != "." {
+        dir_name.replace_all("-", "_")
+    } else {
+        CompilerPipeline.module_name_from_path(entry_path)
+    }
+    Ok(BundledPackage {
+            pkg_name = pkg_nm
+            files_bundled = if file_paths.len() >= 1 { file_paths.len() } else { 1 }
+            modules_loaded = 1
+            source = b.finish()
+            embeds = all_embeds
+            file_spans = file_spans
+            c_srcs = all_c_srcs
+            link_libs = all_link_libs
+            link_frameworks = all_link_fws
+    })
 }

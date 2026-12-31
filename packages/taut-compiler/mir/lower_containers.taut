@@ -69,12 +69,22 @@ impl AstLowerer {
             let en = self.arena.exprs[i]
             if en.kind.tag() == syntax.ExprKind.ExMethodCall.tag() {
                 let m = en.text
+                let recv_name = if en.lhs.is_some() && en.lhs.raw() > 0 && en.lhs.raw() <= self.arena.exprs.len() {
+                    let ln = self.arena.exprs[en.lhs.raw() - 1]
+                    if ln.kind.tag() == syntax.ExprKind.ExIdent.tag() { ln.text } else { "" }
+                } else {
+                    ""
+                }
                 if (m.match("trim" | "trim_start" | "trim_end" | "parse_int" | "parse_float" | "to_ascii_lower" | "to_ascii_upper"
-                    | "find" | "find_from" | "find_byte" | "count_byte" | "rfind" | "contains" | "split" | "lines"
-                    | "replace_all" | "replace_first" | "repeat" | "strip_prefix" | "strip_suffix")
-                    && self.module.find_func("Text__" ++ m) < 0)
+                            | "find" | "find_from" | "find_byte" | "count_byte" | "rfind" | "contains" | "split" | "lines"
+                            | "replace_all" | "replace_first" | "repeat" | "pad_left" | "pad_right" | "strip_prefix" | "strip_suffix")
+                        && self.module.find_func("Text__" ++ m) < 0)
+                    || (m == "parse" && mir_canonical_prim_name(recv_name).match("Float" | "Float64" | "Int" | "Int64")
+                        && self.module.find_func("Text__parse_float") < 0)
                     || (m == "join_text" && self.module.find_func("join_text") < 0)
-                    || (m.match("filled" | "zeroed" | "to_hex" | "write_u32_le") && self.module.find_func("Bytes__" ++ m) < 0) {
+                    || (m == "filled" && recv_name == "Bytes" && self.module.find_func("Bytes__filled") < 0)
+                    || (m.match("zeroed" | "to_hex" | "write_u16_le" | "write_u32_le" | "write_u64_le")
+                        && self.module.find_func("Bytes__" ++ m) < 0) {
                     return true
                 }
             }
@@ -541,6 +551,16 @@ impl AstLowerer {
             let fv = self.lower_float_static(mir_canonical_prim_name(type_name), method_name, arg_vals)
             if fv.is_some() { return Ok(fv) }
         }
+        if mir_canonical_prim_name(type_name).match("Float" | "Float64")
+            && method_name == "parse" && arg_vals.len() == 1
+            && self.module.find_func("Text__parse_float") >= 0 {
+            return self.emit_direct_call("Text__parse_float", [arg_vals[0]])
+        }
+        if mir_canonical_prim_name(type_name).match("Int" | "Int64")
+            && method_name == "parse" && arg_vals.len() == 1
+            && self.module.find_func("Text__parse_int") >= 0 {
+            return self.emit_direct_call("Text__parse_int", [arg_vals[0]])
+        }
         // `@distinct` `T.from(v)` (0-byte scalar erasure!) and `T.try_from(v)` (bounds-checked `Option[T]`)
         let didx = self.module.find_distinct(type_name)
         if didx >= 0 && didx < self.module.distincts.len() {
@@ -919,7 +939,9 @@ impl AstLowerer {
             if (method_name == "get" || method_name == "byte_at") && arg_vals.len() == 1 {
                 let dst = self.fresh_val(MirType.uint8())
                 var ins = MirInst.make(dst, MirOpKind.OpBytesGet, MirType.uint8())
-                ins.a0 = recv; ins.a1 = arg_vals[0]; ins.proved_safe = self.expr_has_proved(eid, MirProvedFlag.MpfBounds.bit())
+                ins.a0 = recv
+                ins.a1 = arg_vals[0]
+                ins.proved_safe = self.expr_has_proved(eid, MirProvedFlag.MpfBounds.bit())
                 self.emit_inst(ins)
                 return Ok(dst)
             }
@@ -930,7 +952,8 @@ impl AstLowerer {
             if method_name == "to_text" && arg_vals.len() == 0 {
                 let dst = self.fresh_val(MirType.text_ty())
                 var ins = MirInst.make(dst, MirOpKind.OpTbFinish, MirType.text_ty())
-                ins.a0 = recv; self.emit_inst(ins)
+                ins.a0 = recv
+                self.emit_inst(ins)
                 return Ok(dst)
             }
             if (method_name == "set" || method_name == "set_byte") && arg_vals.len() == 2 {
@@ -1244,6 +1267,14 @@ impl AstLowerer {
         }
         if cb.ty.kind.tag() == MirTypeKind.MtBool.tag() {
             return self.emit_const_bool(cb.val != 0)
+        }
+        if cb.ty.kind.tag() == MirTypeKind.MtPtr.tag() {
+            let iv = self.emit_const_int_typed(cb.val, MirType.usize_ty(self.ptr_bits))
+            let dst = self.fresh_val(cb.ty)
+            var ic = MirInst.make(dst, MirOpKind.OpIntCast, cb.ty)
+            ic.a0 = iv
+            self.emit_inst(ic)
+            return dst
         }
         self.emit_const_int_typed(cb.val, cb.ty)
     }

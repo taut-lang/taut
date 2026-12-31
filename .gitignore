@@ -5,6 +5,7 @@
 .DS_Store
 .env
 .env.*
+.taut/
 .taut-cache/
 .tenon-cache/
 benchmarks/bin/

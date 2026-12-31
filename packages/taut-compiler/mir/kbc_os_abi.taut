@@ -144,11 +144,50 @@ impl KbcOsSyms {
         }
     }
 
+    pure fn bind_user_os_externs(inout self, m MirModule, is_wasi bool)
+        ensures self.drain_fd_idx == old(self.drain_fd_idx)
+    {
+        if is_wasi {
+            return
+        }
+        let exts = kbc_collect_extern_indices(m)
+        if exts.len() == 0 {
+            return
+        }
+        self.write_idx = kbc_pick_extern_idx(kbc_find_extern_in(m, exts, "write", [K_TY_I32, K_TY_PTR, K_TY_I64], [K_TY_I64]), self.write_idx)
+        self.read_idx = kbc_pick_extern_idx(kbc_find_extern_in(m, exts, "read", [K_TY_I32, K_TY_PTR, K_TY_I64], [K_TY_I64]), self.read_idx)
+        self.fopen_idx = kbc_pick_extern_idx(kbc_find_extern_in(m, exts, "fopen", [K_TY_PTR, K_TY_PTR], [K_TY_PTR]), self.fopen_idx)
+        self.fclose_idx = kbc_pick_extern_idx(kbc_find_extern_in(m, exts, "fclose", [K_TY_PTR], [K_TY_I32]), self.fclose_idx)
+        self.fread_idx = kbc_pick_extern_idx(kbc_find_extern_in(m, exts, "fread", [K_TY_PTR, K_TY_I64, K_TY_I64, K_TY_PTR], [K_TY_I64]), self.fread_idx)
+        self.fwrite_idx = kbc_pick_extern_idx(kbc_find_extern_in(m, exts, "fwrite", [K_TY_PTR, K_TY_I64, K_TY_I64, K_TY_PTR], [K_TY_I64]), self.fwrite_idx)
+        self.fseek_idx = kbc_pick_extern_idx(kbc_find_extern_in(m, exts, "fseek", [K_TY_PTR, K_TY_I64, K_TY_I32], [K_TY_I32]), self.fseek_idx)
+        self.ftell_idx = kbc_pick_extern_idx(kbc_find_extern_in(m, exts, "ftell", [K_TY_PTR], [K_TY_I64]), self.ftell_idx)
+        self.opendir_idx = kbc_pick_extern_idx(kbc_find_extern_in(m, exts, "opendir", [K_TY_PTR], [K_TY_PTR]), self.opendir_idx)
+        self.readdir_idx = kbc_pick_extern_idx(kbc_find_extern_in(m, exts, self.readdir_sym, [K_TY_PTR], [K_TY_PTR]), self.readdir_idx)
+        self.closedir_idx = kbc_pick_extern_idx(kbc_find_extern_in(m, exts, "closedir", [K_TY_PTR], [K_TY_I32]), self.closedir_idx)
+        self.mkdir_idx = kbc_pick_extern_idx(kbc_find_extern_in(m, exts, "mkdir", [K_TY_PTR, K_TY_I32], [K_TY_I32]), self.mkdir_idx)
+        self.unlink_idx = kbc_pick_extern_idx(kbc_find_extern_in(m, exts, "unlink", [K_TY_PTR], [K_TY_I32]), self.unlink_idx)
+        self.getcwd_idx = kbc_pick_extern_idx(kbc_find_extern_in(m, exts, "getcwd", [K_TY_PTR, K_TY_I64], [K_TY_PTR]), self.getcwd_idx)
+        self.pipe_idx = kbc_pick_extern_idx(kbc_find_extern_in(m, exts, "pipe", [K_TY_PTR], [K_TY_I32]), self.pipe_idx)
+        self.fork_idx = kbc_pick_extern_idx(kbc_find_extern_in(m, exts, "fork", [], [K_TY_I32]), self.fork_idx)
+        self.dup2_idx = kbc_pick_extern_idx(kbc_find_extern_in(m, exts, "dup2", [K_TY_I32, K_TY_I32], [K_TY_I32]), self.dup2_idx)
+        self.close_idx = kbc_pick_extern_idx(kbc_find_extern_in(m, exts, "close", [K_TY_I32], [K_TY_I32]), self.close_idx)
+        self.execvp_idx = kbc_pick_extern_idx(kbc_find_extern_in(m, exts, "execvp", [K_TY_PTR, K_TY_PTR], [K_TY_I32]), self.execvp_idx)
+        self.waitpid_idx = kbc_pick_extern_idx(kbc_find_extern_in(m, exts, "waitpid", [K_TY_I32, K_TY_PTR, K_TY_I32], [K_TY_I32]), self.waitpid_idx)
+        self.uexit_idx = kbc_pick_extern_idx(kbc_find_extern_in(m, exts, "_exit", [K_TY_I32], []), self.uexit_idx)
+        self.gettimeofday_idx = kbc_pick_extern_idx(kbc_find_extern_in(m, exts, "gettimeofday", [K_TY_PTR, K_TY_PTR], [K_TY_I32]), self.gettimeofday_idx)
+        self.rename_idx = kbc_pick_extern_idx(kbc_find_extern_in(m, exts, "rename", [K_TY_PTR, K_TY_PTR], [K_TY_I32]), self.rename_idx)
+        self.open_idx = kbc_pick_extern_idx(kbc_find_extern_in(m, exts, "open", [K_TY_PTR, K_TY_I32, K_TY_I32], [K_TY_I32]), self.open_idx)
+        self.fchmod_idx = kbc_pick_extern_idx(kbc_find_extern_in(m, exts, "fchmod", [K_TY_I32, K_TY_I32], [K_TY_I32]), self.fchmod_idx)
+        self.lstat_idx = kbc_pick_extern_idx(kbc_find_extern_in(m, exts, self.lstat_sym, [K_TY_PTR, K_TY_PTR], [K_TY_I32]), self.lstat_idx)
+    }
+
     pure fn append_helpers(self, rt KbcRtSyms, inout fbs List[KbcFnBuf]) {
         self.append_helpers_for_target(rt, fbs, false)
     }
 
     pure fn append_helpers_for_target(self, rt KbcRtSyms, inout fbs List[KbcFnBuf], is_wasi bool) {
+        let base_idx = self.drain_fd_idx - 23
         if is_wasi {
             // WASI Preview 1 ABI: `fd_write` (slot 0), `environ_sizes_get` (slot 1), `environ_get` (slot 2),
             // defined `getenv` (slot 13), `proc_exit` (slot 21). All unreferenced slots are pruned pre-Kova.
@@ -156,20 +195,20 @@ impl KbcOsSyms {
             fbs.push(KbcFnBuf.new_extern("environ_sizes_get", [K_TY_PTR, K_TY_PTR], [K_TY_I32]))
             fbs.push(KbcFnBuf.new_extern("environ_get", [K_TY_PTR, K_TY_PTR], [K_TY_I32]))
         } else {
-            fbs.push(KbcFnBuf.new_extern("write", [K_TY_I32, K_TY_PTR, K_TY_I64], [K_TY_I64]))
-            fbs.push(KbcFnBuf.new_extern("read", [K_TY_I32, K_TY_PTR, K_TY_I64], [K_TY_I64]))
-            fbs.push(KbcFnBuf.new_extern("fopen", [K_TY_PTR, K_TY_PTR], [K_TY_PTR]))
+            fbs.push(kbc_rt_extern_slot(self.write_idx, base_idx, "write", [K_TY_I32, K_TY_PTR, K_TY_I64], [K_TY_I64]))
+            fbs.push(kbc_rt_extern_slot(self.read_idx, base_idx + 1, "read", [K_TY_I32, K_TY_PTR, K_TY_I64], [K_TY_I64]))
+            fbs.push(kbc_rt_extern_slot(self.fopen_idx, base_idx + 2, "fopen", [K_TY_PTR, K_TY_PTR], [K_TY_PTR]))
         }
-        fbs.push(KbcFnBuf.new_extern("fclose", [K_TY_PTR], [K_TY_I32]))
-        fbs.push(KbcFnBuf.new_extern("fread", [K_TY_PTR, K_TY_I64, K_TY_I64, K_TY_PTR], [K_TY_I64]))
-        fbs.push(KbcFnBuf.new_extern("fwrite", [K_TY_PTR, K_TY_I64, K_TY_I64, K_TY_PTR], [K_TY_I64]))
-        fbs.push(KbcFnBuf.new_extern("fseek", [K_TY_PTR, K_TY_I64, K_TY_I32], [K_TY_I32]))
-        fbs.push(KbcFnBuf.new_extern("ftell", [K_TY_PTR], [K_TY_I64]))
-        fbs.push(KbcFnBuf.new_extern("opendir", [K_TY_PTR], [K_TY_PTR]))
-        fbs.push(KbcFnBuf.new_extern(self.readdir_sym, [K_TY_PTR], [K_TY_PTR]))
-        fbs.push(KbcFnBuf.new_extern("closedir", [K_TY_PTR], [K_TY_I32]))
-        fbs.push(KbcFnBuf.new_extern("mkdir", [K_TY_PTR, K_TY_I32], [K_TY_I32]))
-        fbs.push(KbcFnBuf.new_extern("unlink", [K_TY_PTR], [K_TY_I32]))
+        fbs.push(kbc_rt_extern_slot(self.fclose_idx, base_idx + 3, "fclose", [K_TY_PTR], [K_TY_I32]))
+        fbs.push(kbc_rt_extern_slot(self.fread_idx, base_idx + 4, "fread", [K_TY_PTR, K_TY_I64, K_TY_I64, K_TY_PTR], [K_TY_I64]))
+        fbs.push(kbc_rt_extern_slot(self.fwrite_idx, base_idx + 5, "fwrite", [K_TY_PTR, K_TY_I64, K_TY_I64, K_TY_PTR], [K_TY_I64]))
+        fbs.push(kbc_rt_extern_slot(self.fseek_idx, base_idx + 6, "fseek", [K_TY_PTR, K_TY_I64, K_TY_I32], [K_TY_I32]))
+        fbs.push(kbc_rt_extern_slot(self.ftell_idx, base_idx + 7, "ftell", [K_TY_PTR], [K_TY_I64]))
+        fbs.push(kbc_rt_extern_slot(self.opendir_idx, base_idx + 8, "opendir", [K_TY_PTR], [K_TY_PTR]))
+        fbs.push(kbc_rt_extern_slot(self.readdir_idx, base_idx + 9, self.readdir_sym, [K_TY_PTR], [K_TY_PTR]))
+        fbs.push(kbc_rt_extern_slot(self.closedir_idx, base_idx + 10, "closedir", [K_TY_PTR], [K_TY_I32]))
+        fbs.push(kbc_rt_extern_slot(self.mkdir_idx, base_idx + 11, "mkdir", [K_TY_PTR, K_TY_I32], [K_TY_I32]))
+        fbs.push(kbc_rt_extern_slot(self.unlink_idx, base_idx + 12, "unlink", [K_TY_PTR], [K_TY_I32]))
         if is_wasi {
             fbs.push(build_wasi_getenv(
                     rt.malloc_idx, rt.memcpy_idx, rt.strlen_idx, rt.free_idx, self.read_idx, self.fopen_idx
@@ -177,28 +216,28 @@ impl KbcOsSyms {
         } else {
             fbs.push(KbcFnBuf.new_extern("__mir_os_getenv_unused", [K_TY_PTR], [K_TY_PTR]))
         }
-        fbs.push(KbcFnBuf.new_extern("getcwd", [K_TY_PTR, K_TY_I64], [K_TY_PTR]))
-        fbs.push(KbcFnBuf.new_extern("pipe", [K_TY_PTR], [K_TY_I32]))
-        fbs.push(KbcFnBuf.new_extern("fork", [], [K_TY_I32]))
-        fbs.push(KbcFnBuf.new_extern("dup2", [K_TY_I32, K_TY_I32], [K_TY_I32]))
-        fbs.push(KbcFnBuf.new_extern("close", [K_TY_I32], [K_TY_I32]))
-        fbs.push(KbcFnBuf.new_extern("execvp", [K_TY_PTR, K_TY_PTR], [K_TY_I32]))
-        fbs.push(KbcFnBuf.new_extern("waitpid", [K_TY_I32, K_TY_PTR, K_TY_I32], [K_TY_I32]))
+        fbs.push(kbc_rt_extern_slot(self.getcwd_idx, base_idx + 14, "getcwd", [K_TY_PTR, K_TY_I64], [K_TY_PTR]))
+        fbs.push(kbc_rt_extern_slot(self.pipe_idx, base_idx + 15, "pipe", [K_TY_PTR], [K_TY_I32]))
+        fbs.push(kbc_rt_extern_slot(self.fork_idx, base_idx + 16, "fork", [], [K_TY_I32]))
+        fbs.push(kbc_rt_extern_slot(self.dup2_idx, base_idx + 17, "dup2", [K_TY_I32, K_TY_I32], [K_TY_I32]))
+        fbs.push(kbc_rt_extern_slot(self.close_idx, base_idx + 18, "close", [K_TY_I32], [K_TY_I32]))
+        fbs.push(kbc_rt_extern_slot(self.execvp_idx, base_idx + 19, "execvp", [K_TY_PTR, K_TY_PTR], [K_TY_I32]))
+        fbs.push(kbc_rt_extern_slot(self.waitpid_idx, base_idx + 20, "waitpid", [K_TY_I32, K_TY_PTR, K_TY_I32], [K_TY_I32]))
         if is_wasi {
             fbs.push(KbcFnBuf.new_extern("proc_exit", [K_TY_I32], []))
         } else {
-            fbs.push(KbcFnBuf.new_extern("_exit", [K_TY_I32], []))
+            fbs.push(kbc_rt_extern_slot(self.uexit_idx, base_idx + 21, "_exit", [K_TY_I32], []))
         }
-        fbs.push(KbcFnBuf.new_extern("gettimeofday", [K_TY_PTR, K_TY_PTR], [K_TY_I32]))
+        fbs.push(kbc_rt_extern_slot(self.gettimeofday_idx, base_idx + 22, "gettimeofday", [K_TY_PTR, K_TY_PTR], [K_TY_I32]))
         if is_wasi {
             fbs.push(KbcFnBuf.new_extern("__mir_os_drain_fd_stub", [K_TY_I32], [K_TY_PTR]))
         } else {
             fbs.push(build_os_drain_fd_helper(rt.malloc_idx, rt.realloc_idx, self.read_idx, self.close_idx, rt.rc_stat_alloc_idx))
         }
-        fbs.push(KbcFnBuf.new_extern("rename", [K_TY_PTR, K_TY_PTR], [K_TY_I32]))
-        fbs.push(KbcFnBuf.new_extern("open", [K_TY_PTR, K_TY_I32, K_TY_I32], [K_TY_I32]))
-        fbs.push(KbcFnBuf.new_extern("fchmod", [K_TY_I32, K_TY_I32], [K_TY_I32]))
-        fbs.push(KbcFnBuf.new_extern(self.lstat_sym, [K_TY_PTR, K_TY_PTR], [K_TY_I32]))
+        fbs.push(kbc_rt_extern_slot(self.rename_idx, base_idx + 24, "rename", [K_TY_PTR, K_TY_PTR], [K_TY_I32]))
+        fbs.push(kbc_rt_extern_slot(self.open_idx, base_idx + 25, "open", [K_TY_PTR, K_TY_I32, K_TY_I32], [K_TY_I32]))
+        fbs.push(kbc_rt_extern_slot(self.fchmod_idx, base_idx + 26, "fchmod", [K_TY_I32, K_TY_I32], [K_TY_I32]))
+        fbs.push(kbc_rt_extern_slot(self.lstat_idx, base_idx + 27, self.lstat_sym, [K_TY_PTR, K_TY_PTR], [K_TY_I32]))
     }
 }
 

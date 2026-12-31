@@ -36,7 +36,25 @@ record ModSymEntry {
     mod_key       Text
     sym_name      Text
     is_pub        bool
+    is_pub_pkg    bool
     reexport_from Text
+}
+
+pure fn ws_mod_root_pkg(mod_key Text) Text {
+    match mod_key.find(".") {
+        Some(p) => if p > 0 && p <= mod_key.len() { mod_key[0..p] } else { mod_key }
+        None => mod_key
+    }
+}
+
+pure fn ws_same_pkg_root(mod_a Text, mod_b Text) bool {
+    let ra = ws_mod_root_pkg(mod_a)
+    let rb = ws_mod_root_pkg(mod_b)
+    !ra.is_empty() && ra == rb
+}
+
+pure fn ws_sym_visible_from(sym ModSymEntry, cur_mod Text) bool {
+    sym.is_pub || sym.mod_key == cur_mod || (sym.is_pub_pkg && ws_same_pkg_root(sym.mod_key, cur_mod))
 }
 
 record QualTarget {
@@ -179,7 +197,8 @@ pure fn ws_push_sym_checked(
     entry_mod_key Text,
     mod_key Text,
     sym_name Text,
-    is_pub bool
+    is_pub bool,
+    is_pub_pkg bool
 ) Result[bool, Text] {
     if sym_name.is_empty() || sym_name == "main" {
         return Ok(true)
@@ -187,30 +206,40 @@ pure fn ws_push_sym_checked(
     let other_idx = ws_find_sym_other_mod_idx(syms, mod_key, sym_name)
     if other_idx >= 0 && other_idx < syms.len() {
         let other = syms[other_idx]
-        if other.is_pub && is_pub && (other.mod_key == entry_mod_key || mod_key == entry_mod_key) {
+        let vis_a = other.is_pub || (other.is_pub_pkg && ws_same_pkg_root(other.mod_key, mod_key))
+        let vis_b = is_pub || (is_pub_pkg && ws_same_pkg_root(other.mod_key, mod_key))
+        if vis_a && vis_b && (other.mod_key == entry_mod_key || mod_key == entry_mod_key) {
             return Err(
                 "error[E0104]: ambiguous top-level symbol `" ++ sym_name
-                ++ "` declared in both `" ++ other.mod_key ++ "` and `" ++ mod_key
-                ++ "` cannot be soundly flattened"
+                    ++ "` declared in both `" ++ other.mod_key ++ "` and `" ++ mod_key
+                    ++ "` cannot be soundly flattened"
             )
         }
-        if !other.is_pub || (other.is_pub && is_pub) {
+        if !vis_a || (vis_a && vis_b) {
             ws_add_priv_rename(renames, other.mod_key, sym_name)
         }
-        if !is_pub || (other.is_pub && is_pub) {
+        if !vis_b || (vis_a && vis_b) {
             ws_add_priv_rename(renames, mod_key, sym_name)
         }
     }
     let existing = ws_find_sym_in_mod(syms, mod_key, sym_name)
     if existing < 0 || existing >= syms.len() {
-        syms.push(ModSymEntry { mod_key = mod_key, sym_name = sym_name, is_pub = is_pub, reexport_from = "" })
-    } else if is_pub && !syms[existing].is_pub {
-        syms[existing] = ModSymEntry { mod_key = mod_key, sym_name = sym_name, is_pub = true, reexport_from = "" }
+        syms.push(ModSymEntry {
+                mod_key = mod_key, sym_name = sym_name, is_pub = is_pub, is_pub_pkg = is_pub_pkg, reexport_from = ""
+        })
+    } else if (is_pub && !syms[existing].is_pub) || (is_pub_pkg && !syms[existing].is_pub_pkg) {
+        syms[existing] = ModSymEntry {
+            mod_key = mod_key
+            sym_name = sym_name
+            is_pub = syms[existing].is_pub || is_pub
+            is_pub_pkg = syms[existing].is_pub_pkg || is_pub_pkg
+            reexport_from = ""
+        }
     }
     Ok(true)
 }
 
-/// Collects all top-level declared symbols (and `pub` visibility) of a parsed file,
+/// Collects all top-level declared symbols (and `pub`/`pub(pkg)` visibility) of a parsed file,
 /// alpha-renaming colliding module-private or disjoint-dep symbols and failing closed on entry `pub` collisions (`E0104`).
 pure fn collect_file_top_level_syms(
     entry_mod_key Text,
@@ -226,6 +255,7 @@ pure fn collect_file_top_level_syms(
         if did > 0 && did <= arena.decls.len() {
             let d = arena.decls[did - 1]
             let is_pub = d.vis.tag() == syntax.VisKind.VisPub.tag()
+            let is_pub_pkg = d.vis.tag() == syntax.VisKind.VisPubPkg.tag()
             let dk = d.kind.tag()
             if dk == syntax.DeclKind.DkFn.tag()
                 || dk == syntax.DeclKind.DkRecord.tag()
@@ -235,7 +265,7 @@ pure fn collect_file_top_level_syms(
                 || dk == syntax.DeclKind.DkConst.tag()
                 || dk == syntax.DeclKind.DkStaticVar.tag()
                 || dk == syntax.DeclKind.DkMacro.tag() {
-                discard ws_push_sym_checked(syms, renames, entry_mod_key, mod_key, d.name, is_pub)?
+                discard ws_push_sym_checked(syms, renames, entry_mod_key, mod_key, d.name, is_pub, is_pub_pkg)?
             } else if dk == syntax.DeclKind.DkExtern.tag() {
                 var mi = 0
                 while mi < d.methods.len() {
@@ -243,7 +273,8 @@ pure fn collect_file_top_level_syms(
                     if mdid > 0 && mdid <= arena.decls.len() {
                         let md = arena.decls[mdid - 1]
                         let m_pub = md.vis.tag() == syntax.VisKind.VisPub.tag()
-                        discard ws_push_sym_checked(syms, renames, entry_mod_key, mod_key, md.name, m_pub)?
+                        let m_pub_pkg = md.vis.tag() == syntax.VisKind.VisPubPkg.tag()
+                        discard ws_push_sym_checked(syms, renames, entry_mod_key, mod_key, md.name, m_pub, m_pub_pkg)?
                     }
                     mi = d_inc(mi)
                 }
@@ -281,7 +312,7 @@ pure fn collect_file_bound_names(arena syntax.AstArena) List[Text] {
         let st = arena.stmts[si]
         let sk = st.kind.tag()
         if (sk == syntax.StmtKind.StLet.tag() || sk == syntax.StmtKind.StVar.tag()
-            || sk == syntax.StmtKind.StFor.tag()) && !st.name.is_empty() {
+                || sk == syntax.StmtKind.StFor.tag()) && !st.name.is_empty() {
             if !ws_text_list_has(out, st.name) {
                 out.push(st.name)
             }
@@ -411,12 +442,12 @@ pure fn ws_apply_byte_edits(src Text, cuts List[WsByteEdit]) Text {
     b.finish()
 }
 
-/// Checks whether `sym_name` is a private (`!pub`) top-level symbol owned by another module.
+/// Checks whether `sym_name` is a private (`!pub` / out-of-pkg `pub(pkg)`) top-level symbol owned by another module.
 pure fn ws_find_foreign_private_mod(syms List[ModSymEntry], cur_mod Text, sym_name Text) Text {
     var i = 0
     while i < syms.len() {
         if syms[i].sym_name == sym_name && syms[i].mod_key != cur_mod
-            && !syms[i].is_pub && syms[i].reexport_from.is_empty() {
+            && !ws_sym_visible_from(syms[i], cur_mod) && syms[i].reexport_from.is_empty() {
             return syms[i].mod_key
         }
         i = d_inc(i)
@@ -471,7 +502,7 @@ pure fn collect_decl_local_bindings(
         if ss >= decl_start && ss <= decl_end {
             let sk = st.kind.tag()
             if (sk == syntax.StmtKind.StLet.tag() || sk == syntax.StmtKind.StVar.tag()
-                || sk == syntax.StmtKind.StFor.tag()) && !st.name.is_empty() {
+                    || sk == syntax.StmtKind.StFor.tag()) && !st.name.is_empty() {
                 if !ws_text_list_has(out, st.name) { out.push(st.name) }
             }
         }
@@ -547,7 +578,7 @@ pure fn rewrite_inlined_file_ast_aware_indexed(
             if bound_idx.get(qts[qi].qual) >= 0 {
                 return Err(
                     "error[E0104]: inlined module qualifier `" ++ qts[qi].qual
-                    ++ "` is shadowed by a binding in `" ++ lf.path ++ "`"
+                        ++ "` is shadowed by a binding in `" ++ lf.path ++ "`"
                 )
             }
             qi = d_inc(qi)
@@ -684,15 +715,15 @@ pure fn rewrite_inlined_file_ast_aware_indexed(
                         if sym_idx < 0 || sym_idx >= sym_tbl.syms.len() {
                             return Err(
                                 "error[E0104]: unresolved cross-package symbol `"
-                                ++ tok.text ++ "." ++ mem_name ++ "` in `" ++ target_mod
-                                ++ "` (referenced from `" ++ lf.path ++ "`)"
+                                    ++ tok.text ++ "." ++ mem_name ++ "` in `" ++ target_mod
+                                    ++ "` (referenced from `" ++ lf.path ++ "`)"
                             )
                         }
-                        if target_mod != cur_mod && !sym_tbl.syms[sym_idx].is_pub {
+                        if !ws_sym_visible_from(sym_tbl.syms[sym_idx], cur_mod) {
                             return Err(
                                 "error[E0104]: cross-package access `"
-                                ++ tok.text ++ "." ++ mem_name ++ "` references private symbol in `"
-                                ++ target_mod ++ "` (from `" ++ lf.path ++ "`)"
+                                    ++ tok.text ++ "." ++ mem_name ++ "` references private symbol in `"
+                                    ++ target_mod ++ "` (from `" ++ lf.path ++ "`)"
                             )
                         }
                         let orig_mod = if sym_tbl.syms[sym_idx].reexport_from.is_empty() {
@@ -706,8 +737,8 @@ pure fn rewrite_inlined_file_ast_aware_indexed(
                         if dlocals.has_local_at(lf.arena, lf.program, tstart, eff_mem) {
                             return Err(
                                 "error[E0104]: rewriting `" ++ tok.text ++ "." ++ mem_name
-                                ++ "` would be captured by local binding `" ++ eff_mem
-                                ++ "` in `" ++ lf.path ++ "`"
+                                    ++ "` would be captured by local binding `" ++ eff_mem
+                                    ++ "` in `" ++ lf.path ++ "`"
                             )
                         }
                         if target_renamed.is_empty() {
@@ -756,8 +787,8 @@ pure fn rewrite_inlined_file_ast_aware_indexed(
                         if !is_own_sym && !dlocals.has_local_at(lf.arena, lf.program, tstart, tok.text) {
                             return Err(
                                 "error[E0104]: bare reference `" ++ tok.text
-                                ++ "` accesses private symbol in `" ++ fpriv_mod
-                                ++ "` (from `" ++ lf.path ++ "`)"
+                                    ++ "` accesses private symbol in `" ++ fpriv_mod
+                                    ++ "` (from `" ++ lf.path ++ "`)"
                             )
                         }
                     }
@@ -886,6 +917,17 @@ impl CompilerPipeline {
             if bp.files_bundled < 1 { return Err("error[E0101]: empty bundle") }
             return Ok(bp)
         }
+        if (fname == "main.taut" || (include_tests && fname.ends_with("_test.taut")))
+            && ws_dir_has_d26_non_main_siblings(pdir, fname) {
+            if ws_dir_uses_enclosing_manifest(pdir, fname) {
+                let bp = CompilerPipeline.bundle_package_dir_with_entry_opts(pdir, norm_p, opts, include_tests)?
+                if bp.files_bundled < 1 { return Err("error[E0101]: empty bundle") }
+                return Ok(bp)
+            }
+            let bp = ws_bundle_standalone_d26_dir(pdir, norm_p, include_tests)?
+            if bp.files_bundled < 1 { return Err("error[E0101]: empty bundle") }
+            return Ok(bp)
+        }
         let (src, embeds) = if opts.preloaded_embeds.len() > 0 {
             let (s_only, _) = CompilerPipeline.bundle_source_with_local_imports_and_embeds_ext(path, true)?
             var m_embs List[mir.MirEmbedBlob] = []
@@ -895,10 +937,10 @@ impl CompilerPipeline {
             {
                 let pe = opts.preloaded_embeds[mei]
                 m_embs.push(mir.MirEmbedBlob {
-                    const_name = pe.const_name
-                    rel_path = pe.rel_path
-                    bytes = pe.bytes
-                    section_name = pe.section_name
+                        const_name = pe.const_name
+                        rel_path = pe.rel_path
+                        bytes = pe.bytes
+                        section_name = pe.section_name
                 })
                 mei = d_inc(mei)
             }
@@ -1085,8 +1127,8 @@ impl CompilerPipeline {
                                 if !prev_t.is_empty() && prev_t != eff_mk {
                                     return Err(
                                         "error[E0104]: ambiguous import qualifier `" ++ q
-                                        ++ "` maps to both `" ++ prev_t ++ "` and `" ++ eff_mk
-                                        ++ "` in `" ++ lf.path ++ "`"
+                                            ++ "` maps to both `" ++ prev_t ++ "` and `" ++ eff_mk
+                                            ++ "` in `" ++ lf.path ++ "`"
                                     )
                                 }
                                 if prev_t.is_empty() {

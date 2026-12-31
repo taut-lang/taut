@@ -707,6 +707,9 @@ impl AstLowerer {
         if cb.ty.kind.tag() == MirTypeKind.MtBool.tag() {
             return Some(MirConstEvalVal.make_bool(cb.val != 0))
         }
+        if cb.ty.kind.tag() == MirTypeKind.MtPtr.tag() {
+            return Some(MirConstEvalVal.make(cb.val, self.ptr_bits, true, false))
+        }
         if !cb.ty.kind.is_int() {
             return None
         }
@@ -748,6 +751,9 @@ impl AstLowerer {
         let dst_ty = self.resolve_type_id(en.ty, mir_inc(depth))
         if dst_ty.kind.tag() == MirTypeKind.MtBool.tag() {
             return Some(MirConstEvalVal.make_bool(sv.val != 0))
+        }
+        if dst_ty.kind.tag() == MirTypeKind.MtPtr.tag() {
+            return Some(MirConstEvalVal.make(sv.val, self.ptr_bits, true, false))
         }
         if !dst_ty.kind.is_int() {
             return None
@@ -998,15 +1004,32 @@ impl AstLowerer {
                 let lidx = en.lhs.raw() - 1
                 if lidx < 0 || lidx >= self.arena.exprs.len() { return None }
                 let ln = self.arena.exprs[lidx]
+                if (ln.text == "Ptr" || ln.text == "MutPtr") && ln.kind.tag() == syntax.ExprKind.ExIdent.tag() {
+                    if en.text == "null" && en.args.len() == 0 {
+                        return Some(MirConstEvalVal.make(0, self.ptr_bits, true, false))
+                    }
+                    if en.text == "from_addr" && en.args.len() == 1 && en.args[0].is_some() {
+                        let aidx = en.args[0].raw() - 1
+                        if aidx >= 0 && aidx < self.arena.exprs.len() {
+                            let Some(av) = self.eval_const_int_val_d(self.arena.exprs[aidx], mir_inc(depth), in_wrap) else {
+                                return None
+                            }
+                            return Some(MirConstEvalVal.make(av.val, self.ptr_bits, true, false))
+                        }
+                    }
+                }
                 if en.text == "from" && en.args.len() == 1 && ln.kind.tag() == syntax.ExprKind.ExIdent.tag() {
                     let didx = self.module.find_distinct(ln.text)
                     if didx >= 0 && didx < self.module.distincts.len() {
                         let bty = self.module.distincts[didx].base_ty
-                        if bty.kind.is_int() && en.args[0].is_some() {
+                        if (bty.kind.is_int() || bty.kind.tag() == MirTypeKind.MtPtr.tag()) && en.args[0].is_some() {
                             let aidx = en.args[0].raw() - 1
                             if aidx >= 0 && aidx < self.arena.exprs.len() {
                                 let Some(av) = self.eval_const_int_val_d(self.arena.exprs[aidx], mir_inc(depth), in_wrap) else {
                                     return None
+                                }
+                                if bty.kind.tag() == MirTypeKind.MtPtr.tag() {
+                                    return Some(MirConstEvalVal.make(av.val, self.ptr_bits, true, false))
                                 }
                                 return Some(MirConstEvalVal.make(av.val, bty.kind.int_bits(), bty.kind.is_unsigned_int(), false))
                             }
@@ -1148,13 +1171,13 @@ impl AstLowerer {
         if is_array_ty
             || en.kind.match(
             syntax.ExprKind.ExList | syntax.ExprKind.ExArrayRepeat | syntax.ExprKind.ExRecordLit
-            | syntax.ExprKind.ExTuple
+                | syntax.ExprKind.ExTuple
         )
             || (has_ret_ty
-            && explicit_ty.kind.match(
+                && explicit_ty.kind.match(
                 MirTypeKind.MtList | MirTypeKind.MtBytes | MirTypeKind.MtRecord | MirTypeKind.MtEnum
-                | MirTypeKind.MtTuple | MirTypeKind.MtUnit | MirTypeKind.MtPtr | MirTypeKind.MtDyn
-                | MirTypeKind.MtClosure
+                    | MirTypeKind.MtTuple | MirTypeKind.MtUnit | MirTypeKind.MtDyn
+                    | MirTypeKind.MtClosure
         )) {
             return Ok(false)
         }
@@ -1196,6 +1219,9 @@ impl AstLowerer {
             }
         }
         let Some(cv) = self.eval_const_int_val_d(en, 0, self.in_wrapping) else {
+            if has_ret_ty && explicit_ty.kind.tag() == MirTypeKind.MtPtr.tag() {
+                return Ok(false)
+            }
             return Err("MIR lower fail-closed: unsupported or invalid constant expression in `const " ++ const_name ++ "`")
         }
         let cty = if has_ret_ty {

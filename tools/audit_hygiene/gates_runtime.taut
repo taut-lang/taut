@@ -90,7 +90,7 @@ impl RuntimeGates {
             if body.contains(bad) {
                 errors.push(
                     "[H19:waitfree-drop-hotpath] " ++ rel
-                    ++ ": `rt_rc_lookup_drop_abi` must stay wait-free and zero-alloc (found `" ++ bad ++ "`)"
+                        ++ ": `rt_rc_lookup_drop_abi` must stay wait-free and zero-alloc (found `" ++ bad ++ "`)"
                 )
             }
             i += 1
@@ -271,7 +271,7 @@ impl RuntimeGates {
                                             let ln = SourceScanner.line_number_at(txt, idx)
                                             errors.push(
                                                 "[H21:no-ghost-attrs] " ++ rel ++ ":" ++ ln.to_text()
-                                                ++ ": stdlib queries undeclared ghost attribute `@" ++ aname ++ "`"
+                                                    ++ ": stdlib queries undeclared ghost attribute `@" ++ aname ++ "`"
                                             )
                                         }
                                     }

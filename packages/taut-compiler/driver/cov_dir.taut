@@ -15,7 +15,7 @@ pure fn cov_is_skip_subdir(name Text) bool {
         || name.starts_with(".")
         || name.match(
         "target" | "build" | "dist" | "node_modules" | "proofs" | "fixtures"
-        | "tests" | "test" | "selfhost_tests" | "benchmarks" | "examples" | "vendor" | "assets"
+            | "tests" | "test" | "selfhost_tests" | "benchmarks" | "examples" | "vendor" | "assets"
     )
 }
 
@@ -293,11 +293,24 @@ impl ProofCoverageReporter {
     ) ProofCoverageReport
         ensures result.total_fns >= 0
     {
-        var entries List[ProofCoverageEntry] = []; var ac = 0; var eac = 0; var tc = 0; var ec = 0; var elex = 0; var elwk = 0; var nc = 0; var di = 0
+        var entries List[ProofCoverageEntry] = []
+        var ac = 0
+        var eac = 0
+        var tc = 0
+        var ec = 0
+        var elex = 0
+        var elwk = 0
+        var nc = 0
+        var di = 0
         while di < ds.len() invariant di >= 0 {
             let ndi = d_inc(di)
             let nxt = if ndi < ds.len() { match tv.arena_get_decl(ctx.arena, ds[ndi]) { Some(x) => x.span.line, None => 0 } } else { 0 }
-            let d = match tv.arena_get_decl(ctx.arena, ds[di]) { Some(v) => v, None => { di = d_inc(di); continue } }
+            let d = match tv.arena_get_decl(ctx.arena, ds[di]) {
+                Some(v) => v, None => {
+                    di = d_inc(di)
+                    continue
+                }
+            }
             if cov_is_fn(d) {
                 if d.name == "main" {
                     match ProofCoverageReporter.classify_main(ctx, d, nxt, entries.len()) {
@@ -313,7 +326,12 @@ impl ProofCoverageReporter {
                 while mi < d.methods.len() invariant mi >= 0 {
                     let nmi = d_inc(mi)
                     let mn = if nmi < d.methods.len() { match tv.arena_get_decl(ctx.arena, d.methods[nmi]) { Some(x) => x.span.line, None => nxt } } else { nxt }
-                    let md = match tv.arena_get_decl(ctx.arena, d.methods[mi]) { Some(v) => v, None => { mi = d_inc(mi); continue } }
+                    let md = match tv.arena_get_decl(ctx.arena, d.methods[mi]) {
+                        Some(v) => v, None => {
+                            mi = d_inc(mi)
+                            continue
+                        }
+                    }
                     if cov_is_fn(md) {
                         let qn = if !d.target_name.is_empty()
                             && !d.name.is_empty() { d.target_name ++ "::" ++ d.name ++ "." ++ md.name } else if d.name.is_empty() { md.name } else { d.name ++ "." ++ md.name }
@@ -331,7 +349,8 @@ impl ProofCoverageReporter {
             }
             di = d_inc(di)
         }
-        var k = 0; while k < entries.len() invariant k >= 0 {
+        var k = 0
+        while k < entries.len() invariant k >= 0 {
             let e = entries[k]
             if e.is_transparent_pure { tc = d_inc(tc) }
             match e.bucket {
@@ -348,7 +367,9 @@ impl ProofCoverageReporter {
             }
             k = d_inc(k)
         }
-        let tot_raw = entries.len(); let tot = if tot_raw >= 0 { tot_raw } else { 0 }; let ok = tot > 0 && nc == 0
+        let tot_raw = entries.len()
+        let tot = if tot_raw >= 0 { tot_raw } else { 0 }
+        let ok = tot > 0 && nc == 0
             && d_add(ac, ec) == tot
         let msg = if tot == 0 { "FAIL-CLOSED: vacuous 0/0 module rejected by `--require-full-coverage`" } else if nc > 0 { "FAIL-CLOSED: " ++ text.from_int(nc) ++ "/" ++ text.from_int(tot) ++ " function(s) in `NeedsProofOrSpec` rejected by `--require-full-coverage`" } else { "PASS: 100% full proof coverage (" ++ text.from_int(ac) ++ " AutoProvedByKernel + " ++ text.from_int(ec) ++ " ExternalLeanProved, 0 NeedsProofOrSpec)" }
         ProofCoverageReport { target = ctx.target, total_fns = tot, auto_proved = ac, exact_auto_contracts = eac, transparent_pure_defs = tc, external_lean = ec, external_lean_exact = elex, external_lean_weakened = elwk, needs_proof = nc, entries, full_coverage_ok = ok, gate_detail = msg }
@@ -738,7 +759,9 @@ impl LeanPinFileCache {
         }
     }
 
-    fn load_or_get_slot(inout self, root Text, fdir Text, pin Text) int {
+    fn load_or_get_slot(inout self, root Text, fdir Text, pin Text) int
+        ensures result >= 0
+    {
         let pkey = root ++ "|" ++ fdir ++ "|" ++ pin
         let pslot = self.pin_idx.get(pkey)
         if pslot >= 0 && pslot < self.files.len() {
@@ -835,15 +858,22 @@ fn cov_walk_up(start Text, rel Text, max_up int) Option[Text]
     ensures match result { Some(_) => max_up > 0, None => true }
 {
     if max_up <= 0 { return None }
-    var cur = if start.starts_with("/") { start } else { loader.PathUtil.join(env.Env.cwd(), start) }; var up = 0
+    var cur = if start.starts_with("/") { start } else { loader.PathUtil.join(env.Env.cwd(), start) }
+    var up = 0
     while up < max_up && !cur.is_empty() {
-        let p = loader.PathUtil.join(cur, rel); if fs.is_file(p) || fs.is_dir(p) { return Some(p) }
-        let par = loader.PathUtil.parent_dir(cur); if par == cur { break }; cur = par; up = d_inc(up)
+        let p = loader.PathUtil.join(cur, rel)
+        if fs.is_file(p) || fs.is_dir(p) { return Some(p) }
+        let par = loader.PathUtil.parent_dir(cur)
+        if par == cur { break }
+        cur = par
+        up = d_inc(up)
     }
     None
 }
 
-fn cov_resolve_audit_root(start Text, fallback_root Text) Text {
+fn cov_resolve_audit_root(start Text, fallback_root Text) Text
+    ensures result.len() >= 0
+{
     let base = if start.is_empty() { env.Env.cwd() } else { start }
     match cov_walk_up(base, ".git", 10) {
         Some(p) => { return loader.PathUtil.parent_dir(p) }

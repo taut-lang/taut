@@ -147,7 +147,7 @@ impl AstLowerer {
             if pidx >= 0 && pidx < self.arena.pats.len() {
                 let pn = self.arena.pats[pidx]
                 if s.else_body.len() == 0 && (pn.kind.tag() == syntax.PatKind.PatTuple.tag()
-                    || pn.kind.tag() == syntax.PatKind.PatRecord.tag()) {
+                        || pn.kind.tag() == syntax.PatKind.PatRecord.tag()) {
                     let is_irref = self.pat_is_irrefutable(s.pat, 0)?
                     if !is_irref {
                         return Err("refutable pattern in `let` binding requires a diverging `else { ... }` block")
@@ -193,7 +193,7 @@ impl AstLowerer {
                     let li_node = self.cur_fn.blocks[bidx].insts[last_i]
                     if li_node.dst.raw() == rhs.raw()
                         && ((li_node.op.tag() == MirOpKind.OpListNew.tag() && li_node.args.len() == 0)
-                        || li_node.op.tag() == MirOpKind.OpListFilled.tag()) {
+                            || li_node.op.tag() == MirOpKind.OpListFilled.tag()) {
                         self.cur_fn.blocks[bidx].insts[last_i].ty = ty
                         if rhs.raw() >= 0 && rhs.raw() < self.val_tys.len() {
                             self.val_tys[rhs.raw()] = ty
@@ -788,24 +788,34 @@ impl AstLowerer {
 
     pure fn lower_assign_stmt(inout self, s syntax.StmtNode, depth int) Result[bool, Text] {
         let rhs = self.lower_expr(s.expr, mir_inc(depth))?
-        if !s.lhs.is_some() {
+        self.lower_assign_val_to_place(s.lhs, rhs, s.assign_op, depth)
+    }
+
+    pure fn lower_assign_val_to_place(
+        inout self,
+        lhs_eid syntax.ExprId,
+        rhs MirValId,
+        assign_op syntax.AssignOpKind,
+        depth int
+    ) Result[bool, Text] {
+        if !lhs_eid.is_some() {
             return Err("invalid assignment target")
         }
-        let lidx = s.lhs.raw() - 1
+        let lidx = lhs_eid.raw() - 1
         if lidx < 0 || lidx >= self.arena.exprs.len() {
             return Err("assignment lhs out of bounds")
         }
         let lhs_node = self.arena.exprs[lidx]
         // Container index store: `xs[i] = rhs` or `bs[i] = rhs`
         if lhs_node.kind.tag() == syntax.ExprKind.ExIndex.tag() {
-            return self.lower_index_assign(s.lhs, lhs_node, s.assign_op, rhs, depth)
+            return self.lower_index_assign(lhs_eid, lhs_node, assign_op, rhs, depth)
         }
         // Field store: `rec.field = rhs` (MVS CoW-guarded along the entire place chain!)
         if lhs_node.kind.tag() == syntax.ExprKind.ExField.tag() {
             let base_val = self.ensure_place_unique(lhs_node.lhs, mir_inc(depth))?
             let rty = self.val_type(base_val)
             if rty.name == "__GhostErased" {
-                return Ok(self.emit_const_unit())
+                return Ok(true)
             }
             let foff = self.record_field_index(rty.name, lhs_node.text)
             if foff < 0 {
@@ -819,13 +829,13 @@ impl AstLowerer {
             } else {
                 rhs
             }
-            if s.assign_op.tag() != syntax.AssignOpKind.AssignEq.tag() {
+            if assign_op.tag() != syntax.AssignOpKind.AssignEq.tag() {
                 let cur_f = self.fresh_val(fty)
                 var ld = MirInst.make(cur_f, MirOpKind.OpFieldGet, fty)
                 ld.a0 = base_val
                 ld.imm_int = foff
                 self.emit_inst(ld)
-                final_val = self.emit_compound_binop(s.assign_op, cur_f, rhs)
+                final_val = self.emit_compound_binop(assign_op, cur_f, rhs)
             }
             var fs = MirInst.make_guarded(
                 MirValId.none(),
@@ -853,12 +863,12 @@ impl AstLowerer {
         } else {
             rhs
         }
-        if s.assign_op.tag() != syntax.AssignOpKind.AssignEq.tag() {
+        if assign_op.tag() != syntax.AssignOpKind.AssignEq.tag() {
             let cur_v = self.fresh_val(lty)
             var ld = MirInst.make(cur_v, MirOpKind.OpLocalLoad, lty)
             ld.local_id = lid
             self.emit_inst(ld)
-            store_val = self.emit_compound_binop(s.assign_op, cur_v, rhs)
+            store_val = self.emit_compound_binop(assign_op, cur_v, rhs)
         }
         var st = MirInst.make(MirValId.none(), MirOpKind.OpLocalStore, lty)
         st.local_id = lid

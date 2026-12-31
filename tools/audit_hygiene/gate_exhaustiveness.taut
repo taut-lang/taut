@@ -604,12 +604,12 @@ impl ExhaustivenessGate {
                     if !allow_wildcard_files.contains(rel) {
                         errors.push(
                             "[H22:compiler-enum-exhaustiveness] " ++ rel ++ ":" ++ pln.to_text()
-                            ++ ": forbidden `_ =>` wildcard on closed compiler enum in soundness-critical dispatcher (enumerate every variant explicitly)"
+                                ++ ": forbidden `_ =>` wildcard on closed compiler enum in soundness-critical dispatcher (enumerate every variant explicitly)"
                         )
                     } else if !has_allow {
                         errors.push(
                             "[H22:compiler-enum-exhaustiveness] " ++ rel ++ ":" ++ pln.to_text()
-                            ++ ": unannotated `_ =>` wildcard on closed compiler enum (enumerate variants, use enum total helper / `.match(...)`, or annotate `// @allow(wildcard_match: <reason>)` for fail-closed fallback)"
+                                ++ ": unannotated `_ =>` wildcard on closed compiler enum (enumerate variants, use enum total helper / `.match(...)`, or annotate `// @allow(wildcard_match: <reason>)` for fail-closed fallback)"
                         )
                     }
                     break

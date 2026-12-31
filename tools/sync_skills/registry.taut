@@ -178,7 +178,7 @@ impl SkillRegistry {
             if !reg_set.contains(d) {
                 errors.push(
                     "unregistered skill `skills/" ++ d
-                    ++ "/SKILL.md` found on disk (register it in tools/sync_skills/registry.taut)"
+                        ++ "/SKILL.md` found on disk (register it in tools/sync_skills/registry.taut)"
                 )
             }
             k += 1
