@@ -335,7 +335,7 @@ pure fn eval_enum_tag_const_in_env(
     }
     if en.kind.tag() == syntax.ExprKind.ExCast.tag() && en.text.match(".as" | ".as!") && !en.flag {
         let tidx = en.ty.raw() - 1
-        if tidx >= 0 && tidx < arena.types.len() && arena.types[tidx].name.match("Int" | "Int64") {
+        if tidx >= 0 && tidx < arena.types.len() && is_canon_i64_ty(arena.types[tidx].name) {
             return eval_const_int_in_env(arena, en.lhs, env, v_inc(depth))
         }
     }
@@ -1174,9 +1174,9 @@ impl L0Verifier {
             req_env.record_var_type_tags(
                 "self",
                 s_is_int,
-                owner_tn.match("Int" | "Int64"),
+                canonical_prim_type_name(owner_tn).match("Int" | "Int64"),
                 false,
-                owner_tn.match("Float" | "Float32" | "Float64")
+                canonical_prim_type_name(owner_tn).match("Float" | "Float32" | "Float64")
             )
             seed_method_ret_req_env_fields(arena, en.lhs, env, req_env)
         }

@@ -275,10 +275,10 @@ pure fn expr_is_proven_int_in_env(
                 if !en.flag && en.text != ".as?" && en.ty.is_some() {
                     let tidx = en.ty.raw() - 1
                     if tidx >= 0 && tidx < arena.types.len() {
-                        let tn = arena.types[tidx].name
+                        let tn = canonical_prim_type_name(arena.types[tidx].name)
                         return tn.match(
                             "Int" | "Int64" | "Int32" | "Int16" | "Int8"
-                            | "UInt64" | "UInt32" | "UInt16" | "UInt8" | "USize" | "ISize"
+                            | "UInt64" | "UInt32" | "UInt16" | "UInt8" | "Byte" | "USize" | "ISize"
                         )
                     }
                 }

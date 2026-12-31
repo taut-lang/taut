@@ -427,7 +427,7 @@ impl L0Verifier {
                     if list_has_text(self.active_non_refl, en.text) {
                         return true
                     }
-                    let vty = self.lookup_active_var_ty(en.text)
+                    let vty = canonical_prim_type_name(self.lookup_active_var_ty(en.text))
                     return vty.match("Float" | "Float32" | "Float64")
                 }
                 if en.kind.tag() == syntax.ExprKind.ExField.tag() {
@@ -442,7 +442,7 @@ impl L0Verifier {
                 if en.kind.tag() == syntax.ExprKind.ExIndex.tag() {
                     match extract_ident_or_raw_in_env(arena, en.lhs, env) {
                         Some(anm) => {
-                            let el = self.lookup_active_var_elem(anm)
+                            let el = canonical_prim_type_name(self.lookup_active_var_elem(anm))
                             if el.match("Float" | "Float32" | "Float64")
                                 || (list_has_text(self.active_tparam_names, el)
                                 && !self.trait_state.registry.bounds_have_law_kind(
@@ -469,7 +469,7 @@ impl L0Verifier {
                                     Some(tms) => if tms.ret_ast_ty.is_some() {
                                         let ridx = tms.ret_ast_ty.raw() - 1
                                         if ridx >= 0 && ridx < len(arena.types) {
-                                            let rn = arena.types[ridx].name
+                                            let rn = canonical_prim_type_name(arena.types[ridx].name)
                                             if rn == "Self" || rn == tp || rn.match("Float" | "Float32" | "Float64") {
                                                 return true
                                             }
@@ -535,7 +535,7 @@ impl L0Verifier {
                 if en.kind.tag() == syntax.ExprKind.ExIdent.tag() {
                     if list_has_text(env.ext.int_scalar_vars, en.text) { return false }
                     if env.ext.floats.get_fmt(en.text).is_some() { return true }
-                    let vty = self.lookup_active_var_ty(en.text)
+                    let vty = canonical_prim_type_name(self.lookup_active_var_ty(en.text))
                     return vty.match(
                         "Float" | "Float32" | "Float64" | "Finite" | "UnitInterval"
                         | "FiniteFloat" | "UnitFloat" | "NonNegFloat" | "PositiveFloat"
@@ -553,7 +553,7 @@ impl L0Verifier {
                 if en.kind.tag() == syntax.ExprKind.ExIndex.tag() {
                     match extract_ident_or_raw_in_env(arena, en.lhs, env) {
                         Some(anm) => {
-                            let el = self.lookup_active_var_elem(anm)
+                            let el = canonical_prim_type_name(self.lookup_active_var_elem(anm))
                             return el.match("Float" | "Float32" | "Float64" | "Finite" | "UnitInterval")
                         }
                         None => {}

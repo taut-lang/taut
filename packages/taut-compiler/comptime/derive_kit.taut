@@ -714,7 +714,8 @@ impl BuiltinDeriveKit {
         ty syntax.TypeId
     ) syntax.ExprId {
         let tname = ctx.type_to_str(ty).trim()
-        if tname.match("UInt8" | "Int8" | "UInt16" | "Int16" | "UInt32" | "Int32" | "UInt64" | "USize" | "ISize") {
+        if ct_canonical_prim_name(tname).match("UInt8" | "Byte" | "Int8" | "UInt16" | "Int16" | "UInt32" | "Int32" |
+            "UInt64" | "USize" | "ISize") {
             b.ex_cast(ctx.arena, call_e, ".wrapping_as", tname)
         } else {
             call_e

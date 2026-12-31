@@ -298,17 +298,17 @@ pure fn pobj_unit_defined_fns_ref_blob(
 
 /// Rewrites a single `.kbc` unit into a link-clean per-package `.kbc`:
 ///   - Functions flagged in `externalize_mask` become compact `extern` declarations (exact signature preserved);
-///   - Local `.rodata` blobs get unit-unique names (`.str.u<idx>.<n>`, `__mir_ue_<idx>`);
+///   - Local `.rodata` blobs get unit-unique names (`.str.<upref><n>`, `.ro.<upref><n>`);
 ///   - `__mir_cli_args` is kept as global `.data` ONLY in `keep_cli_args` owner unit (demoted to unused local
 ///     `.rodata` in non-owner units after verifying zero remaining references).
-pure fn pobj_rewrite_unit_link_clean(
+pure fn pobj_rewrite_unit_link_clean_prefixed(
     buf Bytes,
     unit PobjParsedUnit,
-    unit_idx Int,
+    upref Text,
     externalize_mask List[Bool],
     keep_cli_args Bool
 ) Option[Bytes] {
-    if unit.has_relocs { return None }
+    if unit.has_relocs || upref.is_empty() { return None }
     var cli_bidx = -1
     var bi0 = 0
     while bi0 < unit.blobs.len()
@@ -354,7 +354,6 @@ pure fn pobj_rewrite_unit_link_clean(
 
     // Blobs
     pobj_push_u32_le(out, unit.blobs.len())
-    let upref = "u" ++ text.from_int(unit_idx) ++ "_"
     var bi = 0
     while bi < unit.blobs.len()
         invariant bi >= 0
@@ -388,6 +387,18 @@ pure fn pobj_rewrite_unit_link_clean(
         pobj_append_slice(out, buf, unit.ext_start, buf.len())
     }
     Some(out)
+}
+
+pure fn pobj_rewrite_unit_link_clean(
+    buf Bytes,
+    unit PobjParsedUnit,
+    unit_idx Int,
+    externalize_mask List[Bool],
+    keep_cli_args Bool
+) Option[Bytes] {
+    pobj_rewrite_unit_link_clean_prefixed(
+        buf, unit, "u" ++ text.from_int(unit_idx) ++ "_", externalize_mask, keep_cli_args
+    )
 }
 
 pub record PkgObjCache {}

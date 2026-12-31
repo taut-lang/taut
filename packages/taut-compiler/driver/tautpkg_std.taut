@@ -1,0 +1,1203 @@
+// packages/taut-compiler/driver/tautpkg_std.taut
+// Perf-1A: Precompiled `.tautpkg` Binary `std/` Export Manager, CLI (`tautc pkg precompile-std`,
+// `tautc pkg inspect`, `tautc cache warmup-std`), Parallel Wave Worker (`__precompile-tautpkg`),
+// and Automatic Fail-Closed Adoption in `ProjectLoader`, `tautc check`, and `tautc build`.
+
+import std.crypto
+import std.encoding.json
+import std.os.env
+import std.os.fs
+import std.os.io
+import std.os.process
+import std.text
+import std.time
+import taut_compiler.loader
+import taut_compiler.mir
+import taut_compiler.syntax
+import taut_compiler_driver.spec
+import taut_verify_pure as tv
+
+pub const TAUTPKG_INDEX_FILENAME Text = "std_index.tpkgidx"
+pub const TAUTPKG_RT_ABI_PKG Text = "std.rt_abi"
+
+// ============================================================================
+// Manager DTOs
+// ============================================================================
+
+record StdPkgDiscovered {
+    mod_key    Text
+    rel_dir    Text
+    pkg_dir    Text
+    file_names List[Text]
+    dep_mods   List[Text]
+}
+
+pub record TautPkgBuildPreload {
+    pub active             Bool
+    pub pkg_names          List[Text]
+    pub stub_prefix_src    Text
+    pub skip_std_shim_mods List[Text]
+    pub extern_fn_names    List[Text]
+    pub std_kbc_units      List[Bytes]
+    pub std_obj_paths      List[Text]
+    pub rt_abi_obj_path    Text
+    pub rt_abi_defined_fns List[Text]
+    pub corrupt_rejects    Int
+}
+
+impl TautPkgBuildPreload {
+    pub pure fn empty() TautPkgBuildPreload {
+        TautPkgBuildPreload {
+            active = false
+            pkg_names = []
+            stub_prefix_src = ""
+            skip_std_shim_mods = []
+            extern_fn_names = []
+            std_kbc_units = []
+            std_obj_paths = []
+            rt_abi_obj_path = ""
+            rt_abi_defined_fns = []
+            corrupt_rejects = 0
+        }
+    }
+}
+
+pub record TautPkgPrecompileReport {
+    pub out_dir      Text
+    pub std_root     Text
+    pub target       Text
+    pub opt_level    Text
+    pub kova_ver     Text
+    pub total_pkgs   Int
+    pub kbc_obj_pkgs Int
+    pub proved_pkgs  Int
+    pub total_bytes  Int
+    pub elapsed_ms   Int
+}
+
+impl TautPkgPrecompileReport {
+    pub pure fn format_human(self) Text {
+        let b = text.TextBuilder.new()
+        b.push("TAUTPKG PRECOMPILE-STD OK: ")
+        b.push_int(self.total_pkgs)
+        b.push(" std pkg(s) (kbc+obj=")
+        b.push_int(self.kbc_obj_pkgs)
+        b.push(", proved=")
+        b.push_int(self.proved_pkgs)
+        b.push(", bytes=")
+        b.push_int(self.total_bytes)
+        b.push(", target=")
+        b.push(self.target)
+        b.push(", opt=")
+        b.push(self.opt_level)
+        b.push(", elapsed=")
+        b.push_int(self.elapsed_ms)
+        b.push(" ms) -> ")
+        b.push_line(self.out_dir)
+        b.finish()
+    }
+
+    pub pure fn to_json(self) Text {
+        json.JsonValue.object()
+        .set("ok", json.JBool(true))
+        .set("out_dir", json.JStr(self.out_dir))
+        .set("std_root", json.JStr(self.std_root))
+        .set("target", json.JStr(self.target))
+        .set("opt_level", json.JStr(self.opt_level))
+        .set("kova_ver", json.JStr(self.kova_ver))
+        .set("total_pkgs", json.JInt(self.total_pkgs))
+        .set("kbc_obj_pkgs", json.JInt(self.kbc_obj_pkgs))
+        .set("proved_pkgs", json.JInt(self.proved_pkgs))
+        .set("total_bytes", json.JInt(self.total_bytes))
+        .set("elapsed_ms", json.JInt(self.elapsed_ms))
+        .stringify()
+    }
+}
+
+// ============================================================================
+// Pure Classification & Import Scanning Helpers
+// ============================================================================
+
+pure fn tpkg_is_kbc_precompile_std_pkg(mod_key Text) Bool {
+    mod_key.match("std.text" | "std.collections" | "std.encoding.json" | "std.random" | "std.crypto")
+}
+
+pure fn tpkg_is_verified_std_pkg(mod_key Text) Bool {
+    mod_key == "std.math.bigint"
+}
+
+pure fn tpkg_mod_slug(mod_key Text) Text {
+    mod_key.replace_all(".", "_")
+}
+
+pure fn tpkg_normalize_std_import_key(raw_key Text) Text {
+    if raw_key == "std.collections" || raw_key.starts_with("std.collections.") {
+        return "std.collections"
+    }
+    if raw_key == "std.encoding.json" || raw_key.starts_with("std.encoding.json.") {
+        return "std.encoding.json"
+    }
+    if raw_key == "std.math.bigint" || raw_key.starts_with("std.math.bigint.") {
+        return "std.math.bigint"
+    }
+    raw_key
+}
+
+/// Fast lexical line scan for `import std.*` declarations (zero full-file parse overhead).
+pure fn tpkg_scan_std_imports_from_source(src Text) List[Text] {
+    var out List[Text] = []
+    let lines = src.lines()
+    var i = 0
+    while i < lines.len()
+        invariant i >= 0
+    {
+        let t = lines[i].trim()
+        if t.starts_with("import std.") {
+            let rest = t[7..t.len()].trim()
+            var end_i = 0
+            while end_i < rest.len()
+                invariant end_i >= 0
+            {
+                let c = rest.byte_at(end_i)
+                if (c >= b'a' && c <= b'z') || (c >= b'A' && c <= b'Z')
+                    || (c >= b'0' && c <= b'9') || c == b'_' || c == b'.' {
+                    end_i = d_inc(end_i)
+                } else {
+                    break
+                }
+            }
+            if end_i > 4 {
+                var key = rest[0..end_i]
+                if key.ends_with(".") && key.len() > 1 {
+                    key = key[0..(key.len() - 1)]
+                }
+                let norm = tpkg_normalize_std_import_key(key)
+                if norm.starts_with("std.") && !ws_text_list_has(out, norm) {
+                    out.push(norm)
+                }
+            }
+        }
+        i = d_inc(i)
+    }
+    out
+}
+
+pure fn tpkg_is_externalized_runtime_sym(mod_key Text, fn_name Text) Bool {
+    if mod_key == "std.crypto" && fn_name == "__mir_os_random_bytes" {
+        return false
+    }
+    if fn_name.starts_with("__mir_") || fn_name.starts_with("taut_rt_") || fn_name.starts_with("__taut_") {
+        return true
+    }
+    if mod_key != "std.text" && (fn_name.starts_with("Text__") || fn_name == "__text_eq_at") {
+        return true
+    }
+    false
+}
+
+/// Converts `tv.SymbolGidTable` sorted entries into binary-serializable `TautPkgSymbolEntry` records.
+pure fn tpkg_symbol_entries_from_program(
+    arena syntax.AstArena,
+    prog syntax.ProgramNode,
+    mod_key Text
+) List[TautPkgSymbolEntry] {
+    let tbl = tv.SymbolGidTable.build_for_program(arena, prog, mod_key)
+    var out List[TautPkgSymbolEntry] = []
+    var i = 0
+    while i < tbl.sorted_order.len()
+        invariant i >= 0
+    {
+        let idx = tbl.sorted_order[i]
+        if idx >= 0 && idx < tbl.entries.len() {
+            let e = tbl.entries[idx]
+            out.push(TautPkgSymbolEntry {
+                    name = e.qual_name
+                    decl_tag = e.decl_tag.tag().as(Int)
+                    w0 = e.gid.w0
+                    w1 = e.gid.w1
+                    w2 = e.gid.w2
+                    w3 = e.gid.w3
+            })
+        }
+        i = d_inc(i)
+    }
+    out
+}
+
+// ============================================================================
+// `TautPkgStdManager`
+// ============================================================================
+
+pub record TautPkgStdManager {}
+
+impl TautPkgStdManager {
+    /// Resolves an active precompiled `.tautpkg` directory for READING (returns `""` when
+    /// `--no-tautpkg` is set or no valid `std_index.tpkgidx` is found).
+    pub fn resolve_tautpkg_dir(opts CompileOptions) Text
+        ensures (opts.no_tautpkg && opts.tautpkg_dir.len() == 0) => result.len() == 0
+    {
+        if opts.no_tautpkg {
+            if opts.tautpkg_dir.len() == 0 { return opts.tautpkg_dir }
+            return ""
+        }
+        if !opts.tautpkg_dir.is_empty() {
+            let d = loader.PathUtil.normalize(opts.tautpkg_dir)
+            if fs.is_file(loader.PathUtil.join(d, TAUTPKG_INDEX_FILENAME)) { return d }
+            return ""
+        }
+        let env_dir = (env.Env.get("TAUT_TAUTPKG_DIR") ?? "").trim()
+        if !env_dir.is_empty() {
+            let d = loader.PathUtil.normalize(env_dir)
+            if fs.is_file(loader.PathUtil.join(d, TAUTPKG_INDEX_FILENAME)) { return d }
+        }
+        if !opts.cache_dir.is_empty() {
+            let d = loader.PathUtil.join(loader.PathUtil.normalize(opts.cache_dir), "tautpkg")
+            if fs.is_file(loader.PathUtil.join(d, TAUTPKG_INDEX_FILENAME)) { return d }
+        }
+        let env_cache = (env.Env.get("TAUT_CACHE_DIR") ?? "").trim()
+        if !env_cache.is_empty() {
+            let d = loader.PathUtil.join(loader.PathUtil.normalize(env_cache), "tautpkg")
+            if fs.is_file(loader.PathUtil.join(d, TAUTPKG_INDEX_FILENAME)) { return d }
+        }
+        let self_bin = VerifyParallelRunner.resolve_self_tautc_bin()
+        if !self_bin.is_empty() {
+            let bin_dir = loader.PathUtil.parent_dir(loader.PathUtil.normalize(self_bin))
+            let parent = loader.PathUtil.parent_dir(bin_dir)
+            let coloc = loader.PathUtil.join(parent, "share/taut/tautpkg")
+            if fs.is_file(loader.PathUtil.join(coloc, TAUTPKG_INDEX_FILENAME)) { return coloc }
+        }
+        let home = (env.Env.get("HOME") ?? "").trim()
+        if !home.is_empty() {
+            let d = loader.PathUtil.join(loader.PathUtil.normalize(home), ".cache/taut/tautpkg")
+            if fs.is_file(loader.PathUtil.join(d, TAUTPKG_INDEX_FILENAME)) { return d }
+        }
+        ""
+    }
+
+    /// Resolves destination directory for `precompile-std` / `warmup-std` WRITING.
+    pub fn resolve_out_dir_for_write(explicit_out Text, opts CompileOptions) Text
+        ensures result.len() >= 0
+    {
+        if !explicit_out.is_empty() { return loader.PathUtil.normalize(explicit_out) }
+        if !opts.tautpkg_dir.is_empty() { return loader.PathUtil.normalize(opts.tautpkg_dir) }
+        let env_dir = (env.Env.get("TAUT_TAUTPKG_DIR") ?? "").trim()
+        if !env_dir.is_empty() { return loader.PathUtil.normalize(env_dir) }
+        if !opts.cache_dir.is_empty() {
+            return loader.PathUtil.join(loader.PathUtil.normalize(opts.cache_dir), "tautpkg")
+        }
+        let env_cache = (env.Env.get("TAUT_CACHE_DIR") ?? "").trim()
+        if !env_cache.is_empty() {
+            return loader.PathUtil.join(loader.PathUtil.normalize(env_cache), "tautpkg")
+        }
+        let home = (env.Env.get("HOME") ?? "").trim()
+        if !home.is_empty() {
+            return loader.PathUtil.join(loader.PathUtil.normalize(home), ".cache/taut/tautpkg")
+        }
+        ".taut/tautpkg"
+    }
+
+    /// Resolves canonical `std/` root directory (explicit override -> `StdDiscovery.find_std_root` -> cwd/exe probe).
+    pub fn resolve_std_root(hint_path Text, std_override Text) Option[Text]
+        ensures match result { Some(_) => hint_path.len() > 0 || std_override.len() > 0, None => true }
+    {
+        if hint_path.len() == 0 && std_override.len() == 0 { return None }
+        let start = if hint_path.is_empty() { "." } else if fs.is_dir(hint_path) { hint_path } else { loader.PathUtil.parent_dir(loader.PathUtil.normalize(hint_path)) }
+        match loader.StdDiscovery.find_std_root(start, std_override) {
+            Some(p) => if p.len() > 0 { return Some(p) }
+            None => {}
+        }
+        if fs.is_dir("std") { return Some(loader.PathUtil.normalize("std")) }
+        let self_bin = VerifyParallelRunner.resolve_self_tautc_bin()
+        if !self_bin.is_empty() {
+            let bdir = loader.PathUtil.parent_dir(loader.PathUtil.normalize(self_bin))
+            match loader.StdDiscovery.find_std_root(bdir, "") {
+                Some(p) => if p.len() > 0 { return Some(p) }
+                None => {}
+            }
+        }
+        None
+    }
+
+    /// Lists sorted non-test `.taut` file names inside `dir`.
+    fn list_non_test_taut_files(dir Text) List[Text]
+        ensures dir.len() == 0 => result.len() == 0
+    {
+        if dir.len() == 0 { return [] }
+        if !fs.is_dir(dir) { return [] }
+        let ents = loader.PathUtil.sort_texts(fs.read_dir(dir))
+        var out List[Text] = []
+        var i = 0
+        while i < ents.len()
+            invariant i >= 0
+        {
+            let nm = ents[i]
+            if nm.ends_with(".taut") && !nm.ends_with("_test.taut") {
+                out.push(nm)
+            }
+            i = d_inc(i)
+        }
+        out
+    }
+
+    /// Computes live canonical `source_tree_sha256` for a `std/` package directory.
+    /// Re-lists directory entries live so adding, deleting, or editing ANY non-test `.taut` file
+    /// immediately changes the digest and invalidates stale `.tautpkg` exports fail-closed.
+    pub fn compute_std_pkg_source_sha256(mod_key Text, pkg_dir Text) Option[Text]
+        ensures match result { Some(_) => mod_key.len() > 0 && pkg_dir.len() > 0, None => true }
+    {
+        if mod_key.len() == 0 || pkg_dir.len() == 0 { return None }
+        if !fs.is_dir(pkg_dir) { return None }
+        let files = TautPkgStdManager.list_non_test_taut_files(pkg_dir)
+        if files.len() == 0 { return None }
+        let b = text.TextBuilder.new()
+        b.push("tautpkg-src-v1|mod="); b.push(mod_key)
+        b.push("|shim="); b.push(mir.std_shim_source_for_mod(mod_key))
+        var i = 0
+        while i < files.len()
+            invariant i >= 0
+        {
+            let fp = loader.PathUtil.join(pkg_dir, files[i])
+            let src = match fs.read(fp) {
+                Ok(s) => s
+                Err(_) => { return None }
+            }
+            b.push("|F:"); b.push(files[i]); b.push(":"); b.push_int(src.len()); b.push(":"); b.push(src)
+            i = d_inc(i)
+        }
+        let h = crypto.crypto_sha256_hex(b.finish())
+        if h.len() == 64 { Some(h) } else { None }
+    }
+
+    /// Recursively discovers all `std/*` package directories containing non-test `.taut` files.
+    fn discover_std_packages_rec(
+        std_root Text,
+        rel_dir Text,
+        depth Int,
+        inout out List[StdPkgDiscovered]
+    )
+        ensures out.len() >= 0
+    {
+        if depth > 4 { return }
+        let cur_dir = if rel_dir.is_empty() { std_root } else { loader.PathUtil.join(std_root, rel_dir) }
+        if !fs.is_dir(cur_dir) { return }
+        let ents = loader.PathUtil.sort_texts(fs.read_dir(cur_dir))
+        var files List[Text] = []
+        var subdirs List[Text] = []
+        var i = 0
+        while i < ents.len()
+            invariant i >= 0
+        {
+            let nm = ents[i]
+            if nm.starts_with(".") || nm == "proofs" {
+                i = d_inc(i)
+                continue
+            }
+            let full = loader.PathUtil.join(cur_dir, nm)
+            if fs.is_dir(full) {
+                subdirs.push(nm)
+            } else if nm.ends_with(".taut") && !nm.ends_with("_test.taut") {
+                files.push(nm)
+            }
+            i = d_inc(i)
+        }
+        if !rel_dir.is_empty() && files.len() > 0 {
+            let mkey = "std." ++ rel_dir.replace_all("/", ".")
+            var deps List[Text] = []
+            var fi = 0
+            while fi < files.len()
+                invariant fi >= 0
+            {
+                match fs.read(loader.PathUtil.join(cur_dir, files[fi])) {
+                    Ok(s) => {
+                        let imps = tpkg_scan_std_imports_from_source(s)
+                        var ii = 0
+                        while ii < imps.len()
+                            invariant ii >= 0
+                        {
+                            let dk = imps[ii]
+                            if dk != mkey && !ws_text_list_has(deps, dk) { deps.push(dk) }
+                            ii = d_inc(ii)
+                        }
+                    }
+                    // @allow(silent_err_swallow: unreadable file handled during compilation)
+                    Err(_) => {}
+                }
+                fi = d_inc(fi)
+            }
+            if mkey == "std.encoding.json" && !ws_text_list_has(deps, "std.text") {
+                deps.push("std.text")
+            }
+            out.push(StdPkgDiscovered {
+                    mod_key = mkey
+                    rel_dir = rel_dir
+                    pkg_dir = cur_dir
+                    file_names = files
+                    dep_mods = loader.PathUtil.sort_texts(deps)
+            })
+        }
+        var si = 0
+        while si < subdirs.len()
+            invariant si >= 0
+        {
+            let next_rel = if rel_dir.is_empty() { subdirs[si] } else { rel_dir ++ "/" ++ subdirs[si] }
+            TautPkgStdManager.discover_std_packages_rec(std_root, next_rel, d_inc(depth), out)
+            si = d_inc(si)
+        }
+    }
+
+    fn discover_std_packages(std_root Text) List[StdPkgDiscovered]
+        ensures std_root.len() == 0 => result.len() == 0
+    {
+        if std_root.len() == 0 { return [] }
+        var out List[StdPkgDiscovered] = []
+        TautPkgStdManager.discover_std_packages_rec(std_root, "", 0, out)
+        out
+    }
+
+    /// Lowers a built-in `std.*` shim source to a link-clean `.kbc` v1 binary + target-pinned `.o` slice.
+    fn compile_std_shim_kbc_and_obj(
+        mod_key Text,
+        target Text,
+        opt_level spec.OptLevel,
+        kova_bin Text,
+        kova_ver Text,
+        out_objs_dir Text,
+        work_dir Text
+    ) Result[(TautPkgKbcObj, Text, List[Text], List[TautPkgSymbolEntry]), Text]
+        ensures match result { Ok(_) => mod_key.len() > 0, Err(_) => true }
+    {
+        if mod_key.len() == 0 { return Err("empty std mod_key") }
+        let shim_src = mir.std_shim_source_for_mod(mod_key)
+        let stub_src = mir.std_shim_stub_source_for_mod(mod_key)
+        let ext_fns = mir.std_shim_extern_fns_for_mod(mod_key)
+        if shim_src.is_empty() || stub_src.is_empty() || ext_fns.len() == 0 {
+            return Err("no precompilable shim source for `" ++ mod_key ++ "`")
+        }
+        let parsed = match syntax.Parser.parse_source(shim_src) {
+            Ok(p) => p
+            Err(e) => { return Err("parse failed for `" ++ mod_key ++ "`: " ++ e.message) }
+        }
+        let sym_entries = tpkg_symbol_entries_from_program(parsed.arena, parsed.program, mod_key)
+        let ptr_bits = mir.MirType.target_ptr_bits(target)
+        var cfg = mir.MirLowerConfig.for_target(ptr_bits)
+        cfg.record_prov = false
+        cfg.hosted_c_main = false
+        // When lowering `std.text` itself, skip `maybe_lower_builtin_text_helpers` so `Text__*` isn't duplicated!
+        if mod_key == "std.text" {
+            cfg.skip_std_shim_mods = ["std.text"]
+        }
+        let slug = tpkg_mod_slug(mod_key)
+        var m = match mir.AstLowerer.lower_program_with_config(slug, parsed.arena, parsed.program, cfg) {
+            Ok(mm) => mm
+            Err(e) => { return Err("MIR lower failed for `" ++ mod_key ++ "`: " ++ e) }
+        }
+        match m.validate_ssa() { Ok(_) => {}, Err(e) => { return Err("MIR SSA failed for `" ++ mod_key ++ "`: " ++ e) } }
+        if opt_level.tag() != spec.OptLevel.OptO0.tag() {
+            match m.run_inline_and_spec_pass() {
+                Ok(_) => {}
+                Err(e) => { return Err("MIR opt failed for `" ++ mod_key ++ "`: " ++ e) }
+            }
+        }
+        let planner = mir.PerceusPlanner.new()
+        let rc_plans = match planner.run_module_count(m) {
+            Ok(n) => n
+            Err(e) => { return Err("Perceus RC failed for `" ++ mod_key ++ "`: " ++ e) }
+        }
+        let simd_ext = CompilerPipeline.detect_kova_simd_ext(kova_bin)
+        let emitter = mir.KbcEmitter { target_c_main = false }
+        let raw_kbc = match emitter.emit_module_prevalidated_for_target_with_simd_ext(m, target, simd_ext) {
+            Ok(bs) => bs
+            Err(e) => { return Err("KBC emit failed for `" ++ mod_key ++ "`: " ++ e) }
+        }
+        let pu = pobj_parse_kbc_unit(raw_kbc) ?? return Err("KBC unit parse failed for `" ++ mod_key ++ "`")
+        var ext_mask List[Bool] = []
+        var fi = 0
+        while fi < pu.fns.len()
+            invariant fi >= 0
+        {
+            let fe = pu.fns[fi]
+            ext_mask.push(!fe.is_extern && tpkg_is_externalized_runtime_sym(mod_key, fe.name))
+            fi = d_inc(fi)
+        }
+        let clean_kbc = pobj_rewrite_unit_link_clean_prefixed(
+            raw_kbc, pu, "tp_" ++ slug ++ "_", ext_mask, false
+        ) ?? return Err("link-clean KBC rewrite failed for `" ++ mod_key ++ "`")
+        let hdr = match mir.KbcEmitter.validate_header(clean_kbc) {
+            Ok(h) => h
+            Err(e) => { return Err("clean KBC header invalid for `" ++ mod_key ++ "`: " ++ e) }
+        }
+        let kbc_sha = CompilerPipeline.sha256_hex_bytes(clean_kbc)
+        var has_obj = false
+        var obj_bytes = Bytes.with_capacity(0)
+        var obj_sha = ""
+        if !target.contains("wasm") {
+            let ukbc_p = loader.PathUtil.join(work_dir, slug ++ ".kbc")
+            let uobj_p = loader.PathUtil.join(work_dir, slug ++ ".o")
+            if !fs.write_bytes(ukbc_p, clean_kbc).is_ok() {
+                return Err("failed to write temp .kbc for `" ++ mod_key ++ "`")
+            }
+            var kargs List[Text] = ["compile", ukbc_p, target, uobj_p]
+            let oflag = opt_level.kova_flag()
+            if !oflag.is_empty() { kargs.push(oflag) }
+            let kres = process.Process.spawn_capture(kova_bin, kargs)
+            discard fs.remove_file(ukbc_p)
+            if !kres.is_ok() {
+                return Err("kova compile failed for `" ++ mod_key ++ "`: " ++ kres.stderr)
+            }
+            match fs.read_bytes(uobj_p) {
+                Ok(obs) => {
+                    obj_bytes = obs
+                    obj_sha = CompilerPipeline.sha256_hex_bytes(obs)
+                    has_obj = obs.len() > 0 && obj_sha.len() == 64
+                    if has_obj && !out_objs_dir.is_empty() {
+                        discard fs.mkdir_all(out_objs_dir)
+                        let dst_o = loader.PathUtil.join(out_objs_dir, obj_sha ++ ".o")
+                        if !fs.is_file(dst_o) {
+                            discard TautMetaBinCodec.write_bytes_atomic(dst_o, obs)
+                        }
+                    }
+                }
+                Err(_) => { return Err("failed to read compiled .o for `" ++ mod_key ++ "`") }
+            }
+            discard fs.remove_file(uobj_p)
+        }
+        let ko = TautPkgKbcObj {
+            has_kbc = true
+            kbc_bytes = clean_kbc
+            kbc_sha256 = kbc_sha
+            fn_count = hdr.fn_count
+            rc_plans = rc_plans
+            has_obj = has_obj
+            kova_ver = if has_obj { kova_ver } else { "" }
+            obj_bytes = obj_bytes
+            obj_sha256 = obj_sha
+        }
+        Ok((ko, stub_src, ext_fns, sym_entries))
+    }
+
+    /// Verifies `std.math.bigint` (or another pure inlinable `std.*` module) via `DepTautMetaCache`
+    /// and constructs a verified `TautPkgPubSigs` carrying `stub_src`, `verified_ensures_fns`,
+    /// `proved_fns`, `frame_summaries`, 256-bit `SymbolGid` export table, and `TautPkgProofReceipt`.
+    fn verify_inlinable_std_pub_sigs(
+        pkg StdPkgDiscovered,
+        opts CompileOptions
+    ) Option[TautPkgPubSigs]
+        ensures match result { Some(_) => pkg.file_names.len() > 0, None => true }
+    {
+        if pkg.file_names.len() == 0 { return None }
+        let sb = text.TextBuilder.new()
+        var fi = 0
+        while fi < pkg.file_names.len()
+            invariant fi >= 0
+        {
+            match fs.read(loader.PathUtil.join(pkg.pkg_dir, pkg.file_names[fi])) {
+                Ok(s) => { sb.push_line(s) }
+                Err(_) => { return None }
+            }
+            fi = d_inc(fi)
+        }
+        let raw_src = sb.finish()
+        let parsed = match syntax.Parser.parse_source(raw_src) {
+            Ok(p) => p
+            Err(_) => { return None }
+        }
+        let dm = DepTautMetaCache.verify_and_seal_dep_pkg(
+            pkg.mod_key, raw_src, [], [], [], "", pkg.pkg_dir, pkg.pkg_dir, opts
+        ) ?? return None
+        if !dm.ok || dm.has_sorry || dm.stub_src.is_empty() { return None }
+        let syms = tpkg_symbol_entries_from_program(parsed.arena, parsed.program, pkg.mod_key)
+        let pf_cnt = dm.proved_fns.len()
+        let status = TautPkgProofStatus.ProofProvedClean
+        let rsha = crypto.crypto_sha256_hex(
+            "tautpkg-receipt-v1|" ++ pkg.mod_key ++ "|" ++ dm.entry_sha256
+        )
+        let receipt = TautPkgProofReceipt {
+            status = status
+            total_fns = pf_cnt
+            proved_fns_cnt = pf_cnt
+            needs_proof_cnt = 0
+            l0_proofs = dm.l0_proofs
+            farkas_certified = dm.farkas_certified
+            bv_certified = dm.bv_certified
+            clauses_proved = dm.clauses_proved
+            has_sorry = false
+            receipt_sha256 = rsha
+        }
+        if !receipt.is_sound(dm.verified_ensures_fns.len(), dm.proved_fns.len()) {
+            return None
+        }
+        Some(TautPkgPubSigs {
+                stub_src = dm.stub_src
+                symbol_table = syms
+                symbol_gid_digest = TautPkgCodec.compute_symbol_gid_digest(syms)
+                verified_ensures_fns = dm.verified_ensures_fns
+                proved_fns = dm.proved_fns
+                extern_fns = dm.extern_fns
+                may_trap_fns = dm.may_trap_fns
+                frame_summaries = dm.frame_summaries
+                proof_receipt = receipt
+                source_file_names = pkg.file_names
+                dep_mod_keys = pkg.dep_mods
+        })
+    }
+
+    /// Canonical deterministic source hash for the compiler-version-pinned `std.rt_abi` package.
+    pub pure fn rt_abi_source_sha256(policy TautPkgPolicy) Text
+        ensures result.len() >= 0
+    {
+        crypto.crypto_sha256_hex(
+            "tautpkg-rt-abi-v1|" ++ policy.compiler_ver ++ "|" ++ policy.target_triple
+            ++ "|" ++ policy.opt_level.cli_name() ++ "|" ++ text.from_int(policy.packed_flags())
+        )
+    }
+
+    /// Builds & writes a single `.tautpkg` v1 file and returns its `TautPkgIndexEntry` + byte size.
+    fn build_one_std_tautpkg(
+        pkg StdPkgDiscovered,
+        policy TautPkgPolicy,
+        dep_entries List[TautPkgDepEntry],
+        kova_bin Text,
+        kova_ver Text,
+        out_dir Text,
+        out_objs_dir Text,
+        work_dir Text,
+        opts CompileOptions
+    ) Result[(TautPkgIndexEntry, Int), Text]
+        ensures match result { Ok(_) => pkg.mod_key.len() > 0, Err(_) => true }
+    {
+        if pkg.mod_key.len() == 0 { return Err("empty std mod_key") }
+        let src_sha = TautPkgStdManager.compute_std_pkg_source_sha256(pkg.mod_key, pkg.pkg_dir)
+            ?? return Err("failed to hash std package `" ++ pkg.mod_key ++ "`")
+        let dep_manifest = TautPkgDepManifest.from_deps(dep_entries)
+        var ko = TautPkgKbcObj.empty()
+        var ps = TautPkgPubSigs.empty(pkg.file_names, pkg.dep_mods)
+
+        if tpkg_is_kbc_precompile_std_pkg(pkg.mod_key) && !policy.no_runtime {
+            let (k_out, stub_s, ext_f, syms) = TautPkgStdManager.compile_std_shim_kbc_and_obj(
+                pkg.mod_key, policy.target_triple, policy.opt_level, kova_bin, kova_ver, out_objs_dir, work_dir
+            )?
+            ko = k_out
+            ps = TautPkgPubSigs {
+                stub_src = stub_s
+                symbol_table = syms
+                symbol_gid_digest = TautPkgCodec.compute_symbol_gid_digest(syms)
+                verified_ensures_fns = []
+                proved_fns = []
+                extern_fns = ext_f
+                may_trap_fns = []
+                frame_summaries = []
+                proof_receipt = TautPkgProofReceipt.unverified()
+                source_file_names = pkg.file_names
+                dep_mod_keys = pkg.dep_mods
+            }
+        } else if tpkg_is_verified_std_pkg(pkg.mod_key) {
+            match TautPkgStdManager.verify_inlinable_std_pub_sigs(pkg, opts) {
+                Some(vps) => { ps = vps }
+                None => {}
+            }
+        } else if pkg.file_names.len() > 0 {
+            // Populate lightweight 256-bit `SymbolGid` export table from first source file if parseable.
+            match fs.read(loader.PathUtil.join(pkg.pkg_dir, pkg.file_names[0])) {
+                Ok(s0) => match syntax.Parser.parse_source(s0) {
+                    Ok(p0) => {
+                        let syms = tpkg_symbol_entries_from_program(p0.arena, p0.program, pkg.mod_key)
+                        ps.symbol_table = syms
+                        ps.symbol_gid_digest = TautPkgCodec.compute_symbol_gid_digest(syms)
+                    }
+                    // @allow(silent_err_swallow: multi-file std pkg retains empty sym table fallback)
+                    Err(_) => {}
+                }
+                // @allow(silent_err_swallow: metadata-only std pkg retains file list)
+                Err(_) => {}
+            }
+        }
+
+        let hdr = TautPkgHeader {
+            pkg_name = pkg.mod_key
+            policy = policy
+            has_kbc = ko.has_kbc
+            has_obj = ko.has_obj
+            proof_status = ps.proof_receipt.status
+            source_tree_sha256 = src_sha
+            dep_closure_sha256 = dep_manifest.closure_sha256
+            section_table_sha256 = ""
+            payload_sha256 = ""
+        }
+        let bundle = TautPkgBundle { header = hdr, pub_sigs = ps, kbc_obj = ko, dep_manifest = dep_manifest }
+        let encoded = match TautPkgCodec.encode_bundle(bundle) {
+            Ok(bs) => bs
+            Err(e) => { return Err("encode_bundle failed for `" ++ pkg.mod_key ++ "`: " ++ e.message()) }
+        }
+        let fname = pkg.mod_key ++ ".tautpkg"
+        let dst = loader.PathUtil.join(out_dir, fname)
+        if !TautMetaBinCodec.write_bytes_atomic(dst, encoded) {
+            return Err("failed to write `" ++ dst ++ "`")
+        }
+        let pkg_sha = CompilerPipeline.sha256_hex_bytes(encoded)
+        let ent = TautPkgIndexEntry {
+            pkg_name = pkg.mod_key
+            rel_dir = pkg.rel_dir
+            file_name = fname
+            pkg_sha256 = pkg_sha
+            source_tree_sha256 = src_sha
+            dep_closure_sha256 = dep_manifest.closure_sha256
+            has_kbc = ko.has_kbc
+            has_obj = ko.has_obj
+            kova_ver = ko.kova_ver
+            obj_sha256 = ko.obj_sha256
+            proof_status = ps.proof_receipt.status
+            source_file_names = pkg.file_names
+            dep_mod_keys = pkg.dep_mods
+        }
+        Ok((ent, encoded.len()))
+    }
+
+    /// Parallel worker entrypoint `tautc __precompile-tautpkg <job.json>` for independent wave pkgs.
+    pub fn run_worker_cli(argv List[Text]) Int
+        ensures result >= 0 && result <= 2
+    {
+        if argv.len() < 2 {
+            io.eprintln("error: `__precompile-tautpkg` requires `<job.json>`")
+            return 2
+        }
+        let raw = match fs.read(argv[1]) {
+            Ok(s) => s
+            Err(e) => {
+                io.eprintln("error: failed to read job json: " ++ e.message())
+                return 1
+            }
+        }
+        let jv = match json.JsonValue.parse(raw) {
+            Ok(v) => v
+            Err(_) => {
+                io.eprintln("error: invalid job json")
+                return 1
+            }
+        }
+        let mod_key = jv.get_str("mod_key") ?? ""
+        let rel_dir = jv.get_str("rel_dir") ?? ""
+        let pkg_dir = jv.get_str("pkg_dir") ?? ""
+        let out_dir = jv.get_str("out_dir") ?? ""
+        let out_objs = jv.get_str("out_objs_dir") ?? ""
+        let target = jv.get_str("target") ?? ""
+        let opt_s = jv.get_str("opt_level") ?? "O2"
+        let so_b = jv.get_bool("strict_overflow") ?? false
+        let nrt_b = jv.get_bool("no_runtime") ?? false
+        let kova_bin = jv.get_str("kova_bin") ?? "kova"
+        let kova_ver = jv.get_str("kova_ver") ?? "kova-v1"
+        let res_path = jv.get_str("result_path") ?? ""
+        let files = VerifyParallelRunner.jarr_to_texts(jv, "file_names") ?? []
+        let dep_mods = VerifyParallelRunner.jarr_to_texts(jv, "dep_mods") ?? []
+        var deps List[TautPkgDepEntry] = []
+        match jv.get("dep_entries") {
+            Some(json.JArr(darr)) => {
+                var di = 0
+                while di < darr.len()
+                    invariant di >= 0
+                {
+                    let dj = darr[di]
+                    deps.push(TautPkgDepEntry {
+                            pkg_name = dj.get_str("pkg_name") ?? ""
+                            pkg_sha256 = dj.get_str("pkg_sha256") ?? ""
+                            source_tree_sha256 = dj.get_str("source_tree_sha256") ?? ""
+                    })
+                    di = d_inc(di)
+                }
+            }
+            _ => {}
+        }
+        let wd = match make_unique_temp_dir("tautc_tpkg_w") {
+            Ok(d) => d
+            Err(e) => {
+                io.eprintln(e)
+                return 1
+            }
+        }
+        let pkg = StdPkgDiscovered {
+            mod_key = mod_key, rel_dir = rel_dir, pkg_dir = pkg_dir
+            file_names = files, dep_mods = dep_mods
+        }
+        let pol = TautPkgPolicy.new(VERIFY_CACHE_COMPILER_VER, target, spec.OptLevel.parse(opt_s), so_b, nrt_b)
+        var opts = CompileOptions.default()
+        opts.target_override = target
+        opts.opt_level = spec.OptLevel.parse(opt_s)
+        opts.strict_overflow = so_b
+        opts.no_runtime = nrt_b
+        let res = TautPkgStdManager.build_one_std_tautpkg(
+            pkg, pol, deps, kova_bin, kova_ver, out_dir, out_objs, wd, opts
+        )
+        remove_temp_dir_best_effort(wd)
+        match res {
+            Ok((ent, nbytes)) => {
+                let out_j = json.JsonValue.object()
+                .set("pkg_name", json.JStr(ent.pkg_name))
+                .set("rel_dir", json.JStr(ent.rel_dir))
+                .set("file_name", json.JStr(ent.file_name))
+                .set("pkg_sha256", json.JStr(ent.pkg_sha256))
+                .set("source_tree_sha256", json.JStr(ent.source_tree_sha256))
+                .set("dep_closure_sha256", json.JStr(ent.dep_closure_sha256))
+                .set("has_kbc", json.JBool(ent.has_kbc))
+                .set("has_obj", json.JBool(ent.has_obj))
+                .set("kova_ver", json.JStr(ent.kova_ver))
+                .set("obj_sha256", json.JStr(ent.obj_sha256))
+                .set("proof_status", json.JInt(ent.proof_status.tag().as(Int)))
+                .set("bytes", json.JInt(nbytes))
+                .stringify()
+                if !res_path.is_empty() && !CowStore.write_text_atomic(res_path, out_j) {
+                    return 1
+                }
+                0
+            }
+            Err(e) => {
+                io.eprintln("error: " ++ e)
+                1
+            }
+        }
+    }
+
+    /// Precompiles all `std/` packages in Kahn topological waves (parallelizing independent KBC+obj
+    /// packages across subprocesses when `jobs > 1`) and writes `std_index.tpkgidx` atomically.
+    pub fn precompile_std(
+        std_override Text,
+        out_dir_in Text,
+        opts CompileOptions,
+        jobs Int
+    ) Result[TautPkgPrecompileReport, Text]
+        ensures match result { Ok(r) => r.total_pkgs > 0 && r.total_bytes >= 0, Err(_) => true }
+    {
+        let t0 = time.Instant.now()
+        let std_root = TautPkgStdManager.resolve_std_root(".", std_override)
+            ?? return Err("error: could not locate `std/` directory (pass `--std <dir>`)")
+        let out_dir = TautPkgStdManager.resolve_out_dir_for_write(out_dir_in, opts)
+        if !fs.is_dir(out_dir) && !fs.mkdir_all(out_dir) {
+            return Err("error: failed to create `" ++ out_dir ++ "`")
+        }
+        let out_objs_dir = loader.PathUtil.join(out_dir, ".objs")
+        discard fs.mkdir_all(out_objs_dir)
+        let target = CompilerPipeline.detect_kova_target(opts.target_override)
+        let kova_bin = CompilerPipeline.find_kova_bin()
+        let kova_ver = PkgObjCache.kova_version_tag(kova_bin, "kova-v1", out_dir)
+        let policy = TautPkgPolicy.new(
+            VERIFY_CACHE_COMPILER_VER, target, opts.opt_level, opts.strict_overflow, opts.no_runtime
+        )
+        let pkgs = TautPkgStdManager.discover_std_packages(std_root)
+        if pkgs.len() == 0 {
+            return Err("error: no `std/` packages discovered under `" ++ std_root ++ "`")
+        }
+        var mkeys List[Text] = []
+        var edges List[List[Text]] = []
+        var pi = 0
+        while pi < pkgs.len()
+            invariant pi >= 0
+        {
+            mkeys.push(pkgs[pi].mod_key)
+            edges.push(pkgs[pi].dep_mods)
+            pi = d_inc(pi)
+        }
+        let waves = DepTautMetaCache.compute_dag_waves(mkeys, edges)
+        let wd = make_unique_temp_dir("tautc_precompile_std")?
+        let self_bin = VerifyParallelRunner.resolve_self_tautc_bin()
+
+        var done_entries List[TautPkgIndexEntry] = []
+        var total_bytes = 0
+        var kbc_obj_pkgs = 0
+        var proved_pkgs = 0
+
+        var wi = 0
+        while wi < waves.len()
+            invariant wi >= 0 && total_bytes >= 0
+        {
+            let wave = waves[wi]
+            // Count heavy (KBC/obj or verified) packages in this wave eligible for parallel workers
+            var heavy_idxs List[Int] = []
+            var light_idxs List[Int] = []
+            var wj = 0
+            while wj < wave.len()
+                invariant wj >= 0
+            {
+                let idx = wave[wj]
+                if idx >= 0 && idx < pkgs.len() {
+                    let mk = pkgs[idx].mod_key
+                    if tpkg_is_kbc_precompile_std_pkg(mk) || tpkg_is_verified_std_pkg(mk) {
+                        heavy_idxs.push(idx)
+                    } else {
+                        light_idxs.push(idx)
+                    }
+                }
+                wj = d_inc(wj)
+            }
+
+            // Spawn parallel workers for independent heavy packages in this wave when `jobs > 1`
+            if jobs > 1 && heavy_idxs.len() >= 2 && !self_bin.is_empty() {
+                var job_files List[Text] = []
+                var res_files List[Text] = []
+                var hi = 0
+                while hi < heavy_idxs.len()
+                    invariant hi >= 0
+                {
+                    let idx = heavy_idxs[hi]
+                    if idx < 0 || idx >= pkgs.len() {
+                        hi = d_inc(hi)
+                        continue
+                    }
+                    let pkg = pkgs[idx]
+                    let dep_ents = TautPkgStdManager.collect_dep_entries_from_done(pkg.dep_mods, done_entries)
+                    var darr List[json.JsonValue] = []
+                    var di = 0
+                    while di < dep_ents.len()
+                        invariant di >= 0
+                    {
+                        darr.push(
+                            json.JsonValue.object()
+                            .set("pkg_name", json.JStr(dep_ents[di].pkg_name))
+                            .set("pkg_sha256", json.JStr(dep_ents[di].pkg_sha256))
+                            .set("source_tree_sha256", json.JStr(dep_ents[di].source_tree_sha256))
+                        )
+                        di = d_inc(di)
+                    }
+                    let jf = loader.PathUtil.join(wd, "job_" ++ tpkg_mod_slug(pkg.mod_key) ++ ".json")
+                    let rf = loader.PathUtil.join(wd, "res_" ++ tpkg_mod_slug(pkg.mod_key) ++ ".json")
+                    let jtxt = json.JsonValue.object()
+                    .set("mod_key", json.JStr(pkg.mod_key))
+                    .set("rel_dir", json.JStr(pkg.rel_dir))
+                    .set("pkg_dir", json.JStr(pkg.pkg_dir))
+                    .set("out_dir", json.JStr(out_dir))
+                    .set("out_objs_dir", json.JStr(out_objs_dir))
+                    .set("target", json.JStr(target))
+                    .set("opt_level", json.JStr(opts.opt_level.cli_name()))
+                    .set("strict_overflow", json.JBool(opts.strict_overflow))
+                    .set("no_runtime", json.JBool(opts.no_runtime))
+                    .set("kova_bin", json.JStr(kova_bin))
+                    .set("kova_ver", json.JStr(kova_ver))
+                    .set("result_path", json.JStr(rf))
+                    .set("file_names", VerifyFineCache.texts_to_jarr(pkg.file_names))
+                    .set("dep_mods", VerifyFineCache.texts_to_jarr(pkg.dep_mods))
+                    .set("dep_entries", json.JArr(darr))
+                    .stringify()
+                    discard fs.write(jf, jtxt)
+                    job_files.push(jf)
+                    res_files.push(rf)
+                    hi = d_inc(hi)
+                }
+                let sh_b = text.TextBuilder.new()
+                var ci = 0
+                while ci < job_files.len()
+                    invariant ci >= 0
+                {
+                    sh_b.push("'"); sh_b.push(self_bin.replace_all("'", "'\\''"))
+                    sh_b.push("' __precompile-tautpkg '"); sh_b.push(job_files[ci].replace_all("'", "'\\''"))
+                    sh_b.push("' &\n")
+                    ci = d_inc(ci)
+                }
+                sh_b.push("wait\n")
+                let sh_p = loader.PathUtil.join(wd, "wave_" ++ text.from_int(wi) ++ ".sh")
+                discard fs.write(sh_p, sh_b.finish())
+                // @allow(hardcoded_posix_path: parallel wave shell launcher on POSIX with sequential fallback)
+                discard process.Process.spawn_capture("/bin/sh", [sh_p])
+
+                var ri = 0
+                while ri < heavy_idxs.len() && ri < res_files.len()
+                    invariant ri >= 0 && total_bytes >= 0
+                {
+                    let idx = heavy_idxs[ri]
+                    if idx < 0 || idx >= pkgs.len() {
+                        ri = d_inc(ri)
+                        continue
+                    }
+                    let pkg = pkgs[idx]
+                    var loaded_ok = false
+                    if fs.is_file(res_files[ri]) {
+                        match fs.read(res_files[ri]) {
+                            Ok(rraw) => match json.JsonValue.parse(rraw) {
+                                Ok(rjv) => {
+                                    let pstat = TautPkgProofStatus.from_u8(rjv.get_int("proof_status") ?? 0) ?? TautPkgProofStatus.ProofUnverified
+                                    let ent = TautPkgIndexEntry {
+                                        pkg_name = rjv.get_str("pkg_name") ?? pkg.mod_key
+                                        rel_dir = rjv.get_str("rel_dir") ?? pkg.rel_dir
+                                        file_name = rjv.get_str("file_name") ?? (pkg.mod_key ++ ".tautpkg")
+                                        pkg_sha256 = rjv.get_str("pkg_sha256") ?? ""
+                                        source_tree_sha256 = rjv.get_str("source_tree_sha256") ?? ""
+                                        dep_closure_sha256 = rjv.get_str("dep_closure_sha256") ?? ""
+                                        has_kbc = rjv.get_bool("has_kbc") ?? false
+                                        has_obj = rjv.get_bool("has_obj") ?? false
+                                        kova_ver = rjv.get_str("kova_ver") ?? ""
+                                        obj_sha256 = rjv.get_str("obj_sha256") ?? ""
+                                        proof_status = pstat
+                                        source_file_names = pkg.file_names
+                                        dep_mod_keys = pkg.dep_mods
+                                    }
+                                    if ent.pkg_sha256.len() == 64 {
+                                        let nb = rjv.get_int("bytes") ?? 0
+                                        if nb > 0 { total_bytes = d_add(total_bytes, nb) }
+                                        if ent.has_kbc { kbc_obj_pkgs = d_inc(kbc_obj_pkgs) }
+                                        if ent.proof_status.allows_trusted_contracts() {
+                                            proved_pkgs = d_inc(proved_pkgs)
+                                        }
+                                        done_entries.push(ent)
+                                        loaded_ok = true
+                                    }
+                                }
+                                Err(_) => {}
+                            }
+                            Err(_) => {}
+                        }
+                    }
+                    if !loaded_ok {
+                        let dep_ents = TautPkgStdManager.collect_dep_entries_from_done(pkg.dep_mods, done_entries)
+                        match TautPkgStdManager.build_one_std_tautpkg(
+                            pkg, policy, dep_ents, kova_bin, kova_ver, out_dir, out_objs_dir, wd, opts
+                        ) {
+                            Ok((ent, nb)) => {
+                                total_bytes = d_add(total_bytes, nb)
+                                if ent.has_kbc { kbc_obj_pkgs = d_inc(kbc_obj_pkgs) }
+                                if ent.proof_status.allows_trusted_contracts() { proved_pkgs = d_inc(proved_pkgs) }
+                                done_entries.push(ent)
+                            }
+                            Err(e) => {
+                                remove_temp_dir_best_effort(wd)
+                                return Err(e)
+                            }
+                        }
+                    }
+                    ri = d_inc(ri)
+                }
+            } else {
+                var hi = 0
+                while hi < heavy_idxs.len()
+                    invariant hi >= 0 && total_bytes >= 0
+                {
+                    let idx = heavy_idxs[hi]
+                    if idx < 0 || idx >= pkgs.len() {
+                        hi = d_inc(hi)
+                        continue
+                    }
+                    let pkg = pkgs[idx]
+                    let dep_ents = TautPkgStdManager.collect_dep_entries_from_done(pkg.dep_mods, done_entries)
+                    match TautPkgStdManager.build_one_std_tautpkg(
+                        pkg, policy, dep_ents, kova_bin, kova_ver, out_dir, out_objs_dir, wd, opts
+                    ) {
+                        Ok((ent, nb)) => {
+                            total_bytes = d_add(total_bytes, nb)
+                            if ent.has_kbc { kbc_obj_pkgs = d_inc(kbc_obj_pkgs) }
+                            if ent.proof_status.allows_trusted_contracts() { proved_pkgs = d_inc(proved_pkgs) }
+                            done_entries.push(ent)
+                        }
+                        Err(e) => {
+                            remove_temp_dir_best_effort(wd)
+                            return Err(e)
+                        }
+                    }
+                    hi = d_inc(hi)
+                }
+            }
+
+            var li = 0
+            while li < light_idxs.len()
+                invariant li >= 0 && total_bytes >= 0
+            {
+                let idx = light_idxs[li]
+                if idx < 0 || idx >= pkgs.len() {
+                    li = d_inc(li)
+                    continue
+                }
+                let pkg = pkgs[idx]
+                let dep_ents = TautPkgStdManager.collect_dep_entries_from_done(pkg.dep_mods, done_entries)
+                match TautPkgStdManager.build_one_std_tautpkg(
+                    pkg, policy, dep_ents, kova_bin, kova_ver, out_dir, out_objs_dir, wd, opts
+                ) {
+                    Ok((ent, nb)) => {
+                        total_bytes = d_add(total_bytes, nb)
+                        if ent.has_kbc { kbc_obj_pkgs = d_inc(kbc_obj_pkgs) }
+                        if ent.proof_status.allows_trusted_contracts() { proved_pkgs = d_inc(proved_pkgs) }
+                        done_entries.push(ent)
+                    }
+                    Err(e) => {
+                        remove_temp_dir_best_effort(wd)
+                        return Err(e)
+                    }
+                }
+                li = d_inc(li)
+            }
+            wi = d_inc(wi)
+        }
+        // Also precompile the hosted 47-fn `__mir_*`/`taut_rt_*` runtime ABI into `std.rt_abi.tautpkg`!
+        match TautPkgStdManager.build_rt_abi_tautpkg(policy, kova_bin, kova_ver, out_dir, out_objs_dir, wd) {
+            Ok((rt_ent, rt_nb)) => {
+                total_bytes = d_add(total_bytes, rt_nb)
+                kbc_obj_pkgs = d_inc(kbc_obj_pkgs)
+                done_entries.push(rt_ent)
+            }
+            // @allow(silent_err_swallow: wasm/no_runtime targets skip hosted rt_abi package cleanly)
+            Err(_) => {}
+        }
+        remove_temp_dir_best_effort(wd)
+
+        let tb = text.TextBuilder.new()
+        tb.push("tautpkg-std-tree-v1")
+        var ei = 0
+        while ei < done_entries.len()
+            invariant ei >= 0
+        {
+            tb.push("|"); tb.push(done_entries[ei].pkg_name); tb.push("="); tb.push(done_entries[ei].pkg_sha256)
+            ei = d_inc(ei)
+        }
+        let std_idx = TautPkgStdIndex {
+            policy = policy
+            std_tree_sha = crypto.crypto_sha256_hex(tb.finish())
+            entries = done_entries
+        }
+        let idx_bytes = TautPkgCodec.encode_std_index(std_idx)
+        let idx_path = loader.PathUtil.join(out_dir, TAUTPKG_INDEX_FILENAME)
+        if !TautMetaBinCodec.write_bytes_atomic(idx_path, idx_bytes) {
+            return Err("error: failed to write `" ++ idx_path ++ "`")
+        }
+        total_bytes = d_add(total_bytes, idx_bytes.len())
+        let tp_ok = done_entries.len()
+        let tb_ok = if total_bytes < 0 { 0 } else { total_bytes }
+        if tp_ok <= 0 {
+            return Err("error: zero std packages precompiled")
+        }
+        Ok(TautPkgPrecompileReport {
+                out_dir = out_dir
+                std_root = std_root
+                target = target
+                opt_level = opts.opt_level.cli_name()
+                kova_ver = kova_ver
+                total_pkgs = tp_ok
+                kbc_obj_pkgs = kbc_obj_pkgs
+                proved_pkgs = proved_pkgs
+                total_bytes = tb_ok
+                elapsed_ms = t0.elapsed_ms()
+        })
+    }
+
+    pure fn collect_dep_entries_from_done(
+        dep_mods List[Text],
+        done List[TautPkgIndexEntry]
+    ) List[TautPkgDepEntry] {
+        var out List[TautPkgDepEntry] = []
+        var di = 0
+        while di < dep_mods.len()
+            invariant di >= 0
+        {
+            let dm = dep_mods[di]
+            var j = 0
+            while j < done.len()
+                invariant j >= 0
+            {
+                if done[j].pkg_name == dm {
+                    out.push(TautPkgDepEntry {
+                            pkg_name = done[j].pkg_name
+                            pkg_sha256 = done[j].pkg_sha256
+                            source_tree_sha256 = done[j].source_tree_sha256
+                    })
+                    break
+                }
+                j = d_inc(j)
+            }
+            di = d_inc(di)
+        }
+        out
+    }
+
+}

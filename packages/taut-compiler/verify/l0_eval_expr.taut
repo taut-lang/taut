@@ -272,6 +272,17 @@ impl L0Verifier {
                     Some((_, dv)) => { return Interval.point(dv) }
                     None => {}
                 }
+                match arena_get_expr(arena, en.lhs) {
+                    Some(ln) => {
+                        if ln.kind.tag() == syntax.ExprKind.ExIdent.tag() && !env.has_binding_name(ln.text) {
+                            match eval_scalar_assoc_const_interval(ln.text, en.text, self.ptr_width_bits) {
+                                Some(sc_iv) => { return sc_iv }
+                                None => {}
+                            }
+                        }
+                    }
+                    None => {}
+                }
                 discard self.eval_expr(arena, en.lhs, env, types, v_inc(depth))
                 var iv = Interval.top()
                 match expr_arr_key(arena, eid) {
@@ -997,27 +1008,37 @@ impl L0Verifier {
                                 if r_p.elem.raw() > 0 {
                                     return self.initial_interval_for_ty(types.get(r_p.elem), types)
                                 }
-                                if r_p.name.contains("[UInt8]") || r_p.name.contains("[Byte]") {
+                                if r_p.name.contains("[UInt8]") || r_p.name.contains("[Byte]")
+                                    || r_p.name.contains("[u8]") || r_p.name.contains("[byte]") {
                                     return Interval.range(0, 255)
                                 }
-                                if r_p.name.contains("[UInt16]") { return Interval.range(0, 65535) }
-                                if r_p.name.contains("[UInt32]") { return Interval.range(0, 4294967295) }
-                                if r_p.name.contains("[Int32]") { return Interval.range(-2147483648, 2147483647) }
+                                if r_p.name.contains("[UInt16]") || r_p.name.contains("[u16]") {
+                                    return Interval.range(0, 65535)
+                                }
+                                if r_p.name.contains("[UInt32]") || r_p.name.contains("[u32]") {
+                                    return Interval.range(0, 4294967295)
+                                }
+                                if r_p.name.contains("[Int32]") || r_p.name.contains("[i32]") {
+                                    return Interval.range(-2147483648, 2147483647)
+                                }
                             }
                             match arena_get_expr(arena, pr_arg) {
                                 Some(pn) => {
                                     if pn.kind.tag() == syntax.ExprKind.ExIdent.tag() {
                                         let raw_tn = self.lookup_active_var_ty(pn.text)
-                                        let el_tn = self.lookup_active_var_elem(pn.text)
+                                        let el_tn = canonical_prim_type_name(self.lookup_active_var_elem(pn.text))
                                         if raw_tn.contains("[UInt8]") || raw_tn.contains("[Byte]")
+                                            || raw_tn.contains("[u8]") || raw_tn.contains("[byte]")
                                             || el_tn.match("UInt8" | "Byte") { return Interval.range(0, 255) }
-                                        if raw_tn.contains("[UInt16]") || el_tn == "UInt16" {
+                                        if raw_tn.contains("[UInt16]") || raw_tn.contains("[u16]")
+                                            || el_tn == "UInt16" {
                                             return Interval.range(0, 65535)
                                         }
-                                        if raw_tn.contains("[UInt32]") || el_tn == "UInt32" {
+                                        if raw_tn.contains("[UInt32]") || raw_tn.contains("[u32]")
+                                            || el_tn == "UInt32" {
                                             return Interval.range(0, 4294967295)
                                         }
-                                        if raw_tn.contains("[Int32]") || el_tn == "Int32" {
+                                        if raw_tn.contains("[Int32]") || raw_tn.contains("[i32]") || el_tn == "Int32" {
                                             return Interval.range(-2147483648, 2147483647)
                                         }
                                     } else if pn.kind.tag() == syntax.ExprKind.ExCast.tag() && pn.ty.is_some() {

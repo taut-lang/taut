@@ -1,0 +1,528 @@
+// packages/taut-compiler/mir/lower_std_extra_shims.taut
+// High-performance Pure-Taut stdlib implementations for `std.collections` (O(1) open-addressing
+// HashMap + iterative O(n log n) Introsort `sort` & binary-search `lower_bound`) and `std.random`
+// (exact SplitMix64 `Rng`), shared identically by both `--no-tautpkg` source lowering and
+// Perf-1A precompiled binary `.tautpkg` `std/` exports (`--tautpkg == --no-tautpkg` bit-exact parity).
+
+import std.text
+import taut_compiler.syntax
+
+impl AstLowerer {
+    /// Propagates value type argument `V` from `Map[K, V].new()` onto the lowered `MirValId`.
+    pure fn refine_map_new_val(inout self, static_name Text, type_args List[syntax.TypeId], sv MirValId) MirValId {
+        if static_name == "Map__new" && type_args.len() >= 2 && sv.raw() >= 0 && sv.raw() < self.val_tys.len() {
+            let vty = self.resolve_type_id(type_args[1], 0)
+            self.val_tys[sv.raw()].elem_name = AstLowerer.mir_type_key(vty)
+        }
+        sv
+    }
+
+    /// Parses precompiled `.tautpkg` `SecPubSigs` bodyless stubs and registers their types & `extern`
+    /// signatures BEFORE `parse_and_register_std_shims` and user `register_decls` without shifting
+    /// any `VerifiedHir` `NodeId`/`ExprId`/`DeclId` in the user AST.
+    pure fn parse_and_register_precompiled_std_stubs(inout self, stub_src Text) Result[Bool, Text] {
+        if stub_src.is_empty() { return Ok(false) }
+        match syntax.Parser.parse_source(stub_src) {
+            Err(e) => Err("precompiled .tautpkg stub parse failed: " ++ e.message)
+            Ok(stub) => {
+                let saved_arena = self.arena; let saved_hir = self.has_hir
+                self.arena = stub.arena; self.has_hir = false
+                match self.register_decls(stub.program.decls) {
+                    Err(e) => {
+                        self.arena = saved_arena
+                        self.has_hir = saved_hir
+                        return Err(e)
+                    }
+                    Ok(_) => {}
+                }
+                self.arena = saved_arena; self.has_hir = saved_hir
+                Ok(true)
+            }
+        }
+    }
+}
+
+/// Single source of truth for built-in `std.*` shim sources shared identically by
+/// `--no-tautpkg` source lowering and Perf-1A precompiled `.tautpkg` exports.
+pub pure fn std_shim_source_for_mod(mod_key Text) Text
+    ensures mod_key.len() == 0 => result.len() == 0
+{
+    if mod_key.len() == 0 { return mod_key }
+    if mod_key == "std.text" { return builtin_text_helpers_src() }
+    if mod_key == "std.collections" { return std_shim_collections_fast_src() }
+    if mod_key == "std.encoding.json" { return std_shim_json_src() }
+    if mod_key == "std.random" { return std_shim_random_src() }
+    if mod_key == "std.crypto" { return std_shim_crypto_src() }
+    if mod_key == "std.os.io" {
+        return "extern \"C\" { fn __mir_os_write_fd(fd Int, s Text) Int }\n" ++ std_shim_io_src()
+    }
+    if mod_key == "std.os.args" { return std_shim_args_src() }
+    if mod_key == "std.os.env" { return std_shim_env_src() }
+    if mod_key == "std.os.fs" {
+        return "extern \"C\" { fn __mir_os_write_fd(fd Int, s Text) Int }\n"
+            ++ "extern \"C\" { fn __mir_os_spawn_capture(prog Text, args List[Text], inout out_s Text, inout err_s Text) Int }\n"
+            ++ std_shim_fs_src()
+    }
+    if mod_key == "std.os.process" {
+        return "extern \"C\" { fn __mir_os_spawn_capture(prog Text, args List[Text], inout out_s Text, inout err_s Text) Int }\n"
+            ++ std_shim_process_src()
+    }
+    if mod_key == "std.time" { return "extern \"C\" { fn __mir_os_now_ns() Int }\n" ++ std_shim_time_src() }
+    if mod_key == "std.sync" { return "extern \"C\" { fn __mir_os_now_ns() Int }\n" ++ std_shim_sync_src() }
+    if mod_key == "std.math" { return std_shim_math_src(true, false) }
+    ""
+}
+
+/// O(1) open-addressing HashMap (`Map`) + `algo.sort` / `algo.lower_bound` for `std.collections`.
+pure fn std_shim_collections_fast_src() Text
+    ensures result.len() >= 0
+{
+    let b = text.TextBuilder.new()
+    b.push(
+        "pub record Map {\n"
+        ++ "    pub keys       List[Text]\n"
+        ++ "    pub vals_i     List[Int]\n"
+        ++ "    pub vals_p     List[Bytes]\n"
+        ++ "    pub vals_t     List[Text]\n"
+        ++ "    pub ht_slots   List[Int]\n"
+        ++ "    pub live_cnt   Int\n"
+        ++ "    pub used_slots Int\n"
+        ++ "}\n"
+        ++ "pure fn __hm_hash_text(s Text) Int {\n"
+        ++ "    let n = s.len()\n"
+        ++ "    var h = 1469598103934665603\n"
+        ++ "    var i = 0\n"
+        ++ "    while i < n {\n"
+        ++ "        h = wrapping { (h ^ s.byte_at(i)) * 1099511628211 }\n"
+        ++ "        i = i + 1\n"
+        ++ "    }\n"
+        ++ "    h = wrapping { h ^ (h >> 33) }\n"
+        ++ "    h & 9223372036854775807\n"
+        ++ "}\n"
+        ++ "pure fn __hm_find_slot(keys List[Text], slots List[Int], k Text) Int {\n"
+        ++ "    let cap = len(slots)\n"
+        ++ "    if cap == 0 { return -1 }\n"
+        ++ "    let mask = cap - 1\n"
+        ++ "    var idx = __hm_hash_text(k) & mask\n"
+        ++ "    var probes = 0\n"
+        ++ "    while probes < cap {\n"
+        ++ "        let e = slots[idx]\n"
+        ++ "        if e == -1 { return -1 }\n"
+        ++ "        if e >= 0 && e < len(keys) && keys[e] == k { return idx }\n"
+        ++ "        idx = (idx + 1) & mask\n"
+        ++ "        probes = probes + 1\n"
+        ++ "    }\n"
+        ++ "    -1\n"
+        ++ "}\n"
+        ++ "pure fn __hm_rehash(keys List[Text], slots List[Int], new_cap Int) List[Int] {\n"
+        ++ "    var ns = List.filled(new_cap, -1)\n"
+        ++ "    let mask = new_cap - 1\n"
+        ++ "    let old_cap = len(slots)\n"
+        ++ "    var i = 0\n"
+        ++ "    while i < old_cap {\n"
+        ++ "        let e = slots[i]\n"
+        ++ "        if e >= 0 && e < len(keys) {\n"
+        ++ "            var p = __hm_hash_text(keys[e]) & mask\n"
+        ++ "            while ns[p] != -1 { p = (p + 1) & mask }\n"
+        ++ "            ns[p] = e\n"
+        ++ "        }\n"
+        ++ "        i = i + 1\n"
+        ++ "    }\n"
+        ++ "    ns\n"
+        ++ "}\n"
+        ++ "pure fn __hm_insert_slot(keys List[Text], inout slots List[Int], k Text, new_entry_idx Int, inout live_cnt Int, inout used_slots Int) Int {\n"
+        ++ "    var cap = len(slots)\n"
+        ++ "    if cap == 0 {\n"
+        ++ "        slots = List.filled(16, -1)\n"
+        ++ "        cap = 16\n"
+        ++ "    } else if (used_slots + 1) * 10 >= cap * 7 {\n"
+        ++ "        let next_cap = if live_cnt * 2 >= cap { cap * 2 } else { cap }\n"
+        ++ "        slots = __hm_rehash(keys, slots, next_cap)\n"
+        ++ "        cap = next_cap\n"
+        ++ "        used_slots = live_cnt\n"
+        ++ "    }\n"
+        ++ "    let mask = cap - 1\n"
+        ++ "    var idx = __hm_hash_text(k) & mask\n"
+        ++ "    var first_tomb = -1\n"
+        ++ "    var probes = 0\n"
+        ++ "    while probes < cap {\n"
+        ++ "        let e = slots[idx]\n"
+        ++ "        if e == -1 {\n"
+        ++ "            let dst = if first_tomb >= 0 { first_tomb } else { idx }\n"
+        ++ "            slots[dst] = new_entry_idx\n"
+        ++ "            live_cnt = live_cnt + 1\n"
+        ++ "            if first_tomb < 0 { used_slots = used_slots + 1 }\n"
+        ++ "            return -1\n"
+        ++ "        }\n"
+        ++ "        if e == -2 {\n"
+        ++ "            if first_tomb < 0 { first_tomb = idx }\n"
+        ++ "        } else if e >= 0 && e < len(keys) && keys[e] == k {\n"
+        ++ "            return e\n"
+        ++ "        }\n"
+        ++ "        idx = (idx + 1) & mask\n"
+        ++ "        probes = probes + 1\n"
+        ++ "    }\n"
+        ++ "    -1\n"
+        ++ "}\n"
+    )
+    b.push(
+        "impl Map {\n"
+        ++ "    pub pure fn new() Map {\n"
+        ++ "        Map { keys = [], vals_i = [], vals_p = [], vals_t = [], ht_slots = [], live_cnt = 0, used_slots = 0 }\n"
+        ++ "    }\n"
+        ++ "    pub pure fn len(self) Int { self.live_cnt }\n"
+        ++ "    pub pure fn is_empty(self) Bool { self.live_cnt == 0 }\n"
+        ++ "    pub pure fn keys(self) List[Text] {\n"
+        ++ "        var out List[Text] = []\n"
+        ++ "        var i = 0\n"
+        ++ "        while i < len(self.ht_slots) {\n"
+        ++ "            let e = self.ht_slots[i]\n"
+        ++ "            if e >= 0 && e < len(self.keys) { out.push(self.keys[e]) }\n"
+        ++ "            i = i + 1\n"
+        ++ "        }\n"
+        ++ "        out\n"
+        ++ "    }\n"
+        ++ "    pub pure fn values_i(self) List[Int] {\n"
+        ++ "        var out List[Int] = []\n"
+        ++ "        var i = 0\n"
+        ++ "        while i < len(self.ht_slots) {\n"
+        ++ "            let e = self.ht_slots[i]\n"
+        ++ "            if e >= 0 && e < len(self.vals_i) { out.push(self.vals_i[e]) }\n"
+        ++ "            i = i + 1\n"
+        ++ "        }\n"
+        ++ "        out\n"
+        ++ "    }\n"
+        ++ "    pub pure fn values_p(self) List[Bytes] {\n"
+        ++ "        var out List[Bytes] = []\n"
+        ++ "        var i = 0\n"
+        ++ "        while i < len(self.ht_slots) {\n"
+        ++ "            let e = self.ht_slots[i]\n"
+        ++ "            if e >= 0 && e < len(self.vals_p) { out.push(self.vals_p[e]) }\n"
+        ++ "            i = i + 1\n"
+        ++ "        }\n"
+        ++ "        out\n"
+        ++ "    }\n"
+        ++ "    pub pure fn values_t(self) List[Text] {\n"
+        ++ "        var out List[Text] = []\n"
+        ++ "        var i = 0\n"
+        ++ "        while i < len(self.ht_slots) {\n"
+        ++ "            let e = self.ht_slots[i]\n"
+        ++ "            if e >= 0 && e < len(self.vals_t) { out.push(self.vals_t[e]) }\n"
+        ++ "            i = i + 1\n"
+        ++ "        }\n"
+        ++ "        out\n"
+        ++ "    }\n"
+        ++ "    pub pure fn values(self) List[Int] { self.values_i() }\n"
+        ++ "    pub pure fn clear(inout self) {\n"
+        ++ "        self.keys = []; self.vals_i = []; self.vals_p = []; self.vals_t = []\n"
+        ++ "        self.ht_slots = []; self.live_cnt = 0; self.used_slots = 0\n"
+        ++ "    }\n"
+        ++ "    pub pure fn has(self, k Text) Bool { __hm_find_slot(self.keys, self.ht_slots, k) >= 0 }\n"
+        ++ "    pub pure fn get_i(self, k Text) Option[Int] {\n"
+        ++ "        let s = __hm_find_slot(self.keys, self.ht_slots, k)\n"
+        ++ "        if s < 0 { return None }\n"
+        ++ "        let e = self.ht_slots[s]\n"
+        ++ "        if e >= 0 && e < len(self.vals_i) { Some(self.vals_i[e]) } else { None }\n"
+        ++ "    }\n"
+        ++ "    pub pure fn get_p(self, k Text) Option[Bytes] {\n"
+        ++ "        let s = __hm_find_slot(self.keys, self.ht_slots, k)\n"
+        ++ "        if s < 0 { return None }\n"
+        ++ "        let e = self.ht_slots[s]\n"
+        ++ "        if e >= 0 && e < len(self.vals_p) { Some(self.vals_p[e]) } else { None }\n"
+        ++ "    }\n"
+        ++ "    pub pure fn get_t(self, k Text) Option[Text] {\n"
+        ++ "        let s = __hm_find_slot(self.keys, self.ht_slots, k)\n"
+        ++ "        if s < 0 { return None }\n"
+        ++ "        let e = self.ht_slots[s]\n"
+        ++ "        if e >= 0 && e < len(self.vals_t) { Some(self.vals_t[e]) } else { None }\n"
+        ++ "    }\n"
+        ++ "    pub pure fn set_i(inout self, k Text, v Int) {\n"
+        ++ "        var ks = self.keys; var vs = self.vals_i; var sl = self.ht_slots\n"
+        ++ "        var lc = self.live_cnt; var us = self.used_slots\n"
+        ++ "        let ex = __hm_insert_slot(ks, sl, k, len(ks), lc, us)\n"
+        ++ "        if ex >= 0 && ex < len(vs) { vs[ex] = v } else { ks.push(k); vs.push(v) }\n"
+        ++ "        self.keys = ks; self.vals_i = vs; self.ht_slots = sl; self.live_cnt = lc; self.used_slots = us\n"
+        ++ "    }\n"
+        ++ "    pub pure fn set_p(inout self, k Text, v Bytes) {\n"
+        ++ "        var ks = self.keys; var vs = self.vals_p; var sl = self.ht_slots\n"
+        ++ "        var lc = self.live_cnt; var us = self.used_slots\n"
+        ++ "        let ex = __hm_insert_slot(ks, sl, k, len(ks), lc, us)\n"
+        ++ "        if ex >= 0 && ex < len(vs) { vs[ex] = v } else { ks.push(k); vs.push(v) }\n"
+        ++ "        self.keys = ks; self.vals_p = vs; self.ht_slots = sl; self.live_cnt = lc; self.used_slots = us\n"
+        ++ "    }\n"
+        ++ "    pub pure fn set_t(inout self, k Text, v Text) {\n"
+        ++ "        var ks = self.keys; var vs = self.vals_t; var sl = self.ht_slots\n"
+        ++ "        var lc = self.live_cnt; var us = self.used_slots\n"
+        ++ "        let ex = __hm_insert_slot(ks, sl, k, len(ks), lc, us)\n"
+        ++ "        if ex >= 0 && ex < len(vs) { vs[ex] = v } else { ks.push(k); vs.push(v) }\n"
+        ++ "        self.keys = ks; self.vals_t = vs; self.ht_slots = sl; self.live_cnt = lc; self.used_slots = us\n"
+        ++ "    }\n"
+        ++ "    pub pure fn get(self, k Text) Option[Int] { self.get_i(k) }\n"
+        ++ "    pub pure fn set(inout self, k Text, v Int) { self.set_i(k, v) }\n"
+        ++ "    pub pure fn insert(inout self, k Text, v Int) { self.set_i(k, v) }\n"
+        ++ "    pub pure fn remove(inout self, k Text) {\n"
+        ++ "        let s = __hm_find_slot(self.keys, self.ht_slots, k)\n"
+        ++ "        if s < 0 { return }\n"
+        ++ "        var sl = self.ht_slots\n"
+        ++ "        let e = sl[s]\n"
+        ++ "        sl[s] = -2\n"
+        ++ "        self.ht_slots = sl\n"
+        ++ "        if self.live_cnt > 0 { self.live_cnt = self.live_cnt - 1 }\n"
+        ++ "        if e >= 0 && e < len(self.keys) {\n"
+        ++ "            var ks = self.keys; ks[e] = \"\"; self.keys = ks\n"
+        ++ "        }\n"
+        ++ "    }\n"
+        ++ "}\n"
+    )
+    b.push(
+        "pure fn __algo_ins_sort(inout xs List[Int], lo Int, hi Int) {\n"
+        ++ "    var i = lo + 1\n"
+        ++ "    while i <= hi {\n"
+        ++ "        let key = xs[i]\n"
+        ++ "        var j = i - 1\n"
+        ++ "        while j >= lo && xs[j] > key {\n"
+        ++ "            xs[j + 1] = xs[j]\n"
+        ++ "            j = j - 1\n"
+        ++ "        }\n"
+        ++ "        xs[j + 1] = key\n"
+        ++ "        i = i + 1\n"
+        ++ "    }\n"
+        ++ "}\n"
+        ++ "pure fn __algo_sift_down(inout xs List[Int], base Int, start Int, count Int) {\n"
+        ++ "    var root = start\n"
+        ++ "    while root * 2 + 1 < count {\n"
+        ++ "        var child = root * 2 + 1\n"
+        ++ "        if child + 1 < count && xs[base + child] < xs[base + child + 1] { child = child + 1 }\n"
+        ++ "        if xs[base + root] < xs[base + child] {\n"
+        ++ "            let t = xs[base + root]; xs[base + root] = xs[base + child]; xs[base + child] = t\n"
+        ++ "            root = child\n"
+        ++ "        } else { return }\n"
+        ++ "    }\n"
+        ++ "}\n"
+        ++ "pure fn __algo_heapsort(inout xs List[Int], lo Int, hi Int) {\n"
+        ++ "    let count = hi - lo + 1\n"
+        ++ "    var start = (count - 2) / 2\n"
+        ++ "    while start >= 0 {\n"
+        ++ "        __algo_sift_down(xs, lo, start, count)\n"
+        ++ "        if start == 0 { break }\n"
+        ++ "        start = start - 1\n"
+        ++ "    }\n"
+        ++ "    var lim = count - 1\n"
+        ++ "    while lim > 0 {\n"
+        ++ "        let t = xs[lo]; xs[lo] = xs[lo + lim]; xs[lo + lim] = t\n"
+        ++ "        __algo_sift_down(xs, lo, 0, lim)\n"
+        ++ "        lim = lim - 1\n"
+        ++ "    }\n"
+        ++ "}\n"
+        ++ "pure fn __algo_qsort(inout xs List[Int], lo_in Int, hi_in Int, depth_in Int) {\n"
+        ++ "    var lo = lo_in; var hi = hi_in; var depth = depth_in\n"
+        ++ "    while hi - lo > 24 {\n"
+        ++ "        if depth <= 0 { __algo_heapsort(xs, lo, hi); return }\n"
+        ++ "        depth = depth - 1\n"
+        ++ "        let mid = lo + ((hi - lo) >> 1)\n"
+        ++ "        if xs[mid] < xs[lo] { let t = xs[lo]; xs[lo] = xs[mid]; xs[mid] = t }\n"
+        ++ "        if xs[hi] < xs[lo] { let t = xs[lo]; xs[lo] = xs[hi]; xs[hi] = t }\n"
+        ++ "        if xs[hi] < xs[mid] { let t = xs[mid]; xs[mid] = xs[hi]; xs[hi] = t }\n"
+        ++ "        let pivot = xs[mid]\n"
+        ++ "        var i = lo; var j = hi\n"
+        ++ "        while true {\n"
+        ++ "            while xs[i] < pivot { i = i + 1 }\n"
+        ++ "            while xs[j] > pivot { j = j - 1 }\n"
+        ++ "            if i >= j { break }\n"
+        ++ "            let t = xs[i]; xs[i] = xs[j]; xs[j] = t\n"
+        ++ "            i = i + 1; j = j - 1\n"
+        ++ "        }\n"
+        ++ "        if j - lo < hi - j {\n"
+        ++ "            __algo_qsort(xs, lo, j, depth)\n"
+        ++ "            lo = j + 1\n"
+        ++ "        } else {\n"
+        ++ "            __algo_qsort(xs, j + 1, hi, depth)\n"
+        ++ "            hi = j\n"
+        ++ "        }\n"
+        ++ "    }\n"
+        ++ "    if hi > lo { __algo_ins_sort(xs, lo, hi) }\n"
+        ++ "}\n"
+        ++ "pub pure fn sort(inout xs List[Int]) {\n"
+        ++ "    let n = len(xs)\n"
+        ++ "    if n <= 1 { return }\n"
+        ++ "    __algo_qsort(xs, 0, n - 1, 48)\n"
+        ++ "}\n"
+        ++ "pub pure fn lower_bound(xs List[Int], target Int) Int {\n"
+        ++ "    var lo = 0\n"
+        ++ "    var hi = len(xs)\n"
+        ++ "    while lo < hi {\n"
+        ++ "        let mid = lo + ((hi - lo) >> 1)\n"
+        ++ "        if xs[mid] < target { lo = mid + 1 } else { hi = mid }\n"
+        ++ "    }\n"
+        ++ "    lo\n"
+        ++ "}\n"
+    )
+    b.finish()
+}
+
+/// Exact SplitMix64 `Rng` implementation matching `std/random/rng.taut` bit-for-bit.
+pure fn std_shim_random_src() Text {
+    "pub record Rng {\n"
+        ++ "    pub state Int\n"
+        ++ "}\n"
+        ++ "pure fn __rng_splitmix_mix(s Int) Int {\n"
+        ++ "    var z = s\n"
+        ++ "    z = wrapping { (z ^ ((z >> 30) & 17179869183)) * -4658895280553007687 }\n"
+        ++ "    z = wrapping { (z ^ ((z >> 27) & 137438953471)) * -7723592293110705685 }\n"
+        ++ "    z ^ ((z >> 31) & 8589934591)\n"
+        ++ "}\n"
+        ++ "impl Rng {\n"
+        ++ "    pub pure fn from_seed(seed Int) Rng {\n"
+        ++ "        Rng { state = seed }\n"
+        ++ "    }\n"
+        ++ "    pub pure fn next_int(inout self) Int {\n"
+        ++ "        let prev = self.state\n"
+        ++ "        self.state = wrapping { prev - 7046029254386353131 }\n"
+        ++ "        __rng_splitmix_mix(self.state)\n"
+        ++ "    }\n"
+        ++ "}\n"
+}
+
+/// Compact bodyless stubs (`SecPubSigs`) for built-in `std.*` modules when supplied by a verified `.tautpkg`.
+pub pure fn std_shim_stub_source_for_mod(mod_key Text) Text {
+    if mod_key == "std.collections" {
+        return "pub record Map {\n    pub keys List[Text]\n    pub vals_i List[Int]\n    pub vals_p List[Bytes]\n    pub vals_t List[Text]\n    pub ht_slots List[Int]\n    pub live_cnt Int\n    pub used_slots Int\n}\n"
+            ++ "impl Map {\n"
+            ++ "    pub pure fn new() Map {}\n"
+            ++ "    pub pure fn len(self) Int {}\n"
+            ++ "    pub pure fn is_empty(self) Bool {}\n"
+            ++ "    pub pure fn keys(self) List[Text] {}\n"
+            ++ "    pub pure fn values_i(self) List[Int] {}\n"
+            ++ "    pub pure fn values_p(self) List[Bytes] {}\n"
+            ++ "    pub pure fn values_t(self) List[Text] {}\n"
+            ++ "    pub pure fn values(self) List[Int] {}\n"
+            ++ "    pub pure fn clear(inout self) {}\n"
+            ++ "    pub pure fn has(self, k Text) Bool {}\n"
+            ++ "    pub pure fn get_i(self, k Text) Option[Int] {}\n"
+            ++ "    pub pure fn get_p(self, k Text) Option[Bytes] {}\n"
+            ++ "    pub pure fn get_t(self, k Text) Option[Text] {}\n"
+            ++ "    pub pure fn set_i(inout self, k Text, v Int) {}\n"
+            ++ "    pub pure fn set_p(inout self, k Text, v Bytes) {}\n"
+            ++ "    pub pure fn set_t(inout self, k Text, v Text) {}\n"
+            ++ "    pub pure fn get(self, k Text) Option[Int] {}\n"
+            ++ "    pub pure fn set(inout self, k Text, v Int) {}\n"
+            ++ "    pub pure fn insert(inout self, k Text, v Int) {}\n"
+            ++ "    pub pure fn remove(inout self, k Text) {}\n"
+            ++ "}\n"
+            ++ "pub pure fn sort(inout xs List[Int]) {}\n"
+            ++ "pub pure fn lower_bound(xs List[Int], target Int) Int {}\n"
+    }
+    if mod_key == "std.encoding.json" {
+        return "pub record JsonEntry {\n    pub key Text\n    pub val JsonValue\n}\n"
+            ++ "impl JsonEntry {\n"
+            ++ "    pub pure fn new(key Text, val JsonValue) JsonEntry {}\n"
+            ++ "    pub pure fn entry_key(self) Text {}\n"
+            ++ "    pub pure fn entry_val(self) JsonValue {}\n"
+            ++ "}\n"
+            ++ "pub record JsonError {\n    pub pos Int\n    pub message Text\n}\n"
+            ++ "pub enum JsonValue {\n    JNull\n    JBool(Bool)\n    JInt(Int)\n    JFloat(Float)\n    JStr(Text)\n    JArr(List[JsonValue])\n    JObj(List[JsonEntry])\n}\n"
+            ++ "pub pure fn parse(src Text) Result[JsonValue, JsonError] {}\n"
+            ++ "impl JsonValue {\n"
+            ++ "    pub pure fn null() JsonValue {}\n"
+            ++ "    pub pure fn object() JsonValue {}\n"
+            ++ "    pub pure fn array() JsonValue {}\n"
+            ++ "    pub pure fn parse(src Text) Result[JsonValue, JsonError] {}\n"
+            ++ "    pub pure fn get(self, key Text) Option[JsonValue] {}\n"
+            ++ "    pub pure fn at(self, idx Int) Option[JsonValue] {}\n"
+            ++ "    pub pure fn len(self) Int {}\n"
+            ++ "    pub pure fn is_empty(self) Bool {}\n"
+            ++ "    pub pure fn as_str(self) Option[Text] {}\n"
+            ++ "    pub pure fn as_int(self) Option[Int] {}\n"
+            ++ "    pub pure fn as_float(self) Option[Float] {}\n"
+            ++ "    pub pure fn as_bool(self) Option[Bool] {}\n"
+            ++ "    pub pure fn get_str(self, key Text) Option[Text] {}\n"
+            ++ "    pub pure fn get_int(self, key Text) Option[Int] {}\n"
+            ++ "    pub pure fn get_float(self, key Text) Option[Float] {}\n"
+            ++ "    pub pure fn get_bool(self, key Text) Option[Bool] {}\n"
+            ++ "    pub pure fn set(self, key Text, val JsonValue) JsonValue {}\n"
+            ++ "    pub pure fn put(inout self, key Text, val JsonValue) {}\n"
+            ++ "    pub pure fn push(self, item JsonValue) JsonValue {}\n"
+            ++ "    pub pure fn append(inout self, item JsonValue) {}\n"
+            ++ "    pub pure fn stringify(self) Text {}\n"
+            ++ "    pub pure fn display(self) Text {}\n"
+            ++ "}\n"
+    }
+    if mod_key == "std.random" {
+        return "pub record Rng {\n    pub state Int\n}\n"
+            ++ "impl Rng {\n"
+            ++ "    pub pure fn from_seed(seed Int) Rng {}\n"
+            ++ "    pub pure fn next_int(inout self) Int {}\n"
+            ++ "}\n"
+    }
+    if mod_key == "std.text" {
+        return "impl Text {\n"
+            ++ "    pub pure fn trim(self) Text {}\n"
+            ++ "    pub pure fn to_ascii_lower(self) Text {}\n"
+            ++ "    pub pure fn to_ascii_upper(self) Text {}\n"
+            ++ "    pub pure fn trim_end(self) Text {}\n"
+            ++ "    pub pure fn parse_int(self) Result[Int, Text] {}\n"
+            ++ "    pub pure fn find(self, needle Text) Option[Int] {}\n"
+            ++ "    pub pure fn rfind(self, needle Text) Option[Int] {}\n"
+            ++ "    pub pure fn contains(self, needle Text) Bool {}\n"
+            ++ "    pub pure fn strip_prefix(self, pfx Text) Option[Text] {}\n"
+            ++ "    pub pure fn strip_suffix(self, sfx Text) Option[Text] {}\n"
+            ++ "    pub pure fn split(self, sep Text) List[Text] {}\n"
+            ++ "    pub pure fn lines(self) List[Text] {}\n"
+            ++ "    pub pure fn replace_all(self, from Text, to Text) Text {}\n"
+            ++ "}\n"
+    }
+    if mod_key == "std.crypto" {
+        return "pub enum CryptoError {\n    InvalidKeyLength(Text)\n    LowOrderPoint(Text)\n    RngFailure(Text)\n    InvalidNonceLength(Text)\n    AuthenticationFailed(Text)\n    InvalidInput(Text)\n    InvalidSignature(Text)\n}\n"
+            ++ "impl CryptoError {\n    pub pure fn message(self) Text {}\n}\n"
+            ++ "impl crypto {\n"
+            ++ "    pub fn random_bytes(n Int) Result[Bytes, CryptoError] {}\n"
+            ++ "    pub pure fn crypto_bytes_to_hex(data Bytes) Text {}\n"
+            ++ "    pub pure fn ct_eq(a Text, b Text) Bool {}\n"
+            ++ "    pub pure fn crypto_sha256_bytes(msg Bytes) Bytes {}\n"
+            ++ "    pub pure fn crypto_sha256_hex(msg Text) Text {}\n"
+            ++ "}\n"
+    }
+    ""
+}
+
+/// Exported MIR function names owned by each precompiled built-in `std.*` `.tautpkg` unit.
+pub pure fn std_shim_extern_fns_for_mod(mod_key Text) List[Text] {
+    if mod_key == "std.collections" {
+        return [
+            "Map__new", "Map__len", "Map__is_empty", "Map__keys",
+            "Map__values_i", "Map__values_p", "Map__values_t", "Map__values",
+            "Map__clear", "Map__has", "Map__get_i", "Map__get_p", "Map__get_t",
+            "Map__set_i", "Map__set_p", "Map__set_t", "Map__get", "Map__set",
+            "Map__insert", "Map__remove", "sort", "lower_bound"
+        ]
+    }
+    if mod_key == "std.encoding.json" {
+        return [
+            "JsonEntry__new", "JsonEntry__entry_key", "JsonEntry__entry_val", "parse",
+            "JsonValue__null", "JsonValue__object", "JsonValue__array", "JsonValue__parse",
+            "JsonValue__get", "JsonValue__at", "JsonValue__len", "JsonValue__is_empty",
+            "JsonValue__as_str", "JsonValue__as_int", "JsonValue__as_float", "JsonValue__as_bool",
+            "JsonValue__get_str", "JsonValue__get_int", "JsonValue__get_float", "JsonValue__get_bool",
+            "JsonValue__set", "JsonValue__put", "JsonValue__push", "JsonValue__append",
+            "JsonValue__stringify", "JsonValue__display"
+        ]
+    }
+    if mod_key == "std.random" {
+        return ["Rng__from_seed", "Rng__next_int"]
+    }
+    if mod_key == "std.text" {
+        return [
+            "Text__trim", "Text__to_ascii_lower", "Text__to_ascii_upper", "Text__trim_end",
+            "Text__parse_int", "Text__find", "Text__rfind", "Text__contains",
+            "Text__strip_prefix", "Text__strip_suffix", "Text__split", "Text__lines",
+            "Text__replace_all"
+        ]
+    }
+    if mod_key == "std.crypto" {
+        return [
+            "CryptoError__message", "crypto__random_bytes", "crypto__crypto_bytes_to_hex",
+            "crypto__ct_eq", "crypto__crypto_sha256_bytes", "crypto__crypto_sha256_hex"
+        ]
+    }
+    []
+}

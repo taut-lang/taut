@@ -1,0 +1,1026 @@
+// packages/taut-compiler/driver/tautpkg_bin.taut
+// Perf-1A: SHA-256-Sealed Binary `.tautpkg` v1 (`TPKG\x01`) Package Export Codec
+// and Directory Catalog Index (`TIDX\x01`).
+//
+// Wire layout (`TPKG\x01` — formally certified in `driver/proofs/tautpkg_soundness_proofs.taut`
+// and `driver/proofs/tautpkg_modelcheck.taut`):
+//   [0..5)               : magic = "TPKG\x01"
+//   [5..7)               : u16 LE abi_ver (= 1)
+//   [7..8)               : u8 packed policy flags (`so + 2*no_runtime + 4*opt_level`)
+//   [8..9)               : u8 artifact flags (bit0 = has_kbc, bit1 = has_obj)
+//   [9..10)              : u8 proof_status (`TautPkgProofStatus` tag)
+//   [10..12)             : u16 LE section_count (= 3)
+//   [12..hdr_body_end)   : LP strings `pkg_name`, `compiler_ver`, `target_triple`;
+//                          fixed 64-byte ASCII hex `source_tree_sha256`, `dep_closure_sha256`,
+//                          `section_table_sha256`, `payload_sha256`
+//   [hdr_body_end..+32)  : 32-byte `header_seal_sha256 = SHA-256(buf[0..hdr_body_end))`
+//   [sec_tbl_start..+126): 3 x 42-byte section entries (`SecPubSigs`, `SecKbcObj`, `SecDepManifest`)
+//   [payload_start..end) : SecPubSigs || SecKbcObj || SecDepManifest (contiguous, exact)
+//
+// Strictly fail-closed on ANY bad magic, seal mismatch, policy/target/compiler/ABI drift,
+// stale `source_tree_sha256` or `dep_closure_sha256`, truncated/overlapping section bounds,
+// corrupt payload, or unsound `SecPubSigs` proof non-upgrade attempt.
+
+import std.crypto
+import std.text
+import taut_compiler.mir
+import taut_compiler_driver.spec
+import taut_verify_pure as tv
+
+// ============================================================================
+// Binary Section DTOs & Complete `.tautpkg` v1 Bundle
+// ============================================================================
+
+/// Section 1 (`SecPubSigs`): pre-verified public declarations, contracts, `Reads`/`Writes`
+/// frame summaries, 256-bit `SymbolGid` export table, and sealed proof-coverage receipt.
+pub record TautPkgPubSigs {
+    pub stub_src             Text
+    pub symbol_table         List[TautPkgSymbolEntry]
+    pub symbol_gid_digest    Text
+    pub verified_ensures_fns List[Text]
+    pub proved_fns           List[Text]
+    pub extern_fns           List[Text]
+    pub may_trap_fns         List[Text]
+    pub frame_summaries      List[tv.FnFrameSummary]
+    pub proof_receipt        TautPkgProofReceipt
+    pub source_file_names    List[Text]
+    pub dep_mod_keys         List[Text]
+}
+
+impl TautPkgPubSigs {
+    pub pure fn empty(source_files List[Text], dep_mods List[Text]) TautPkgPubSigs {
+        TautPkgPubSigs {
+            stub_src = ""
+            symbol_table = []
+            symbol_gid_digest = TautPkgCodec.compute_symbol_gid_digest([])
+            verified_ensures_fns = []
+            proved_fns = []
+            extern_fns = []
+            may_trap_fns = []
+            frame_summaries = []
+            proof_receipt = TautPkgProofReceipt.unverified()
+            source_file_names = source_files
+            dep_mod_keys = dep_mods
+        }
+    }
+}
+
+/// Section 2 (`SecKbcObj`): pre-lowered link-clean `.kbc` v1 binary module and optional
+/// target-pinned native `.o` slice for direct multi-`.o` link or `KbcPkgMerger.merge_units`.
+pub record TautPkgKbcObj {
+    pub has_kbc    Bool
+    pub kbc_bytes  Bytes
+    pub kbc_sha256 Text
+    pub fn_count   Int
+    pub rc_plans   Int
+    pub has_obj    Bool
+    pub kova_ver   Text
+    pub obj_bytes  Bytes
+    pub obj_sha256 Text
+}
+
+impl TautPkgKbcObj {
+    pub pure fn empty() TautPkgKbcObj {
+        TautPkgKbcObj {
+            has_kbc = false
+            kbc_bytes = Bytes.with_capacity(0)
+            kbc_sha256 = ""
+            fn_count = 0
+            rc_plans = 0
+            has_obj = false
+            kova_ver = ""
+            obj_bytes = Bytes.with_capacity(0)
+            obj_sha256 = ""
+        }
+    }
+}
+
+/// Section 3 (`SecDepManifest`): sorted transitive `.tautpkg` dependency table for O(1)
+/// diamond-graph and transitive invalidation validation.
+pub record TautPkgDepManifest {
+    pub deps           List[TautPkgDepEntry]
+    pub closure_sha256 Text
+}
+
+impl TautPkgDepManifest {
+    pub pure fn from_deps(deps List[TautPkgDepEntry]) TautPkgDepManifest
+        ensures result.deps.len() == deps.len()
+    {
+        TautPkgDepManifest {
+            deps = deps
+            closure_sha256 = TautPkgCodec.compute_dep_closure_sha256(deps)
+        }
+    }
+}
+
+pub record TautPkgBundle {
+    pub header       TautPkgHeader
+    pub pub_sigs     TautPkgPubSigs
+    pub kbc_obj      TautPkgKbcObj
+    pub dep_manifest TautPkgDepManifest
+}
+
+/// Fast binary catalog entry (`std_index.tpkgidx`, magic `"TIDX\x01"`) enabling O(1) validation
+/// of all precompiled `std/` packages without opening unused `.tautpkg` archives.
+pub record TautPkgIndexEntry {
+    pub pkg_name           Text
+    pub rel_dir            Text
+    pub file_name          Text
+    pub pkg_sha256         Text
+    pub source_tree_sha256 Text
+    pub dep_closure_sha256 Text
+    pub has_kbc            Bool
+    pub has_obj            Bool
+    pub kova_ver           Text
+    pub obj_sha256         Text
+    pub proof_status       TautPkgProofStatus
+    pub source_file_names  List[Text]
+    pub dep_mod_keys       List[Text]
+}
+
+pub record TautPkgStdIndex {
+    pub policy        TautPkgPolicy
+    pub std_tree_sha  Text
+    pub entries       List[TautPkgIndexEntry]
+}
+
+// ============================================================================
+// Pure Binary Codec Helpers (Slice, Equality, Digest, Frames)
+// ============================================================================
+
+pure fn tpkg_slice_bytes(buf Bytes, start Int, lim Int) Bytes
+    ensures result.len() >= 0
+{
+    let s = if start < 0 { 0 } else if start > buf.len() { buf.len() } else { start }
+    let e = if lim < s { s } else if lim > buf.len() { buf.len() } else { lim }
+    var out = Bytes.with_capacity(e - s)
+    var i = s
+    while i < e && i < buf.len()
+        invariant i >= s
+    {
+        out.push(buf[i])
+        i = d_inc(i)
+    }
+    out
+}
+
+pure fn tpkg_bytes_eq(a Bytes, b Bytes) Bool
+    ensures a.len() != b.len() => !result
+{
+    if a.len() != b.len() {
+        false
+    } else {
+        var eq = true
+        var i = 0
+        while i < a.len() && i < b.len()
+            invariant i >= 0
+        {
+            if a[i] != b[i] {
+                eq = false
+                break
+            }
+            i = d_inc(i)
+        }
+        eq
+    }
+}
+
+pure fn tpkg_opt_from_code(code Int) Option[spec.OptLevel]
+    ensures match result { Some(_) => code >= 0 && code <= 5, None => true }
+{
+    if code == 0 { Some(spec.OptLevel.OptO0) }
+    else if code == 1 { Some(spec.OptLevel.OptO1) }
+    else if code == 2 { Some(spec.OptLevel.OptO2) }
+    else if code == 3 { Some(spec.OptLevel.OptO3) }
+    else if code == 4 { Some(spec.OptLevel.OptOz) }
+    else if code == 5 { Some(spec.OptLevel.OptOs) }
+    else { None }
+}
+
+pure fn tpkg_push_hex64(inout out Bytes, hex Text) Bool
+    ensures result => hex.len() == 64
+{
+    let bs = hex.to_bytes()
+    if hex.len() != 64 || bs.len() != 64 { return false }
+    out.append(bs)
+    true
+}
+
+pure fn tpkg_read_hex64(inout cur TpkgCursor) Option[Text] {
+    let bs = cur.read_fixed_bytes(64) ?? return None
+    let s = bs.to_text()
+    if s.len() == 64 { Some(s) } else { None }
+}
+
+// ============================================================================
+// Canonical Binary Codec (`TautPkgCodec`)
+// ============================================================================
+
+pub record TautPkgCodec {}
+
+impl TautPkgCodec {
+    /// Computes canonical SHA-256 hex digest over sorted 256-bit `SymbolGid` entries.
+    pub pure fn compute_symbol_gid_digest(syms List[TautPkgSymbolEntry]) Text
+        ensures result.len() >= 0
+    {
+        let b = text.TextBuilder.new()
+        b.push("tautpkg-symgid-v1")
+        var i = 0
+        while i < syms.len()
+            invariant i >= 0
+        {
+            let e = syms[i]
+            b.push("|"); b.push(e.name)
+            b.push(":"); b.push_int(e.decl_tag)
+            b.push(":"); b.push_int(e.w0)
+            b.push(":"); b.push_int(e.w1)
+            b.push(":"); b.push_int(e.w2)
+            b.push(":"); b.push_int(e.w3)
+            i = d_inc(i)
+        }
+        crypto.crypto_sha256_hex(b.finish())
+    }
+
+    /// Computes canonical order-independent SHA-256 digest of transitive `.tautpkg` dependencies.
+    pub pure fn compute_dep_closure_sha256(deps List[TautPkgDepEntry]) Text
+        ensures result.len() >= 0
+    {
+        crypto.crypto_sha256_hex(TpkgWriter.canonical_dep_closure_payload(deps))
+    }
+
+    pure fn push_field_set(inout out Bytes, fs tv.FieldFrameSet)
+        ensures out.len() >= 0
+    {
+        out.push(if fs.is_all { 1u8 } else { 0u8 })
+        TpkgWriter.push_str_list(out, fs.paths)
+    }
+
+    pure fn read_field_set(inout cur TpkgCursor) Option[tv.FieldFrameSet] {
+        let is_all_b = cur.read_u8() ?? return None
+        let paths = cur.read_str_list() ?? return None
+        if is_all_b == 1 {
+            Some(tv.FieldFrameSet.all())
+        } else if is_all_b == 0 {
+            Some(tv.FieldFrameSet { is_all = false, paths = paths })
+        } else {
+            None
+        }
+    }
+
+    pure fn push_frame_summary(inout out Bytes, fr tv.FnFrameSummary)
+        ensures out.len() >= 0
+    {
+        TpkgWriter.push_str(out, fr.fn_name)
+        let b0 = if fr.is_public { 1 } else { 0 }
+        let b1 = if fr.reads_global { 2 } else { 0 }
+        let b2 = if fr.writes_global { 4 } else { 0 }
+        let b3 = if fr.is_readonly { 8 } else { 0 }
+        let b4 = if fr.is_readnone { 16 } else { 0 }
+        let fbits = b0 | b1 | b2 | b3 | b4
+        out.push(fbits.wrapping_as(UInt8))
+        TpkgWriter.push_u32_le(out, fr.params.len())
+        var pi = 0
+        while pi < fr.params.len()
+            invariant pi >= 0
+        {
+            let p = fr.params[pi]
+            TpkgWriter.push_str(out, p.param_name)
+            out.push(if p.is_inout { 1u8 } else { 0u8 })
+            TautPkgCodec.push_field_set(out, p.reads)
+            TautPkgCodec.push_field_set(out, p.writes)
+            TautPkgCodec.push_field_set(out, p.len_writes)
+            TautPkgCodec.push_field_set(out, p.pub_boundary_writes)
+            pi = d_inc(pi)
+        }
+    }
+
+    pure fn read_frame_summary(inout cur TpkgCursor) Option[tv.FnFrameSummary] {
+        let fname = cur.read_str() ?? return None
+        if fname.len() == 0 { return None }
+        let fbits = cur.read_u8() ?? return None
+        let is_pub = (fbits & 1) != 0
+        let rg = (fbits & 2) != 0
+        let wg = (fbits & 4) != 0
+        let ro = (fbits & 8) != 0
+        let rn = (fbits & 16) != 0
+        let pcnt = cur.read_u32_le() ?? return None
+        if pcnt < 0 || pcnt > 4096 || pcnt * 8 > cur.remaining() { return None }
+        var params List[tv.ParamFrame] = []
+        var pi = 0
+        while pi < pcnt
+            invariant pi >= 0
+        {
+            let pn = cur.read_str() ?? return None
+            let pio_b = cur.read_u8() ?? return None
+            if pio_b > 1 { return None }
+            let rf = TautPkgCodec.read_field_set(cur) ?? return None
+            let wf = TautPkgCodec.read_field_set(cur) ?? return None
+            let lwf = TautPkgCodec.read_field_set(cur) ?? return None
+            let pwf = TautPkgCodec.read_field_set(cur) ?? return None
+            params.push(tv.ParamFrame {
+                    param_name = pn
+                    is_inout = pio_b == 1
+                    reads = rf
+                    writes = wf
+                    len_writes = lwf
+                    pub_boundary_writes = pwf
+            })
+            pi = d_inc(pi)
+        }
+        let fr = tv.FnFrameSummary.from_verified_parts(fname, is_pub, params, rg, wg, ro, rn)
+        if fr.fn_name.len() == 0 { None } else { Some(fr) }
+    }
+
+    pure fn encode_pub_sigs_section(ps TautPkgPubSigs) Bytes
+        ensures result.len() > 0
+    {
+        var out = Bytes.with_capacity(256)
+        TpkgWriter.push_str(out, ps.stub_src)
+        TpkgWriter.push_str(out, ps.symbol_gid_digest)
+        TpkgWriter.push_u32_le(out, ps.symbol_table.len())
+        var si = 0
+        while si < ps.symbol_table.len()
+            invariant si >= 0
+        {
+            let se = ps.symbol_table[si]
+            TpkgWriter.push_str(out, se.name)
+            TpkgWriter.push_u32_le(out, se.decl_tag)
+            TpkgWriter.push_i64_le(out, se.w0)
+            TpkgWriter.push_i64_le(out, se.w1)
+            TpkgWriter.push_i64_le(out, se.w2)
+            TpkgWriter.push_i64_le(out, se.w3)
+            si = d_inc(si)
+        }
+        TpkgWriter.push_str_list(out, ps.verified_ensures_fns)
+        TpkgWriter.push_str_list(out, ps.proved_fns)
+        TpkgWriter.push_str_list(out, ps.extern_fns)
+        TpkgWriter.push_str_list(out, ps.may_trap_fns)
+        TpkgWriter.push_u32_le(out, ps.frame_summaries.len())
+        var fi = 0
+        while fi < ps.frame_summaries.len()
+            invariant fi >= 0
+        {
+            TautPkgCodec.push_frame_summary(out, ps.frame_summaries[fi])
+            fi = d_inc(fi)
+        }
+        let rc = ps.proof_receipt
+        out.push(rc.status.tag())
+        out.push(if rc.has_sorry { 1u8 } else { 0u8 })
+        TpkgWriter.push_u32_le(out, rc.total_fns)
+        TpkgWriter.push_u32_le(out, rc.proved_fns_cnt)
+        TpkgWriter.push_u32_le(out, rc.needs_proof_cnt)
+        TpkgWriter.push_u32_le(out, rc.l0_proofs)
+        TpkgWriter.push_u32_le(out, rc.farkas_certified)
+        TpkgWriter.push_u32_le(out, rc.bv_certified)
+        TpkgWriter.push_u32_le(out, rc.clauses_proved)
+        TpkgWriter.push_str(out, rc.receipt_sha256)
+        TpkgWriter.push_str_list(out, ps.source_file_names)
+        TpkgWriter.push_str_list(out, ps.dep_mod_keys)
+        if out.len() == 0 { out.push(0u8) }
+        out
+    }
+
+    pure fn decode_pub_sigs_section(
+        buf Bytes,
+        start Int,
+        lim Int,
+        expected_status TautPkgProofStatus
+    ) Result[TautPkgPubSigs, TautPkgVerifyError]
+        ensures match result {
+        Ok(_) => start >= 0 && lim >= start && lim <= buf.len()
+        Err(_) => true
+    }
+    {
+        if start < 0 || lim < start || lim > buf.len() {
+            return Err(TautPkgVerifyError.ErrTruncatedOrOverflow)
+        }
+        var cur = TpkgCursor.new(buf, start, lim)
+        let stub_src = cur.read_str() ?? return Err(TautPkgVerifyError.ErrTruncatedOrOverflow)
+        let claimed_sym_dig = cur.read_str() ?? return Err(TautPkgVerifyError.ErrTruncatedOrOverflow)
+        let sym_cnt = cur.read_u32_le() ?? return Err(TautPkgVerifyError.ErrTruncatedOrOverflow)
+        if sym_cnt < 0 || sym_cnt > TPKG_LIM_MAX_LIST_LEN || sym_cnt * 36 > cur.remaining() {
+            return Err(TautPkgVerifyError.ErrTruncatedOrOverflow)
+        }
+        var syms List[TautPkgSymbolEntry] = []
+        var si = 0
+        while si < sym_cnt
+            invariant si >= 0
+        {
+            let nm = cur.read_str() ?? return Err(TautPkgVerifyError.ErrTruncatedOrOverflow)
+            let dt = cur.read_u32_le() ?? return Err(TautPkgVerifyError.ErrTruncatedOrOverflow)
+            let w0 = cur.read_i64_le() ?? return Err(TautPkgVerifyError.ErrTruncatedOrOverflow)
+            let w1 = cur.read_i64_le() ?? return Err(TautPkgVerifyError.ErrTruncatedOrOverflow)
+            let w2 = cur.read_i64_le() ?? return Err(TautPkgVerifyError.ErrTruncatedOrOverflow)
+            let w3 = cur.read_i64_le() ?? return Err(TautPkgVerifyError.ErrTruncatedOrOverflow)
+            syms.push(TautPkgSymbolEntry { name = nm, decl_tag = dt, w0 = w0, w1 = w1, w2 = w2, w3 = w3 })
+            si = d_inc(si)
+        }
+        if claimed_sym_dig != TautPkgCodec.compute_symbol_gid_digest(syms) {
+            return Err(TautPkgVerifyError.ErrPayloadCorrupt)
+        }
+        let ve = cur.read_str_list() ?? return Err(TautPkgVerifyError.ErrTruncatedOrOverflow)
+        let pf = cur.read_str_list() ?? return Err(TautPkgVerifyError.ErrTruncatedOrOverflow)
+        let ef = cur.read_str_list() ?? return Err(TautPkgVerifyError.ErrTruncatedOrOverflow)
+        let mt = cur.read_str_list() ?? return Err(TautPkgVerifyError.ErrTruncatedOrOverflow)
+        let fr_cnt = cur.read_u32_le() ?? return Err(TautPkgVerifyError.ErrTruncatedOrOverflow)
+        if fr_cnt < 0 || fr_cnt > TPKG_LIM_MAX_LIST_LEN || fr_cnt * 8 > cur.remaining() {
+            return Err(TautPkgVerifyError.ErrTruncatedOrOverflow)
+        }
+        var frames List[tv.FnFrameSummary] = []
+        var fi = 0
+        while fi < fr_cnt
+            invariant fi >= 0
+        {
+            let fr = TautPkgCodec.read_frame_summary(cur) ?? return Err(TautPkgVerifyError.ErrPayloadCorrupt)
+            frames.push(fr)
+            fi = d_inc(fi)
+        }
+        let st_u8 = cur.read_u8() ?? return Err(TautPkgVerifyError.ErrTruncatedOrOverflow)
+        let st_val = TautPkgProofStatus.from_u8(st_u8) ?? return Err(TautPkgVerifyError.ErrProofReceiptUnsound)
+        if st_val != expected_status {
+            return Err(TautPkgVerifyError.ErrProofReceiptUnsound)
+        }
+        let sorry_b = cur.read_u8() ?? return Err(TautPkgVerifyError.ErrTruncatedOrOverflow)
+        if sorry_b > 1 { return Err(TautPkgVerifyError.ErrProofReceiptUnsound) }
+        let tfns = cur.read_u32_le() ?? return Err(TautPkgVerifyError.ErrTruncatedOrOverflow)
+        let pfns = cur.read_u32_le() ?? return Err(TautPkgVerifyError.ErrTruncatedOrOverflow)
+        let npfns = cur.read_u32_le() ?? return Err(TautPkgVerifyError.ErrTruncatedOrOverflow)
+        let l0p = cur.read_u32_le() ?? return Err(TautPkgVerifyError.ErrTruncatedOrOverflow)
+        let fkp = cur.read_u32_le() ?? return Err(TautPkgVerifyError.ErrTruncatedOrOverflow)
+        let bvp = cur.read_u32_le() ?? return Err(TautPkgVerifyError.ErrTruncatedOrOverflow)
+        let cpp = cur.read_u32_le() ?? return Err(TautPkgVerifyError.ErrTruncatedOrOverflow)
+        let rsha = cur.read_str() ?? return Err(TautPkgVerifyError.ErrTruncatedOrOverflow)
+        let src_files = cur.read_str_list() ?? return Err(TautPkgVerifyError.ErrTruncatedOrOverflow)
+        let dep_mods = cur.read_str_list() ?? return Err(TautPkgVerifyError.ErrTruncatedOrOverflow)
+        if cur.remaining() != 0 {
+            return Err(TautPkgVerifyError.ErrPayloadCorrupt)
+        }
+        let receipt = TautPkgProofReceipt {
+            status = st_val
+            total_fns = tfns
+            proved_fns_cnt = pfns
+            needs_proof_cnt = npfns
+            l0_proofs = l0p
+            farkas_certified = fkp
+            bv_certified = bvp
+            clauses_proved = cpp
+            has_sorry = sorry_b == 1
+            receipt_sha256 = rsha
+        }
+        if !receipt.is_sound(ve.len(), pf.len()) {
+            return Err(TautPkgVerifyError.ErrProofReceiptUnsound)
+        }
+        Ok(TautPkgPubSigs {
+                stub_src = stub_src
+                symbol_table = syms
+                symbol_gid_digest = claimed_sym_dig
+                verified_ensures_fns = ve
+                proved_fns = pf
+                extern_fns = ef
+                may_trap_fns = mt
+                frame_summaries = frames
+                proof_receipt = receipt
+                source_file_names = src_files
+                dep_mod_keys = dep_mods
+        })
+    }
+
+    pure fn encode_kbc_obj_section(ko TautPkgKbcObj) Bytes
+        ensures result.len() >= 0
+    {
+        var out = Bytes.with_capacity(64)
+        let fl = (if ko.has_kbc { 1 } else { 0 }) | (if ko.has_obj { 2 } else { 0 })
+        out.push(fl.wrapping_as(UInt8))
+        TpkgWriter.push_u32_le(out, ko.fn_count)
+        TpkgWriter.push_u32_le(out, ko.rc_plans)
+        TpkgWriter.push_str(out, ko.kbc_sha256)
+        TpkgWriter.push_bytes_lp(out, ko.kbc_bytes)
+        TpkgWriter.push_str(out, ko.kova_ver)
+        TpkgWriter.push_str(out, ko.obj_sha256)
+        TpkgWriter.push_bytes_lp(out, ko.obj_bytes)
+        out
+    }
+
+    pure fn decode_kbc_obj_section(
+        buf Bytes,
+        start Int,
+        lim Int,
+        expected_has_kbc Bool,
+        expected_has_obj Bool
+    ) Result[TautPkgKbcObj, TautPkgVerifyError]
+        ensures match result {
+        Ok(_) => start >= 0 && lim >= start && lim <= buf.len()
+        Err(_) => true
+    }
+    {
+        if start < 0 || lim < start || lim > buf.len() {
+            return Err(TautPkgVerifyError.ErrTruncatedOrOverflow)
+        }
+        var cur = TpkgCursor.new(buf, start, lim)
+        let fl = cur.read_u8() ?? return Err(TautPkgVerifyError.ErrTruncatedOrOverflow)
+        if fl > 3 { return Err(TautPkgVerifyError.ErrPayloadCorrupt) }
+        let has_kbc = (fl & 1) != 0
+        let has_obj = (fl & 2) != 0
+        if has_kbc != expected_has_kbc || has_obj != expected_has_obj {
+            return Err(TautPkgVerifyError.ErrPayloadCorrupt)
+        }
+        let fn_cnt = cur.read_u32_le() ?? return Err(TautPkgVerifyError.ErrTruncatedOrOverflow)
+        let rc_cnt = cur.read_u32_le() ?? return Err(TautPkgVerifyError.ErrTruncatedOrOverflow)
+        let kbc_sha = cur.read_str() ?? return Err(TautPkgVerifyError.ErrTruncatedOrOverflow)
+        let kbc_bs = cur.read_bytes_lp() ?? return Err(TautPkgVerifyError.ErrTruncatedOrOverflow)
+        let kova_ver = cur.read_str() ?? return Err(TautPkgVerifyError.ErrTruncatedOrOverflow)
+        let obj_sha = cur.read_str() ?? return Err(TautPkgVerifyError.ErrTruncatedOrOverflow)
+        let obj_bs = cur.read_bytes_lp() ?? return Err(TautPkgVerifyError.ErrTruncatedOrOverflow)
+        if cur.remaining() != 0 {
+            return Err(TautPkgVerifyError.ErrPayloadCorrupt)
+        }
+        if has_kbc {
+            if kbc_bs.len() < 20 || kbc_sha.len() != 64 {
+                return Err(TautPkgVerifyError.ErrPayloadCorrupt)
+            }
+            if mir.KbcEmitter.validate_header(kbc_bs).is_err() {
+                return Err(TautPkgVerifyError.ErrPayloadCorrupt)
+            }
+            let act_ksha = CompilerPipeline.sha256_hex_bytes(kbc_bs)
+            if act_ksha != kbc_sha {
+                return Err(TautPkgVerifyError.ErrPayloadCorrupt)
+            }
+        }
+        if has_obj {
+            if obj_bs.len() == 0 || obj_sha.len() != 64 {
+                return Err(TautPkgVerifyError.ErrPayloadCorrupt)
+            }
+            let act_osha = CompilerPipeline.sha256_hex_bytes(obj_bs)
+            if act_osha != obj_sha {
+                return Err(TautPkgVerifyError.ErrPayloadCorrupt)
+            }
+        }
+        Ok(TautPkgKbcObj {
+                has_kbc = has_kbc
+                kbc_bytes = kbc_bs
+                kbc_sha256 = kbc_sha
+                fn_count = fn_cnt
+                rc_plans = rc_cnt
+                has_obj = has_obj
+                kova_ver = kova_ver
+                obj_bytes = obj_bs
+                obj_sha256 = obj_sha
+        })
+    }
+
+    pure fn encode_dep_manifest_section(dm TautPkgDepManifest) Bytes
+        ensures result.len() >= 0
+    {
+        var out = Bytes.with_capacity(128)
+        TpkgWriter.push_str(out, dm.closure_sha256)
+        TpkgWriter.push_u32_le(out, dm.deps.len())
+        var i = 0
+        while i < dm.deps.len()
+            invariant i >= 0
+        {
+            let d = dm.deps[i]
+            TpkgWriter.push_str(out, d.pkg_name)
+            TpkgWriter.push_str(out, d.pkg_sha256)
+            TpkgWriter.push_str(out, d.source_tree_sha256)
+            i = d_inc(i)
+        }
+        out
+    }
+
+    pure fn decode_dep_manifest_section(
+        buf Bytes,
+        start Int,
+        lim Int,
+        expected_closure_sha Text
+    ) Result[TautPkgDepManifest, TautPkgVerifyError]
+        ensures match result { Ok(_) => start >= 0 && lim >= start && lim <= buf.len(), Err(_) => true }
+    {
+        if start < 0 || lim < start || lim > buf.len() {
+            return Err(TautPkgVerifyError.ErrTruncatedOrOverflow)
+        }
+        var cur = TpkgCursor.new(buf, start, lim)
+        let csha = cur.read_str() ?? return Err(TautPkgVerifyError.ErrTruncatedOrOverflow)
+        let cnt = cur.read_u32_le() ?? return Err(TautPkgVerifyError.ErrTruncatedOrOverflow)
+        if cnt < 0 || cnt > TPKG_LIM_MAX_LIST_LEN || cnt * 12 > cur.remaining() {
+            return Err(TautPkgVerifyError.ErrTruncatedOrOverflow)
+        }
+        var deps List[TautPkgDepEntry] = []
+        var i = 0
+        while i < cnt
+            invariant i >= 0
+        {
+            let nm = cur.read_str() ?? return Err(TautPkgVerifyError.ErrTruncatedOrOverflow)
+            let psha = cur.read_str() ?? return Err(TautPkgVerifyError.ErrTruncatedOrOverflow)
+            let ssha = cur.read_str() ?? return Err(TautPkgVerifyError.ErrTruncatedOrOverflow)
+            if psha.len() != 64 || ssha.len() != 64 {
+                return Err(TautPkgVerifyError.ErrDepClosureStale)
+            }
+            deps.push(TautPkgDepEntry { pkg_name = nm, pkg_sha256 = psha, source_tree_sha256 = ssha })
+            i = d_inc(i)
+        }
+        if cur.remaining() != 0 {
+            return Err(TautPkgVerifyError.ErrPayloadCorrupt)
+        }
+        let recomputed = TautPkgCodec.compute_dep_closure_sha256(deps)
+        if csha != expected_closure_sha || recomputed != expected_closure_sha {
+            return Err(TautPkgVerifyError.ErrDepClosureStale)
+        }
+        Ok(TautPkgDepManifest { deps = deps, closure_sha256 = csha })
+    }
+
+    /// Encodes a complete, SHA-256-sealed `"TPKG\x01"` binary `.tautpkg` v1 archive.
+    /// Rejects unsound proof receipts or malformed hashes fail-closed BEFORE writing a single byte.
+    pub pure fn encode_bundle(bundle TautPkgBundle) Result[Bytes, TautPkgVerifyError]
+        ensures match result { Ok(_) => bundle.header.source_tree_sha256.len() == 64, Err(_) => true }
+    {
+        if bundle.header.pkg_name.is_empty() || bundle.header.source_tree_sha256.len() != 64 {
+            return Err(TautPkgVerifyError.ErrHeaderSealMismatch)
+        }
+        let h = bundle.header
+        let ps = bundle.pub_sigs
+        let ko = bundle.kbc_obj
+        let dm = bundle.dep_manifest
+        if !ps.proof_receipt.is_sound(ps.verified_ensures_fns.len(), ps.proved_fns.len()) {
+            return Err(TautPkgVerifyError.ErrProofReceiptUnsound)
+        }
+        if ps.proof_receipt.status != h.proof_status {
+            return Err(TautPkgVerifyError.ErrProofReceiptUnsound)
+        }
+        let dep_csha = TautPkgCodec.compute_dep_closure_sha256(dm.deps)
+        let dm_norm = TautPkgDepManifest { deps = dm.deps, closure_sha256 = dep_csha }
+        let ps_norm = TautPkgPubSigs {
+            stub_src = ps.stub_src
+            symbol_table = ps.symbol_table
+            symbol_gid_digest = TautPkgCodec.compute_symbol_gid_digest(ps.symbol_table)
+            verified_ensures_fns = ps.verified_ensures_fns
+            proved_fns = ps.proved_fns
+            extern_fns = ps.extern_fns
+            may_trap_fns = ps.may_trap_fns
+            frame_summaries = ps.frame_summaries
+            proof_receipt = ps.proof_receipt
+            source_file_names = ps.source_file_names
+            dep_mod_keys = ps.dep_mod_keys
+        }
+        let s0 = TautPkgCodec.encode_pub_sigs_section(ps_norm)
+        let s1 = TautPkgCodec.encode_kbc_obj_section(ko)
+        let s2 = TautPkgCodec.encode_dep_manifest_section(dm_norm)
+        if s0.len() > TPKG_LIM_MAX_SECTION_BYTES || s1.len() > TPKG_LIM_MAX_SECTION_BYTES
+            || s2.len() > TPKG_LIM_MAX_SECTION_BYTES {
+            return Err(TautPkgVerifyError.ErrTruncatedOrOverflow)
+        }
+        let sha0 = crypto.crypto_sha256_bytes(s0)
+        let sha1 = crypto.crypto_sha256_bytes(s1)
+        let sha2 = crypto.crypto_sha256_bytes(s2)
+        if sha0.len() != TPKG_SEAL_LEN || sha1.len() != TPKG_SEAL_LEN || sha2.len() != TPKG_SEAL_LEN {
+            return Err(TautPkgVerifyError.ErrPayloadCorrupt)
+        }
+
+        // Assemble contiguous payload `[s0 || s1 || s2]` and compute `payload_sha256`.
+        var payload = Bytes.with_capacity(d_add(d_add(s0.len(), s1.len()), s2.len()))
+        payload.append(s0)
+        payload.append(s1)
+        payload.append(s2)
+        let payload_sha = CompilerPipeline.sha256_hex_bytes(payload)
+        if payload_sha.len() != 64 { return Err(TautPkgVerifyError.ErrPayloadCorrupt) }
+
+        // Compute exact header byte length so section table offsets are exact before sealing header.
+        var hdr_prefix = Bytes.with_capacity(384)
+        tpkg_push_magic(hdr_prefix)
+        TpkgWriter.push_u16_le(hdr_prefix, h.policy.abi_ver.raw())
+        hdr_prefix.push(h.policy.packed_flags().wrapping_as(UInt8))
+        let aflags = (if ko.has_kbc { 1 } else { 0 }) | (if ko.has_obj { 2 } else { 0 })
+        hdr_prefix.push(aflags.wrapping_as(UInt8))
+        hdr_prefix.push(ps.proof_receipt.status.tag())
+        TpkgWriter.push_u16_le(hdr_prefix, TAUTPKG_SECTION_COUNT)
+        TpkgWriter.push_str(hdr_prefix, h.pkg_name)
+        TpkgWriter.push_str(hdr_prefix, h.policy.compiler_ver)
+        TpkgWriter.push_str(hdr_prefix, h.policy.target_triple)
+        if !tpkg_push_hex64(hdr_prefix, h.source_tree_sha256) { return Err(TautPkgVerifyError.ErrHeaderSealMismatch) }
+        if !tpkg_push_hex64(hdr_prefix, dep_csha) { return Err(TautPkgVerifyError.ErrDepClosureStale) }
+
+        // Remaining header bytes before section table: `section_table_sha256` (64B) + `payload_sha256` (64B) + `header_seal` (32B) = 160B.
+        let sec_tbl_start = d_add(hdr_prefix.len(), 160)
+        let payload_start = d_add(sec_tbl_start, TAUTPKG_SECTION_COUNT * TPKG_SECTION_ENTRY_LEN)
+        let off0 = payload_start
+        let off1 = d_add(off0, s0.len())
+        let off2 = d_add(off1, s1.len())
+
+        var sec_tbl = Bytes.with_capacity(TAUTPKG_SECTION_COUNT * TPKG_SECTION_ENTRY_LEN)
+        sec_tbl.push(TautPkgSectionId.SecPubSigs.tag()); sec_tbl.push(0u8)
+        TpkgWriter.push_u32_le(sec_tbl, off0); TpkgWriter.push_u32_le(sec_tbl, s0.len()); sec_tbl.append(sha0)
+        sec_tbl.push(TautPkgSectionId.SecKbcObj.tag()); sec_tbl.push(aflags.wrapping_as(UInt8))
+        TpkgWriter.push_u32_le(sec_tbl, off1); TpkgWriter.push_u32_le(sec_tbl, s1.len()); sec_tbl.append(sha1)
+        sec_tbl.push(TautPkgSectionId.SecDepManifest.tag()); sec_tbl.push(0u8)
+        TpkgWriter.push_u32_le(sec_tbl, off2); TpkgWriter.push_u32_le(sec_tbl, s2.len()); sec_tbl.append(sha2)
+        let sec_tbl_sha = CompilerPipeline.sha256_hex_bytes(sec_tbl)
+        if sec_tbl_sha.len() != 64 { return Err(TautPkgVerifyError.ErrSectionTableCorrupt) }
+
+        if !tpkg_push_hex64(hdr_prefix, sec_tbl_sha) { return Err(TautPkgVerifyError.ErrSectionTableCorrupt) }
+        if !tpkg_push_hex64(hdr_prefix, payload_sha) { return Err(TautPkgVerifyError.ErrPayloadCorrupt) }
+        let hdr_seal = crypto.crypto_sha256_bytes(hdr_prefix)
+        if hdr_seal.len() != TPKG_SEAL_LEN { return Err(TautPkgVerifyError.ErrHeaderSealMismatch) }
+
+        var frame = Bytes.with_capacity(d_add(payload_start, payload.len()))
+        frame.append(hdr_prefix)
+        frame.append(hdr_seal)
+        frame.append(sec_tbl)
+        frame.append(payload)
+        if frame.len() < TAUTPKG_MIN_FRAME_BYTES {
+            return Err(TautPkgVerifyError.ErrTruncatedOrOverflow)
+        }
+        Ok(frame)
+    }
+
+    /// Parses and cryptographically verifies the `"TPKG\x01"` header + 32-byte header seal +
+    /// 126-byte section table (SHA-256 + contiguous bounds).
+    pub pure fn decode_header_only(
+        raw Bytes
+    ) Result[(TautPkgHeader, List[TautPkgSectionEntry], Int), TautPkgVerifyError]
+        ensures match result {
+        Ok(_) => raw.len() >= 163
+        Err(_) => true
+    }
+    {
+        if raw.len() < 163 {
+            return Err(TautPkgVerifyError.ErrTruncatedOrOverflow)
+        }
+        if !tpkg_has_magic(raw) {
+            return Err(TautPkgVerifyError.ErrBadMagic)
+        }
+        var cur = TpkgCursor.new(raw, 5, raw.len())
+        let abi_raw = cur.read_u16_le() ?? return Err(TautPkgVerifyError.ErrTruncatedOrOverflow)
+        let abi_v = TautPkgAbiVer.try_from(abi_raw) ?? return Err(TautPkgVerifyError.ErrAbiMismatch)
+        let pflags = cur.read_u8() ?? return Err(TautPkgVerifyError.ErrTruncatedOrOverflow)
+        if pflags > 23 { return Err(TautPkgVerifyError.ErrPolicyMismatch) }
+        let so_flag = (pflags & 1) != 0
+        let nrt_flag = (pflags & 2) != 0
+        let opt_val = tpkg_opt_from_code(pflags >> 2) ?? return Err(TautPkgVerifyError.ErrPolicyMismatch)
+        let aflags = cur.read_u8() ?? return Err(TautPkgVerifyError.ErrTruncatedOrOverflow)
+        if aflags > 3 { return Err(TautPkgVerifyError.ErrHeaderSealMismatch) }
+        let has_kbc = (aflags & 1) != 0
+        let has_obj = (aflags & 2) != 0
+        let pstat_raw = cur.read_u8() ?? return Err(TautPkgVerifyError.ErrTruncatedOrOverflow)
+        let pstat = TautPkgProofStatus.from_u8(pstat_raw) ?? return Err(TautPkgVerifyError.ErrProofReceiptUnsound)
+        let sec_cnt = cur.read_u16_le() ?? return Err(TautPkgVerifyError.ErrTruncatedOrOverflow)
+        if sec_cnt != TAUTPKG_SECTION_COUNT {
+            return Err(TautPkgVerifyError.ErrSectionTableCorrupt)
+        }
+        let pkg_name = cur.read_str() ?? return Err(TautPkgVerifyError.ErrTruncatedOrOverflow)
+        let comp_ver = cur.read_str() ?? return Err(TautPkgVerifyError.ErrTruncatedOrOverflow)
+        let tgt_triple = cur.read_str() ?? return Err(TautPkgVerifyError.ErrTruncatedOrOverflow)
+        let src_sha = tpkg_read_hex64(cur) ?? return Err(TautPkgVerifyError.ErrHeaderSealMismatch)
+        let dep_sha = tpkg_read_hex64(cur) ?? return Err(TautPkgVerifyError.ErrHeaderSealMismatch)
+        let stbl_sha = tpkg_read_hex64(cur) ?? return Err(TautPkgVerifyError.ErrSectionTableCorrupt)
+        let pay_sha = tpkg_read_hex64(cur) ?? return Err(TautPkgVerifyError.ErrPayloadCorrupt)
+        let hdr_body_end = cur.pos
+        let claimed_seal = cur.read_fixed_bytes(TPKG_SEAL_LEN) ?? return Err(TautPkgVerifyError.ErrTruncatedOrOverflow)
+        let actual_seal = crypto.crypto_sha256_bytes(tpkg_slice_bytes(raw, 0, hdr_body_end))
+        if !tpkg_bytes_eq(claimed_seal, actual_seal) {
+            return Err(TautPkgVerifyError.ErrHeaderSealMismatch)
+        }
+
+        // Section table (3 x 42 bytes = 126 bytes)
+        let stbl_start = cur.pos
+        let stbl_len = TAUTPKG_SECTION_COUNT * TPKG_SECTION_ENTRY_LEN
+        if cur.remaining() < stbl_len {
+            return Err(TautPkgVerifyError.ErrTruncatedOrOverflow)
+        }
+        let stbl_slice = tpkg_slice_bytes(raw, stbl_start, d_add(stbl_start, stbl_len))
+        if CompilerPipeline.sha256_hex_bytes(stbl_slice) != stbl_sha {
+            return Err(TautPkgVerifyError.ErrSectionTableCorrupt)
+        }
+        var entries List[TautPkgSectionEntry] = []
+        var si = 0
+        while si < TAUTPKG_SECTION_COUNT
+            invariant si >= 0
+        {
+            let sid_raw = cur.read_u8() ?? return Err(TautPkgVerifyError.ErrSectionTableCorrupt)
+            let sid = TautPkgSectionId.from_u8(sid_raw) ?? return Err(TautPkgVerifyError.ErrSectionTableCorrupt)
+            let sfl = cur.read_u8() ?? return Err(TautPkgVerifyError.ErrSectionTableCorrupt)
+            let soff = cur.read_u32_le() ?? return Err(TautPkgVerifyError.ErrSectionTableCorrupt)
+            let slen = cur.read_u32_le() ?? return Err(TautPkgVerifyError.ErrSectionTableCorrupt)
+            let ssha = cur.read_fixed_bytes(TPKG_SEAL_LEN) ?? return Err(TautPkgVerifyError.ErrSectionTableCorrupt)
+            entries.push(TautPkgSectionEntry { id = sid, flags = sfl, offset = soff, length = slen, sha256 = ssha })
+            si = d_inc(si)
+        }
+        let payload_start = cur.pos
+        discard TpkgWriter.validate_section_table_bounds(entries, payload_start, raw.len())?
+        let hdr = TautPkgHeader {
+            pkg_name = pkg_name
+            policy = TautPkgPolicy {
+                abi_ver = abi_v
+                compiler_ver = comp_ver
+                target_triple = tgt_triple
+                opt_level = opt_val
+                strict_overflow = so_flag
+                no_runtime = nrt_flag
+            }
+            has_kbc = has_kbc
+            has_obj = has_obj
+            proof_status = pstat
+            source_tree_sha256 = src_sha
+            dep_closure_sha256 = dep_sha
+            section_table_sha256 = stbl_sha
+            payload_sha256 = pay_sha
+        }
+        if payload_start < 0 || payload_start > raw.len() {
+            return Err(TautPkgVerifyError.ErrTruncatedOrOverflow)
+        }
+        Ok((hdr, entries, payload_start))
+    }
+
+    /// Full fail-closed decode & cryptographic integrity verification of a `.tautpkg` v1 archive
+    /// against expected package name, 6-dim build/verify policy, `source_tree_sha256`, and `dep_closure_sha256`.
+    pub pure fn decode_bundle_verified(
+        raw Bytes,
+        expected_pkg Text,
+        expected_policy TautPkgPolicy,
+        expected_source_sha Text,
+        expected_dep_closure_sha Text
+    ) Result[TautPkgBundle, TautPkgVerifyError]
+        ensures match result {
+        Ok(_) => raw.len() >= 163
+        Err(_) => true
+    }
+    {
+        if raw.len() < 163 { return Err(TautPkgVerifyError.ErrTruncatedOrOverflow) }
+        let (hdr, entries, payload_start) = TautPkgCodec.decode_header_only(raw)?
+        discard hdr.verify_metadata(expected_pkg, expected_policy, expected_source_sha, expected_dep_closure_sha)?
+        let out = TautPkgCodec.decode_verified_payload(raw, hdr, entries, payload_start)?
+        Ok(out)
+    }
+
+    /// Full fail-closed self-integrity decode (for `tautc pkg inspect` and `tautc cache doctor`):
+    /// verifies magic, header seal, section table SHA-256 & bounds, payload SHA-256, per-section
+    /// SHA-256s, proof receipt non-upgrade soundness, KBC/obj SHA-256s, and dep closure SHA-256.
+    pub pure fn decode_bundle_self_verified(
+        raw Bytes
+    ) Result[TautPkgBundle, TautPkgVerifyError]
+        ensures match result {
+        Ok(_) => raw.len() >= 163
+        Err(_) => true
+    }
+    {
+        if raw.len() < 163 { return Err(TautPkgVerifyError.ErrTruncatedOrOverflow) }
+        let (hdr, entries, payload_start) = TautPkgCodec.decode_header_only(raw)?
+        let out = TautPkgCodec.decode_verified_payload(raw, hdr, entries, payload_start)?
+        Ok(out)
+    }
+
+    pure fn decode_verified_payload(
+        raw Bytes,
+        hdr TautPkgHeader,
+        entries List[TautPkgSectionEntry],
+        payload_start Int
+    ) Result[TautPkgBundle, TautPkgVerifyError]
+        ensures match result {
+        Ok(_) => entries.len() == 3 && payload_start >= 0 && payload_start <= raw.len()
+        Err(_) => true
+    }
+    {
+        if entries.len() != 3 || payload_start < 0 || payload_start > raw.len() {
+            return Err(TautPkgVerifyError.ErrSectionTableCorrupt)
+        }
+        let pay_slice = tpkg_slice_bytes(raw, payload_start, raw.len())
+        if CompilerPipeline.sha256_hex_bytes(pay_slice) != hdr.payload_sha256 {
+            return Err(TautPkgVerifyError.ErrPayloadCorrupt)
+        }
+        let e0 = entries[0]
+        let e1 = entries[1]
+        let e2 = entries[2]
+        let s0_end = d_add(e0.offset, e0.length)
+        let s1_end = d_add(e1.offset, e1.length)
+        let s2_end = d_add(e2.offset, e2.length)
+        if !tpkg_bytes_eq(crypto.crypto_sha256_bytes(tpkg_slice_bytes(raw, e0.offset, s0_end)), e0.sha256)
+            || !tpkg_bytes_eq(crypto.crypto_sha256_bytes(tpkg_slice_bytes(raw, e1.offset, s1_end)), e1.sha256)
+            || !tpkg_bytes_eq(crypto.crypto_sha256_bytes(tpkg_slice_bytes(raw, e2.offset, s2_end)), e2.sha256) {
+            return Err(TautPkgVerifyError.ErrPayloadCorrupt)
+        }
+        let ps = TautPkgCodec.decode_pub_sigs_section(raw, e0.offset, s0_end, hdr.proof_status)?
+        let ko = TautPkgCodec.decode_kbc_obj_section(raw, e1.offset, s1_end, hdr.has_kbc, hdr.has_obj)?
+        let dm = TautPkgCodec.decode_dep_manifest_section(raw, e2.offset, s2_end, hdr.dep_closure_sha256)?
+        Ok(TautPkgBundle { header = hdr, pub_sigs = ps, kbc_obj = ko, dep_manifest = dm })
+    }
+
+    /// Encodes the SHA-256-sealed `std_index.tpkgidx` (`TIDX\x01`) binary catalog for O(1) std lookup.
+    pub pure fn encode_std_index(idx TautPkgStdIndex) Bytes
+        ensures result.len() >= 0
+    {
+        var out = Bytes.with_capacity(512)
+        tidx_push_magic(out)
+        TpkgWriter.push_u16_le(out, idx.policy.abi_ver.raw())
+        out.push(idx.policy.packed_flags().wrapping_as(UInt8))
+        TpkgWriter.push_str(out, idx.policy.compiler_ver)
+        TpkgWriter.push_str(out, idx.policy.target_triple)
+        TpkgWriter.push_str(out, idx.std_tree_sha)
+        TpkgWriter.push_u32_le(out, idx.entries.len())
+        var i = 0
+        while i < idx.entries.len()
+            invariant i >= 0
+        {
+            let e = idx.entries[i]
+            TpkgWriter.push_str(out, e.pkg_name)
+            TpkgWriter.push_str(out, e.rel_dir)
+            TpkgWriter.push_str(out, e.file_name)
+            TpkgWriter.push_str(out, e.pkg_sha256)
+            TpkgWriter.push_str(out, e.source_tree_sha256)
+            TpkgWriter.push_str(out, e.dep_closure_sha256)
+            let afl = (if e.has_kbc { 1 } else { 0 }) | (if e.has_obj { 2 } else { 0 })
+            out.push(afl.wrapping_as(UInt8))
+            out.push(e.proof_status.tag())
+            TpkgWriter.push_str(out, e.kova_ver)
+            TpkgWriter.push_str(out, e.obj_sha256)
+            TpkgWriter.push_str_list(out, e.source_file_names)
+            TpkgWriter.push_str_list(out, e.dep_mod_keys)
+            i = d_inc(i)
+        }
+        let seal = crypto.crypto_sha256_bytes(out)
+        out.append(seal)
+        while out.len() < 40 { out.push(0u8) }
+        out
+    }
+
+    /// Decodes and cryptographically verifies `std_index.tpkgidx` (`TIDX\x01`).
+    /// When `require_exact_policy` is true, enforces all 6 policy dimensions; when false (loader-only
+    /// metadata preload), still verifies magic, 32-byte SHA-256 seal, `abi_ver`, and `compiler_ver`!
+    pub pure fn decode_std_index_verified(
+        raw Bytes,
+        expected_policy TautPkgPolicy,
+        require_exact_policy Bool
+    ) Option[TautPkgStdIndex]
+        ensures match result { Some(_) => raw.len() >= 40, None => true }
+    {
+        if raw.len() < 40 { return None }
+        if !tidx_has_magic(raw) {
+            return None
+        }
+        let body_end = raw.len() - TPKG_SEAL_LEN
+        let claimed = tpkg_slice_bytes(raw, body_end, raw.len())
+        let actual = crypto.crypto_sha256_bytes(tpkg_slice_bytes(raw, 0, body_end))
+        if !tpkg_bytes_eq(claimed, actual) { return None }
+
+        var cur = TpkgCursor.new(raw, 5, body_end)
+        let abi_raw = cur.read_u16_le() ?? return None
+        let abi_v = TautPkgAbiVer.try_from(abi_raw) ?? return None
+        let pflags = cur.read_u8() ?? return None
+        if pflags > 23 { return None }
+        let opt_val = tpkg_opt_from_code(pflags >> 2) ?? return None
+        let comp_ver = cur.read_str() ?? return None
+        let tgt_triple = cur.read_str() ?? return None
+        let pol = TautPkgPolicy {
+            abi_ver = abi_v
+            compiler_ver = comp_ver
+            target_triple = tgt_triple
+            opt_level = opt_val
+            strict_overflow = (pflags & 1) != 0
+            no_runtime = (pflags & 2) != 0
+        }
+        if abi_v.raw() != expected_policy.abi_ver.raw() || comp_ver != expected_policy.compiler_ver {
+            return None
+        }
+        if require_exact_policy && pol.verify_match(expected_policy).is_err() {
+            return None
+        }
+        let std_sha = cur.read_str() ?? return None
+        let cnt = cur.read_u32_le() ?? return None
+        if cnt < 0 || cnt > 4096 { return None }
+        var entries List[TautPkgIndexEntry] = []
+        var i = 0
+        while i < cnt
+            invariant i >= 0
+        {
+            let pnm = cur.read_str() ?? return None
+            let rdir = cur.read_str() ?? return None
+            let fnm = cur.read_str() ?? return None
+            let psha = cur.read_str() ?? return None
+            let ssha = cur.read_str() ?? return None
+            let csha = cur.read_str() ?? return None
+            let afl = cur.read_u8() ?? return None
+            if afl > 3 { return None }
+            let pst_raw = cur.read_u8() ?? return None
+            let pst = TautPkgProofStatus.from_u8(pst_raw) ?? return None
+            let kv = cur.read_str() ?? return None
+            let osha = cur.read_str() ?? return None
+            let sfiles = cur.read_str_list() ?? return None
+            let dmods = cur.read_str_list() ?? return None
+            entries.push(TautPkgIndexEntry {
+                    pkg_name = pnm
+                    rel_dir = rdir
+                    file_name = fnm
+                    pkg_sha256 = psha
+                    source_tree_sha256 = ssha
+                    dep_closure_sha256 = csha
+                    has_kbc = (afl & 1) != 0
+                    has_obj = (afl & 2) != 0
+                    kova_ver = kv
+                    obj_sha256 = osha
+                    proof_status = pst
+                    source_file_names = sfiles
+                    dep_mod_keys = dmods
+            })
+            i = d_inc(i)
+        }
+        if cur.remaining() != 0 { return None }
+        Some(TautPkgStdIndex { policy = pol, std_tree_sha = std_sha, entries = entries })
+    }
+}

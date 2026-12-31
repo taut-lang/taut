@@ -749,6 +749,7 @@ pub fn use_both() Int {
         prune_roots = []
         bitfields = []
         extern_fn_names = []
+        skip_std_shim_mods = []
         hosted_c_main = true
     }
 

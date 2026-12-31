@@ -902,7 +902,7 @@ impl L0Verifier {
         self.active_all_params = all_params
         self.active_inout_params = inout_params
         self.active_ret_bounds = ret_bounds
-        self.active_ret_ty_name = ret_ty.display_name()
+        self.active_ret_ty_name = canonical_prim_type_name(ret_ty.display_name())
         self.active_ret_elem_name = ast_wrapped_elem_name(arena, d.ret_ty)
         self.active_ret_ast_ty = d.ret_ty
         self.active_entry_env = env.clone_env()

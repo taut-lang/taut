@@ -456,8 +456,10 @@ impl PlaygroundEngine {
         PlaygroundEngine.build_format_json_value(src).stringify()
     }
 
-    pure fn build_mir_json_value(src Text) json.JsonValue {
-        match mir.AstLowerer.lower_source("playground_mod", src) {
+    pure fn build_mir_json_raw(src Text) Text
+        ensures src.len() >= 1 => result.len() >= 1
+    {
+        let jv = match mir.AstLowerer.lower_source("playground_mod", src) {
             Err(e) => {
                 json.JsonValue.object()
                 .set("ok", json.JBool(false))
@@ -483,11 +485,14 @@ impl PlaygroundEngine {
                 .set("mir_text", json.JStr(m.dump()))
             }
         }
+        PlaygroundEngine.guard_nonempty_on_input(jv.stringify(), src)
     }
 
     /// Lowers Taut source to SSA MIR + runs Perceus RC planner (`DEF-134`), returning Playground MIR JSON.
-    pub pure fn mir_json(src Text) Text {
-        PlaygroundEngine.build_mir_json_value(src).stringify()
+    pub pure fn mir_json(src Text) Text
+        ensures src.len() >= 1 => result.len() >= 1
+    {
+        PlaygroundEngine.build_mir_json_raw(src)
     }
 
     /// Unified JSON request router matching `crates/taut-wasm-playground::execute_request_json`.

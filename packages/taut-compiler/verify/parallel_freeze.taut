@@ -1,0 +1,580 @@
+// packages/taut-compiler/verify/parallel_freeze.taut
+// 8-Rule Frozen Parallel-Frontend Invariant Checker (inspired by `vx-lang/Vx`
+// `docs/language_rules_for_a_parallel_compiler.md`, split from `parallel_gid.taut` per H15).
+// 100% Pure Taut, 0 `unsafe`, 0 closed-enum `_ =>` wildcards (`H22`), self-host clean.
+
+import std.text
+import taut_compiler.syntax
+
+// ============================================================================
+// 5. 8-Rule Frozen Parallel-Frontend Invariant Checker (Vx-Inspired)
+// ============================================================================
+
+pub record FreezeRuleViolation {
+    pub rule        FreezeRuleKind
+    pub severity    FreezeSeverity
+    pub symbol_name Text
+    pub message     Text
+    pub hint        Text
+    pub line        Int
+    pub col         Int
+}
+
+impl FreezeRuleViolation {
+    pub pure fn format(self) Text {
+        let b = text.TextBuilder.new()
+        b.push(self.severity.label())
+        b.push("[")
+        b.push(self.rule.code_str())
+        b.push("] at ")
+        b.push_int(self.line)
+        b.push(":")
+        b.push_int(self.col)
+        b.push(" (")
+        b.push(self.rule.title())
+        b.push(") `")
+        b.push(self.symbol_name)
+        b.push("`: ")
+        b.push(self.message)
+        if !self.hint.is_empty() {
+            b.push(" (hint: ")
+            b.push(self.hint)
+            b.push(")")
+        }
+        b.finish()
+    }
+}
+
+pub record ParallelFreezeReport {
+    pub parallel_safe         Bool
+    pub decls_checked         Int
+    pub fns_checked           Int
+    pub violations            List[FreezeRuleViolation]
+    pub rule_violation_counts List[Int]
+}
+
+impl ParallelFreezeReport {
+    pub pure fn count_for_rule(self, rule FreezeRuleKind) Int
+        ensures result >= 0
+    {
+        let idx = rule.rule_id().raw() - 1
+        if idx >= 0 && idx < self.rule_violation_counts.len() {
+            let v = self.rule_violation_counts[idx]
+            if v >= 0 { v } else { 0 }
+        } else {
+            0
+        }
+    }
+
+    pub pure fn format_human(self) Text {
+        let b = text.TextBuilder.new()
+        if self.parallel_safe {
+            b.push("PARALLEL-FREEZE CLEAN (8/8 rules, decls=")
+            b.push_int(self.decls_checked)
+            b.push(", fns=")
+            b.push_int(self.fns_checked)
+            b.push(", violations=0)")
+        } else {
+            b.push("PARALLEL-FREEZE VIOLATIONS (decls=")
+            b.push_int(self.decls_checked)
+            b.push(", fns=")
+            b.push_int(self.fns_checked)
+            b.push(", violations=")
+            b.push_int(self.violations.len())
+            b.push(")")
+            var i = 0
+            while i < self.violations.len() {
+                b.push("\n  ")
+                b.push(self.violations[i].format())
+                i = v_inc(i)
+            }
+        }
+        b.finish()
+    }
+}
+
+pub record ParallelFreezeChecker {}
+
+pure fn freeze_type_is_inferred_or_missing(arena syntax.AstArena, tid syntax.TypeId) Bool {
+    if !tid.is_some() {
+        return true
+    }
+    let idx = tid.raw() - 1
+    if idx < 0 || idx >= arena.types.len() {
+        return true
+    }
+    let tn = arena.types[idx]
+    match tn.kind {
+        syntax.TypeKind.TyInferred => true
+        syntax.TypeKind.TyNamed => tn.name == "_" || tn.name.is_empty()
+        syntax.TypeKind.TyTuple | syntax.TypeKind.TyArray
+            | syntax.TypeKind.TyFn | syntax.TypeKind.TyDyn => false
+    }
+}
+
+pure fn freeze_type_contains_inferred(arena syntax.AstArena, tid syntax.TypeId, depth Int) Bool {
+    if depth > 12 || !tid.is_some() {
+        return false
+    }
+    let idx = tid.raw() - 1
+    if idx < 0 || idx >= arena.types.len() {
+        return false
+    }
+    let tn = arena.types[idx]
+    match tn.kind {
+        syntax.TypeKind.TyInferred => true
+        syntax.TypeKind.TyNamed | syntax.TypeKind.TyTuple | syntax.TypeKind.TyArray
+            | syntax.TypeKind.TyFn | syntax.TypeKind.TyDyn => {
+            if tn.kind.tag() == syntax.TypeKind.TyNamed.tag() && (tn.name == "_" || tn.name.is_empty()) {
+                return true
+            }
+            var i = 0
+            while i < tn.args.len() {
+                if freeze_type_contains_inferred(arena, tn.args[i], v_inc(depth)) {
+                    return true
+                }
+                i = v_inc(i)
+            }
+            if tn.ret_ty.is_some() && freeze_type_contains_inferred(arena, tn.ret_ty, v_inc(depth)) {
+                return true
+            }
+            false
+        }
+    }
+}
+
+pure fn freeze_add_violation(
+    rule FreezeRuleKind,
+    sev FreezeSeverity,
+    sym Text,
+    msg Text,
+    hint Text,
+    sp syntax.Span,
+    inout violations List[FreezeRuleViolation],
+    inout counts List[Int]
+) {
+    violations.push(FreezeRuleViolation {
+            rule = rule, severity = sev, symbol_name = sym, message = msg
+            hint = hint, line = sp.line, col = sp.col
+    })
+    let idx = rule.rule_id().raw() - 1
+    if idx >= 0 && idx < counts.len() {
+        counts[idx] = v_inc(counts[idx])
+    }
+}
+
+pure fn freeze_check_generics_closed(
+    d syntax.DeclNode,
+    sym Text,
+    sev FreezeSeverity,
+    inout violations List[FreezeRuleViolation],
+    inout counts List[Int]
+) {
+    var si = 0
+    while si < d.type_param_splices.len() {
+        if d.type_param_splices[si].is_some() {
+            freeze_add_violation(
+                FreezeRuleKind.Rule3ClosedGenericBounds, sev, sym,
+                "unexpanded generic type-parameter splice prevents frozen generic signature",
+                "expand comptime generic parameter splices before parallel verification",
+                d.span, violations, counts
+            )
+            break
+        }
+        si = v_inc(si)
+    }
+    var seen List[Text] = []
+    var i = 0
+    while i < d.type_params.len() {
+        let tp = d.type_params[i]
+        if tp.is_empty() {
+            freeze_add_violation(
+                FreezeRuleKind.Rule3ClosedGenericBounds, sev, sym,
+                "empty generic type parameter name breaks closed generic signature",
+                "name every generic parameter explicitly",
+                d.span, violations, counts
+            )
+        } else if list_has_text(seen, tp) {
+            freeze_add_violation(
+                FreezeRuleKind.Rule3ClosedGenericBounds, sev, sym,
+                "duplicate generic type parameter `" ++ tp ++ "` in declaration signature",
+                "give each generic parameter a unique identifier",
+                d.span, violations, counts
+            )
+        } else {
+            seen.push(tp)
+        }
+        i = v_inc(i)
+    }
+}
+
+pure fn freeze_scan_expr(
+    arena syntax.AstArena,
+    eid syntax.ExprId,
+    fn_sym Text,
+    sev FreezeSeverity,
+    inout violations List[FreezeRuleViolation],
+    inout counts List[Int],
+    depth Int
+) {
+    if !eid.is_some() || depth > 40 {
+        return
+    }
+    let en = match arena_get_expr(arena, eid) {
+        Some(n) => n
+        None => { return }
+    }
+    match en.kind {
+        syntax.ExprKind.ExCast => {
+            if freeze_type_is_inferred_or_missing(arena, en.ty) {
+                freeze_add_violation(
+                    FreezeRuleKind.Rule5ExplicitCasts, sev, fn_sym,
+                    "cast expression lacks an explicit concrete target type",
+                    "specify an explicit target type via `.as(T)` / `.as!(T)` / `.wrapping_as(T)`",
+                    en.span, violations, counts
+                )
+            }
+        }
+        syntax.ExprKind.ExMacroCall | syntax.ExprKind.ExComptime
+            | syntax.ExprKind.ExQuote | syntax.ExprKind.ExUnquote => {
+            freeze_add_violation(
+                FreezeRuleKind.Rule7PreResolvedMacros, sev, fn_sym,
+                "unexpanded macro/comptime expression remains in function body after frontend freeze",
+                "run `expand_program()` before parallel verification (D-03)",
+                en.span, violations, counts
+            )
+        }
+        syntax.ExprKind.ExInt | syntax.ExprKind.ExFloat | syntax.ExprKind.ExBool
+            | syntax.ExprKind.ExStr | syntax.ExprKind.ExCStr | syntax.ExprKind.ExByteStr
+            | syntax.ExprKind.ExFStr | syntax.ExprKind.ExIdent | syntax.ExprKind.ExBinary
+            | syntax.ExprKind.ExUnary | syntax.ExprKind.ExImplies | syntax.ExprKind.ExRange
+            | syntax.ExprKind.ExCoalesce | syntax.ExprKind.ExCall | syntax.ExprKind.ExMethodCall
+            | syntax.ExprKind.ExField | syntax.ExprKind.ExTupleIdx | syntax.ExprKind.ExIndex
+            | syntax.ExprKind.ExSlice | syntax.ExprKind.ExTry | syntax.ExprKind.ExAwait
+            | syntax.ExprKind.ExIf | syntax.ExprKind.ExMatch | syntax.ExprKind.ExBlock
+            | syntax.ExprKind.ExTuple | syntax.ExprKind.ExList | syntax.ExprKind.ExArrayRepeat
+            | syntax.ExprKind.ExRecordLit | syntax.ExprKind.ExLambda | syntax.ExprKind.ExUnsafe
+            | syntax.ExprKind.ExWrapping | syntax.ExprKind.ExOld | syntax.ExprKind.ExPackBits
+            | syntax.ExprKind.ExForall | syntax.ExprKind.ExExists | syntax.ExprKind.ExBreak
+            | syntax.ExprKind.ExContinue => {}
+    }
+    let nd = v_inc(depth)
+    if en.lhs.is_some() { freeze_scan_expr(arena, en.lhs, fn_sym, sev, violations, counts, nd) }
+    if en.rhs.is_some() { freeze_scan_expr(arena, en.rhs, fn_sym, sev, violations, counts, nd) }
+    if en.cond.is_some() { freeze_scan_expr(arena, en.cond, fn_sym, sev, violations, counts, nd) }
+    var ai = 0
+    while ai < en.args.len() {
+        freeze_scan_expr(arena, en.args[ai], fn_sym, sev, violations, counts, nd)
+        ai = v_inc(ai)
+    }
+    freeze_scan_stmts(arena, en.stmts, fn_sym, sev, violations, counts, nd)
+    var mi = 0
+    while mi < en.arms.len() {
+        if en.arms[mi].guard.is_some() {
+            freeze_scan_expr(arena, en.arms[mi].guard, fn_sym, sev, violations, counts, nd)
+        }
+        freeze_scan_expr(arena, en.arms[mi].body, fn_sym, sev, violations, counts, nd)
+        mi = v_inc(mi)
+    }
+}
+
+pure fn freeze_scan_stmts(
+    arena syntax.AstArena,
+    stmts List[syntax.StmtId],
+    fn_sym Text,
+    sev FreezeSeverity,
+    inout violations List[FreezeRuleViolation],
+    inout counts List[Int],
+    depth Int
+) {
+    if depth > 40 {
+        return
+    }
+    let nd = v_inc(depth)
+    var i = 0
+    while i < stmts.len() {
+        match arena_get_stmt(arena, stmts[i]) {
+            Some(st) => {
+                match st.kind {
+                    syntax.StmtKind.StDecl => {
+                        freeze_add_violation(
+                            FreezeRuleKind.Rule8NoBodyGlobalDecls, sev, fn_sym,
+                            "nested item/global declaration inside function body introduces body-to-global back-edge",
+                            "hoist item declarations to module top level before parallel body verification",
+                            st.span, violations, counts
+                        )
+                    }
+                    syntax.StmtKind.StLet | syntax.StmtKind.StVar | syntax.StmtKind.StAssign
+                        | syntax.StmtKind.StExpr | syntax.StmtKind.StReturn | syntax.StmtKind.StWhile
+                        | syntax.StmtKind.StFor | syntax.StmtKind.StBreak | syntax.StmtKind.StContinue
+                        | syntax.StmtKind.StAssert | syntax.StmtKind.StDefer | syntax.StmtKind.StDiscard
+                        | syntax.StmtKind.StGhost | syntax.StmtKind.StProof | syntax.StmtKind.StPhase => {}
+                }
+                if st.lhs.is_some() { freeze_scan_expr(arena, st.lhs, fn_sym, sev, violations, counts, nd) }
+                if st.expr.is_some() { freeze_scan_expr(arena, st.expr, fn_sym, sev, violations, counts, nd) }
+                freeze_scan_stmts(arena, st.body, fn_sym, sev, violations, counts, nd)
+                freeze_scan_stmts(arena, st.else_body, fn_sym, sev, violations, counts, nd)
+            }
+            None => {}
+        }
+        i = v_inc(i)
+    }
+}
+
+pure fn freeze_check_fn_sig_and_body(
+    arena syntax.AstArena,
+    d syntax.DeclNode,
+    qual_name Text,
+    is_method Bool,
+    sev FreezeSeverity,
+    inout violations List[FreezeRuleViolation],
+    inout counts List[Int]
+) {
+    // Rule 1: Explicit parameter & return types (no inferred signatures)
+    var pi = 0
+    while pi < d.params.len() {
+        let p = d.params[pi]
+        let is_implicit_self = is_method && p.name == "self"
+        if !is_implicit_self && (freeze_type_is_inferred_or_missing(arena, p.ty)
+            || freeze_type_contains_inferred(arena, p.ty, 0)) {
+            freeze_add_violation(
+                FreezeRuleKind.Rule1ExplicitParamRetTypes, sev, qual_name,
+                "parameter `" ++ p.name ++ "` lacks an explicit concrete type annotation",
+                "annotate every non-`self` parameter with a concrete type so signatures freeze before body checks",
+                p.span, violations, counts
+            )
+        }
+        pi = v_inc(pi)
+    }
+    if d.ret_ty.is_some() && freeze_type_contains_inferred(arena, d.ret_ty, 0) {
+        freeze_add_violation(
+            FreezeRuleKind.Rule1ExplicitParamRetTypes, sev, qual_name,
+            "return type contains an inferred `_` placeholder",
+            "write an explicit return type so callers never depend on body inference",
+            d.span, violations, counts
+        )
+    }
+    // Rule 3: Closed generics
+    freeze_check_generics_closed(d, qual_name, sev, violations, counts)
+    // Rules 5, 7, 8: Body scan (explicit casts, zero unexpanded macros, zero body-local global decls)
+    freeze_scan_stmts(arena, d.body, qual_name, sev, violations, counts, 0)
+}
+
+impl ParallelFreezeChecker {
+    /// Checks all 8 Vx-inspired Frozen Parallel-Frontend Rules over `prog`.
+    /// When `strict == false`, violations carry `SeverityAdvisory`; when `strict == true`, `SeverityError`.
+    pub pure fn check_parallel_freeze_rules(
+        arena syntax.AstArena,
+        prog syntax.ProgramNode,
+        strict Bool
+    ) ParallelFreezeReport
+        ensures result.rule_violation_counts.len() == 8
+    {
+        let sev = if strict { FreezeSeverity.SeverityError } else { FreezeSeverity.SeverityAdvisory }
+        var violations List[FreezeRuleViolation] = []
+        var counts = List.filled(GID_FREEZE_RULE_COUNT, 0)
+        var local_types = StrIndex.with_capacity(prog.decls.len())
+        var seen_fns = StrIndex.with_capacity(prog.decls.len())
+        var decls_checked = 0
+        var fns_checked = 0
+
+        // Pass A: Collect all locally declared nominal types (`record`, `enum`, `type`) for Rule 6 (`Drop`)
+        var ai = 0
+        while ai < prog.decls.len() {
+            match arena_get_decl(arena, prog.decls[ai]) {
+                Some(d) => {
+                    match d.kind {
+                        syntax.DeclKind.DkRecord | syntax.DeclKind.DkEnum
+                            | syntax.DeclKind.DkTypeAlias | syntax.DeclKind.DkUnion => {
+                            if !d.name.is_empty() {
+                                local_types.insert_if_absent(d.name, 1)
+                            }
+                        }
+                        syntax.DeclKind.DkImport | syntax.DeclKind.DkFn | syntax.DeclKind.DkTrait
+                            | syntax.DeclKind.DkImpl | syntax.DeclKind.DkConst | syntax.DeclKind.DkStaticVar
+                            | syntax.DeclKind.DkExtern | syntax.DeclKind.DkMacro | syntax.DeclKind.DkAttr
+                            | syntax.DeclKind.DkComptime | syntax.DeclKind.DkMacroCall => {}
+                    }
+                }
+                None => {}
+            }
+            ai = v_inc(ai)
+        }
+
+        // Pass B: Audit all top-level declarations against Rules 1–8
+        var di = 0
+        while di < prog.decls.len() {
+            match arena_get_decl(arena, prog.decls[di]) {
+                Some(d) => {
+                    decls_checked = v_inc(decls_checked)
+                    match d.kind {
+                        syntax.DeclKind.DkFn => {
+                            fns_checked = v_inc(fns_checked)
+                            // Rule 4: Single-name non-overloaded top-level dispatch
+                            if !d.name.is_empty() && seen_fns.get(d.name) >= 0 {
+                                freeze_add_violation(
+                                    FreezeRuleKind.Rule4SingleNameDispatch, sev, d.name,
+                                    "duplicate overloaded top-level function `" ++ d.name ++ "` breaks single-name dispatch",
+                                    "give each function a unique name or place methods on distinct types",
+                                    d.span, violations, counts
+                                )
+                            } else if !d.name.is_empty() {
+                                seen_fns.insert_if_absent(d.name, 1)
+                            }
+                            freeze_check_fn_sig_and_body(arena, d, d.name, false, sev, violations, counts)
+                        }
+                        syntax.DeclKind.DkImpl => {
+                            freeze_check_generics_closed(d, d.name, sev, violations, counts)
+                            // Rule 6: Type-owned `Drop` (`impl Drop for T` / `impl ops.Drop for T` requires local `T`)
+                            if (d.target_name == "Drop" || d.target_name.ends_with(".Drop"))
+                                && !d.name.is_empty() && local_types.get(d.name) < 0 {
+                                freeze_add_violation(
+                                    FreezeRuleKind.Rule6TypeOwnedDrop, sev, d.name,
+                                    "`impl " ++ d.target_name ++ " for " ++ d.name ++ "` targets a non-local type (violates type-owned drop)",
+                                    "implement `Drop` only inside the defining module of `" ++ d.name ++ "`",
+                                    d.span, violations, counts
+                                )
+                            }
+                            var mi = 0
+                            while mi < d.methods.len() {
+                                match arena_get_decl(arena, d.methods[mi]) {
+                                    Some(md) => {
+                                        match md.kind {
+                                            syntax.DeclKind.DkFn => {
+                                                fns_checked = v_inc(fns_checked)
+                                                let qn = if d.name.is_empty() { md.name } else { d.name ++ "." ++ md.name }
+                                                if !qn.is_empty() && seen_fns.get(qn) >= 0 {
+                                                    freeze_add_violation(
+                                                        FreezeRuleKind.Rule4SingleNameDispatch, sev, qn,
+                                                        "duplicate overloaded method `" ++ qn ++ "` breaks single-name dispatch",
+                                                        "keep each `Type.method` unique within its defining module",
+                                                        md.span, violations, counts
+                                                    )
+                                                } else if !qn.is_empty() {
+                                                    seen_fns.insert_if_absent(qn, 1)
+                                                }
+                                                freeze_check_fn_sig_and_body(
+                                                    arena,
+                                                    md,
+                                                    qn,
+                                                    true,
+                                                    sev,
+                                                    violations,
+                                                    counts
+                                                )
+                                            }
+                                            syntax.DeclKind.DkMacro | syntax.DeclKind.DkMacroCall
+                                                | syntax.DeclKind.DkComptime => {
+                                                freeze_add_violation(
+                                                    FreezeRuleKind.Rule7PreResolvedMacros, sev, d.name,
+                                                    "unexpanded macro/comptime item inside `impl " ++ d.name ++ "`",
+                                                    "run `expand_program()` before parallel verification (D-03)",
+                                                    md.span, violations, counts
+                                                )
+                                            }
+                                            syntax.DeclKind.DkImport | syntax.DeclKind.DkRecord
+                                                | syntax.DeclKind.DkEnum | syntax.DeclKind.DkUnion
+                                                | syntax.DeclKind.DkTrait | syntax.DeclKind.DkImpl
+                                                | syntax.DeclKind.DkTypeAlias | syntax.DeclKind.DkConst
+                                                | syntax.DeclKind.DkStaticVar | syntax.DeclKind.DkExtern
+                                                | syntax.DeclKind.DkAttr => {}
+                                        }
+                                    }
+                                    None => {}
+                                }
+                                mi = v_inc(mi)
+                            }
+                        }
+                        syntax.DeclKind.DkRecord => {
+                            freeze_check_generics_closed(d, d.name, sev, violations, counts)
+                            // Rule 2: Known top-level record field layouts
+                            var fi = 0
+                            while fi < d.fields.len() {
+                                let fld = d.fields[fi]
+                                if freeze_type_is_inferred_or_missing(arena, fld.ty)
+                                    || freeze_type_contains_inferred(arena, fld.ty, 0) {
+                                    freeze_add_violation(
+                                        FreezeRuleKind.Rule2KnownTypeLayouts, sev, d.name ++ "." ++ fld.name,
+                                        "record field `" ++ fld.name ++ "` lacks an explicit layout type",
+                                        "annotate every record field with a concrete type",
+                                        fld.span, violations, counts
+                                    )
+                                }
+                                fi = v_inc(fi)
+                            }
+                        }
+                        syntax.DeclKind.DkEnum => {
+                            freeze_check_generics_closed(d, d.name, sev, violations, counts)
+                            // Rule 2: Known enum variant payload layouts
+                            var vi = 0
+                            while vi < d.variants.len() {
+                                let v = d.variants[vi]
+                                var pi = 0
+                                while pi < v.payload.len() {
+                                    if freeze_type_is_inferred_or_missing(arena, v.payload[pi])
+                                        || freeze_type_contains_inferred(arena, v.payload[pi], 0) {
+                                        freeze_add_violation(
+                                            FreezeRuleKind.Rule2KnownTypeLayouts, sev, d.name ++ "." ++ v.name,
+                                            "enum variant `" ++ v.name ++ "` payload lacks an explicit layout type",
+                                            "annotate every enum payload element with a concrete type",
+                                            v.span, violations, counts
+                                        )
+                                    }
+                                    pi = v_inc(pi)
+                                }
+                                vi = v_inc(vi)
+                            }
+                        }
+                        syntax.DeclKind.DkConst | syntax.DeclKind.DkStaticVar => {
+                            // Rule 2: Top-level const / static var must have an explicit type
+                            if freeze_type_is_inferred_or_missing(arena, d.ret_ty)
+                                || freeze_type_contains_inferred(arena, d.ret_ty, 0) {
+                                freeze_add_violation(
+                                    FreezeRuleKind.Rule2KnownTypeLayouts, sev, d.name,
+                                    "top-level `const`/`static` `" ++ d.name ++ "` lacks an explicit type annotation",
+                                    "annotate top-level constants with an explicit type so layouts freeze without body eval",
+                                    d.span, violations, counts
+                                )
+                            }
+                        }
+                        syntax.DeclKind.DkMacro | syntax.DeclKind.DkMacroCall
+                            | syntax.DeclKind.DkComptime => {
+                            // Rule 7: Pre-resolved macros & comptime items (D-03 closure)
+                            freeze_add_violation(
+                                FreezeRuleKind.Rule7PreResolvedMacros, sev, d.name,
+                                "unexpanded top-level macro/comptime declaration `" ++ d.name ++ "` breaks frozen AST",
+                                "run `expand_program()` before parallel verification (D-03)",
+                                d.span, violations, counts
+                            )
+                        }
+                        syntax.DeclKind.DkTrait | syntax.DeclKind.DkTypeAlias => {
+                            freeze_check_generics_closed(d, d.name, sev, violations, counts)
+                        }
+                        syntax.DeclKind.DkImport | syntax.DeclKind.DkUnion
+                            | syntax.DeclKind.DkExtern | syntax.DeclKind.DkAttr => {}
+                    }
+                }
+                None => {}
+            }
+            di = v_inc(di)
+        }
+
+        let safe = violations.len() == 0
+        let c0 = if counts.len() > 0 { counts[0] } else { 0 }
+        let c1 = if counts.len() > 1 { counts[1] } else { 0 }
+        let c2 = if counts.len() > 2 { counts[2] } else { 0 }
+        let c3 = if counts.len() > 3 { counts[3] } else { 0 }
+        let c4 = if counts.len() > 4 { counts[4] } else { 0 }
+        let c5 = if counts.len() > 5 { counts[5] } else { 0 }
+        let c6 = if counts.len() > 6 { counts[6] } else { 0 }
+        let c7 = if counts.len() > 7 { counts[7] } else { 0 }
+        let safe_counts = [c0, c1, c2, c3, c4, c5, c6, c7]
+        ParallelFreezeReport {
+            parallel_safe = safe
+            decls_checked = decls_checked
+            fns_checked = fns_checked
+            violations = violations
+            rule_violation_counts = safe_counts
+        }
+    }
+}

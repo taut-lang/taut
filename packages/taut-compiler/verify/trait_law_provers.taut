@@ -798,7 +798,7 @@ impl L0Verifier {
         impl_sp syntax.Span
     ) Bool {
         if target_type_is_reflexive_builtin(target_ty, types)
-            || target_ty.match("Float" | "Float32" | "Float64") {
+            || canonical_prim_type_name(target_ty).match("Float" | "Float32" | "Float64") {
             self.add_proof(
                 ProofTier.TierL0Interval,
                 "impl " ++ trait_nm ++ " for " ++ target_ty ++ " proved @verify.law " ++ law.name,

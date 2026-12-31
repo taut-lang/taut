@@ -297,7 +297,7 @@ pure fn precompute_pure_bool_helper_decls(arena syntax.AstArena) List[Int] {
                 if d.is_pure && !d.is_unsafe && !attrs_has(d.attrs, "verify.opaque") && d.body.len() == 1
                     && d.ret_ty.is_some() {
                     let ridx = d.ret_ty.raw() - 1
-                    if ridx >= 0 && ridx < arena.types.len() && arena.types[ridx].name == "Bool" {
+                    if ridx >= 0 && ridx < arena.types.len() && is_canon_bool_ty(arena.types[ridx].name) {
                         match arena_get_stmt(arena, d.body[0]) {
                             Some(bs) => {
                                 if bs.kind.tag() == syntax.StmtKind.StExpr.tag() && bs.expr.is_some() {
@@ -368,7 +368,7 @@ pure fn find_pure_bool_helper_decl(
     }
     let ret_ok = if pd.ret_ty.is_some() {
         let ridx = pd.ret_ty.raw() - 1
-        ridx >= 0 && ridx < arena.types.len() && arena.types[ridx].name == "Bool"
+        ridx >= 0 && ridx < arena.types.len() && canonical_prim_type_name(arena.types[ridx].name) == "Bool"
     } else {
         false
     }

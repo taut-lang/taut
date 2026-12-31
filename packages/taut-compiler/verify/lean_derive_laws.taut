@@ -109,12 +109,13 @@ pure fn lean_field_type_is_reflexive_derive_eq(
     derived_eq_enums List[Text],
     derived_eq_recs List[Text]
 ) Bool {
-    if tname.match("Float" | "Float32" | "Float64" | "Float16" | "BFloat16") {
+    let cname = canonical_prim_type_name(tname)
+    if cname.match("Float" | "Float32" | "Float64" | "Float16" | "BFloat16") {
         return false
     }
-    if tname.match(
+    if cname.match(
         "Bool" | "Text" | "Int" | "Int8" | "Int16" | "Int32" | "Int64" | "ISize"
-        | "UInt8" | "UInt16" | "UInt32" | "UInt64" | "USize" | "Byte"
+        | "UInt8" | "UInt16" | "UInt32" | "UInt64" | "USize" | "Byte" | "Char"
         | "Positive" | "NonNegative" | "NonZero"
     ) {
         return true

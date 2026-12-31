@@ -719,7 +719,7 @@ pure fn precompute_verified_pos_dec_fns(arena syntax.AstArena) List[Text] {
             let p = d.params[0].name
             let p_is_int = if d.params[0].ty.is_some() {
                 let tidx = d.params[0].ty.raw() - 1
-                tidx >= 0 && tidx < arena.types.len() && arena.types[tidx].name == "Int"
+                tidx >= 0 && tidx < arena.types.len() && is_canon_i64_ty(arena.types[tidx].name)
             } else {
                 false
             }

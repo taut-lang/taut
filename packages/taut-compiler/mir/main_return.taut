@@ -34,6 +34,16 @@ pub pure fn mir_canonical_prim_name(name Text) Text {
     name
 }
 
+/// Canonicalizes built-in scalar `impl` owner names in MIR so `impl int`/`i64`, `impl float`/`f64`,
+/// `impl f32`, `impl u8`/`byte` share canonical method symbols across aliases.
+pub pure fn mir_canonical_scalar_impl_owner(name Text) Text {
+    let cn = mir_canonical_prim_name(name)
+    if cn == "Int64" { return "Int" }
+    if cn == "Float64" { return "Float" }
+    if cn == "Byte" { return "UInt8" }
+    cn
+}
+
 pure fn mir_float_lit_is_f32(t Text) Bool {
     t.ends_with("f32") || t.ends_with("f16") || t.ends_with("bf16")
 }
@@ -108,18 +118,20 @@ pub record MirResolvedCallHint {
 }
 
 pub record MirLowerConfig {
-    pub ptr_bits        Int
-    pub has_hir         Bool
-    pub record_prov     Bool
-    pub expr_hints      List[MirExprTypeHint]
-    pub proved_sites    List[MirProvedSiteHint]
-    pub resolved_calls  List[MirResolvedCallHint]
-    pub call_bindings   List[MirCallBindingHint]
-    pub embed_blobs     List[MirEmbedBlob]
-    pub prune_roots     List[Text]
-    pub extern_fn_names List[Text]
-    pub fn_escape_hints List[MirFnEscapeHint]
-    pub hosted_c_main   Bool
+    pub ptr_bits           Int
+    pub has_hir            Bool
+    pub record_prov        Bool
+    pub expr_hints         List[MirExprTypeHint]
+    pub proved_sites       List[MirProvedSiteHint]
+    pub resolved_calls     List[MirResolvedCallHint]
+    pub call_bindings      List[MirCallBindingHint]
+    pub embed_blobs        List[MirEmbedBlob]
+    pub prune_roots        List[Text]
+    pub extern_fn_names        List[Text]
+    pub skip_std_shim_mods     List[Text]
+    pub precompiled_std_stub_src Text
+    pub fn_escape_hints        List[MirFnEscapeHint]
+    pub hosted_c_main          Bool
 }
 
 // ============================================================================

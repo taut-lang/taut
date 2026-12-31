@@ -489,7 +489,7 @@ impl PccMutateFast {
             if d.kind.tag() == syntax.DeclKind.DkFn.tag() && d.name == fn_name
                 && d.is_pure && len(d.body) == 1 && d.ret_ty.is_some() {
                 let rti = d.ret_ty.raw() - 1
-                if rti >= 0 && rti < len(a.types) && a.types[rti].name == "Bool" {
+                if rti >= 0 && rti < a.types.len() && tv.canonical_prim_type_name(a.types[rti].name) == "Bool" {
                     return Some(d)
                 }
             }

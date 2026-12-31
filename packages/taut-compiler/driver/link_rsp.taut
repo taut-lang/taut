@@ -185,8 +185,12 @@ impl CompilerPipeline {
         parsed syntax.ParseOutput,
         hir taut_verify_pure.VerifiedHir,
         ptr_bits Int
-    ) Result[mir.MirModule, Text] {
-        CompilerPipeline.lower_parsed_with_hir_full(mod_name, parsed, hir, ptr_bits, [], [])
+    ) Result[mir.MirModule, Text]
+        ensures match result { Ok(m) => m.ptr_bits == 32 || m.ptr_bits == 64, Err(_) => true }
+    {
+        let m = CompilerPipeline.lower_parsed_with_hir_full(mod_name, parsed, hir, ptr_bits, [], [])?
+        if m.ptr_bits == 32 || m.ptr_bits == 64 { return Ok(m) }
+        Err("invalid MIR ptr_bits")
     }
 
     pure fn lower_parsed_with_hir_and_embeds(
@@ -195,8 +199,12 @@ impl CompilerPipeline {
         hir taut_verify_pure.VerifiedHir,
         ptr_bits Int,
         embeds List[mir.MirEmbedBlob]
-    ) Result[mir.MirModule, Text] {
-        CompilerPipeline.lower_parsed_with_hir_full(mod_name, parsed, hir, ptr_bits, embeds, [])
+    ) Result[mir.MirModule, Text]
+        ensures match result { Ok(m) => m.ptr_bits == 32 || m.ptr_bits == 64, Err(_) => true }
+    {
+        let m = CompilerPipeline.lower_parsed_with_hir_full(mod_name, parsed, hir, ptr_bits, embeds, [])?
+        if m.ptr_bits == 32 || m.ptr_bits == 64 { return Ok(m) }
+        Err("invalid MIR ptr_bits")
     }
 
     /// Translates full `VerifiedHir` (all expr types, resolved calls/methods, and verified proved-safe
@@ -279,6 +287,8 @@ impl CompilerPipeline {
             embed_blobs = []
             prune_roots = []
             extern_fn_names = []
+            skip_std_shim_mods = []
+            precompiled_std_stub_src = ""
             fn_escape_hints = d84_build_mir_escape_hints(hir)
             hosted_c_main = true
         }
@@ -291,17 +301,14 @@ impl CompilerPipeline {
         ptr_bits Int,
         embeds List[mir.MirEmbedBlob],
         prune_roots List[Text]
-    ) Result[mir.MirModule, Text] {
-        CompilerPipeline.lower_parsed_with_hir_mode_hosted(
-            mod_name,
-            parsed,
-            hir,
-            ptr_bits,
-            embeds,
-            prune_roots,
-            false,
-            true
-        )
+    ) Result[mir.MirModule, Text]
+        ensures match result { Ok(m) => m.ptr_bits == 32 || m.ptr_bits == 64, Err(_) => true }
+    {
+        let m = CompilerPipeline.lower_parsed_with_hir_mode_hosted(
+            mod_name, parsed, hir, ptr_bits, embeds, prune_roots, false, true
+        )?
+        if m.ptr_bits == 32 || m.ptr_bits == 64 { return Ok(m) }
+        Err("invalid MIR ptr_bits")
     }
 
     pure fn lower_parsed_with_hir_for_kbc_hosted(
@@ -312,10 +319,14 @@ impl CompilerPipeline {
         embeds List[mir.MirEmbedBlob],
         prune_roots List[Text],
         hosted_c_main Bool
-    ) Result[mir.MirModule, Text] {
-        CompilerPipeline.lower_parsed_with_hir_mode_hosted(
+    ) Result[mir.MirModule, Text]
+        ensures match result { Ok(m) => m.ptr_bits == 32 || m.ptr_bits == 64, Err(_) => true }
+    {
+        let m = CompilerPipeline.lower_parsed_with_hir_mode_hosted(
             mod_name, parsed, hir, ptr_bits, embeds, prune_roots, false, hosted_c_main
-        )
+        )?
+        if m.ptr_bits == 32 || m.ptr_bits == 64 { return Ok(m) }
+        Err("invalid MIR ptr_bits")
     }
 
     pure fn lower_parsed_with_hir_mode(
@@ -326,10 +337,14 @@ impl CompilerPipeline {
         embeds List[mir.MirEmbedBlob],
         prune_roots List[Text],
         record_prov Bool
-    ) Result[mir.MirModule, Text] {
-        CompilerPipeline.lower_parsed_with_hir_mode_hosted(
+    ) Result[mir.MirModule, Text]
+        ensures match result { Ok(m) => m.ptr_bits == 32 || m.ptr_bits == 64, Err(_) => true }
+    {
+        let m = CompilerPipeline.lower_parsed_with_hir_mode_hosted(
             mod_name, parsed, hir, ptr_bits, embeds, prune_roots, record_prov, true
-        )
+        )?
+        if m.ptr_bits == 32 || m.ptr_bits == 64 { return Ok(m) }
+        Err("invalid MIR ptr_bits")
     }
 
     pure fn lower_parsed_with_hir_mode_hosted(
@@ -341,7 +356,9 @@ impl CompilerPipeline {
         prune_roots List[Text],
         record_prov Bool,
         hosted_c_main Bool
-    ) Result[mir.MirModule, Text] {
+    ) Result[mir.MirModule, Text]
+        ensures match result { Ok(m) => m.ptr_bits == 32 || m.ptr_bits == 64, Err(_) => true }
+    {
         var cfg = CompilerPipeline.build_mir_lower_config(hir, ptr_bits)
         cfg.record_prov = record_prov
         cfg.embed_blobs = embeds
@@ -353,13 +370,56 @@ impl CompilerPipeline {
             Err(e) => { return Err("MIR lowering failed: " ++ e) }
         }
         var fi = 0
-        while fi < hir.frames.len() {
+        while fi < hir.frames.len()
+            invariant fi >= 0
+        {
             let f = hir.frames[fi]
             let nounwind = taut_verify_pure.EffectAnalyzer.fn_is_nounwind(hir.effects, f.fn_name)
             discard m.apply_fn_frame_meta(f.fn_name, f.is_readonly, f.is_readnone, nounwind, f.digest)
             fi = d_inc(fi)
         }
-        Ok(m)
+        if m.ptr_bits == 32 || m.ptr_bits == 64 { return Ok(m) }
+        Err("invalid MIR ptr_bits")
+    }
+
+    pure fn lower_parsed_with_hir_for_kbc_tautpkg(
+        mod_name Text,
+        parsed syntax.ParseOutput,
+        hir taut_verify_pure.VerifiedHir,
+        ptr_bits Int,
+        embeds List[mir.MirEmbedBlob],
+        prune_roots List[Text],
+        hosted_c_main Bool,
+        tpkg TautPkgBuildPreload
+    ) Result[mir.MirModule, Text]
+        ensures match result { Ok(m) => m.ptr_bits == 32 || m.ptr_bits == 64, Err(_) => true }
+    {
+        var cfg = CompilerPipeline.build_mir_lower_config(hir, ptr_bits)
+        cfg.record_prov = false
+        cfg.embed_blobs = embeds
+        cfg.prune_roots = prune_roots
+        cfg.hosted_c_main = hosted_c_main
+        if tpkg.active {
+            cfg.skip_std_shim_mods = tpkg.skip_std_shim_mods
+            cfg.extern_fn_names = tpkg.extern_fn_names
+            cfg.precompiled_std_stub_src = tpkg.stub_prefix_src
+        }
+        let erased_prog = Layer3ReceiptHelper.erase_proof_decls_for_mir(parsed.arena, parsed.program)
+        var m = match mir.AstLowerer.lower_program_with_config(mod_name, parsed.arena, erased_prog, cfg) {
+            Ok(mm) => mm
+            Err(e) => { return Err("MIR lowering failed: " ++ e) }
+        }
+        var fi = 0
+        while fi < hir.frames.len()
+            invariant fi >= 0
+        {
+            let f = hir.frames[fi]
+            let nounwind = f.is_readnone && !f.reads_global && !f.writes_global
+            discard m.apply_fn_frame_meta(f.fn_name, f.is_readonly, f.is_readnone, nounwind, f.digest)
+            fi = d_inc(fi)
+        }
+        if m.ptr_bits == 32 || m.ptr_bits == 64 { return Ok(m) }
+        Err("invalid MIR ptr_bits")
     }
 
     /// Phase-scoped helper 1: bundles, expands, parses, and lowers to `MirModule`, immediately releasing
@@ -368,13 +428,23 @@ impl CompilerPipeline {
         in_path Text,
         target Text,
         opts CompileOptions,
+        work_dir Text,
         inout prof PhaseProfiler
-    ) Result[(Text, mir.MirModule, List[Text], FfiBuildAttrs), Text]
+    ) Result[(Text, mir.MirModule, List[Text], FfiBuildAttrs, TautPkgBuildPreload), Text]
         ensures match result { Ok(_) => in_path.len() > 0, Err(_) => true }
     {
         if in_path.len() == 0 { return Err("FAIL-CLOSED: empty input path") }
-        let bp = CompilerPipeline.bundle_entry_path(in_path, opts.std_override, false)?
+        let bp = CompilerPipeline.bundle_entry_path_with_opts(in_path, opts, false)?
         let ffi_a = bp.ffi_attrs()
+        let kova_bin = CompilerPipeline.find_kova_bin()
+        let tpkg = TautPkgStdManager.try_load_std_tautpkgs_for_build(
+            bp.source,
+            in_path,
+            target,
+            kova_bin,
+            opts,
+            work_dir
+        )
         prof.mark("bundle_load")
         var mod_name = CompilerPipeline.module_name_from_path(in_path)
         if !bp.pkg_name.is_empty() { mod_name = bp.pkg_name.replace_all("-", "_") }
@@ -391,6 +461,11 @@ impl CompilerPipeline {
         cfg.record_prov = false
         cfg.embed_blobs = bp.embeds
         cfg.hosted_c_main = !opts.lib_kind.is_lib() && !opts.no_runtime
+        if tpkg.active {
+            cfg.skip_std_shim_mods = tpkg.skip_std_shim_mods
+            cfg.extern_fn_names = tpkg.extern_fn_names
+            cfg.precompiled_std_stub_src = tpkg.stub_prefix_src
+        }
         let erased_prog = Layer3ReceiptHelper.erase_proof_decls_for_mir(parsed.arena, parsed.program)
         var m = match mir.AstLowerer.lower_program_with_config(mod_name, parsed.arena, erased_prog, cfg) {
             Ok(mm) => mm
@@ -398,7 +473,7 @@ impl CompilerPipeline {
         }
         prof.mark("mir_lower")
         if ffi_renames.len() > 0 { LibArtifactLinker.apply_ffi_export_renames(m, ffi_renames) }
-        Ok((mod_name, m, exported_syms, ffi_a))
+        Ok((mod_name, m, exported_syms, ffi_a, tpkg))
     }
 
     /// Phase-scoped helper 2: validates SSA, runs MIR inline/spec, runs streaming Perceus RC, and
@@ -408,14 +483,15 @@ impl CompilerPipeline {
         target Text,
         is_lib_mode Bool,
         opts CompileOptions,
+        work_dir Text,
         simd_ext Int,
         inout prof PhaseProfiler
-    ) Result[(Text, Bytes, Int, Int, List[Text], FfiBuildAttrs), Text]
+    ) Result[(Text, Bytes, Int, Int, List[Text], FfiBuildAttrs, List[Text]), Text]
         ensures match result { Ok(_) => in_path.len() > 0, Err(_) => true }
     {
         if in_path.len() == 0 { return Err("FAIL-CLOSED: empty input path") }
-        let (mod_name, m_in, exported_syms, ffi_a) = CompilerPipeline.lean_lower_skip_verify_to_mir(
-            in_path, target, opts, prof
+        let (mod_name, m_in, exported_syms, ffi_a, tpkg) = CompilerPipeline.lean_lower_skip_verify_to_mir(
+            in_path, target, opts, work_dir, prof
         )?
         var m = m_in
         match m.validate_ssa() { Ok(_) => {}, Err(e) => { return Err("MIR SSA validation failed: " ++ e) } }
@@ -434,16 +510,32 @@ impl CompilerPipeline {
         }
         prof.mark("perceus_rc")
         let emitter = mir.KbcEmitter { target_c_main = !is_lib_mode }
-        let kbc = match emitter.emit_module_prevalidated_for_target_with_simd_ext(m, target, simd_ext) {
+        let raw_kbc = match emitter.emit_module_prevalidated_for_target_with_simd_ext(m, target, simd_ext) {
             Ok(bs) => bs
             Err(e) => { return Err("KBC v1 emission failed: " ++ e) }
+        }
+        let strip_out = TautPkgStdManager.maybe_strip_rt_abi_from_user_kbc(raw_kbc, tpkg)
+        let eff_objs = strip_out.obj_paths
+        var kbc = strip_out.kbc
+        if tpkg.active && eff_objs.len() == 0 && tpkg.std_kbc_units.len() > 0 {
+            var units List[Bytes] = []
+            var ui = 0
+            while ui < tpkg.std_kbc_units.len() {
+                units.push(tpkg.std_kbc_units[ui])
+                ui = d_inc(ui)
+            }
+            units.push(raw_kbc)
+            kbc = match mir.KbcPkgMerger.merge_units(mod_name, units) {
+                Ok(mb) => mb
+                Err(e) => { return Err("tautpkg KBC merge failed: " ++ e) }
+            }
         }
         prof.mark("kbc_emit")
         let hdr = match mir.KbcEmitter.validate_header(kbc) {
             Ok(h) => h
             Err(e) => { return Err("KBC header validation failed: " ++ e) }
         }
-        Ok((mod_name, kbc, hdr.fn_count, rc_plans, exported_syms, ffi_a))
+        Ok((mod_name, kbc, hdr.fn_count, rc_plans, exported_syms, ffi_a, eff_objs))
     }
 
     /// Memory-bounded hosted `--skip-verify --no-cache` KBC stage: guarantees `AstArena`, `MirModule`,
@@ -463,8 +555,8 @@ impl CompilerPipeline {
         if !spec.verify_gate_allows_emit(false, opts.skip_verify) {
             return Err("FAIL-CLOSED internal gate violation")
         }
-        let (mod_name, final_kbc, final_fn_count, rc_plans, exported_syms, ffi_a) =
-        CompilerPipeline.lean_opt_rc_and_emit_kbc(in_path, target, is_lib_mode, opts, simd_ext, prof)?
+        let (mod_name, final_kbc, final_fn_count, rc_plans, exported_syms, ffi_a, tpkg_objs) =
+        CompilerPipeline.lean_opt_rc_and_emit_kbc(in_path, target, is_lib_mode, opts, work_dir, simd_ext, prof)?
         let cov_stamp = ReceiptCoverageStamp.unproved()
         let cov_warn = ProofCoverageReporter.format_unproved_warning(in_path)
         prof.mark("proof_coverage")
@@ -485,8 +577,162 @@ impl CompilerPipeline {
                 mod_name = mod_name, kbc_path = kbc_path, kbc_bytes = ArtifactBytes.from(final_kbc.len()),
                 kbc_sha = kbc_sha, fn_count = final_fn_count, rc_plans = rc_plans, gate = spec.GateVerdict.GateSkipped,
                 check_stats = CheckSummary.ok_empty(), cov_mode_label = cov_stamp.mode.label(),
-                pkg_kbc_hits = 0, pkg_kbc_misses = 0, unit_kbcs = [],
+                pkg_kbc_hits = 0, pkg_kbc_misses = 0, unit_kbcs = [], tautpkg_obj_paths = tpkg_objs,
                 exported_syms = exported_syms, hdr_src = "", rec_json = "", ffi_attrs = ffi_a
+        })
+    }
+
+    /// Cached-verification KBC helper with Perf-1A `.tautpkg` precompiled `std/` adoption.
+    fn compile_bundled_to_kbc_cached_with_tautpkg(
+        in_path Text, mod_name Text, bp BundledPackage, target Text,
+        is_lib_mode Bool, opts CompileOptions, simd_ext Int, tpkg TautPkgBuildPreload
+    ) Result[KbcCompileOutput, Text]
+        ensures match result { Ok(_) => in_path.len() > 0 && mod_name.len() > 0, Err(_) => true }
+    {
+        if in_path.len() == 0 || mod_name.len() == 0 {
+            return Err("empty build path or module name")
+        }
+        let enable_mir_opt = opts.opt_level.tag() != spec.OptLevel.OptO0.tag()
+        if opts.skip_verify && !tpkg.active {
+            let out = CompilerPipeline.compile_source_to_kbc_full_with_embeds_opt_ext(
+                mod_name, bp.source, opts.strict_overflow, opts.max_z3_per_fn,
+                opts.skip_verify, target, is_lib_mode, opts.no_runtime, bp.embeds, enable_mir_opt, simd_ext
+            )?
+            return Ok(out)
+        }
+        let (expanded_src, parsed) = match CompilerPipeline.expand_source_to_parsed_for_target(
+            mod_name, bp.source, target
+        ) {
+            Ok(v) => v
+            Err(e) => { return Err("FAIL-CLOSED comptime expansion rejected `" ++ mod_name ++ "`:\n" ++ e) }
+        }
+        let ptr_bits = mir.MirType.target_ptr_bits(target)
+        var summary = CheckSummary.ok_empty()
+        var gate = spec.GateVerdict.GateSkipped
+        var hir = taut_verify_pure.VerifiedHir.new(taut_verify_pure.TypeTable.new())
+        var rep = taut_verify_pure.VerifyReport {
+            ok = true, diagnostics = [], warnings = [], proofs = [], clause_outcomes = []
+            l0_proofs = 0, farkas_certified = 0, bv_certified = 0
+            dep_kernel_certs = 0, dep_kernel_theorems = 0
+            dep_certs = [], dep_arm_failures = [], proof_step_certs = [], proof_step_replayed = 0
+            sorry_taint = taut_verify_pure.SorryTaintReport.empty()
+            p3 = taut_verify_pure.DepP3Report.empty()
+            lean_imports = taut_verify_pure.LeanImportReport.empty()
+            clauses_proved = 0, clauses_refuted = 0, clauses_unsupported = 0, hir = hir
+        }
+        var has_report = false
+        if !opts.skip_verify {
+            let vres = VerifyFineCache.check_parsed_cached_and_profiled(
+                in_path, mod_name, bp.source, expanded_src, parsed, bp.embeds, [], opts
+            )
+            rep = vres.report
+            let vstats = vres.stats
+            if !vstats.watchdog_advisory.is_empty() { io.eprintln(vstats.watchdog_advisory) }
+            summary = CompilerPipeline.summary_from_report(rep)
+            let clauses_ok = spec.verify_gate_all_clauses_proved(
+                summary.ok, summary.clauses_refuted.raw(), summary.clauses_unsupported.raw()
+            )
+            let lean_cert = !clauses_ok && verify_report_certified_by_lean_pins(in_path, parsed, rep)
+            if !lean_cert && (!clauses_ok || !summary.all_clauses_proved()
+                || !spec.verify_gate_fail_closed(summary.ok)
+                || !spec.verify_gate_allows_emit(clauses_ok, false)) {
+                return Err("FAIL-CLOSED verification gate rejected `" ++ mod_name ++ "`:\n" ++ summary.format_human())
+            }
+            hir = rep.hir
+            has_report = true
+            gate = spec.GateVerdict.GatePassed
+            if hir.expr_types.len() == 0 {
+                var res = taut_verify_pure.Resolver.new()
+                var h_res = res.resolve_program(parsed.arena, parsed.program)
+                h_res.frames = taut_verify_pure.FrameAnalyzer.compute_program_frames(parsed.arena, parsed.program)
+                h_res.effects = hir.effects
+                h_res.escape_summaries = hir.escape_summaries
+                h_res.fn_safety = hir.fn_safety
+                h_res.fn_metrics = hir.fn_metrics
+                h_res.proved_sites = hir.proved_sites
+                h_res.float_sites = hir.float_sites
+                h_res.has_sorry_taint = hir.has_sorry_taint
+                hir = h_res
+            }
+        }
+        let ffi_renames = CHeaderEmitter.collect_ffi_export_renames(parsed.arena, parsed.program)
+        var taut_roots List[Text] = []
+        if opts.no_runtime && ffi_renames.len() > 0 {
+            var tri = 0
+            while tri < ffi_renames.len() {
+                taut_roots.push(ffi_renames[tri].taut_name)
+                tri = d_inc(tri)
+            }
+            if !is_lib_mode { taut_roots.push("main") }
+        }
+        var m = CompilerPipeline.lower_parsed_with_hir_for_kbc_tautpkg(
+            mod_name, parsed, hir, ptr_bits, bp.embeds, taut_roots, !is_lib_mode && !opts.no_runtime, tpkg
+        )?
+        if ffi_renames.len() > 0 { LibArtifactLinker.apply_ffi_export_renames(m, ffi_renames) }
+        if opts.no_runtime && ffi_renames.len() > 0 {
+            var roots List[Text] = []
+            var ri = 0
+            while ri < ffi_renames.len() {
+                roots.push(ffi_renames[ri].export_name)
+                ri = d_inc(ri)
+            }
+            if !is_lib_mode { roots.push("main") }
+            m.prune_unreachable_from_roots(roots)
+        }
+        match m.validate_ssa() {
+            Ok(_) => {}
+            Err(e) => { return Err("MIR SSA validation failed: " ++ e) }
+        }
+        if enable_mir_opt && !opts.no_runtime {
+            match m.run_inline_and_spec_pass() {
+                Ok(_) => {}
+                Err(e) => { return Err("MIR inline/spec pass failed: " ++ e) }
+            }
+        }
+        let planner = mir.PerceusPlanner.new()
+        let rc_plans = match planner.run_module_count(m) {
+            Ok(n) => n
+            Err(e) => { return Err("Perceus RC planning failed: " ++ e) }
+        }
+        let emitter = mir.KbcEmitter { target_c_main = !is_lib_mode }
+        let raw_kbc = if opts.no_runtime {
+            let kbc_opts = if mir.kbc_target_is_mcu32(target) {
+                mir.KbcEmitOptions.freestanding_mcu32(target)
+            } else {
+                mir.KbcEmitOptions.for_freestanding(target, !is_lib_mode)
+            }
+            match emitter.emit_module_with_options(m, kbc_opts) {
+                Ok(bs) => bs
+                Err(e) => { return Err("freestanding KBC v1 emission failed: " ++ e) }
+            }
+        } else {
+            match emitter.emit_module_prevalidated_for_target_with_simd_ext(m, target, simd_ext) {
+                Ok(bs) => bs
+                Err(e) => { return Err("KBC v1 emission failed: " ++ e) }
+            }
+        }
+        var kbc = raw_kbc
+        if tpkg.active && tpkg.std_obj_paths.len() == 0 && tpkg.std_kbc_units.len() > 0 {
+            var units List[Bytes] = []
+            var ui = 0
+            while ui < tpkg.std_kbc_units.len() {
+                units.push(tpkg.std_kbc_units[ui])
+                ui = d_inc(ui)
+            }
+            units.push(raw_kbc)
+            kbc = match mir.KbcPkgMerger.merge_units(mod_name, units) {
+                Ok(mb) => mb
+                Err(e) => { return Err("tautpkg KBC merge failed: " ++ e) }
+            }
+        }
+        let hdr = match mir.KbcEmitter.validate_header(kbc) {
+            Ok(h) => h
+            Err(e) => { return Err("KBC header validation failed: " ++ e) }
+        }
+        Ok(KbcCompileOutput {
+                kbc = kbc, fn_count = hdr.fn_count, rc_plans = rc_plans,
+                gate = gate, summary = summary,
+                expanded_src = expanded_src, parsed = parsed, has_report = has_report, report = rep
         })
     }
 }

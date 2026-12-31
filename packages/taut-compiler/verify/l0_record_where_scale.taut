@@ -1089,7 +1089,7 @@ impl L0Verifier {
         }
         let tn = arena.types[idx]
         if tn.kind.match(syntax.TypeKind.TyNamed | syntax.TypeKind.TyDyn) {
-            return strip_mod_qual_name(tn.name)
+            return canonical_prim_type_name(strip_mod_qual_name(tn.name))
         }
         ""
     }

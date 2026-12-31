@@ -1181,27 +1181,15 @@ pure fn refinement_interval_for_type_head(head Text, types TypeTable) Interval {
     if head == "NonNegative" {
         return Interval.non_neg()
     }
-    if head == "UInt8" || head == "Byte" {
-        return Interval.range(0, 255)
-    }
-    if head == "UInt16" {
-        return Interval.range(0, 65535)
-    }
-    if head == "UInt32" {
-        return Interval.range(0, 4294967295)
-    }
-    if head == "UInt64" || head == "USize" {
-        return Interval.non_neg()
-    }
-    if head == "Int8" {
-        return Interval.range(-128, 127)
-    }
-    if head == "Int16" {
-        return Interval.range(-32768, 32767)
-    }
-    if head == "Int32" {
-        return Interval.range(-2147483648, 2147483647)
-    }
+    let ch = canonical_prim_type_name(head)
+    if ch == "UInt8" || ch == "Byte" { return Interval.range(0, 255) }
+    if ch == "UInt16" { return Interval.range(0, 65535) }
+    if ch == "UInt32" { return Interval.range(0, 4294967295) }
+    if ch == "UInt64" || ch == "USize" { return Interval.non_neg() }
+    if ch == "Int8" { return Interval.range(-128, 127) }
+    if ch == "Int16" { return Interval.range(-32768, 32767) }
+    if ch == "Int32" { return Interval.range(-2147483648, 2147483647) }
+    if ch == "Char" { return Interval.range(0, 1114111) }
     match types.find_distinct(head) {
         Some(di) => {
             if di.has_bounds {

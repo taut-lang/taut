@@ -754,12 +754,17 @@ impl D85Subgoal {
             tpi = v_inc(tpi)
         }
         let rtxt = if d.ret_ty.is_some() { syntax.SyntaxFmt.type_to_text(arena, d.ret_ty).trim() } else { "" }
-        let has_prop_ret = d.is_proof && !rtxt.is_empty() && !rtxt.match("Unit" | "()" | "Int" | "Nat" | "Bool")
+        let crtxt = canonical_prim_type_name(rtxt)
+        let has_prop_ret = d.is_proof && !rtxt.is_empty()
+            && !crtxt.match("Unit" | "()" | "Int" | "Nat" | "Bool" | "Rat" | "Real")
         var pi = 0
         while pi < d.params.len() {
             let p = d.params[pi]
             let pty = if p.ty.is_some() { syntax.SyntaxFmt.type_to_text(arena, p.ty).trim() } else { "Int" }
-            if has_prop_ret && !pty.match("Int" | "Nat" | "Bool") {
+            let cpty = canonical_prim_type_name(pty)
+            if has_prop_ret
+                && !cpty.match("Int" | "Nat" | "Bool" | "Rat" | "Real" | "Int8" | "Int16" | "Int32" | "Int64" | "ISize" |
+                "UInt8" | "Byte" | "UInt16" | "UInt32" | "UInt64" | "USize") {
                 phyps.push(D85Hyp { name = p.name, prop = pty, kind = "prop" })
             } else { fvars.push(p.name) }
             pi = v_inc(pi)
@@ -803,7 +808,9 @@ impl D85Subgoal {
         ensures result.ok => result.sig_pending == 0
     {
         let rtxt = if d.ret_ty.is_some() { syntax.SyntaxFmt.type_to_text(arena, d.ret_ty).trim() } else { "" }
-        let has_prop_ret = d.is_proof && !rtxt.is_empty() && !rtxt.match("Unit" | "()" | "Int" | "Nat" | "Bool")
+        let crtxt = canonical_prim_type_name(rtxt)
+        let has_prop_ret = d.is_proof && !rtxt.is_empty()
+            && !crtxt.match("Unit" | "()" | "Int" | "Nat" | "Bool" | "Rat" | "Real")
         D85Subgoal.from_decl_auto_scoped_impl(arena, d, rtxt, has_prop_ret)
     }
 
@@ -832,7 +839,10 @@ impl D85Subgoal {
                 return D85AutoScopeInit.fail("duplicate/shadowed parameter `" ++ p.name ++ "` in `proof fn " ++ d.name ++ "`")
             }
             let pty = if p.ty.is_some() { syntax.SyntaxFmt.type_to_text(arena, p.ty).trim() } else { "Int" }
-            if has_prop_ret && !pty.match("Int" | "Nat" | "Bool") {
+            let cpty = canonical_prim_type_name(pty)
+            if has_prop_ret
+                && !cpty.match("Int" | "Nat" | "Bool" | "Rat" | "Real" | "Int8" | "Int16" | "Int32" | "Int64" | "ISize" |
+                "UInt8" | "Byte" | "UInt16" | "UInt32" | "UInt64" | "USize") {
                 hyps.push(D85Hyp { name = p.name, prop = pty, kind = "prop" })
             } else {
                 hyps.push(D85Hyp { name = p.name, prop = pty, kind = "var" })

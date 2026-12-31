@@ -1155,6 +1155,12 @@ pure fn ptac_text_to_lin(raw Text, d Int) Option[LinExpr] {
     match ptac_unwrap_succ(s) { Some(ts) => { return ptac_text_to_lin(ts, v_inc(d))?.add(LinExpr.constant(1)) }, None => {} }
     match syntax.d85_split_binop(s, "+", false) { Some((l, r)) => { return ptac_text_to_lin(l, v_inc(d))?.add(ptac_text_to_lin(r, v_inc(d))?) }, None => {} }
     match syntax.d85_split_binop(s, "-", false) { Some((l, r)) => { return ptac_text_to_lin(l, v_inc(d))?.sub(ptac_text_to_lin(r, v_inc(d))?) }, None => {} }
+    if s.starts_with("-") && s.len() > 1 {
+        match ptac_text_to_lin(syntax.d85_slice(s, 1, s.len()), v_inc(d)) {
+            Some(inner) => { return inner.scale(-1) }
+            None => {}
+        }
+    }
     match syntax.d85_split_binop(s, "*", false) {
         Some((l, r)) => {
             match parse_int_lit(syntax.d85_strip_parens(l)) { Some(k) => { return ptac_text_to_lin(r, v_inc(d))?.scale(k) }, None => {} }
@@ -1189,7 +1195,8 @@ pure fn ptac_lin_implies_le(hyp_le LinExpr, goal_le LinExpr) Bool {
     var k = 1
     while k <= 4 {
         match goal_le.scale(k) {
-            Some(gk) => match hyp_le.sub(gk) { Some(rem) => if rem.terms.len() == 0 && rem.const_val >= 0 { return true }, None => {} }
+            // Exact integer Gomory cut: `k*A + c_h <= 0` implies `A + c_g <= 0` iff `c_h - k*c_g >= 1 - k`!
+            Some(gk) => match hyp_le.sub(gk) { Some(rem) => if rem.terms.len() == 0 && rem.const_val >= 1 - k { return true }, None => {} }
             None => {}
         }
         k = v_inc(k)

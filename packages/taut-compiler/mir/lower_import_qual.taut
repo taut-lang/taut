@@ -102,12 +102,12 @@ pub pure fn mir_is_refinement_wrapper(tname Text) Bool {
 
 /// Returns `true` when `name` is a built-in scalar/container static type name (not a module qualifier).
 pure fn mir_is_builtin_type_name(name Text) Bool {
-    name.match(
+    mir_canonical_prim_name(name).match(
         "Int" | "Int8" | "Int16" | "Int32" | "Int64" | "ISize" | "UInt8" | "UInt16" | "UInt32" | "UInt64"
-        | "USize" | "Byte" | "Bool" | "Float" | "Float32" | "Float64" | "Float16" | "BFloat16" | "Text"
+        | "USize" | "Byte" | "Bool" | "Char" | "Float" | "Float32" | "Float64" | "Float16" | "BFloat16" | "Text"
         | "CStr" | "Bytes" | "TextBuilder" | "List" | "Map" | "Option" | "Result" | "Instant" | "Env"
         | "Args" | "Process" | "JsonValue" | "Crypto" | "V128" | "Float32x4" | "Float64x2" | "Int32x4"
-        | "Int64x2" | "UInt8x16" | "RawPtr" | "Ptr" | "Span" | "MutSpan" | "CVoid" | "CChar" | "CInt"
+        | "Int64x2" | "UInt8x16" | "RawPtr" | "Ptr" | "MutPtr" | "Span" | "MutSpan" | "CVoid" | "CChar" | "CInt"
     )
 }
 
@@ -257,6 +257,81 @@ impl AstLowerer {
         Ok(dst)
     }
 
+    /// Lowers built-in scalar associated constants (`u64.MAX`, `i64.MIN`, `int.MAX`, `u8.MAX`, `*.BITS`, ...).
+    pure fn try_lower_scalar_assoc_const(inout self, raw_type Text, member Text) Option[MirValId] {
+        let cn = mir_canonical_prim_name(raw_type)
+        let pw = if self.ptr_bits == 32 { 32 } else { 64 }
+        if member == "BITS" {
+            if cn.match("Int8" | "UInt8" | "Byte" | "Bool") { return Some(self.emit_const_int(8)) }
+            if cn.match("Int16" | "UInt16" | "Float16" | "BFloat16") { return Some(self.emit_const_int(16)) }
+            if cn.match("Int32" | "UInt32" | "Float32" | "Char") { return Some(self.emit_const_int(32)) }
+            if cn.match("Int" | "Int64" | "UInt64" | "Float" | "Float64") { return Some(self.emit_const_int(64)) }
+            if cn.match("ISize" | "USize") { return Some(self.emit_const_int(pw)) }
+            return None
+        }
+        if member == "ZERO" || member == "ONE" {
+            let v = if member == "ONE" { 1 } else { 0 }
+            if cn == "Int8" { return Some(self.emit_const_int_typed(v, MirType.int8())) }
+            if cn == "Int16" { return Some(self.emit_const_int_typed(v, MirType.int16())) }
+            if cn == "Int32" { return Some(self.emit_const_int_typed(v, MirType.int32())) }
+            if cn.match("Int" | "Int64") { return Some(self.emit_const_int_typed(v, MirType.int64())) }
+            if cn == "ISize" { return Some(self.emit_const_int_typed(v, MirType.isize_ty(pw))) }
+            if cn.match("UInt8" | "Byte") { return Some(self.emit_const_int_typed(v, MirType.uint8())) }
+            if cn == "UInt16" { return Some(self.emit_const_int_typed(v, MirType.uint16())) }
+            if cn == "UInt32" { return Some(self.emit_const_int_typed(v, MirType.uint32())) }
+            if cn == "UInt64" { return Some(self.emit_const_int_typed(v, MirType.uint64())) }
+            if cn == "USize" { return Some(self.emit_const_int_typed(v, MirType.usize_ty(pw))) }
+            if cn.match("Float32" | "Float16" | "BFloat16") {
+                return Some(self.emit_const_float_lit_typed(if v == 1 { "1.0" } else { "0.0" }, true))
+            }
+            if cn.match("Float" | "Float64") {
+                return Some(self.emit_const_float_lit_typed(if v == 1 { "1.0" } else { "0.0" }, false))
+            }
+            return None
+        }
+        if member == "MIN" {
+            if cn == "Int8" { return Some(self.emit_const_int_typed(-128, MirType.int8())) }
+            if cn == "Int16" { return Some(self.emit_const_int_typed(-32768, MirType.int16())) }
+            if cn == "Int32" { return Some(self.emit_const_int_typed(-2147483648, MirType.int32())) }
+            if cn.match("Int" | "Int64") {
+                return Some(self.emit_const_int_typed(-9223372036854775808, MirType.int64()))
+            }
+            if cn == "ISize" {
+                let lo = if pw == 32 { -2147483648 } else { -9223372036854775808 }
+                return Some(self.emit_const_int_typed(lo, MirType.isize_ty(pw)))
+            }
+            if cn.match("UInt8" | "Byte") { return Some(self.emit_const_int_typed(0, MirType.uint8())) }
+            if cn == "UInt16" { return Some(self.emit_const_int_typed(0, MirType.uint16())) }
+            if cn == "UInt32" || cn == "Char" { return Some(self.emit_const_int_typed(0, MirType.uint32())) }
+            if cn == "UInt64" { return Some(self.emit_const_int_typed(0, MirType.uint64())) }
+            if cn == "USize" { return Some(self.emit_const_int_typed(0, MirType.usize_ty(pw))) }
+            return None
+        }
+        if member == "MAX" {
+            if cn == "Int8" { return Some(self.emit_const_int_typed(127, MirType.int8())) }
+            if cn == "Int16" { return Some(self.emit_const_int_typed(32767, MirType.int16())) }
+            if cn == "Int32" { return Some(self.emit_const_int_typed(2147483647, MirType.int32())) }
+            if cn.match("Int" | "Int64") {
+                return Some(self.emit_const_int_typed(9223372036854775807, MirType.int64()))
+            }
+            if cn == "ISize" {
+                let hi = if pw == 32 { 2147483647 } else { 9223372036854775807 }
+                return Some(self.emit_const_int_typed(hi, MirType.isize_ty(pw)))
+            }
+            if cn.match("UInt8" | "Byte") { return Some(self.emit_const_int_typed(255, MirType.uint8())) }
+            if cn == "UInt16" { return Some(self.emit_const_int_typed(65535, MirType.uint16())) }
+            if cn == "UInt32" { return Some(self.emit_const_int_typed(4294967295, MirType.uint32())) }
+            if cn == "Char" { return Some(self.emit_const_int_typed(1114111, MirType.uint32())) }
+            if cn == "UInt64" { return Some(self.emit_const_int_typed(-1, MirType.uint64())) }
+            if cn == "USize" {
+                let hi_u = if pw == 32 { 4294967295 } else { -1 }
+                return Some(self.emit_const_int_typed(hi_u, MirType.usize_ty(pw)))
+            }
+            return None
+        }
+        None
+    }
+
     /// Lowers qualified unit enum accesses (`Enum.Variant`, `pkg.Enum.Variant`) and qualified
     /// module constants (`pkg.CONST`), failing closed on unbound qualifiers or unknown variants.
     pure fn try_lower_qualified_field(inout self, e syntax.ExprNode, depth Int) Result[Option[MirValId], Text] {
@@ -281,6 +356,10 @@ impl AstLowerer {
                     "MIR lower fail-closed: unknown variant `" ++ e.text
                     ++ "` on enum `" ++ ln.text ++ "`"
                 )
+            }
+            match self.try_lower_scalar_assoc_const(ln.text, e.text) {
+                Some(scv) => { return Ok(Some(scv)) }
+                None => {}
             }
             if self.is_import_alias(ln.text) || mir_is_builtin_std_qual(ln.text) {
                 let (ei, vi) = self.find_enum_variant("", e.text)

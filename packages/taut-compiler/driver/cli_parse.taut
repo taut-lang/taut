@@ -77,7 +77,7 @@ impl DriverCliParser {
             | "--lib" | "--soname" | "--install-name" | "--std" | "--peer-compiler"
             | "--s2-compiler" | "--target" | "--max-z3-per-fn"
             | "--verify-timeout" | "--slow-fn-ms" | "--z3-rlimit" | "--z3-jobs" | "--max-jobs"
-            | "--verify-jobs" | "--profile-json" | "--cache-dir" | "--store-dir" | "--fast-noop"
+            | "--verify-jobs" | "--jobs" | "--pbt-seed" | "--profile-json" | "--cache-dir" | "--store-dir" | "--tautpkg-dir" | "--fast-noop"
             | "--profile-slow-fns" | "--show-goals" | "--proof-goals" | "--dep-cert-out"
             | "--mc-jit"
         )
@@ -304,20 +304,34 @@ impl DriverCliParser {
                     return Err("error: `--max-jobs` expects an integer >= 1, got `" ++ val ++ "`")
                 }
             }
-        } else if key == "--verify-jobs" {
+        } else if key == "--verify-jobs" || key == "--jobs" {
             match val.trim().parse_int() {
                 Ok(n) => match VerifyJobLimit.try_from(n) {
                     Some(lim) => { opts.verify_jobs = Some(lim) }
                     None => {
-                        return Err("error: `--verify-jobs` must be an integer in 1..=256, got `" ++ val ++ "`")
+                        return Err("error: `" ++ key ++ "` must be an integer in 1..=256, got `" ++ val ++ "`")
                     }
                 }
                 Err(_) => {
-                    return Err("error: `--verify-jobs` expects an integer >= 1, got `" ++ val ++ "`")
+                    return Err("error: `" ++ key ++ "` expects an integer >= 1, got `" ++ val ++ "`")
+                }
+            }
+        } else if key == "--pbt-seed" {
+            match val.trim().parse_int() {
+                Ok(n) => {
+                    if n < 0 {
+                        return Err("error: `--pbt-seed` must be a non-negative integer, got `" ++ val ++ "`")
+                    }
+                    opts.pbt_seed = n
+                }
+                Err(_) => {
+                    return Err("error: `--pbt-seed` expects a non-negative integer, got `" ++ val ++ "`")
                 }
             }
         } else if key == "--store-dir" {
             opts.store_dir = val
+        } else if key == "--tautpkg-dir" {
+            opts.tautpkg_dir = val
         } else if key == "--fast-noop" {
             let nm = NoopMode.parse_env(val)?
             opts.fast_noop = Some(nm)
@@ -479,6 +493,10 @@ impl DriverCliParser {
                 opts.force_test = true
             } else if a == "--no-cache" {
                 opts.no_cache = true
+            } else if a == "--no-tautpkg" {
+                opts.no_tautpkg = true
+            } else if a == "--tautpkg" {
+                opts.no_tautpkg = false
             } else if a == "--daemon" {
                 opts.use_daemon = true
             } else if a == "--mc-jit" {
@@ -501,6 +519,10 @@ impl DriverCliParser {
                 opts.mc_explain_slow = true
             } else if a == "--no-verify-watchdog" {
                 opts.watchdog_enabled = false
+            } else if a == "--parallel-gid" {
+                opts.parallel_gid = true
+            } else if a == "--pbt-on-unknown" {
+                opts.pbt_on_unknown = true
             } else if a == "--profile-slow-fns" {
                 opts.profile_slow_fns_enabled = true
                 opts.profile_slow_fns_print = true

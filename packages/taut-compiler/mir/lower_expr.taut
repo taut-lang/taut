@@ -1081,7 +1081,7 @@ impl AstLowerer {
                             None,
                             depth
                         )?
-                        return self.emit_direct_call(static_name, sargs)
+                        let sv_res = self.emit_direct_call(static_name, sargs)?; return Ok(self.refine_map_new_val(static_name, ln.type_args, sv_res))
                     }
                     let is_mod_qual = self.is_import_alias(ln.text) || mir_is_builtin_std_qual(ln.text)
                     if is_mod_qual && self.module.find_func(e.text) >= 0 {
@@ -1161,7 +1161,7 @@ impl AstLowerer {
                                 None,
                                 depth
                             )?
-                            return self.emit_direct_call(static_name_q, sargs_q)
+                            let sv_q = self.emit_direct_call(static_name_q, sargs_q)?; return Ok(self.refine_map_new_val(static_name_q, ln.type_args, sv_q))
                         }
                         let arg_vals_q = self.lower_expr_list(e.args, depth)?
                         let bv_q = self.try_lower_builtin_static(ln.text, e.text, arg_vals_q, depth)?

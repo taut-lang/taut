@@ -784,7 +784,20 @@ impl ProjectLoader {
     pub fn load_project(root_dir Text, std_override Text, include_tests Bool) LoadedProject
         ensures result.modules.len() <= 512
     {
-        ProjectLoader.load_project_with_entry(root_dir, "", std_override, include_tests)
+        ProjectLoader.load_project_with_entry_and_std(root_dir, "", std_override, include_tests, [])
+    }
+
+    /// Loads a project reusing pre-verified binary `.tautpkg` descriptors for `OriginStd` modules
+    /// (zero reading/lexing/parsing of precompiled `std/*/*.taut` source files!).
+    pub fn load_project_with_preloaded_std(
+        root_dir Text,
+        std_override Text,
+        include_tests Bool,
+        preloaded_std List[PreloadedStdMod]
+    ) LoadedProject
+        ensures result.modules.len() <= 512
+    {
+        ProjectLoader.load_project_with_entry_and_std(root_dir, "", std_override, include_tests, preloaded_std)
     }
 
     /// Loads a standalone `.taut` entry file (e.g. `examples/gpu/linear_relu.taut`) rooted under
@@ -793,14 +806,26 @@ impl ProjectLoader {
     pub fn load_single_file_project(entry_file Text, std_override Text) LoadedProject
         ensures result.modules.len() <= 512
     {
-        ProjectLoader.load_project_with_entry(entry_file, entry_file, std_override, false)
+        ProjectLoader.load_project_with_entry_and_std(entry_file, entry_file, std_override, false, [])
     }
 
-    fn load_project_with_entry(
+    pure fn find_preloaded_std(preloaded List[PreloadedStdMod], mkey Text) Option[PreloadedStdMod] {
+        var i = 0
+        while i < preloaded.len() {
+            if preloaded[i].key == mkey {
+                return Some(preloaded[i])
+            }
+            i = sat_inc(i)
+        }
+        None
+    }
+
+    fn load_project_with_entry_and_std(
         root_dir Text,
         single_entry_file Text,
         std_override Text,
-        include_tests Bool
+        include_tests Bool,
+        preloaded_std List[PreloadedStdMod]
     ) LoadedProject
         ensures result.modules.len() <= 512
     {
@@ -982,6 +1007,57 @@ impl ProjectLoader {
             }
             var lmod = LoadedModule.new(mid, pid, resolved_key, mdir, morigin)
             let is_local = morigin.tag() == DepOrigin.OriginLocal.tag()
+            // Fast path: pre-verified `.tautpkg` `OriginStd` module — skip reading & parsing `std/*/*.taut`!
+            if morigin.tag() == DepOrigin.OriginStd.tag() && preloaded_std.len() > 0 {
+                match ProjectLoader.find_preloaded_std(preloaded_std, resolved_key) {
+                    Some(pstd) => {
+                        var pdep_raw List[Text] = []
+                        var pdi = 0
+                        while pdi < pstd.dep_keys.len() {
+                            let dkey = pstd.dep_keys[pdi]
+                            if dkey != resolved_key && dkey != mkey {
+                                let existing_k = ProjectLoader.find_module_by_key(modules, dkey)
+                                if existing_k < 0 {
+                                    var already_q = false
+                                    var qci = 0
+                                    while qci < queue_keys.len() {
+                                        if queue_keys[qci] == dkey {
+                                            already_q = true
+                                            break
+                                        }
+                                        qci = sat_inc(qci)
+                                    }
+                                    if !already_q {
+                                        match ProjectLoader.find_preloaded_std(preloaded_std, dkey) {
+                                            Some(pd) => {
+                                                queue_keys.push(dkey)
+                                                queue_dirs.push(pd.dir_path)
+                                                queue_origins.push(DepOrigin.OriginStd)
+                                            }
+                                            None => {
+                                                let rdep = ProjectLoader.resolve_module_with_workspace(
+                                                    manifest, manifest, ws_manifests, std_root, mdir, dkey
+                                                )
+                                                if rdep.found {
+                                                    queue_keys.push(dkey)
+                                                    queue_dirs.push(PathUtil.normalize(rdep.path))
+                                                    queue_origins.push(rdep.origin)
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                                pdep_raw.push(dkey)
+                            }
+                            pdi = sat_inc(pdi)
+                        }
+                        lmod.dep_keys = PathUtil.sort_unique(pdep_raw)
+                        modules.push(lmod)
+                        continue
+                    }
+                    None => {}
+                }
+            }
             let tfiles = if fs.is_file(mdir) {
                 [mdir]
             } else {

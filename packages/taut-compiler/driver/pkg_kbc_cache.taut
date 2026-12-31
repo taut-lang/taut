@@ -557,7 +557,7 @@ impl PkgKbcCache {
     fn prepare_multi_pkg_sources_or_bundle(
         pkg_dir Text,
         entry_file Text,
-        std_override Text,
+        opts CompileOptions,
         include_tests Bool,
         extra_entry_tail Text
     ) Result[(Option[(Text, List[PreparedPkgSource], Text, List[mir.MirEmbedBlob], List[FnModuleBinding])], Option[BundledPackage]), Text]
@@ -566,7 +566,12 @@ impl PkgKbcCache {
         if pkg_dir.len() == 0 {
             return Err("empty package directory")
         }
-        let proj = loader.ProjectLoader.load_project(pkg_dir, std_override, include_tests)
+        let preloaded = TautPkgStdManager.try_preload_std_for_loader(pkg_dir, opts.std_override, opts)
+        let proj = if preloaded.len() > 0 {
+            loader.ProjectLoader.load_project_with_preloaded_std(pkg_dir, opts.std_override, include_tests, preloaded)
+        } else {
+            loader.ProjectLoader.load_project(pkg_dir, opts.std_override, include_tests)
+        }
         if !proj.is_ok() {
             let eb = text.TextBuilder.new()
             var ei = 0
@@ -818,7 +823,7 @@ impl PkgKbcCache {
             (pdir, norm_p)
         }
         let (prep_opt, fallback_bp) = PkgKbcCache.prepare_multi_pkg_sources_or_bundle(
-            pkg_dir, entry_file, opts.std_override, include_tests, extra_entry_tail
+            pkg_dir, entry_file, opts, include_tests, extra_entry_tail
         )?
         let (mod_name, pkgs, full_raw_src, all_embeds, fn_mods) = match prep_opt {
             Some(v) => v
