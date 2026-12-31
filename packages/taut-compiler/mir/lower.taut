@@ -937,9 +937,12 @@ impl AstLowerer {
                         syntax.DeclKind.DkConst => {
                             discard self.register_const_decl(d)?
                         }
+                        syntax.DeclKind.DkStaticVar => {
+                            discard self.register_static_var_decl(d)?
+                        }
                         syntax.DeclKind.DkImport | syntax.DeclKind.DkFn | syntax.DeclKind.DkUnion
                             | syntax.DeclKind.DkTrait | syntax.DeclKind.DkImpl | syntax.DeclKind.DkTypeAlias
-                            | syntax.DeclKind.DkStaticVar | syntax.DeclKind.DkExtern | syntax.DeclKind.DkMacro
+                            | syntax.DeclKind.DkExtern | syntax.DeclKind.DkMacro
                             | syntax.DeclKind.DkAttr | syntax.DeclKind.DkComptime | syntax.DeclKind.DkMacroCall => {}
                     }
                 }

@@ -239,7 +239,7 @@ jobs:
           if (-not (Test-Path "C:\t\cli_s1.o") -or (Get-Item "C:\t\cli_s1.o").Length -eq 0) {
             throw "failed to emit standalone Pure-Taut cli_s1.o (exit=$buildRc)"
           }
-          & clang "--target=$Target" -O2 "C:\t\cli_s1.o" "packaging\windows\win_spawn_shim.c" -o "$PkgDir\bin\tautc.exe"
+          & clang "--target=$Target" -O2 -Wl,/STACK:16777216 "C:\t\cli_s1.o" "packaging\windows\win_spawn_shim.c" -o "$PkgDir\bin\tautc.exe"
           if ($LASTEXITCODE -ne 0) { throw "failed to link Win32 PE-COFF bin/tautc.exe for $Target (exit=$LASTEXITCODE)" }
           Copy-Item "$PkgDir\bin\tautc.exe" "$PkgDir\bin\taut.exe"
           & "$PkgDir\bin\tautc.exe" --self-test

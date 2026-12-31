@@ -55,6 +55,7 @@ pub const K_OP_STACK_SLOT int = 40
 pub const K_OP_PTR_ADD    int = 41
 pub const K_OP_LOAD       int = 42
 pub const K_OP_STORE      int = 43
+pub const K_OP_BARRIER    int = 44
 pub const K_OP_SYM_ADDR   int = 45
 pub const K_OP_CALL          int = 50
 pub const K_OP_CALL_INDIRECT int = 52
@@ -74,8 +75,13 @@ pub const K_OP_FEXT       int = 78
 pub const K_OP_FTRUNC     int = 79
 pub const K_OP_UITOFP     int = 85
 pub const K_OP_FPTOUI     int = 86
-pub const K_OP_BITCAST    int = 87
-pub const K_OP_INTRIN     int = 96
+pub const K_OP_BITCAST      int = 87
+pub const K_OP_ATOMIC_LOAD  int = 90
+pub const K_OP_ATOMIC_STORE int = 91
+pub const K_OP_ATOMIC_ADD   int = 92
+pub const K_OP_ATOMIC_CAS   int = 93
+pub const K_OP_ATOMIC_XCHG  int = 94
+pub const K_OP_INTRIN       int = 96
 
 pub const K_ICMP_EQ  int = 0
 pub const K_ICMP_NE  int = 1
@@ -109,8 +115,9 @@ pub const MK_A0_VID    int = 1
 pub const MK_A0_A1_VID int = 2
 pub const MK_POOL      int = 3
 pub const MK_JMP       int = 5
-pub const MK_BR        int = 6
-pub const MK_CALL_IND  int = 7
+pub const MK_BR         int = 6
+pub const MK_CALL_IND   int = 7
+pub const MK_ATOMIC_CAS int = 8
 
 /// Pinned kernel: packs `(lo, hi)` 16-bit header/instruction words into an exact 32-bit word.
 @verify.lean("proofs/lean4/MirMetatheory.lean#thm_kbc_pack_u16_roundtrip")
@@ -731,6 +738,10 @@ pure fn encode_fn_buf(inout fb KbcFnBuf) Result[Bytes, Text]
             } else if mk == MK_CALL_IND {
                 let (mfp, ps) = kbc_encode_call_ind_pool(fb, vmap, a0, a1, ex, flat_pool)?
                 a0 = mfp
+                a1 = ps
+            } else if mk == MK_ATOMIC_CAS {
+                let (mp, ps) = kbc_encode_call_ind_pool(fb, vmap, a0, a1, 2, flat_pool)?
+                a0 = mp
                 a1 = ps
             }
             let w0 = kbc_pack_u16_checked(op, fl, "inst op/flags")?

@@ -108,7 +108,7 @@ impl AstLowerer {
                 Ok(MirValId.none())
             }
             syntax.StmtKind.StDiscard => {
-                discard self.lower_expr(s.expr, mir_inc(depth))
+                discard self.lower_expr(s.expr, mir_inc(depth))?
                 Ok(MirValId.none())
             }
             syntax.StmtKind.StAssert => {

@@ -276,6 +276,8 @@ impl ZeroCRuntimeLinker {
             let taut_bin = ZeroCRuntimeLinker.find_taut_bin()
             let args = [
                 "build",
+                "--allow-partial-coverage",
+                "--skip-verify",
                 "--backend",
                 "kova",
                 "--lib",

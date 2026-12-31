@@ -905,6 +905,7 @@ impl AstLowerer {
                     None => {}
                 }
             }
+            match self.try_lower_static_or_fn_ptr_call(cname, e.args)? { Some(sv) => { return Ok(sv) }, None => {} }
             match self.try_lower_raw_atomic_call(cname, e.args, depth)? { Some(av) => { return Ok(av) }, None => {} }
             match self.try_lower_simd_or_hw_call(eid, cname, e.args, depth)? { Some(v) => { return Ok(v) }, None => {} }
             // Check payload enum constructor: `Some(x)`, `Ok(x)`, `Err(e)`

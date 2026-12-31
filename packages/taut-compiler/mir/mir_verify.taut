@@ -1014,6 +1014,23 @@ impl MirModule {
         Err(_) => true
     }
     {
+        let n = self.verify_mir_freestanding_for_target_ext(target_triple, false)?
+        if n >= 0 {
+            return Ok(n)
+        }
+        Err("invalid verified fn count")
+    }
+
+    pub pure fn verify_mir_freestanding_for_target_ext(
+        self,
+        target_triple Text,
+        allow_os_externs bool
+    ) Result[int, Text]
+        ensures match result {
+        Ok(n) => n >= 0
+        Err(_) => true
+    }
+    {
         discard self.validate_ssa()?
         let allow_f64 = kbc_target_supports_f64(target_triple)
         let allow_f32 = kbc_target_supports_f32(target_triple)
@@ -1083,7 +1100,15 @@ impl MirModule {
                         if self.find_data_blob(bname).is_none() {
                             return Err("freestanding --no-runtime unresolved data blob `" ++ bname ++ "`")
                         }
-                    } else if f.name.match("__mir_mmio_write8" | "__mir_mmio_write32" | "__mir_mmio_write64" | "__mir_ptr_write8" | "__mir_ptr_write32" | "__mir_ptr_write64") {
+                    } else if f.name == "__mir_atomic_fence" {
+                        if f.params.len() != 0 {
+                            return Err("freestanding --no-runtime intrinsic `" ++ f.name ++ "` must take 0 params")
+                        }
+                    } else if f.name == "__mir_atomic_load64" {
+                        if f.params.len() != 1 {
+                            return Err("freestanding --no-runtime intrinsic `" ++ f.name ++ "` must take 1 param")
+                        }
+                    } else if f.name.match("__mir_mmio_write8" | "__mir_mmio_write16" | "__mir_mmio_write32" | "__mir_mmio_write64" | "__mir_ptr_write8" | "__mir_ptr_write16" | "__mir_ptr_write32" | "__mir_ptr_write64" | "__mir_atomic_cas64") {
                         if f.params.len() != 3 {
                             return Err("freestanding --no-runtime intrinsic `" ++ f.name ++ "` must take 3 params")
                         }
@@ -1093,7 +1118,7 @@ impl MirModule {
                     fi = mir_inc(fi)
                     continue
                 }
-                if mir_is_forbidden_freestanding_sym(f.name) {
+                if mir_is_forbidden_freestanding_sym_ext(f.name, allow_os_externs) {
                     return Err("freestanding --no-runtime forbids heap/runtime call: " ++ f.name)
                 }
                 if !f.ret_ty.is_flat_scalar() && f.ret_ty.kind.tag() != MirTypeKind.MtText.tag() {
@@ -1311,7 +1336,7 @@ impl MirModule {
                         }
                         let is_intrin = ins.imm_int >= 0 && ins.imm_int < self.funcs.len()
                             && self.funcs[ins.imm_int].is_extern && mir_is_freestanding_intrinsic(cname)
-                        if !is_intrin && mir_is_forbidden_freestanding_sym(cname) {
+                        if !is_intrin && mir_is_forbidden_freestanding_sym_ext(cname, allow_os_externs) {
                             return Err("freestanding --no-runtime forbids heap/runtime call: " ++ cname)
                         }
                         if !is_intrin && ins.imm_int >= 0 && ins.imm_int < self.funcs.len()

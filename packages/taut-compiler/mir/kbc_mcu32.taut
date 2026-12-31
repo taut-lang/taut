@@ -112,11 +112,13 @@ pure fn mir_is_valid_section_name(sec Text, is_code bool) bool {
 /// Returns `true` for freestanding zero-extern inline MMIO, raw-pointer, and static-blob intrinsics.
 pure fn mir_is_freestanding_intrinsic(name Text) bool {
     if name.match(
-        "__mir_mmio_write8" | "__mir_mmio_write32" | "__mir_mmio_write64"
-            | "__mir_mmio_read8" | "__mir_mmio_read32" | "__mir_mmio_read64"
-            | "__mir_ptr_read8" | "__mir_ptr_read32" | "__mir_ptr_read64"
-            | "__mir_ptr_write8" | "__mir_ptr_write32" | "__mir_ptr_write64"
+        "__mir_mmio_write8" | "__mir_mmio_write16" | "__mir_mmio_write32" | "__mir_mmio_write64"
+            | "__mir_mmio_read8" | "__mir_mmio_read16" | "__mir_mmio_read32" | "__mir_mmio_read64"
+            | "__mir_ptr_read8" | "__mir_ptr_read16" | "__mir_ptr_read32" | "__mir_ptr_read64"
+            | "__mir_ptr_write8" | "__mir_ptr_write16" | "__mir_ptr_write32" | "__mir_ptr_write64"
             | "__mir_ptr_add" | "__mir_unit_enum_at"
+            | "__mir_atomic_fence" | "__mir_atomic_load64" | "__mir_atomic_store64"
+            | "__mir_atomic_xchg64" | "__mir_atomic_add64" | "__mir_atomic_cas64"
     ) {
         return true
     }
@@ -560,17 +562,8 @@ pure fn kbc_append_hosted_blobs_and_trailers(
     Ok(true)
 }
 
-/// Returns `true` for libc heap/I/O/OS symbols and hosted runtime prefixes forbidden in `--no-runtime`.
-pure fn mir_is_forbidden_freestanding_sym(name Text) bool {
-    if name.match(
-        "malloc" | "calloc" | "realloc" | "free" | "aligned_alloc" | "posix_memalign" | "printf" | "fprintf"
-            | "sprintf" | "snprintf" | "puts" | "putchar" | "strlen" | "strcmp" | "strtod" | "memcpy" | "memmove"
-            | "memset" | "fopen" | "fclose" | "fread" | "fwrite" | "fseek" | "ftell" | "read" | "write" | "open"
-            | "close" | "pipe" | "fork" | "dup2" | "execvp" | "waitpid" | "_exit" | "exit" | "abort" | "getenv"
-            | "getcwd" | "opendir" | "readdir" | "closedir" | "mkdir" | "unlink" | "gettimeofday"
-    ) {
-        return true
-    }
+/// Returns `true` for hosted Taut runtime symbol prefixes ALWAYS forbidden in `--no-runtime`.
+pure fn mir_is_forbidden_freestanding_rt_sym(name Text) bool {
     name.starts_with("taut_rt_")
         || name.starts_with("kova_taut_")
         || name.starts_with("__mir_os_")
@@ -581,6 +574,29 @@ pure fn mir_is_forbidden_freestanding_sym(name Text) bool {
         || name.starts_with("__mir_rc_")
         || name.starts_with("__mir_rec_cow")
         || name.starts_with("__taut_print_")
+}
+
+/// Returns `true` for libc heap/I/O/OS symbols and hosted runtime prefixes forbidden in `--no-runtime`.
+pure fn mir_is_forbidden_freestanding_sym(name Text) bool {
+    mir_is_forbidden_freestanding_sym_ext(name, false)
+}
+
+/// Policy-aware freestanding extern filter: ALWAYS forbids Taut runtime/MIR prefixes, and forbids
+/// libc/OS syscalls unless `allow_os_externs` is enabled (hosted 64-bit `--lib --no-runtime` PAL objects).
+pure fn mir_is_forbidden_freestanding_sym_ext(name Text, allow_os_externs bool) bool {
+    if mir_is_forbidden_freestanding_rt_sym(name) {
+        return true
+    }
+    if allow_os_externs {
+        return false
+    }
+    name.match(
+        "malloc" | "calloc" | "realloc" | "free" | "aligned_alloc" | "posix_memalign" | "printf" | "fprintf"
+            | "sprintf" | "snprintf" | "puts" | "putchar" | "strlen" | "strcmp" | "strtod" | "memcpy" | "memmove"
+            | "memset" | "fopen" | "fclose" | "fread" | "fwrite" | "fseek" | "ftell" | "read" | "write" | "open"
+            | "close" | "pipe" | "fork" | "dup2" | "execvp" | "waitpid" | "_exit" | "exit" | "abort" | "getenv"
+            | "getcwd" | "opendir" | "readdir" | "closedir" | "mkdir" | "unlink" | "gettimeofday"
+    )
 }
 
 /// Returns `true` iff every variant in `ed` is unit-only with tag in `[0, 256)` (immortal `.rodata`).

@@ -33,6 +33,28 @@ impl MirEmbedBlob {
     }
 }
 
+/// Formally verified fail-closed pointer element width classifier (zero silent 8-bit fallback).
+pure fn mir_ptr_scalar_bits(celem Text, is_ptr_32 bool, is_ptr_elem bool) Result[int, Text]
+    ensures match result {
+    Ok(b) => b == 8 || b == 16 || b == 32 || b == 64
+    Err(_) => true
+}
+{
+    if celem.match("Int" | "Int64" | "UInt64" | "Float64" | "Float")
+        || (!is_ptr_32 && (is_ptr_elem || celem.match("USize" | "ISize"))) {
+        Ok(64)
+    } else if celem.match("UInt32" | "Int32" | "CUInt" | "CInt" | "Char" | "Float32")
+        || (is_ptr_32 && (is_ptr_elem || celem.match("USize" | "ISize"))) {
+        Ok(32)
+    } else if celem.match("UInt16" | "Int16" | "CShort" | "CUShort") {
+        Ok(16)
+    } else if celem.match("UInt8" | "Int8" | "Bool" | "CChar" | "CSChar" | "CUChar") {
+        Ok(8)
+    } else {
+        Err("MIR lower fail-closed: unsupported pointer element width for `" ++ celem ++ "`")
+    }
+}
+
 /// Bit-packed `@ffi.repr(<Int>)` hardware register record descriptor (`Armv7mMpuRasr`, `Rv32PmpCfg`, etc.).
 pub record MirBitfieldDef {
     pub name         Text
@@ -541,27 +563,38 @@ impl AstLowerer {
             return Ok(MirValId.none())
         }
         let is_vol = method_name.ends_with("_volatile")
-        let celem = mir_canonical_prim_name(rty.elem_name)
-        let is_32 = celem.match("UInt32" | "Int32" | "CUInt" | "CInt" | "Char")
-        let elem_ty = if is_32 {
-            if celem.starts_with("Int") || celem == "CInt" {
+        var raw_elem = rty.elem_name
+        let didx = self.module.find_distinct(raw_elem)
+        if didx >= 0 && didx < self.module.distincts.len() {
+            raw_elem = AstLowerer.mir_type_key(self.module.distincts[didx].base_ty)
+        }
+        let celem = mir_canonical_prim_name(raw_elem)
+        let is_ptr_elem = celem.match("Ptr" | "MutPtr" | "CStr") || raw_elem.starts_with("Ptr[")
+            || raw_elem.starts_with("MutPtr[")
+        let elem_bits = mir_ptr_scalar_bits(celem, self.ptr_bits == 32, is_ptr_elem)?
+        let raw_load_ty = if elem_bits == 64 {
+            if celem.match("UInt64" | "USize") || is_ptr_elem { MirType.uint64() } else { MirType.int64() }
+        } else if elem_bits == 32 {
+            if celem.starts_with("Int") || celem == "CInt" || celem == "ISize" {
                 MirType.int32()
             } else {
                 MirType.uint32()
             }
-        } else if celem == "Int8" {
+        } else if elem_bits == 16 {
+            if celem.starts_with("Int") || celem == "CShort" { MirType.int16() } else { MirType.uint16() }
+        } else if celem == "Int8" || celem == "CSChar" {
             MirType.int8()
         } else {
             MirType.uint8()
         }
         let pfx = if is_vol { "__mir_mmio_" } else { "__mir_ptr_" }
         let kind_s = if is_write { "write" } else { "read" }
-        let bits_s = if is_32 { "32" } else { "8" }
+        let bits_s = if elem_bits == 64 { "64" } else if elem_bits == 32 { "32" } else if elem_bits == 16 { "16" } else { "8" }
         let intr_name = pfx ++ kind_s ++ bits_s
-        let fidx = self.ensure_freestanding_mmio_extern(intr_name, is_write, elem_ty)
+        let fidx = self.ensure_freestanding_mmio_extern(intr_name, is_write, raw_load_ty)
         let zero_off = self.emit_const_int_typed(0, MirType.usize_ty(self.ptr_bits))
         if is_write && arg_vals.len() >= 1 {
-            let val_c = self.coerce_mir_int(arg_vals[0], elem_ty)
+            let val_c = self.coerce_mir_int(arg_vals[0], raw_load_ty)
             var ins = MirInst.make(MirValId.none(), MirOpKind.OpCall, MirType.unit())
             ins.imm_str = intr_name
             ins.imm_int = fidx
@@ -569,12 +602,19 @@ impl AstLowerer {
             self.emit_inst(ins)
             return Ok(self.emit_const_unit())
         }
-        let dst = self.fresh_val(elem_ty)
-        var ins = MirInst.make(dst, MirOpKind.OpCall, elem_ty)
+        let dst = self.fresh_val(raw_load_ty)
+        var ins = MirInst.make(dst, MirOpKind.OpCall, raw_load_ty)
         ins.imm_str = intr_name
         ins.imm_int = fidx
         ins.args = [recv, zero_off]
         self.emit_inst(ins)
+        if is_ptr_elem {
+            let p_res = self.fresh_val(MirType.ptr_ty())
+            var ic = MirInst.make(p_res, MirOpKind.OpIntCast, MirType.ptr_ty())
+            ic.a0 = dst
+            self.emit_inst(ic)
+            return Ok(p_res)
+        }
         Ok(dst)
     }
 

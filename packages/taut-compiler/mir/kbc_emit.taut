@@ -582,6 +582,9 @@ impl KbcEmitter {
         discard kbc_sign_is_signed(ins.int_meta.sign, ctx)?
         let v0 = KbcEmitter.coerce_to_i64_mir(fb, a0, a0_ty, a0_mty)
         let v1 = KbcEmitter.coerce_to_i64_mir(fb, a1, a1_ty, a1_mty)
+        if iop == K_OP_SUB && v0 == v1 {
+            return Ok(KbcEmitter.coerce_from_i64(fb, fb.const_int(K_TY_I64, 0), wty))
+        }
         let raw = fb.emit(iop, K_FLAG_NONE, K_TY_I64, 0, v0, v1, MK_A0_A1_VID)
         Ok(KbcEmitter.coerce_from_i64(fb, raw, wty))
     }
@@ -602,6 +605,10 @@ impl KbcEmitter {
         }
         let v0 = KbcEmitter.coerce_to_i64_mir(fb, a0, a0_ty, a0_mty)
         let v1 = KbcEmitter.coerce_to_i64_mir(fb, a1, a1_ty, a1_mty)
+        if ins.op.tag() == MirOpKind.OpSubOvf.tag() && v0 == v1 {
+            let wty = kbc_width_ty(ins.int_meta.width, "OpSubOvf")?
+            return Ok(KbcEmitter.coerce_from_i64(fb, fb.const_int(K_TY_I64, 0), wty))
+        }
         KbcEmitter.emit_checked_int_binop(fb, ins.op, ins.int_meta, v0, v1)
     }
 

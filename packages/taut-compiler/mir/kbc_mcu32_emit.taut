@@ -251,11 +251,81 @@ impl KbcFnBuf {
             )
             return Ok(self.emit(K_OP_PTR_ADD, K_FLAG_NONE, K_TY_PTR, 0, base_p, off_v, MK_A0_A1_VID))
         }
-        let is_write = cname.match("__mir_mmio_write8" | "__mir_mmio_write32" | "__mir_mmio_write64"
-                | "__mir_ptr_write8" | "__mir_ptr_write32" | "__mir_ptr_write64")
+        if cname == "__mir_atomic_fence" {
+            discard self.emit(K_OP_BARRIER, K_FLAG_NONE, K_TY_VOID, 4, 0, 0, MK_RAW)
+            return Ok(0)
+        }
+        if cname == "__mir_atomic_load64" {
+            if args.len() != 1 {
+                return Err("KBC emit fail-closed: `__mir_atomic_load64` requires 1 argument")
+            }
+            let base_p = self.coerce_val_for_width(
+                kbc_map_v(m2k, args[0].raw()),
+                kbc_map_v(m2k_ty, args[0].raw()),
+                kbc_map_mty(m2k_mty, args[0].raw()),
+                K_TY_PTR,
+                is_32
+            )
+            return Ok(self.emit(K_OP_ATOMIC_LOAD, K_FLAG_NONE, K_TY_I64, 4, base_p, 0, MK_A0_VID))
+        }
+        if cname.match("__mir_atomic_store64" | "__mir_atomic_xchg64" | "__mir_atomic_add64") {
+            if args.len() != 2 {
+                return Err("KBC emit fail-closed: `" ++ cname ++ "` requires 2 arguments")
+            }
+            let base_p = self.coerce_val_for_width(
+                kbc_map_v(m2k, args[0].raw()),
+                kbc_map_v(m2k_ty, args[0].raw()),
+                kbc_map_mty(m2k_mty, args[0].raw()),
+                K_TY_PTR,
+                is_32
+            )
+            let rhs_v = self.coerce_val_for_width(
+                kbc_map_v(m2k, args[1].raw()),
+                kbc_map_v(m2k_ty, args[1].raw()),
+                kbc_map_mty(m2k_mty, args[1].raw()),
+                K_TY_I64,
+                is_32
+            )
+            if cname == "__mir_atomic_store64" {
+                discard self.emit(K_OP_ATOMIC_STORE, K_FLAG_NONE, K_TY_VOID, 4, base_p, rhs_v, MK_A0_A1_VID)
+                return Ok(0)
+            }
+            let kop = if cname == "__mir_atomic_xchg64" { K_OP_ATOMIC_XCHG } else { K_OP_ATOMIC_ADD }
+            return Ok(self.emit(kop, K_FLAG_NONE, K_TY_I64, 4, base_p, rhs_v, MK_A0_A1_VID))
+        }
+        if cname == "__mir_atomic_cas64" {
+            if args.len() != 3 {
+                return Err("KBC emit fail-closed: `__mir_atomic_cas64` requires 3 arguments")
+            }
+            let base_p = self.coerce_val_for_width(
+                kbc_map_v(m2k, args[0].raw()),
+                kbc_map_v(m2k_ty, args[0].raw()),
+                kbc_map_mty(m2k_mty, args[0].raw()),
+                K_TY_PTR,
+                is_32
+            )
+            let exp_v = self.coerce_val_for_width(
+                kbc_map_v(m2k, args[1].raw()),
+                kbc_map_v(m2k_ty, args[1].raw()),
+                kbc_map_mty(m2k_mty, args[1].raw()),
+                K_TY_I64,
+                is_32
+            )
+            let des_v = self.coerce_val_for_width(
+                kbc_map_v(m2k, args[2].raw()),
+                kbc_map_v(m2k_ty, args[2].raw()),
+                kbc_map_mty(m2k_mty, args[2].raw()),
+                K_TY_I64,
+                is_32
+            )
+            let st = self.push_pool([exp_v, des_v])
+            return Ok(self.emit(K_OP_ATOMIC_CAS, K_FLAG_NONE, K_TY_I64, 4, base_p, st, MK_ATOMIC_CAS))
+        }
+        let is_write = cname.match("__mir_mmio_write8" | "__mir_mmio_write16" | "__mir_mmio_write32" | "__mir_mmio_write64"
+                | "__mir_ptr_write8" | "__mir_ptr_write16" | "__mir_ptr_write32" | "__mir_ptr_write64")
         let is_read = cname.match(
-            "__mir_mmio_read8" | "__mir_mmio_read32" | "__mir_mmio_read64"
-                | "__mir_ptr_read8" | "__mir_ptr_read32" | "__mir_ptr_read64"
+            "__mir_mmio_read8" | "__mir_mmio_read16" | "__mir_mmio_read32" | "__mir_mmio_read64"
+                | "__mir_ptr_read8" | "__mir_ptr_read16" | "__mir_ptr_read32" | "__mir_ptr_read64"
         )
         if !is_write && !is_read {
             return Err("freestanding --no-runtime fail-closed: unknown freestanding intrinsic `" ++ cname ++ "`")
@@ -266,9 +336,10 @@ impl KbcFnBuf {
         }
         let flags = if cname.starts_with("__mir_mmio_") { K_FLAG_VOLATILE } else { K_FLAG_NONE }
         let is_byte = cname.ends_with("8")
+        let is_half = cname.ends_with("16")
         let is_qword = cname.ends_with("64")
-        let mem_ty = if is_byte { K_TY_I8 } else if is_qword { K_TY_I64 } else { K_TY_I32 }
-        let mem_al = if is_byte { 1 } else if is_qword { 8 } else { 4 }
+        let mem_ty = if is_byte { K_TY_I8 } else if is_half { K_TY_I16 } else if is_qword { K_TY_I64 } else { K_TY_I32 }
+        let mem_al = if is_byte { 1 } else if is_half { 2 } else if is_qword { 8 } else { 4 }
         let base_p = self.coerce_val_for_width(
             kbc_map_v(m2k, args[0].raw()),
             kbc_map_v(m2k_ty, args[0].raw()),
@@ -902,7 +973,26 @@ impl KbcFnBuf {
                 Ok((self.emit(K_OP_LOAD, K_FLAG_NONE, K_TY_PTR, 4, slot_p, 0, MK_A0_VID), K_TY_PTR))
             }
             MirOpKind.OpRcInc | MirOpKind.OpRcDec | MirOpKind.OpRcDropLocal => Ok((0, K_TY_I32))
-            MirOpKind.OpFnAddr | MirOpKind.OpCallIndirect | MirOpKind.OpDynPack | MirOpKind.OpVtableLoad
+            MirOpKind.OpFnAddr => {
+                let cidx = ins.imm_int
+                if cidx < 0 || cidx >= m.funcs.len() || cidx >= fn_to_kbc.len() || fn_to_kbc[cidx] < 0 {
+                    return Err("freestanding 32-bit MCU fail-closed: OpFnAddr target out of range")
+                }
+                Ok((self.emit(K_OP_SYM_ADDR, K_FLAG_NONE, K_TY_PTR, fn_to_kbc[cidx], 1, 0, MK_RAW), K_TY_PTR))
+            }
+            MirOpKind.OpCallIndirect => {
+                let fp = self.coerce_val_mir_32(a0, a0_ty, a0_mty, K_TY_PTR)
+                var cargs List[int] = []
+                var ai = 0
+                while ai < ins.args.len() {
+                    cargs.push(kbc_map_v(m2k, ins.args[ai].raw()))
+                    ai = mir_inc(ai)
+                }
+                let call_rty = kbc_type_of_mir(ins.ty)
+                let kv = self.emit_call_indirect(fp, call_rty, cargs)
+                Ok((kv, if call_rty == K_TY_VOID { K_TY_I32 } else { call_rty }))
+            }
+            MirOpKind.OpDynPack | MirOpKind.OpVtableLoad
                 | MirOpKind.OpClosureNew => {
                 Err("freestanding 32-bit MCU forbids dynamic dispatch / closure op: " ++ ins.op.name())
             }

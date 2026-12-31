@@ -393,7 +393,7 @@ impl Tok {
 
     @mem.consume
     pub fn consume(self) int {
-        self.id - self.id
+        self.id - 1
     }
 }
 

@@ -1157,6 +1157,11 @@ impl L0Verifier {
                     let lt = self.lookup_active_var_ty(en.text)
                     if !lt.is_empty() { return strip_generic_inst_args(lt) }
                     if types.is_known_type_name(en.text) { return en.text }
+                } else if en.kind.tag() == syntax.ExprKind.ExCall.tag() {
+                    let cn = match arena_get_expr(arena, en.lhs) { Some(ln) => ln.text, None => en.text }
+                    if cn.match("static_addr" | "mut_ptr_of") { return "MutPtr" }
+                    if cn == "c_fn_ptr" { return "Ptr" }
+                    if cn == "text_cstr_ptr" { return "CStr" }
                 }
                 var tmp_re = L0Env.new()
                 tmp_re.repr_enums = self.repr_enum_index

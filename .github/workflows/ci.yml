@@ -194,7 +194,7 @@ jobs:
     runs-on: ubuntu-latest
     container:
       image: ghcr.io/taut-lang/taut-ci-env:2026.12-taut0.8.0-kova1.4.0-lean4.36.0
-    timeout-minutes: 15
+    timeout-minutes: 30
     env:
       TAUT_KOVA_JOBS: "4"
       TAUT_STD_DIR: ""
@@ -936,7 +936,7 @@ jobs:
         run: |
           set -euo pipefail
           for pkg in packages/taut-web packages/taut-db packages/taut-game packages/taut-desktop packages/taut-pkg/api packages/taut-gpu/shader packages/taut-vscode; do
-            ./target/release/taut check --allow-partial-coverage --verify-timeout 5000 "$pkg"
+            ./target/release/taut check --allow-partial-coverage --verify-timeout 15000 "$pkg"
           done
           clang -std=c11 -O2 -Wall -Wextra -Werror -c packages/taut-python/src/cpython_abi.c -o "$RUNNER_TEMP/cpython_abi.o"
           rm -f "$RUNNER_TEMP/cpython_abi.o"

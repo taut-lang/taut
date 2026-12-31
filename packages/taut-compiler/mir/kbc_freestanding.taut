@@ -88,6 +88,21 @@ impl KbcEmitOptions {
         self.ptr_bytes() == 4
     }
 
+    /// Returns `true` for hosted 64-bit OS library objects (`--lib --no-runtime` on macOS/Linux/Windows)
+    /// that may call explicitly declared `extern "C"` OS/libc syscalls while still forbidding all Taut runtime/MIR ops.
+    pub pure fn allows_hosted_os_externs(self) bool
+        ensures !result || (!self.target_c_main && self.target_triple.len() > 0)
+    {
+        if self.target_c_main || self.target_triple.len() == 0 || self.is_32bit() {
+            false
+        } else {
+            self.target_triple.contains("macos")
+                || self.target_triple.contains("darwin")
+                || self.target_triple.contains("linux")
+                || self.target_triple.contains("windows")
+        }
+    }
+
     /// Native integer KBC wire type for machine words (`K_TY_I32` on 32-bit, `K_TY_I64` on 64-bit).
     pub pure fn word_kty(self) int
         ensures result == K_TY_I32 || result == K_TY_I64
@@ -261,7 +276,7 @@ pure fn emit_freestanding_module_ext(m MirModule, opts KbcEmitOptions, simd_ext_
         return Err("freestanding emitter: invalid MIR ptr_bits")
     }
     let m_arg = m
-    discard m_arg.verify_mir_freestanding_for_target(opts.target_triple)?
+    discard m_arg.verify_mir_freestanding_for_target_ext(opts.target_triple, opts.allows_hosted_os_externs())?
     let user_nf = m.funcs.len()
     let is_32 = opts.is_32bit()
     let max_unit_tag = m.max_unit_enum_tag()
@@ -378,6 +393,7 @@ pure fn emit_freestanding_func(
     }
     let mf = m_arg.funcs[fn_idx]
     let is_32 = opts.is_32bit()
+    let allow_os_ext = opts.allows_hosted_os_externs()
     let ptr_bytes = opts.ptr_bytes()
     let hdr_bytes = opts.pod_header_bytes()
     let word_ty = opts.word_kty()
@@ -634,7 +650,8 @@ pure fn emit_freestanding_func(
                     const_has,
                     const_vals,
                     rt,
-                    simd_ext_level
+                    simd_ext_level,
+                    allow_os_ext
                 )?
                 if ins.dst.is_some() {
                     let dr = ins.dst.raw()
@@ -773,7 +790,8 @@ pure fn emit_freestanding_inst(
     const_has List[bool],
     const_vals List[int],
     rt KbcRtSyms,
-    simd_ext_level int
+    simd_ext_level int,
+    allow_os_externs bool
 ) Result[int, Text]
     ensures match result { Ok(_) => !mf.is_extern, Err(_) => true }
 {
@@ -894,7 +912,32 @@ pure fn emit_freestanding_inst(
             // Verified POD-only (`rc == -1` stack/rodata objects) by `verify_mir_freestanding` -> 0-byte no-op!
             Ok(0)
         }
-        MirOpKind.OpFnAddr | MirOpKind.OpCallIndirect | MirOpKind.OpDynPack | MirOpKind.OpVtableLoad
+        MirOpKind.OpFnAddr => {
+            let cidx = ins.imm_int
+            if cidx < 0 || cidx >= m.funcs.len() || cidx >= fn_to_kbc.len() || fn_to_kbc[cidx] < 0 {
+                return Err("freestanding --no-runtime fail-closed: OpFnAddr target out of range")
+            }
+            Ok(fb.emit(K_OP_SYM_ADDR, K_FLAG_NONE, K_TY_PTR, fn_to_kbc[cidx], 1, 0, MK_RAW))
+        }
+        MirOpKind.OpCallIndirect => {
+            let fp = KbcEmitter.coerce_val_mir(fb, a0, a0_ty, a0_mty, K_TY_PTR)
+            var cargs List[int] = []
+            var ai = 0
+            while ai < ins.args.len() {
+                let av = kbc_map_v(m2k, ins.args[ai].raw())
+                let at = kbc_map_v(m2k_ty, ins.args[ai].raw())
+                let amt = kbc_map_mty(m2k_mty, ins.args[ai].raw())
+                if ai == 0 && ins.imm_int == 0 {
+                    cargs.push(KbcEmitter.coerce_val_mir(fb, av, at, amt, K_TY_PTR))
+                } else {
+                    cargs.push(av)
+                }
+                ai = mir_inc(ai)
+            }
+            let call_rty = kbc_type_of_mir(ins.ty)
+            Ok(fb.emit_call_indirect(fp, call_rty, cargs))
+        }
+        MirOpKind.OpDynPack | MirOpKind.OpVtableLoad
             | MirOpKind.OpClosureNew => {
             Err("freestanding --no-runtime forbids dynamic dispatch / closure op: " ++ ins.op.name())
         }
@@ -909,7 +952,7 @@ pure fn emit_freestanding_inst(
                         m, callee.name, ins.args, m2k, m2k_ty, m2k_mty, false, rt.unit_enum_blob
                     )?)
             }
-            if mir_is_forbidden_freestanding_sym(callee.name) {
+            if mir_is_forbidden_freestanding_sym_ext(callee.name, allow_os_externs) {
                 return Err("freestanding --no-runtime forbids heap/runtime call: " ++ callee.name)
             }
             let kbc_cidx = if cidx < fn_to_kbc.len() { fn_to_kbc[cidx] } else { -1 }

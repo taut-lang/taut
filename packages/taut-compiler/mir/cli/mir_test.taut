@@ -3407,3 +3407,107 @@ pub fn main() int {
     // than Linux KBC which emits the defined POSIX pipe/fork/waitpid helper body.
     assert kbc_win.len() > 0 && kbc_arm.len() > 0 && kbc_win.len() < kbc_lin.len() && kbc_arm.len() < kbc_lin.len()
 }
+
+@test
+fn test_zero_c_static_global_atomics_c_fn_ptr_and_ptr_widths_ftdd() {
+    // FTDD live regression locking:
+    //   1. `@static_global var` (`.bss` zero-init & `.data` `-1` init) + `static_addr(...)`
+    //   2. Real hardware KBC v1 atomics (`load`/`store`/`xchg`/`fetch_add`/`fetch_sub`/`cas`/`cas_val`/`fence`)
+    //   3. `c_fn_ptr(...)` (`OpFnAddr`) + `c_call_ptr(...)` (`OpCallIndirect`) in both hosted & freestanding mode
+    //   4. Full 64/32/16/8-bit `MutPtr[T].read()`/`.write()` preserving upper bits (zero silent 8-bit truncation!)
+    //   5. `OpSubOvf(v, v) => 0` self-subtraction fold
+    let src = """
+import std.ffi
+
+@static_global var g_ftdd_bss int = 0
+@static_global var g_ftdd_neg int = -1
+
+fn cb_double(x int) int {
+    x + x
+}
+
+pub fn main() int {
+    let p_bss = unsafe { static_addr(g_ftdd_bss) }
+    let p_neg = unsafe { static_addr(g_ftdd_neg) }
+    let init_bss = unsafe { atomic_load_raw(p_bss, 1) }
+    let init_neg = unsafe { atomic_load_raw(p_neg, 1) }
+    if init_bss != 0 || init_neg != -1 { return 1 }
+
+    unsafe { atomic_fence(3) }
+    let prev_x = unsafe { atomic_xchg_raw(p_bss, 10, 3) }
+    let prev_a = unsafe { atomic_fetch_add_raw(p_bss, 5, 3) }
+    let prev_s = unsafe { atomic_fetch_sub_raw(p_bss, 3, 3) }
+    let cas_ok = unsafe { atomic_cas_raw(p_bss, 12, 20, 3, 1) }
+    let cas_old = unsafe { atomic_cas_val_raw(p_bss, 99, 100, 3, 1) }
+    if prev_x != 0 || prev_a != 10 || prev_s != 15 || !cas_ok || cas_old != 20 { return 2 }
+
+    let fp = unsafe { c_fn_ptr(cb_double) }
+    let doubled = unsafe { c_call_ptr(fp, 21) }
+    if doubled != 42 { return 3 }
+
+    // 64/32/16/8-bit MutPtr read/write bit-preservation (catches silent 8-bit truncation!)
+    var w64 u64 = 0u64
+    let pw64 = unsafe { MutPtr.of(w64) }
+    unsafe { pw64.write(0x123456789ABCDEF0u64) }
+    let r64 = unsafe { pw64.read() }
+    if r64 != 0x123456789ABCDEF0u64 { return 4 }
+
+    var w32 u32 = 0u32
+    let pw32 = unsafe { MutPtr.of(w32) }
+    unsafe { pw32.write(0xCAFEBABEu32) }
+    if unsafe { pw32.read() } != 0xCAFEBABEu32 { return 5 }
+
+    var w16 u16 = 0u16
+    let pw16 = unsafe { MutPtr.of(w16) }
+    unsafe { pw16.write(0xBEEFu16) }
+    if unsafe { pw16.read() } != 0xBEEFu16 { return 6 }
+
+    var w8 u8 = 0u8
+    let pw8 = unsafe { MutPtr.of(w8) }
+    unsafe { pw8.write(0xA5u8) }
+    if unsafe { pw8.read() } != 0xA5u8 { return 7 }
+
+    // Self-subtraction fold (`OpSubOvf(v, v) => 0`)
+    let z = doubled - doubled
+    if z != 0 { return 8 }
+    println("ZERO_C_MIR_FTDD_OK")
+    0
+}
+"""
+    var m = match mir.AstLowerer.lower_source("zero_c_mir_ftdd", src) {
+        Ok(mm) => mm
+        Err(e) => {
+            io.println("zero_c_mir_ftdd lower err: " ++ e)
+            assert false
+            return
+        }
+    }
+    assert m.validate_ssa().is_ok()
+    let planner = mir.PerceusPlanner.new()
+    assert planner.run_module(m).is_ok()
+    let emitter = mir.KbcEmitter.new()
+    let kbc = match emitter.emit_module(m) {
+        Ok(bs) => bs
+        Err(e) => {
+            io.println("zero_c_mir_ftdd kbc err: " ++ e)
+            assert false
+            return
+        }
+    }
+    let (rc, out) = run_kbc_native_for_test("zero_c_mir_ftdd", kbc)
+    assert rc == 0 && out.contains("ZERO_C_MIR_FTDD_OK")
+
+    // Fail-closed NEGATIVE CONTROL: `MutPtr[CompositeRec].read()` MUST fail closed (never silently emit 8-bit load)!
+    let bad_ptr = """
+import std.ffi
+pub record BadPair { pub a int, pub b int }
+pub fn f(p MutPtr[BadPair]) int {
+    unsafe { discard p.read() }
+    0
+}
+"""
+    match mir.AstLowerer.lower_source("bad_ptr_width", bad_ptr) {
+        Ok(_) => { assert false }
+        Err(msg) => { assert msg.contains("unsupported pointer element width") }
+    }
+}

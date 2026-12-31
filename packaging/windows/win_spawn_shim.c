@@ -28,12 +28,43 @@
 
 #include <windows.h>
 #include <direct.h>
+#include <errno.h>
 #include <io.h>
 #include <limits.h>
 #include <stddef.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
+
+/* Prevent MSVC UCRT invalid-parameter fast-fail (0xC0000409) on POSIX-style probes like
+ * `fopen("", "rb")`, `_close(-1)`, or `_read(-1, ...)` so UCRT returns NULL/-1 + errno. */
+static void taut_win_invalid_param_handler(
+    const wchar_t *expr,
+    const wchar_t *func,
+    const wchar_t *file,
+    unsigned int line,
+    uintptr_t reserved
+) {
+    (void)expr;
+    (void)func;
+    (void)file;
+    (void)line;
+    (void)reserved;
+}
+
+static void taut_win_init_crt(void) {
+    _set_invalid_parameter_handler(taut_win_invalid_param_handler);
+    _set_abort_behavior(0, _WRITE_ABORT_MSG | _CALL_REPORTFAULT);
+}
+
+#if defined(__clang__) || defined(__GNUC__)
+__attribute__((constructor, used)) static void taut_win_init_crt_ctor(void) {
+    taut_win_init_crt();
+}
+#elif defined(_MSC_VER)
+#pragma section(".CRT$XCU", read)
+__declspec(allocate(".CRT$XCU")) void (*taut_win_init_crt_ptr)(void) = taut_win_init_crt;
+#endif
 
 extern int64_t __mir_list_len(void *list_ptr);
 extern int64_t __mir_list_get(void *list_ptr, int64_t idx);
@@ -408,25 +439,45 @@ int gettimeofday(void *tv_raw, void *tz) {
 
 /* 64-bit sign-extended I/O & filesystem wrappers over MSVC UCRT. */
 int64_t read(int fd, void *buf, size_t n) {
+    if (fd < 0 || (!buf && n > 0)) {
+        errno = EBADF;
+        return -1;
+    }
     unsigned int chunk = (n > (size_t)INT_MAX) ? (unsigned int)INT_MAX : (unsigned int)n;
     return (int64_t)_read(fd, buf, chunk);
 }
 
 int64_t write(int fd, const void *buf, size_t n) {
+    if (fd < 0 || (!buf && n > 0)) {
+        errno = EBADF;
+        return -1;
+    }
     unsigned int chunk = (n > (size_t)INT_MAX) ? (unsigned int)INT_MAX : (unsigned int)n;
     return (int64_t)_write(fd, buf, chunk);
 }
 
 int close(int fd) {
+    if (fd < 0) {
+        errno = EBADF;
+        return -1;
+    }
     return _close(fd);
 }
 
 int mkdir(const char *path, int mode) {
     (void)mode;
+    if (!path || !path[0]) {
+        errno = ENOENT;
+        return -1;
+    }
     return _mkdir(path);
 }
 
 int unlink(const char *path) {
+    if (!path || !path[0]) {
+        errno = ENOENT;
+        return -1;
+    }
     return _unlink(path);
 }
 

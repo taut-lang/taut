@@ -963,8 +963,159 @@ impl AstLowerer {
         Ok(None)
     }
 
-    /// Lowers freestanding/raw inline word atomics (`atomic_load_raw`, `atomic_store_raw`,
-    /// `atomic_cas_raw`) onto zero-extern volatile 64-bit KBC loads/stores (`__mir_mmio_{read,write}64`).
+    /// Registers a `@static_global var g T = init` declaration as a writable `.bss` or `.data` `MirDataBlob`.
+    pure fn register_static_var_decl(inout self, d syntax.DeclNode) Result[bool, Text] {
+        if d.name.is_empty() {
+            return Err("MIR lower fail-closed: empty `@static_global` name")
+        }
+        if self.module.find_data_blob(d.name).is_some() {
+            return Ok(true)
+        }
+        let sty = if d.ret_ty.is_some() { self.resolve_type_id(d.ret_ty, 0) } else { MirType.int64() }
+        var init_v = 0
+        if d.expr.is_some() {
+            let eidx = d.expr.raw() - 1
+            if eidx >= 0 && eidx < self.arena.exprs.len() {
+                match self.eval_const_int_val_d(self.arena.exprs[eidx], 0, true) {
+                    Some(cv) => { init_v = cv.val }
+                    None => {
+                        return Err(
+                            "MIR lower fail-closed: unsupported non-constant initializer in `@static_global var "
+                                ++ d.name ++ "`"
+                        )
+                    }
+                }
+            }
+        }
+        let raw_sz = match sty.kind {
+            MirTypeKind.MtBool | MirTypeKind.MtInt8 | MirTypeKind.MtUInt8 => 1
+            MirTypeKind.MtInt16 | MirTypeKind.MtUInt16 => 2
+            MirTypeKind.MtInt32 | MirTypeKind.MtUInt32 => 4
+            MirTypeKind.MtPtr => if self.ptr_bits == 32 { 4 } else { 8 }
+            MirTypeKind.MtUnit | MirTypeKind.MtInt | MirTypeKind.MtUInt64 | MirTypeKind.MtFloat
+                | MirTypeKind.MtRecord | MirTypeKind.MtEnum | MirTypeKind.MtTuple | MirTypeKind.MtText
+                | MirTypeKind.MtList | MirTypeKind.MtBytes | MirTypeKind.MtDyn | MirTypeKind.MtClosure => 8
+        }
+        let sz = if raw_sz.match(1 | 2 | 4 | 8) { raw_sz } else { 8 }
+        let sec = mir_extract_link_section_attr(self.arena, d.attrs)
+        if init_v == 0 {
+            discard self.module.add_data_blob(MirDataBlob.bss(d.name, sz, sz, sec))
+        } else {
+            var bs = Bytes.with_capacity(sz)
+            let u = init_v.wrapping_as(u64)
+            var bi = 0
+            while bi < sz
+                invariant 0 <= bi && bi <= sz && sz <= 8
+            {
+                let sh = (bi * 8).as(u64)
+                bs.push(((u >> sh) & 0xFFu64).as(u8))
+                bi = bi + 1
+            }
+            discard self.module.add_data_blob(MirDataBlob.mut_data(d.name, bs, sz, sec))
+        }
+        Ok(true)
+    }
+
+    pure fn extract_ident_or_field_name(self, eid syntax.ExprId) Text {
+        if !eid.is_some() {
+            return ""
+        }
+        let eidx = eid.raw() - 1
+        if eidx < 0 || eidx >= self.arena.exprs.len() {
+            return ""
+        }
+        let en = self.arena.exprs[eidx]
+        if en.kind.match(syntax.ExprKind.ExIdent | syntax.ExprKind.ExField) {
+            en.text
+        } else {
+            ""
+        }
+    }
+
+    /// Lowers `static_addr(g_var)` -> `MutPtr[T]` (`.data`/`.bss` symbol address) and
+    /// `c_fn_ptr(fn_name)` -> `Ptr[CVoid]` (`OpFnAddr` static function pointer).
+    pure fn try_lower_static_or_fn_ptr_call(
+        inout self,
+        cname Text,
+        args List[syntax.ExprId]
+    ) Result[Option[MirValId], Text] {
+        if cname == "static_addr" && args.len() == 1 {
+            let gname = self.extract_ident_or_field_name(args[0])
+            if gname.is_empty() {
+                return Err("MIR lower fail-closed: `static_addr` requires a `@static_global` identifier")
+            }
+            let Some(bidx) = self.module.find_data_blob(gname) else {
+                return Err("MIR lower fail-closed: unknown `@static_global` `" ++ gname ++ "` in `static_addr`")
+            }
+            var elem_k = "Int"
+            if bidx >= 0 && bidx < self.module.data_blobs.len() {
+                let db = self.module.data_blobs[bidx]
+                let bsz = if db.kind.tag() == MirDataKind.DkBss.tag() { db.bss_size } else { db.bytes.len() }
+                if bsz == 1 {
+                    elem_k = "UInt8"
+                } else if bsz == 4 {
+                    elem_k = "Int32"
+                }
+            }
+            let pty = MirType { kind = MirTypeKind.MtPtr, name = "MutPtr", word_len = 1, elem_name = elem_k, err_name = "" }
+            let dst = self.fresh_val(pty)
+            var ins = MirInst.make(dst, MirOpKind.OpConstStr, pty)
+            ins.imm_int = -1
+            ins.imm_str = gname
+            self.emit_inst(ins)
+            return Ok(Some(dst))
+        }
+        if cname == "c_fn_ptr" && args.len() == 1 {
+            let fname = self.extract_ident_or_field_name(args[0])
+            if fname.is_empty() {
+                return Err("MIR lower fail-closed: `c_fn_ptr` requires a function identifier")
+            }
+            let fid = self.module.find_func(fname)
+            if fid < 0 || fid >= self.module.funcs.len() {
+                return Err("MIR lower fail-closed: unknown function `" ++ fname ++ "` in `c_fn_ptr`")
+            }
+            let dst = self.fresh_val(MirType.ptr_ty())
+            var ins = MirInst.make(dst, MirOpKind.OpFnAddr, MirType.ptr_ty())
+            ins.imm_int = fid
+            ins.imm_str = fname
+            self.emit_inst(ins)
+            return Ok(Some(dst))
+        }
+        Ok(None)
+    }
+
+    pure fn ensure_freestanding_atomic_extern(
+        inout self,
+        intr_name Text,
+        argc int,
+        ret_ty MirType
+    ) int {
+        let existing = self.module.find_func(intr_name)
+        if existing >= 0 {
+            return existing
+        }
+        let fid = MirFuncId.from(self.module.funcs.len())
+        var f = MirFunc.new(fid, intr_name, ret_ty, true)
+        if argc >= 1 {
+            let p0 = f.alloc_val()
+            f.params.push(MirParam { name = "ptr", ty = MirType.ptr_ty(), val = p0, is_inout = false })
+        }
+        if argc >= 2 {
+            let p1 = f.alloc_val()
+            f.params.push(MirParam { name = "v1", ty = MirType.int64(), val = p1, is_inout = false })
+        }
+        if argc >= 3 {
+            let p2 = f.alloc_val()
+            f.params.push(MirParam { name = "v2", ty = MirType.int64(), val = p2, is_inout = false })
+        }
+        self.module.funcs.push(f)
+        self.module.rebuild_indexes()
+        fid.raw()
+    }
+
+    /// Lowers freestanding/raw inline word atomics (`atomic_fence`, `atomic_load_raw`,
+    /// `atomic_store_raw`, `atomic_xchg_raw`, `atomic_fetch_add_raw`, `atomic_fetch_sub_raw`,
+    /// `atomic_cas_val_raw`, `atomic_cas_raw`) onto zero-extern hardware KBC v1 atomic ops.
     pure fn try_lower_raw_atomic_call(
         inout self,
         cname Text,
@@ -973,18 +1124,23 @@ impl AstLowerer {
     ) Result[Option[MirValId], Text] {
         if cname == "atomic_fence" && args.len() == 1 {
             discard self.lower_expr(args[0], mir_inc(depth))?
+            let fidx = self.ensure_freestanding_atomic_extern("__mir_atomic_fence", 0, MirType.unit())
+            var ins = MirInst.make(MirValId.none(), MirOpKind.OpCall, MirType.unit())
+            ins.imm_str = "__mir_atomic_fence"
+            ins.imm_int = fidx
+            ins.args = []
+            self.emit_inst(ins)
             return Ok(Some(self.emit_const_unit()))
         }
         if cname == "atomic_load_raw" && args.len() == 2 {
             let pv = self.lower_expr(args[0], mir_inc(depth))?
             discard self.lower_expr(args[1], mir_inc(depth))?
-            let fidx = self.ensure_freestanding_mmio_extern("__mir_mmio_read64", false, MirType.int64())
-            let z = self.emit_const_int_typed(0, MirType.usize_ty(self.ptr_bits))
+            let fidx = self.ensure_freestanding_atomic_extern("__mir_atomic_load64", 1, MirType.int64())
             let dst = self.fresh_val(MirType.int64())
             var ins = MirInst.make(dst, MirOpKind.OpCall, MirType.int64())
-            ins.imm_str = "__mir_mmio_read64"
+            ins.imm_str = "__mir_atomic_load64"
             ins.imm_int = fidx
-            ins.args = [pv, z]
+            ins.args = [pv]
             self.emit_inst(ins)
             return Ok(Some(dst))
         }
@@ -992,55 +1148,59 @@ impl AstLowerer {
             let pv = self.lower_expr(args[0], mir_inc(depth))?
             let vv = self.coerce_mir_int(self.lower_expr(args[1], mir_inc(depth))?, MirType.int64())
             discard self.lower_expr(args[2], mir_inc(depth))?
-            let fidx = self.ensure_freestanding_mmio_extern("__mir_mmio_write64", true, MirType.int64())
-            let z = self.emit_const_int_typed(0, MirType.usize_ty(self.ptr_bits))
+            let fidx = self.ensure_freestanding_atomic_extern("__mir_atomic_store64", 2, MirType.unit())
             var ins = MirInst.make(MirValId.none(), MirOpKind.OpCall, MirType.unit())
-            ins.imm_str = "__mir_mmio_write64"
+            ins.imm_str = "__mir_atomic_store64"
             ins.imm_int = fidx
-            ins.args = [pv, z, vv]
+            ins.args = [pv, vv]
             self.emit_inst(ins)
             return Ok(Some(self.emit_const_unit()))
         }
-        if cname == "atomic_cas_raw" && args.len() == 5 {
+        if cname.match("atomic_xchg_raw" | "atomic_fetch_add_raw" | "atomic_fetch_sub_raw") && args.len() == 3 {
+            let pv = self.lower_expr(args[0], mir_inc(depth))?
+            var vv = self.coerce_mir_int(self.lower_expr(args[1], mir_inc(depth))?, MirType.int64())
+            discard self.lower_expr(args[2], mir_inc(depth))?
+            if cname == "atomic_fetch_sub_raw" {
+                let z = self.emit_const_int_typed(0, MirType.int64())
+                let neg = self.fresh_val(MirType.int64())
+                var sub_i = MirInst.make(neg, MirOpKind.OpSub, MirType.int64())
+                sub_i.a0 = z
+                sub_i.a1 = vv
+                self.emit_inst(sub_i)
+                vv = neg
+            }
+            let iname = if cname == "atomic_xchg_raw" { "__mir_atomic_xchg64" } else { "__mir_atomic_add64" }
+            let fidx = self.ensure_freestanding_atomic_extern(iname, 2, MirType.int64())
+            let dst = self.fresh_val(MirType.int64())
+            var ins = MirInst.make(dst, MirOpKind.OpCall, MirType.int64())
+            ins.imm_str = iname
+            ins.imm_int = fidx
+            ins.args = [pv, vv]
+            self.emit_inst(ins)
+            return Ok(Some(dst))
+        }
+        if (cname == "atomic_cas_raw" || cname == "atomic_cas_val_raw") && args.len() == 5 {
             let pv = self.lower_expr(args[0], mir_inc(depth))?
             let exp_v = self.coerce_mir_int(self.lower_expr(args[1], mir_inc(depth))?, MirType.int64())
             let des_v = self.coerce_mir_int(self.lower_expr(args[2], mir_inc(depth))?, MirType.int64())
             discard self.lower_expr(args[3], mir_inc(depth))?
             discard self.lower_expr(args[4], mir_inc(depth))?
-            let r_fidx = self.ensure_freestanding_mmio_extern("__mir_mmio_read64", false, MirType.int64())
-            let w_fidx = self.ensure_freestanding_mmio_extern("__mir_mmio_write64", true, MirType.int64())
-            let z = self.emit_const_int_typed(0, MirType.usize_ty(self.ptr_bits))
-            let cur_v = self.fresh_val(MirType.int64())
-            var rins = MirInst.make(cur_v, MirOpKind.OpCall, MirType.int64())
-            rins.imm_str = "__mir_mmio_read64"
-            rins.imm_int = r_fidx
-            rins.args = [pv, z]
-            self.emit_inst(rins)
+            let fidx = self.ensure_freestanding_atomic_extern("__mir_atomic_cas64", 3, MirType.int64())
+            let old_v = self.fresh_val(MirType.int64())
+            var ins = MirInst.make(old_v, MirOpKind.OpCall, MirType.int64())
+            ins.imm_str = "__mir_atomic_cas64"
+            ins.imm_int = fidx
+            ins.args = [pv, exp_v, des_v]
+            self.emit_inst(ins)
+            if cname == "atomic_cas_val_raw" {
+                return Ok(Some(old_v))
+            }
             let eq_v = self.fresh_val(MirType.bool_ty())
             var cmp = MirInst.make_int_cmp(eq_v, MirOpKind.OpEq, MirType.int64())
-            cmp.a0 = cur_v
+            cmp.a0 = old_v
             cmp.a1 = exp_v
             self.emit_inst(cmp)
-            let hit_bb = self.fresh_block("cas_hit")
-            let miss_bb = self.fresh_block("cas_miss")
-            let merge_bb = self.fresh_block("cas_merge")
-            let res_p = self.cur_fn.add_block_param(merge_bb, MirType.bool_ty())
-            while self.val_tys.len() <= res_p.raw() { self.val_tys.push(MirType.bool_ty()) }
-            self.val_tys[res_p.raw()] = MirType.bool_ty()
-            self.emit_term(MirTerm.branch(eq_v, hit_bb, [], miss_bb, []))
-            self.cur_bb = hit_bb
-            var wins = MirInst.make(MirValId.none(), MirOpKind.OpCall, MirType.unit())
-            wins.imm_str = "__mir_mmio_write64"
-            wins.imm_int = w_fidx
-            wins.args = [pv, z, des_v]
-            self.emit_inst(wins)
-            let tv = self.emit_const_bool(true)
-            self.emit_term(MirTerm.jump(merge_bb, [tv]))
-            self.cur_bb = miss_bb
-            let fv = self.emit_const_bool(false)
-            self.emit_term(MirTerm.jump(merge_bb, [fv]))
-            self.cur_bb = merge_bb
-            return Ok(Some(res_p))
+            return Ok(Some(eq_v))
         }
         Ok(None)
     }

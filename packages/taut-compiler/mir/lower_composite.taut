@@ -172,10 +172,19 @@ impl AstLowerer {
             ic0.a0 = recv
             self.emit_inst(ic0)
             let off_u = self.coerce_mir_int(arg_vals[0], uty)
-            let celem_s = mir_canonical_prim_name(rty.elem_name)
-            let stride = if celem_s.match("UInt64" | "Int64" | "Int" | "Float64" | "Float" | "Ptr" | "MutPtr") {
+            var raw_elem_s = rty.elem_name
+            let sdidx = self.module.find_distinct(raw_elem_s)
+            if sdidx >= 0 && sdidx < self.module.distincts.len() {
+                raw_elem_s = AstLowerer.mir_type_key(self.module.distincts[sdidx].base_ty)
+            }
+            let celem_s = mir_canonical_prim_name(raw_elem_s)
+            let is_ptr_s = celem_s.match("Ptr" | "MutPtr" | "CStr") || raw_elem_s.starts_with("Ptr[")
+                || raw_elem_s.starts_with("MutPtr[")
+            let stride = if celem_s.match("UInt64" | "Int64" | "Int" | "Float64" | "Float")
+                || (self.ptr_bits == 64 && (is_ptr_s || celem_s.match("USize" | "ISize"))) {
                 8
-            } else if celem_s.match("UInt32" | "Int32" | "CInt" | "CUInt" | "Float32" | "Char") {
+            } else if celem_s.match("UInt32" | "Int32" | "CInt" | "CUInt" | "Float32" | "Char")
+                || (self.ptr_bits == 32 && (is_ptr_s || celem_s.match("USize" | "ISize"))) {
                 4
             } else if celem_s.match("UInt16" | "Int16" | "CShort" | "CUShort") {
                 2
