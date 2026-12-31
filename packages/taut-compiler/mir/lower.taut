@@ -36,10 +36,11 @@ pub record AstLowerer {
     pub scope_env       List[LocalScopeEntry]
     pub loops           List[LoopTargets]
     pub consts          List[ConstBinding]
-    pub embed_blobs     List[MirEmbedBlob]
-    pub prune_roots     List[Text]
-    pub extern_fn_names List[Text]
-    pub bitfields       List[MirBitfieldDef]
+    pub embed_blobs        List[MirEmbedBlob]
+    pub prune_roots        List[Text]
+    pub extern_fn_names    List[Text]
+    pub skip_std_shim_mods List[Text]
+    pub bitfields          List[MirBitfieldDef]
     pub self_type       Text
     pub next_blk        Int
     pub in_wrapping     Bool
@@ -137,6 +138,7 @@ impl AstLowerer {
             embed_blobs = cfg.embed_blobs
             prune_roots = cfg.prune_roots
             extern_fn_names = cfg.extern_fn_names
+            skip_std_shim_mods = cfg.skip_std_shim_mods
             bitfields = []
             self_type = ""
             next_blk = 1
@@ -160,6 +162,7 @@ impl AstLowerer {
             coro_xor_local = MirLocalId.zero()
         }
         lo.register_builtin_enums()
+        discard lo.parse_and_register_precompiled_std_stubs(cfg.precompiled_std_stub_src)?
         let std_shim_opt = lo.parse_and_register_std_shims(prog.decls)?
         lo.fn_decl_ids = []; discard lo.register_decls(prog.decls)?
         lo.module.rebuild_indexes(); lo.module.fn_escape_hints = cfg.fn_escape_hints

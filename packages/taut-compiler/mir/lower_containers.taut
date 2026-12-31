@@ -88,6 +88,9 @@ impl AstLowerer {
     }
 
     pure fn maybe_lower_builtin_text_helpers_force(inout self, force Bool) Result[Bool, Text] {
+        if mir_text_list_has(self.skip_std_shim_mods, "std.text") {
+            return Ok(false)
+        }
         if !force && !self.needs_builtin_text_helpers() {
             return Ok(false)
         }

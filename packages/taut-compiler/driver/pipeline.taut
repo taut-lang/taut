@@ -41,9 +41,10 @@ record KbcPreparedStage {
     gate           spec.GateVerdict
     check_stats    CheckSummary
     cov_mode_label Text
-    pkg_kbc_hits   Int
-    pkg_kbc_misses Int, unit_kbcs List[Bytes]
-    exported_syms  List[Text]
+    pkg_kbc_hits      Int
+    pkg_kbc_misses    Int, unit_kbcs List[Bytes]
+    tautpkg_obj_paths List[Text]
+    exported_syms     List[Text]
     hdr_src        Text
     rec_json       Text, ffi_attrs FfiBuildAttrs
 }
@@ -623,8 +624,12 @@ impl CompilerPipeline {
         ptr_bits Int,
         embeds List[mir.MirEmbedBlob],
         prune_roots List[Text]
-    ) Result[mir.MirModule, Text] {
-        CompilerPipeline.lower_parsed_with_hir_mode(mod_name, parsed, hir, ptr_bits, embeds, prune_roots, true)
+    ) Result[mir.MirModule, Text]
+        ensures match result { Ok(m) => m.ptr_bits == 32 || m.ptr_bits == 64, Err(_) => true }
+    {
+        let m = CompilerPipeline.lower_parsed_with_hir_mode(mod_name, parsed, hir, ptr_bits, embeds, prune_roots, true)?
+        if m.ptr_bits == 32 || m.ptr_bits == 64 { return Ok(m) }
+        Err("invalid MIR ptr_bits")
     }
 
     /// Lowers `src` to SSA MIR and attaches canonical `D-82` Slice 4/3b frame & effect metadata
@@ -635,19 +640,24 @@ impl CompilerPipeline {
         src Text,
         frames List[taut_verify_pure.FnFrameSummary],
         effects List[taut_verify_pure.FnEffectSummary]
-    ) Result[mir.MirModule, Text] {
+    ) Result[mir.MirModule, Text]
+        ensures match result { Ok(m) => m.ptr_bits == 32 || m.ptr_bits == 64, Err(_) => true }
+    {
         var m = match mir.AstLowerer.lower_source(mod_name, src) {
             Ok(mm) => mm
             Err(e) => { return Err("MIR lowering failed: " ++ e) }
         }
         var fi = 0
-        while fi < frames.len() {
+        while fi < frames.len()
+            invariant fi >= 0
+        {
             let f = frames[fi]
             let nounwind = taut_verify_pure.EffectAnalyzer.fn_is_nounwind(effects, f.fn_name)
             discard m.apply_fn_frame_meta(f.fn_name, f.is_readonly, f.is_readnone, nounwind, f.digest)
             fi = d_inc(fi)
         }
-        Ok(m)
+        if m.ptr_bits == 32 || m.ptr_bits == 64 { return Ok(m) }
+        Err("invalid MIR ptr_bits")
     }
 
     /// Runs the Pure-Taut front-end (`comptime` expansion -> verifier gate -> typed MIR -> Perceus RC (`DEF-134`) -> KBC v1).
@@ -888,8 +898,11 @@ impl CompilerPipeline {
             return Err("empty input path")
         }
         var pkg_kbc_hits = 0; var pkg_kbc_misses = 0; var stage_unit_kbcs List[Bytes] = []
+        var stage_tpkg = TautPkgBuildPreload.empty()
+        var stage_tpkg_objs List[Text] = []
         var stage_ffi = FfiBuildAttrs.empty(); var stage_dep_end = 0; var mod_name = CompilerPipeline.module_name_from_path(in_path)
-        let simd_ext = CompilerPipeline.detect_kova_simd_ext(CompilerPipeline.find_kova_bin())
+        let kova_bin = CompilerPipeline.find_kova_bin()
+        let simd_ext = CompilerPipeline.detect_kova_simd_ext(kova_bin)
         // Memory-bounded fast path for hosted `--skip-verify --no-cache` builds without header/receipt/size-prune:
         // strictly drops `bp.source` + `AstArena` right after lowering and drops `MirModule` before writing `.kbc`.
         if opts.skip_verify && opts.no_cache && !opts.no_runtime
@@ -914,18 +927,23 @@ impl CompilerPipeline {
                 }
             }
             None => {
-                let bp = fallback_bp ?? CompilerPipeline.bundle_entry_path(in_path, opts.std_override, false)?
+                let bp = fallback_bp ?? CompilerPipeline.bundle_entry_path_with_opts(in_path, opts, false)?
                 stage_ffi = bp.ffi_attrs(); prof.mark("bundle_load")
                 if !bp.pkg_name.is_empty() { mod_name = bp.pkg_name.replace_all("-", "_") }
-                let out_kbc = if prof.enabled {
+                let tpkg = TautPkgStdManager.try_load_std_tautpkgs_for_build(
+                    bp.source, in_path, target, kova_bin, opts, work_dir
+                )
+                stage_tpkg = tpkg
+                stage_tpkg_objs = tpkg.std_obj_paths
+                let out_kbc = if prof.enabled && !tpkg.active {
                     CompilerPipeline.compile_source_to_kbc_profiled(
                         mod_name, bp.source, opts.strict_overflow, opts.max_z3_per_fn,
                         opts.skip_verify, target, is_lib_mode, opts.no_runtime, bp.embeds,
                         opts.opt_level.tag() != spec.OptLevel.OptO0.tag(), prof
                     )?
                 } else {
-                    CompilerPipeline.compile_bundled_to_kbc_cached(
-                        in_path, mod_name, bp, target, is_lib_mode, opts, simd_ext
+                    CompilerPipeline.compile_bundled_to_kbc_cached_with_tautpkg(
+                        in_path, mod_name, bp, target, is_lib_mode, opts, simd_ext, tpkg
                     )?
                 }
                 stage_dep_end = compute_bundled_dep_end_line(in_path, bp, out_kbc.expanded_src, opts.target_override)
@@ -964,12 +982,21 @@ impl CompilerPipeline {
             }
         }
         let exported_syms = CHeaderEmitter.collect_ffi_export_symbols(compiled.parsed.arena, compiled.parsed.program)
-        let (final_kbc, final_fn_count) = if (opts.opt_level.is_size_opt() || target.contains("wasm"))
+        let (pruned_kbc, pruned_fn_count) = if (opts.opt_level.is_size_opt() || target.contains("wasm"))
             && !opts.no_runtime {
             LibArtifactLinker.prune_kbc_for_size_opt(compiled.kbc, compiled.fn_count, is_lib_mode, exported_syms)
         } else {
             (compiled.kbc, compiled.fn_count)
         }
+        let (final_kbc, final_tpkg_objs) = if stage_unit_kbcs.len() == 0 && stage_tpkg.active
+            && !stage_tpkg.rt_abi_obj_path.is_empty() && !(opts.opt_level.is_size_opt() || target.contains("wasm")) {
+            let so = TautPkgStdManager.maybe_strip_rt_abi_from_user_kbc(pruned_kbc, stage_tpkg)
+            (so.kbc, so.obj_paths)
+        } else {
+            (pruned_kbc, stage_tpkg_objs)
+        }
+        let final_fn_count = pruned_fn_count
+        stage_tpkg_objs = final_tpkg_objs
         let kbc_sha = CompilerPipeline.sha256_hex_bytes(final_kbc)
         if !spec.sha256_hex_len_ok(kbc_sha.len()) { return Err("invalid SHA-256 digest length for .kbc") }
         let kbc_path = if !opts.emit_kbc_path.is_empty() { opts.emit_kbc_path } else { loader.PathUtil.join(work_dir, mod_name ++ ".kbc") }
@@ -983,6 +1010,7 @@ impl CompilerPipeline {
                 kbc_sha = kbc_sha, fn_count = final_fn_count, rc_plans = compiled.rc_plans, gate = compiled.gate,
                 check_stats = compiled.summary, cov_mode_label = cov_stamp.mode.label(),
                 pkg_kbc_hits = pkg_kbc_hits, pkg_kbc_misses = pkg_kbc_misses, unit_kbcs = stage_unit_kbcs,
+                tautpkg_obj_paths = stage_tpkg_objs,
                 exported_syms = exported_syms, hdr_src = hdr_src, rec_json = rec_json, ffi_attrs = stage_ffi
         })
     }
@@ -1149,15 +1177,23 @@ impl CompilerPipeline {
         }
 
         // Finalize native artifact (`LibExe`, `--lib shared`, `--lib static`, `--lib obj`, `--no-runtime`, `--zero-c-rt`)
-        let link_out = match LibArtifactLinker.finalize_artifact(
-            in_path,
-            obj_path,
-            out_bin,
-            target,
-            eff_opts,
-            stage.exported_syms,
-            work_dir
-        ) {
+        let link_res_raw = if stage.tautpkg_obj_paths.len() > 0 {
+            var all_objs List[Text] = []
+            var toi = 0
+            while toi < stage.tautpkg_obj_paths.len() {
+                all_objs.push(stage.tautpkg_obj_paths[toi])
+                toi = d_inc(toi)
+            }
+            all_objs.push(obj_path)
+            PkgObjCache.finalize_artifact_multi_obj(
+                in_path, all_objs, out_bin, target, eff_opts, stage.exported_syms, work_dir
+            )
+        } else {
+            LibArtifactLinker.finalize_artifact(
+                in_path, obj_path, out_bin, target, eff_opts, stage.exported_syms, work_dir
+            )
+        }
+        let link_out = match link_res_raw {
             Ok(o) => o
             Err(e) => {
                 if opts.emit_kbc_path.is_empty() { discard fs.remove_file(kbc_path) }

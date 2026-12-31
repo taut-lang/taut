@@ -263,6 +263,14 @@ pub record LoaderError {
     pub cycle   List[Text]
 }
 
+/// Pre-verified `std.*` module descriptor supplied from a binary `.tautpkg` archive so
+/// `ProjectLoader` skips reading & parsing `std/*/*.taut` source files completely.
+pub record PreloadedStdMod {
+    pub key      Text
+    pub dir_path Text
+    pub dep_keys List[Text]
+}
+
 impl LoaderError {
     pub pure fn make(code Text, kind LoaderErrKind, path Text, message Text) LoaderError {
         LoaderError {

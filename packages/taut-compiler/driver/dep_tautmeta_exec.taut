@@ -262,15 +262,11 @@ impl DepTautMetaCache {
 
     /// Loads a multi-package `taut.toml` project as per-package units (WITHOUT restricting generics/traits!)
     /// so every dependency package can be verified & cached independently via `.deptautmeta.json`.
-    fn load_pkg_units_for_verify(
-        pkg_dir Text,
-        entry_file Text,
-        std_override Text
-    ) Option[(Text, List[DepPkgUnit])]
+    fn load_pkg_units_for_verify(pkg_dir Text, entry_file Text, opts CompileOptions) Option[(Text, List[DepPkgUnit])]
         ensures match result { Some(_) => pkg_dir.len() > 0, None => true }
     {
         if pkg_dir.len() == 0 { return None }
-        let proj = loader.ProjectLoader.load_project(pkg_dir, std_override, false)
+        let proj = TautPkgStdManager.load_project_with_tautpkg(pkg_dir, opts, false)
         if !proj.is_ok() { return None }
         let entry_mod_key = proj.manifest.name.replace_all("-", "_")
         var inlined_mod_keys List[Text] = []
@@ -481,12 +477,10 @@ impl DepTautMetaCache {
     {
         if pdir.len() == 0 { return None }
         let cache_dir = VerifyFineCache.resolve_cache_dir(opts)
-        if opts.no_cache || cache_dir.is_empty() {
-            return None
-        }
-        let (entry_mod_key, all_units) = DepTautMetaCache.load_pkg_units_for_verify(
-            pdir, entry_file, opts.std_override
-        ) ?? return None
+        let has_disk_cache = !opts.no_cache && !cache_dir.is_empty()
+        let has_tautpkg = !opts.no_tautpkg && !TautPkgStdManager.resolve_tautpkg_dir(opts).is_empty()
+        if !has_disk_cache && !has_tautpkg { return None }
+        let (entry_mod_key, all_units) = DepTautMetaCache.load_pkg_units_for_verify(pdir, entry_file, opts) ?? return None
 
         var dep_units List[DepPkgUnit] = []
         var entry_unit_opt Option[DepPkgUnit] = None
@@ -558,9 +552,20 @@ impl DepTautMetaCache {
                 let dkey = DepTautMetaCache.dep_cache_key(
                     du.mod_key, tk, opts.strict_overflow, opts.max_z3_per_fn, src_sha, up_sha, emb_sha
                 )
-                let fp = loader.PathUtil.join(meta_dir, dkey ++ ".deptautmeta.json")
-                var hit_meta Option[DepPkgTautMeta] = None
-                if fs.is_file(fp) {
+                let fp = if has_disk_cache { loader.PathUtil.join(meta_dir, dkey ++ ".deptautmeta.json") } else { "" }
+                var hit_meta Option[DepPkgTautMeta] = if du.mod_key.starts_with("std.") && has_tautpkg {
+                    TautPkgStdManager.try_load_std_dep_meta(
+                        du.mod_key,
+                        dkey,
+                        tk,
+                        tdep.is_target_dependent,
+                        src_sha,
+                        up_sha,
+                        opts.std_override,
+                        opts
+                    )
+                } else { None }
+                if hit_meta.is_none() && has_disk_cache && fs.is_file(fp) {
                     match fs.read(fp) {
                         Ok(raw_m) => match DepTautMetaCache.parse_verified(raw_m, dkey, du.mod_key, tk, src_sha, up_sha) {
                             Some(dm) => {
@@ -572,6 +577,7 @@ impl DepTautMetaCache {
                         Err(_) => { corrupt_rejects = d_inc(corrupt_rejects) }
                     }
                 }
+                if hit_meta.is_none() && !has_disk_cache { return None }
                 match hit_meta {
                     Some(dm) => {
                         dep_hits = d_inc(dep_hits)
@@ -1181,7 +1187,9 @@ impl DepTautMetaCache {
     ) Option[PolicyFileCheckOutcome]
         ensures match result { Some(_) => path.len() > 0, None => true }
     {
-        if path.len() == 0 || opts.no_cache || opts.profile_slow_fns_enabled || !opts.profile_json_path.is_empty() {
+        let has_tpkg = !opts.no_tautpkg && !TautPkgStdManager.resolve_tautpkg_dir(opts).is_empty()
+        if path.len() == 0 || (opts.no_cache && !has_tpkg) || opts.profile_slow_fns_enabled
+            || !opts.profile_json_path.is_empty() {
             return None
         }
         let norm_p = loader.PathUtil.normalize(path)

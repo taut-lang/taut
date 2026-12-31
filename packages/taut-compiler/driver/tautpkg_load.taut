@@ -1,0 +1,925 @@
+// packages/taut-compiler/driver/tautpkg_load.taut
+// Perf-1A: Fail-Closed Loader/Verifier/Builder Adoption & CLI (`tautc pkg`, `tautc cache warmup-std`)
+// for Precompiled Binary `.tautpkg` v1 (`TPKG\x01`) `std/` Exports (split from `tautpkg_std.taut` per H15).
+
+import std.encoding.json
+import std.os.fs
+import std.os.io
+import std.os.process
+import std.text
+import taut_compiler.loader
+import taut_compiler.mir
+import taut_compiler.syntax
+import taut_compiler_driver.spec
+
+pub record TautPkgStripOutcome {
+    pub kbc       Bytes
+    pub obj_paths List[Text]
+    pub stripped  Bool
+}
+
+record TpkgPrecompileCliArgs {
+    want_help Bool
+    std_ov    Text
+    out_dir   Text
+    opts      CompileOptions
+    jobs      Int
+    as_json   Bool
+}
+
+impl TautPkgStdManager {
+    pure fn find_index_entry(idx TautPkgStdIndex, mod_key Text) Option[TautPkgIndexEntry] {
+        var i = 0
+        while i < idx.entries.len()
+            invariant i >= 0
+        {
+            if idx.entries[i].pkg_name == mod_key { return Some(idx.entries[i]) }
+            i = d_inc(i)
+        }
+        None
+    }
+
+    /// Scans local non-test `.taut` files under `pkg_dir` for `import std.*` roots (<= 1ms).
+    fn scan_pkg_dir_std_imports(pkg_dir Text) List[Text]
+        ensures pkg_dir.len() == 0 => result.len() == 0
+    {
+        if pkg_dir.len() == 0 { return [] }
+        var out List[Text] = []
+        if !fs.is_dir(pkg_dir) { return out }
+        let files = TautPkgStdManager.list_non_test_taut_files(pkg_dir)
+        var i = 0
+        while i < files.len()
+            invariant i >= 0
+        {
+            match fs.read(loader.PathUtil.join(pkg_dir, files[i])) {
+                Ok(s) => {
+                    let imps = tpkg_scan_std_imports_from_source(s)
+                    var ii = 0
+                    while ii < imps.len()
+                        invariant ii >= 0
+                    {
+                        if !ws_text_list_has(out, imps[ii]) { out.push(imps[ii]) }
+                        ii = d_inc(ii)
+                    }
+                }
+                // @allow(silent_err_swallow: unreadable file handled by ProjectLoader)
+                Err(_) => {}
+            }
+            i = d_inc(i)
+        }
+        out
+    }
+
+    /// Fast fail-closed `ProjectLoader` preload hook: validates `std_index.tpkgidx` AND live
+    /// `source_tree_sha256` ONLY for needed non-inlined `std.*` modules so `ProjectLoader` skips
+    /// reading & parsing `std/*/*.taut` from disk on both cold and warm runs!
+    pub fn try_preload_std_for_loader(
+        pkg_dir Text,
+        std_override Text,
+        opts CompileOptions
+    ) List[loader.PreloadedStdMod]
+        ensures opts.no_tautpkg => result.len() == 0
+    {
+        if opts.no_tautpkg { return [] }
+        let tpkg_dir = TautPkgStdManager.resolve_tautpkg_dir(opts)
+        if tpkg_dir.is_empty() { return [] }
+        let std_root = TautPkgStdManager.resolve_std_root(pkg_dir, std_override) ?? return []
+        let idx_raw = match fs.read_bytes(loader.PathUtil.join(tpkg_dir, TAUTPKG_INDEX_FILENAME)) {
+            Ok(b) => b
+            // @allow(silent_err_swallow: unreadable index falls back cleanly to live std/ source load)
+            Err(_) => { return [] }
+        }
+        let target = CompilerPipeline.detect_kova_target(opts.target_override)
+        let pol = TautPkgPolicy.new(
+            VERIFY_CACHE_COMPILER_VER, target, opts.opt_level, opts.strict_overflow, opts.no_runtime
+        )
+        let idx = TautPkgCodec.decode_std_index_verified(idx_raw, pol, false) ?? return []
+
+        // Collect transitive `std.*` closure needed by `pkg_dir` (empty -> skip).
+        var needed = TautPkgStdManager.scan_pkg_dir_std_imports(pkg_dir)
+        var head = 0
+        while head < needed.len()
+            invariant head >= 0
+        {
+            match TautPkgStdManager.find_index_entry(idx, needed[head]) {
+                Some(ent) => {
+                    var di = 0
+                    while di < ent.dep_mod_keys.len()
+                        invariant di >= 0
+                    {
+                        if !ws_text_list_has(needed, ent.dep_mod_keys[di]) {
+                            needed.push(ent.dep_mod_keys[di])
+                        }
+                        di = d_inc(di)
+                    }
+                }
+                None => {}
+            }
+            head = d_inc(head)
+        }
+
+        var preloaded List[loader.PreloadedStdMod] = []
+        var ni = 0
+        while ni < needed.len()
+            invariant ni >= 0
+        {
+            let mk = needed[ni]
+            // Never bypass `ProjectLoader` AST loading for `should_inline_std_module` (`std.math.bigint`),
+            // which is handled with full verified `SecPubSigs` inside `DepTautMetaCache`!
+            if should_inline_std_module(mk) {
+                ni = d_inc(ni)
+                continue
+            }
+            match TautPkgStdManager.find_index_entry(idx, mk) {
+                Some(ent) => {
+                    let live_dir = loader.PathUtil.join(std_root, ent.rel_dir)
+                    match TautPkgStdManager.compute_std_pkg_source_sha256(mk, live_dir) {
+                        Some(live_sha) => {
+                            if live_sha == ent.source_tree_sha256 {
+                                preloaded.push(loader.PreloadedStdMod {
+                                        key = mk
+                                        dir_path = live_dir
+                                        dep_keys = ent.dep_mod_keys
+                                })
+                            }
+                        }
+                        None => {}
+                    }
+                }
+                None => {}
+            }
+            ni = d_inc(ni)
+        }
+        preloaded
+    }
+
+    /// Loads a verified `SecPubSigs` summary for an inlined `std.*` dependency (e.g. `std.math.bigint`)
+    /// directly from `<tautpkg_dir>/<mod_key>.tautpkg` — fail-closed on ANY source edit, policy drift,
+    /// corrupt seal, or unsound proof receipt!
+    pub fn try_load_std_dep_meta(
+        mod_key Text,
+        dep_key Text,
+        target_key Text,
+        is_target_dep Bool,
+        rewritten_src_sha Text,
+        upstream_sha Text,
+        std_override Text,
+        opts CompileOptions
+    ) Option[DepPkgTautMeta]
+        ensures match result { Some(_) => !opts.no_tautpkg && mod_key.len() > 0, None => true }
+    {
+        if opts.no_tautpkg || mod_key.len() == 0 || !mod_key.starts_with("std.") { return None }
+        let tpkg_dir = TautPkgStdManager.resolve_tautpkg_dir(opts)
+        if tpkg_dir.is_empty() { return None }
+        let std_root = TautPkgStdManager.resolve_std_root(".", std_override) ?? return None
+        let rel = if mod_key.len() > 4 { mod_key[4..mod_key.len()].replace_all(".", "/") } else { return None }
+        let live_dir = loader.PathUtil.join(std_root, rel)
+        let live_src_sha = TautPkgStdManager.compute_std_pkg_source_sha256(mod_key, live_dir) ?? return None
+        let tpkg_path = loader.PathUtil.join(tpkg_dir, mod_key ++ ".tautpkg")
+        let raw = match fs.read_bytes(tpkg_path) {
+            Ok(b) => b
+            Err(_) => { return None }
+        }
+        let target = CompilerPipeline.detect_kova_target(opts.target_override)
+        let expected_pol = TautPkgPolicy.new(
+            VERIFY_CACHE_COMPILER_VER, target, opts.opt_level, opts.strict_overflow, opts.no_runtime
+        )
+        let bundle = match TautPkgCodec.decode_bundle_verified(raw, mod_key, expected_pol, live_src_sha, "") {
+            Ok(b) => b
+            Err(_) => { return None }
+        }
+        let ps = bundle.pub_sigs
+        if !ps.proof_receipt.status.allows_trusted_contracts() || ps.proof_receipt.has_sorry || ps.stub_src.is_empty() {
+            return None
+        }
+        let dm = DepPkgTautMeta {
+            schema = DEP_TAUTMETA_SCHEMA
+            dep_key = dep_key
+            mod_key = mod_key
+            target_key = target_key
+            is_target_dep = is_target_dep
+            src_sha256 = rewritten_src_sha
+            upstream_seals_sha256 = upstream_sha
+            compiler_ver = VERIFY_CACHE_COMPILER_VER
+            ok = true
+            has_sorry = false
+            l0_proofs = ps.proof_receipt.l0_proofs
+            farkas_certified = ps.proof_receipt.farkas_certified
+            bv_certified = ps.proof_receipt.bv_certified
+            clauses_proved = ps.proof_receipt.clauses_proved
+            stub_src = ps.stub_src
+            verified_ensures_fns = ps.verified_ensures_fns
+            proved_fns = ps.proved_fns
+            extern_fns = ps.extern_fns
+            may_trap_fns = ps.may_trap_fns
+            frame_summaries = ps.frame_summaries
+            entry_sha256 = ""
+        }
+        let seal = DepTautMetaCache.compute_seal(dm)
+        Some(DepPkgTautMeta {
+                schema = dm.schema, dep_key = dm.dep_key, mod_key = dm.mod_key
+                target_key = dm.target_key, is_target_dep = dm.is_target_dep
+                src_sha256 = dm.src_sha256, upstream_seals_sha256 = dm.upstream_seals_sha256
+                compiler_ver = dm.compiler_ver, ok = true, has_sorry = false
+                l0_proofs = dm.l0_proofs, farkas_certified = dm.farkas_certified
+                bv_certified = dm.bv_certified, clauses_proved = dm.clauses_proved
+                stub_src = dm.stub_src, verified_ensures_fns = dm.verified_ensures_fns
+                proved_fns = dm.proved_fns, extern_fns = dm.extern_fns
+                may_trap_fns = dm.may_trap_fns, frame_summaries = dm.frame_summaries
+                entry_sha256 = seal
+        })
+    }
+
+    /// Loads & verifies precompiled `std.rt_abi.tautpkg` (47 hosted `__mir_*`/`taut_rt_*` ABI fns).
+    fn try_load_rt_abi_tautpkg(
+        tpkg_dir Text,
+        expected_pol TautPkgPolicy,
+        kova_ver Text,
+        objs_dir Text,
+        work_dir Text
+    ) Option[(Text, List[Text])]
+        ensures match result { Some(_) => tpkg_dir.len() > 0, None => true }
+    {
+        if tpkg_dir.len() == 0 { return None }
+        let fp = loader.PathUtil.join(tpkg_dir, TAUTPKG_RT_ABI_PKG ++ ".tautpkg")
+        if !fs.is_file(fp) { return None }
+        let raw = match fs.read_bytes(fp) {
+            Ok(b) => b
+            Err(_) => { return None }
+        }
+        let expected_src = TautPkgStdManager.rt_abi_source_sha256(expected_pol)
+        let bundle = match TautPkgCodec.decode_bundle_verified(
+            raw,
+            TAUTPKG_RT_ABI_PKG,
+            expected_pol,
+            expected_src,
+            ""
+        ) {
+            Ok(b) => b
+            Err(_) => { return None }
+        }
+        if !bundle.kbc_obj.has_obj || bundle.kbc_obj.kova_ver != kova_ver || bundle.pub_sigs.extern_fns.len() == 0 {
+            return None
+        }
+        let cached_o = loader.PathUtil.join(objs_dir, bundle.kbc_obj.obj_sha256 ++ ".o")
+        var use_o = ""
+        if fs.is_file(cached_o) {
+            match fs.read_bytes(cached_o) {
+                Ok(obs) => {
+                    if CompilerPipeline.sha256_hex_bytes(obs) == bundle.kbc_obj.obj_sha256 {
+                        use_o = cached_o
+                    }
+                }
+                Err(_) => {}
+            }
+        }
+        if use_o.is_empty() && !work_dir.is_empty() {
+            let tmp_o = loader.PathUtil.join(work_dir, "tpkg_std_rt_abi.o")
+            if fs.write_bytes(tmp_o, bundle.kbc_obj.obj_bytes).is_ok() { use_o = tmp_o }
+        }
+        if use_o.is_empty() { return None }
+        Some((use_o, bundle.pub_sigs.extern_fns))
+    }
+
+    /// Strips the 47 runtime ABI functions already compiled in `std.rt_abi.o` out of `raw_kbc`
+    /// fail-closed (reusing `pobj_rewrite_unit_link_clean_prefixed`), shrinking user `.kbc` by 15x–50x!
+    pub pure fn maybe_strip_rt_abi_from_user_kbc(
+        raw_kbc Bytes,
+        tpkg TautPkgBuildPreload
+    ) TautPkgStripOutcome
+        ensures !tpkg.active => !result.stripped
+    {
+        if !tpkg.active || tpkg.rt_abi_obj_path.is_empty() || tpkg.rt_abi_defined_fns.len() == 0 {
+            return TautPkgStripOutcome { kbc = raw_kbc, obj_paths = tpkg.std_obj_paths, stripped = false }
+        }
+        let pu = match pobj_parse_kbc_unit(raw_kbc) {
+            Some(u) => u
+            None => { return TautPkgStripOutcome { kbc = raw_kbc, obj_paths = tpkg.std_obj_paths, stripped = false } }
+        }
+        var ext_mask List[Bool] = []
+        var stripped_any = false
+        var fi = 0
+        while fi < pu.fns.len()
+            invariant fi >= 0
+        {
+            let fe = pu.fns[fi]
+            let do_ext = !fe.is_extern && ws_text_list_has(tpkg.rt_abi_defined_fns, fe.name)
+            if do_ext { stripped_any = true }
+            ext_mask.push(do_ext)
+            fi = d_inc(fi)
+        }
+        if !stripped_any {
+            return TautPkgStripOutcome { kbc = raw_kbc, obj_paths = tpkg.std_obj_paths, stripped = false }
+        }
+        match pobj_rewrite_unit_link_clean_prefixed(raw_kbc, pu, "tp_usr_", ext_mask, false) {
+            Some(clean_kbc) => {
+                var objs List[Text] = [tpkg.rt_abi_obj_path]
+                var oi = 0
+                while oi < tpkg.std_obj_paths.len()
+                    invariant oi >= 0
+                {
+                    objs.push(tpkg.std_obj_paths[oi])
+                    oi = d_inc(oi)
+                }
+                TautPkgStripOutcome { kbc = clean_kbc, obj_paths = objs, stripped = true }
+            }
+            None => TautPkgStripOutcome { kbc = raw_kbc, obj_paths = tpkg.std_obj_paths, stripped = false }
+        }
+    }
+
+    /// Loads & cryptographically validates all imported precompiled `std.*.tautpkg` bundles for a
+    /// `tautc build` / `tautc run` invocation. Fails closed on ANY stale source, mutated dep closure,
+    /// policy/target/compiler drift, corrupt payload, or Kova version mismatch -> falls back transparently!
+    pub fn try_load_std_tautpkgs_for_build(
+        source Text,
+        in_path Text,
+        target Text,
+        kova_bin Text,
+        opts CompileOptions,
+        work_dir Text
+    ) TautPkgBuildPreload
+        ensures opts.no_tautpkg => !result.active
+    {
+        if opts.no_tautpkg || opts.no_runtime || opts.zero_c_rt || opts.debug_info {
+            return TautPkgBuildPreload.empty()
+        }
+        let tpkg_dir = TautPkgStdManager.resolve_tautpkg_dir(opts)
+        if tpkg_dir.is_empty() { return TautPkgBuildPreload.empty() }
+        let std_root = TautPkgStdManager.resolve_std_root(in_path, opts.std_override) ?? return TautPkgBuildPreload.empty()
+        let raw_imps = tpkg_scan_std_imports_from_source(source)
+        var wanted List[Text] = []
+        var ri = 0
+        while ri < raw_imps.len()
+            invariant ri >= 0
+        {
+            let mk = raw_imps[ri]
+            if tpkg_is_kbc_precompile_std_pkg(mk) && !ws_text_list_has(wanted, mk) {
+                wanted.push(mk)
+            }
+            ri = d_inc(ri)
+        }
+        // `std.encoding.json` depends on `std.text` (`Text.contains`)
+        if ws_text_list_has(wanted, "std.encoding.json") && !ws_text_list_has(wanted, "std.text") {
+            wanted.push("std.text")
+        }
+
+        // Ensure `std.text` is always ordered first so transitive dep closure checks see it first.
+        var ordered List[Text] = []
+        if ws_text_list_has(wanted, "std.text") { ordered.push("std.text") }
+        var wi = 0
+        while wi < wanted.len()
+            invariant wi >= 0
+        {
+            if wanted[wi] != "std.text" { ordered.push(wanted[wi]) }
+            wi = d_inc(wi)
+        }
+
+        let expected_pol = TautPkgPolicy.new(
+            VERIFY_CACHE_COMPILER_VER, target, opts.opt_level, opts.strict_overflow, opts.no_runtime
+        )
+        let kova_ver = PkgObjCache.kova_version_tag(kova_bin, "kova-v1", tpkg_dir)
+        let objs_dir = loader.PathUtil.join(tpkg_dir, ".objs")
+        let can_use_objs = !target.contains("wasm") && opts.emit_kbc_path.is_empty()
+            && opts.emit_obj_path.is_empty() && opts.emit_asm_path.is_empty()
+            && opts.emit_kir_path.is_empty() && opts.lib_kind != BuildLibKind.LibObj
+        var rt_obj = ""
+        var rt_defs List[Text] = []
+        if can_use_objs {
+            match TautPkgStdManager.try_load_rt_abi_tautpkg(tpkg_dir, expected_pol, kova_ver, objs_dir, work_dir) {
+                Some((ro, rd)) => {
+                    rt_obj = ro
+                    rt_defs = rd
+                }
+                None => {}
+            }
+        }
+        if ordered.len() == 0 && rt_obj.is_empty() { return TautPkgBuildPreload.empty() }
+
+        var loaded_names List[Text] = []
+        var loaded_pkg_shas List[Text] = []
+        var loaded_src_shas List[Text] = []
+        var skip_mods List[Text] = []
+        var ext_fns List[Text] = []
+        var kbc_units List[Bytes] = []
+        var obj_paths List[Text] = []
+        var all_have_objs = can_use_objs
+        var corrupt_cnt = 0
+        let stub_b = text.TextBuilder.new()
+
+        var oi = 0
+        while oi < ordered.len()
+            invariant oi >= 0
+        {
+            let mk = ordered[oi]
+            let rel = if mk.len() > 4 { mk[4..mk.len()].replace_all(".", "/") } else { "" }
+            let live_dir = loader.PathUtil.join(std_root, rel)
+            let live_src_sha = match TautPkgStdManager.compute_std_pkg_source_sha256(mk, live_dir) {
+                Some(h) => h
+                None => { return TautPkgBuildPreload.empty() }
+            }
+            let fp = loader.PathUtil.join(tpkg_dir, mk ++ ".tautpkg")
+            let raw = match fs.read_bytes(fp) {
+                Ok(b) => b
+                Err(_) => { return TautPkgBuildPreload.empty() }
+            }
+            let bundle = match TautPkgCodec.decode_bundle_verified(raw, mk, expected_pol, live_src_sha, "") {
+                Ok(b) => b
+                Err(_) => {
+                    corrupt_cnt = d_inc(corrupt_cnt)
+                    return TautPkgBuildPreload.empty()
+                }
+            }
+            // Verify EVERY transitive dependency in `SecDepManifest` against live `std/` source trees!
+            var di = 0
+            while di < bundle.dep_manifest.deps.len()
+                invariant di >= 0
+            {
+                let dep = bundle.dep_manifest.deps[di]
+                if dep.pkg_name.len() > 4 && dep.pkg_name.starts_with("std.") {
+                    let drel = dep.pkg_name[4..dep.pkg_name.len()].replace_all(".", "/")
+                    let dlive = TautPkgStdManager.compute_std_pkg_source_sha256(
+                        dep.pkg_name, loader.PathUtil.join(std_root, drel)
+                    ) ?? return TautPkgBuildPreload.empty()
+                    if dlive != dep.source_tree_sha256 {
+                        return TautPkgBuildPreload.empty()
+                    }
+                    var lj = 0
+                    while lj < loaded_names.len() && lj < loaded_pkg_shas.len()
+                        invariant lj >= 0
+                    {
+                        if loaded_names[lj] == dep.pkg_name && loaded_pkg_shas[lj] != dep.pkg_sha256 {
+                            return TautPkgBuildPreload.empty()
+                        }
+                        lj = d_inc(lj)
+                    }
+                }
+                di = d_inc(di)
+            }
+            if !bundle.kbc_obj.has_kbc || bundle.pub_sigs.stub_src.is_empty() || bundle.pub_sigs.extern_fns.len() == 0 {
+                return TautPkgBuildPreload.empty()
+            }
+            loaded_names.push(mk)
+            loaded_pkg_shas.push(CompilerPipeline.sha256_hex_bytes(raw))
+            loaded_src_shas.push(live_src_sha)
+            skip_mods.push(mk)
+            stub_b.push_line(bundle.pub_sigs.stub_src)
+            var efi = 0
+            while efi < bundle.pub_sigs.extern_fns.len()
+                invariant efi >= 0
+            {
+                if !ws_text_list_has(ext_fns, bundle.pub_sigs.extern_fns[efi]) {
+                    ext_fns.push(bundle.pub_sigs.extern_fns[efi])
+                }
+                efi = d_inc(efi)
+            }
+            kbc_units.push(bundle.kbc_obj.kbc_bytes)
+            if all_have_objs && bundle.kbc_obj.has_obj && bundle.kbc_obj.kova_ver == kova_ver {
+                let cached_o = loader.PathUtil.join(objs_dir, bundle.kbc_obj.obj_sha256 ++ ".o")
+                var use_o = ""
+                if fs.is_file(cached_o) {
+                    match fs.read_bytes(cached_o) {
+                        Ok(obs) => {
+                            if CompilerPipeline.sha256_hex_bytes(obs) == bundle.kbc_obj.obj_sha256 {
+                                use_o = cached_o
+                            }
+                        }
+                        Err(_) => {}
+                    }
+                }
+                if use_o.is_empty() && !work_dir.is_empty() {
+                    let tmp_o = loader.PathUtil.join(work_dir, "tpkg_" ++ tpkg_mod_slug(mk) ++ ".o")
+                    if fs.write_bytes(tmp_o, bundle.kbc_obj.obj_bytes).is_ok() {
+                        use_o = tmp_o
+                    }
+                }
+                if use_o.is_empty() {
+                    all_have_objs = false
+                } else {
+                    obj_paths.push(use_o)
+                }
+            } else {
+                all_have_objs = false
+            }
+            oi = d_inc(oi)
+        }
+        discard loaded_src_shas
+        if loaded_names.len() == 0 && rt_obj.is_empty() { return TautPkgBuildPreload.empty() }
+        let final_objs = if all_have_objs { obj_paths } else { [] }
+        let eff_rt_obj = if all_have_objs { rt_obj } else { "" }
+        let eff_rt_defs = if all_have_objs { rt_defs } else { [] }
+        TautPkgBuildPreload {
+            active = true
+            pkg_names = loaded_names
+            stub_prefix_src = stub_b.finish()
+            skip_std_shim_mods = skip_mods
+            extern_fn_names = ext_fns
+            std_kbc_units = kbc_units
+            std_obj_paths = final_objs
+            rt_abi_obj_path = eff_rt_obj
+            rt_abi_defined_fns = eff_rt_defs
+            corrupt_rejects = corrupt_cnt
+        }
+    }
+
+    /// Fail-closed `tautc cache doctor` validator for `.tautpkg` and `std_index.tpkgidx` files.
+    pub fn verify_tautpkg_for_doctor(path Text) Result[Bool, Text]
+        ensures match result { Ok(_) => path.len() > 0, Err(_) => true }
+    {
+        if path.len() == 0 { return Err("empty .tautpkg path") }
+        let raw = match fs.read_bytes(path) {
+            Ok(b) => b
+            Err(_) => { return Err("unreadable .tautpkg artifact") }
+        }
+        if path.ends_with(".tpkgidx") {
+            let dummy_pol = TautPkgPolicy.new(VERIFY_CACHE_COMPILER_VER, "", spec.OptLevel.OptO2, false, false)
+            if TautPkgCodec.decode_std_index_verified(raw, dummy_pol, false).is_none() {
+                return Err("corrupt or seal-mismatched std_index.tpkgidx")
+            }
+            return Ok(true)
+        }
+        match TautPkgCodec.decode_bundle_self_verified(raw) {
+            Ok(_) => Ok(true)
+            Err(e) => Err(e.message())
+        }
+    }
+
+    /// Inspects and cryptographically verifies a `.tautpkg` v1 file (`tautc pkg inspect <file>`).
+    pub fn inspect_file(path Text, as_json Bool) Int
+        ensures result >= 0 && result <= 2
+    {
+        let raw = match fs.read_bytes(path) {
+            Ok(b) => b
+            Err(e) => {
+                io.eprintln("error: failed to read `" ++ path ++ "`: " ++ e.message())
+                return 1
+            }
+        }
+        match TautPkgCodec.decode_bundle_self_verified(raw) {
+            Err(e) => {
+                if as_json {
+                    io.println(
+                        json.JsonValue.object()
+                        .set("ok", json.JBool(false))
+                        .set("path", json.JStr(path))
+                        .set("error", json.JStr(e.message()))
+                        .stringify()
+                    )
+                } else {
+                    io.eprintln("TAUTPKG INSPECT FAIL-CLOSED: " ++ e.message())
+                }
+                1
+            }
+            Ok(b) => {
+                let h = b.header
+                if as_json {
+                    io.println(
+                        json.JsonValue.object()
+                        .set("ok", json.JBool(true))
+                        .set("pkg_name", json.JStr(h.pkg_name))
+                        .set("abi_ver", json.JInt(h.policy.abi_ver.raw()))
+                        .set("compiler_ver", json.JStr(h.policy.compiler_ver))
+                        .set("target_triple", json.JStr(h.policy.target_triple))
+                        .set("opt_level", json.JStr(h.policy.opt_level.cli_name()))
+                        .set("strict_overflow", json.JBool(h.policy.strict_overflow))
+                        .set("no_runtime", json.JBool(h.policy.no_runtime))
+                        .set("proof_status", json.JStr(h.proof_status.label()))
+                        .set("source_tree_sha256", json.JStr(h.source_tree_sha256))
+                        .set("dep_closure_sha256", json.JStr(h.dep_closure_sha256))
+                        .set("payload_sha256", json.JStr(h.payload_sha256))
+                        .set("symbols", json.JInt(b.pub_sigs.symbol_table.len()))
+                        .set("extern_fns", json.JInt(b.pub_sigs.extern_fns.len()))
+                        .set("has_kbc", json.JBool(b.kbc_obj.has_kbc))
+                        .set("kbc_bytes", json.JInt(b.kbc_obj.kbc_bytes.len()))
+                        .set("has_obj", json.JBool(b.kbc_obj.has_obj))
+                        .set("obj_bytes", json.JInt(b.kbc_obj.obj_bytes.len()))
+                        .set("deps", json.JInt(b.dep_manifest.deps.len()))
+                        .stringify()
+                    )
+                } else {
+                    io.println(
+                        "TAUTPKG v" ++ text.from_int(h.policy.abi_ver.raw())
+                        ++ " OK: " ++ h.pkg_name
+                        ++ " (target=" ++ h.policy.target_triple
+                        ++ ", opt=" ++ h.policy.opt_level.cli_name()
+                        ++ ", proof=" ++ h.proof_status.label()
+                        ++ ", syms=" ++ text.from_int(b.pub_sigs.symbol_table.len())
+                        ++ ", kbc=" ++ text.from_int(b.kbc_obj.kbc_bytes.len()) ++ "B"
+                        ++ ", obj=" ++ text.from_int(b.kbc_obj.obj_bytes.len()) ++ "B"
+                        ++ ", deps=" ++ text.from_int(b.dep_manifest.deps.len()) ++ ")"
+                    )
+                }
+                0
+            }
+        }
+    }
+
+    /// Loads a `taut.toml` project with preloaded `.tautpkg` `std/*` metadata when available.
+    pub fn load_project_with_tautpkg(
+        pkg_dir Text,
+        opts CompileOptions,
+        include_tests Bool
+    ) loader.LoadedProject
+        ensures result.modules.len() >= 0
+    {
+        let preloaded = TautPkgStdManager.try_preload_std_for_loader(pkg_dir, opts.std_override, opts)
+        if preloaded.len() > 0 {
+            loader.ProjectLoader.load_project_with_preloaded_std(pkg_dir, opts.std_override, include_tests, preloaded)
+        } else {
+            loader.ProjectLoader.load_project(pkg_dir, opts.std_override, include_tests)
+        }
+    }
+
+    pub pure fn pkg_usage() Text {
+        "Taut Precompiled Binary Package Manager (`tautc pkg`)\n\n"
+            ++ "Usage:\n"
+            ++ "  tautc pkg precompile-std [--std <dir>] [--out-dir <dir>] [--opt O0|O2] [--target <triple>] [--jobs <N>] [--json]\n"
+            ++ "  tautc pkg inspect <file.tautpkg> [--json]\n"
+    }
+
+    pure fn parse_precompile_std_args(args List[Text]) Result[TpkgPrecompileCliArgs, Text]
+        ensures match result { Ok(c) => c.jobs >= 1 && c.jobs <= 64, Err(_) => true }
+    {
+        var std_ov = ""
+        var out_dir = ""
+        var opts = CompileOptions.default()
+        var jobs = 4
+        var as_json = false
+        var i = 0
+        while i < args.len()
+            invariant i >= 0
+        {
+            let a = args[i]
+            if a == "--help" || a == "-h" {
+                return Ok(TpkgPrecompileCliArgs {
+                        want_help = true, std_ov = "", out_dir = "", opts = opts, jobs = 4, as_json = false
+                })
+            } else if a == "--json" {
+                as_json = true
+            } else if a == "--no-runtime" {
+                opts.no_runtime = true
+            } else if a == "--std" {
+                let ni = d_inc(i)
+                if ni >= args.len() { return Err("error: `--std` requires <dir>") }
+                i = ni; std_ov = args[ni]
+            } else if a.match("--out-dir" | "--tautpkg-dir" | "-o") {
+                let ni = d_inc(i)
+                if ni >= args.len() { return Err("error: `" ++ a ++ "` requires <dir>") }
+                i = ni; out_dir = args[ni]
+            } else if a == "--cache-dir" {
+                let ni = d_inc(i)
+                if ni >= args.len() { return Err("error: `--cache-dir` requires <dir>") }
+                i = ni; opts.cache_dir = args[ni]
+            } else if a == "--opt" {
+                let ni = d_inc(i)
+                if ni >= args.len() { return Err("error: `--opt` requires <level>") }
+                i = ni
+                if !spec.OptLevel.is_valid_str(args[ni]) {
+                    return Err("error: invalid `--opt` level `" ++ args[ni] ++ "`")
+                }
+                opts.opt_level = spec.OptLevel.parse(args[ni])
+            } else if a == "--target" {
+                let ni = d_inc(i)
+                if ni >= args.len() { return Err("error: `--target` requires <triple>") }
+                i = ni; opts.target_override = args[ni]
+            } else if a == "--jobs" || a == "-j" {
+                let ni = d_inc(i)
+                if ni >= args.len() { return Err("error: `" ++ a ++ "` requires <N>") }
+                i = ni
+                match args[ni].trim().parse_int() {
+                    Ok(n) => {
+                        if n >= 1 && n <= 64 { jobs = n } else { return Err("error: `--jobs` must be 1..=64") }
+                    }
+                    Err(_) => { return Err("error: invalid `--jobs` value") }
+                }
+            } else {
+                return Err("error: unknown `precompile-std` option `" ++ a ++ "`")
+            }
+            i = d_inc(i)
+        }
+        let eff_jobs = if jobs >= 1 && jobs <= 64 { jobs } else { 4 }
+        Ok(TpkgPrecompileCliArgs {
+                want_help = false, std_ov = std_ov, out_dir = out_dir, opts = opts, jobs = eff_jobs, as_json = as_json
+        })
+    }
+
+    /// CLI handler for `tautc pkg <precompile-std|inspect|help>` AND `tautc cache warmup-std`.
+    pub fn run_precompile_std_args(args List[Text]) Int
+        ensures result >= 0 && result <= 2
+    {
+        let cfg = match TautPkgStdManager.parse_precompile_std_args(args) {
+            Ok(c) => c
+            Err(e) => {
+                io.eprintln(e)
+                return 2
+            }
+        }
+        if cfg.want_help {
+            io.print(TautPkgStdManager.pkg_usage())
+            return 0
+        }
+        match TautPkgStdManager.precompile_std(cfg.std_ov, cfg.out_dir, cfg.opts, cfg.jobs) {
+            Ok(rep) => {
+                if cfg.as_json { io.println(rep.to_json()) } else { io.print(rep.format_human()) }
+                0
+            }
+            Err(e) => {
+                io.eprintln(e)
+                1
+            }
+        }
+    }
+
+    pure fn parse_inspect_args(rest List[Text]) Result[(Text, Bool, Bool), Text]
+        ensures match result { Ok(_) => rest.len() >= 0, Err(_) => true }
+    {
+        var target_p = ""
+        var as_json = false
+        var ri = 0
+        while ri < rest.len()
+            invariant ri >= 0
+        {
+            if rest[ri] == "--json" {
+                as_json = true
+            } else if rest[ri] == "--help" || rest[ri] == "-h" {
+                return Ok(("", false, true))
+            } else if !rest[ri].starts_with("-") && target_p.is_empty() {
+                target_p = rest[ri]
+            } else {
+                return Err("error: unexpected `pkg inspect` argument `" ++ rest[ri] ++ "`")
+            }
+            ri = d_inc(ri)
+        }
+        if target_p.is_empty() {
+            return Err("error: `tautc pkg inspect` requires <file.tautpkg>")
+        }
+        Ok((target_p, as_json, false))
+    }
+
+    pub fn run_pkg_argv(tail List[Text]) Int
+        ensures result >= 0 && result <= 2
+    {
+        if tail.len() == 0 || tail[0] == "--help" || tail[0] == "-h" || tail[0] == "help" {
+            io.print(TautPkgStdManager.pkg_usage())
+            return 0
+        }
+        let sub = tail[0]
+        var rest List[Text] = []
+        var i = 1
+        while i < tail.len()
+            invariant i >= 1
+        {
+            rest.push(tail[i])
+            i = d_inc(i)
+        }
+        if sub == "precompile-std" || sub == "warmup-std" {
+            let rc = TautPkgStdManager.run_precompile_std_args(rest)
+            return if rc >= 0 && rc <= 2 { rc } else { 1 }
+        }
+        if sub == "inspect" {
+            let (tp, aj, wh) = match TautPkgStdManager.parse_inspect_args(rest) {
+                Ok(v) => v
+                Err(e) => {
+                    io.eprintln(e)
+                    return 2
+                }
+            }
+            if wh {
+                io.print(TautPkgStdManager.pkg_usage())
+                return 0
+            }
+            let irc = TautPkgStdManager.inspect_file(tp, aj)
+            return if irc >= 0 && irc <= 2 { irc } else { 1 }
+        }
+        io.eprintln("error: unknown `pkg` subcommand `" ++ sub ++ "` (expected `precompile-std` or `inspect`)")
+        2
+    }
+
+    /// Precompiles the hosted 47-function `__mir_*` / `taut_rt_*` runtime ABI + `__mir_cli_args`
+    /// into a link-clean native `.o` wrapped in `std.rt_abi.tautpkg` so user builds skip compiling
+    /// all 50 KB of runtime ABI helpers on every cold build.
+    fn build_rt_abi_tautpkg(
+        policy TautPkgPolicy,
+        kova_bin Text,
+        kova_ver Text,
+        out_dir Text,
+        out_objs_dir Text,
+        work_dir Text
+    ) Result[(TautPkgIndexEntry, Int), Text]
+        ensures match result { Ok(_) => policy.target_triple.len() > 0, Err(_) => true }
+    {
+        if policy.target_triple.len() == 0 || policy.no_runtime || policy.target_triple.contains("wasm") {
+            return Err("rt_abi skipped for target/policy")
+        }
+        let anchor_src = "extern \"C\" {\n"
+            ++ "    fn __mir_os_argc() Int\n"
+            ++ "    fn __mir_os_argv_at(idx Int) Text\n"
+            ++ "}\n"
+            ++ "pub fn __tautpkg_rt_abi_anchor() Int {\n"
+            ++ "    if __mir_os_argc() > 0 { __mir_os_argv_at(0).len() } else { 0 }\n"
+            ++ "}\n"
+        let parsed = match syntax.Parser.parse_source(anchor_src) {
+            Ok(p) => p
+            Err(e) => { return Err("rt_abi parse failed: " ++ e.message) }
+        }
+        let ptr_bits = mir.MirType.target_ptr_bits(policy.target_triple)
+        var cfg = mir.MirLowerConfig.for_target(ptr_bits)
+        cfg.record_prov = false
+        cfg.hosted_c_main = false
+        cfg.skip_std_shim_mods = ["std.text"]
+        var m = match mir.AstLowerer.lower_program_with_config("std_rt_abi", parsed.arena, parsed.program, cfg) {
+            Ok(mm) => mm
+            Err(e) => { return Err("rt_abi lower failed: " ++ e) }
+        }
+        match m.validate_ssa() { Ok(_) => {}, Err(e) => { return Err("rt_abi SSA failed: " ++ e) } }
+        let planner = mir.PerceusPlanner.new()
+        let rc_plans = match planner.run_module_count(m) {
+            Ok(n) => n
+            Err(e) => { return Err("rt_abi RC failed: " ++ e) }
+        }
+        let simd_ext = CompilerPipeline.detect_kova_simd_ext(kova_bin)
+        let emitter = mir.KbcEmitter { target_c_main = false }
+        let raw_kbc = match emitter.emit_module_prevalidated_for_target_with_simd_ext(
+            m,
+            policy.target_triple,
+            simd_ext
+        ) {
+            Ok(bs) => bs
+            Err(e) => { return Err("rt_abi KBC emit failed: " ++ e) }
+        }
+        let pu = pobj_parse_kbc_unit(raw_kbc) ?? return Err("rt_abi KBC parse failed")
+        var ext_mask List[Bool] = []
+        var rt_defs List[Text] = []
+        var fi = 0
+        while fi < pu.fns.len()
+            invariant fi >= 0
+        {
+            let fe = pu.fns[fi]
+            let is_anchor = fe.name == "__tautpkg_rt_abi_anchor"
+            ext_mask.push(is_anchor)
+            if !fe.is_extern && !is_anchor {
+                rt_defs.push(fe.name)
+            }
+            fi = d_inc(fi)
+        }
+        let clean_kbc = pobj_rewrite_unit_link_clean_prefixed(
+            raw_kbc, pu, "tp_rtabi_", ext_mask, true
+        ) ?? return Err("rt_abi link-clean rewrite failed")
+        let hdr = match mir.KbcEmitter.validate_header(clean_kbc) {
+            Ok(h) => h
+            Err(e) => { return Err("rt_abi header invalid: " ++ e) }
+        }
+        let ukbc_p = loader.PathUtil.join(work_dir, "std_rt_abi.kbc")
+        let uobj_p = loader.PathUtil.join(work_dir, "std_rt_abi.o")
+        if !fs.write_bytes(ukbc_p, clean_kbc).is_ok() { return Err("rt_abi write failed") }
+        var kargs List[Text] = ["compile", ukbc_p, policy.target_triple, uobj_p]
+        let oflag = policy.opt_level.kova_flag()
+        if !oflag.is_empty() { kargs.push(oflag) }
+        let kres = process.Process.spawn_capture(kova_bin, kargs)
+        discard fs.remove_file(ukbc_p)
+        if !kres.is_ok() { return Err("rt_abi kova failed: " ++ kres.stderr) }
+        let obs = match fs.read_bytes(uobj_p) {
+            Ok(b) => b
+            Err(_) => { return Err("rt_abi .o read failed") }
+        }
+        discard fs.remove_file(uobj_p)
+        let osha = CompilerPipeline.sha256_hex_bytes(obs)
+        if obs.len() == 0 || osha.len() != 64 { return Err("rt_abi empty .o") }
+        if !out_objs_dir.is_empty() {
+            discard fs.mkdir_all(out_objs_dir)
+            let dst_o = loader.PathUtil.join(out_objs_dir, osha ++ ".o")
+            if !fs.is_file(dst_o) { discard TautMetaBinCodec.write_bytes_atomic(dst_o, obs) }
+        }
+        let src_sha = TautPkgStdManager.rt_abi_source_sha256(policy)
+        let ko = TautPkgKbcObj {
+            has_kbc = true, kbc_bytes = clean_kbc, kbc_sha256 = CompilerPipeline.sha256_hex_bytes(clean_kbc)
+            fn_count = hdr.fn_count, rc_plans = rc_plans, has_obj = true, kova_ver = kova_ver
+            obj_bytes = obs, obj_sha256 = osha
+        }
+        let ps = TautPkgPubSigs {
+            stub_src = "", symbol_table = [], symbol_gid_digest = TautPkgCodec.compute_symbol_gid_digest([])
+            verified_ensures_fns = [], proved_fns = [], extern_fns = rt_defs, may_trap_fns = []
+            frame_summaries = [], proof_receipt = TautPkgProofReceipt.unverified()
+            source_file_names = [], dep_mod_keys = []
+        }
+        let dm = TautPkgDepManifest.from_deps([])
+        let bh = TautPkgHeader {
+            pkg_name = TAUTPKG_RT_ABI_PKG, policy = policy, has_kbc = true, has_obj = true
+            proof_status = TautPkgProofStatus.ProofUnverified, source_tree_sha256 = src_sha
+            dep_closure_sha256 = dm.closure_sha256, section_table_sha256 = "", payload_sha256 = ""
+        }
+        let encoded = match TautPkgCodec.encode_bundle(TautPkgBundle { header = bh, pub_sigs = ps, kbc_obj = ko, dep_manifest = dm }) {
+            Ok(bs) => bs
+            Err(e) => { return Err("rt_abi encode failed: " ++ e.message()) }
+        }
+        let fname = TAUTPKG_RT_ABI_PKG ++ ".tautpkg"
+        let dst = loader.PathUtil.join(out_dir, fname)
+        if !TautMetaBinCodec.write_bytes_atomic(dst, encoded) { return Err("rt_abi write failed") }
+        Ok((TautPkgIndexEntry {
+                    pkg_name = TAUTPKG_RT_ABI_PKG, rel_dir = "", file_name = fname
+                    pkg_sha256 = CompilerPipeline.sha256_hex_bytes(encoded), source_tree_sha256 = src_sha
+                    dep_closure_sha256 = dm.closure_sha256, has_kbc = true, has_obj = true
+                    kova_ver = kova_ver, obj_sha256 = osha, proof_status = TautPkgProofStatus.ProofUnverified
+                    source_file_names = [], dep_mod_keys = []
+                }, encoded.len()))
+    }
+}

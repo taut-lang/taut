@@ -77,7 +77,7 @@ impl DriverCliParser {
             | "--lib" | "--soname" | "--install-name" | "--std" | "--peer-compiler"
             | "--s2-compiler" | "--target" | "--max-z3-per-fn"
             | "--verify-timeout" | "--slow-fn-ms" | "--z3-rlimit" | "--z3-jobs" | "--max-jobs"
-            | "--verify-jobs" | "--jobs" | "--pbt-seed" | "--profile-json" | "--cache-dir" | "--store-dir" | "--fast-noop"
+            | "--verify-jobs" | "--jobs" | "--pbt-seed" | "--profile-json" | "--cache-dir" | "--store-dir" | "--tautpkg-dir" | "--fast-noop"
             | "--profile-slow-fns" | "--show-goals" | "--proof-goals" | "--dep-cert-out"
             | "--mc-jit"
         )
@@ -330,6 +330,8 @@ impl DriverCliParser {
             }
         } else if key == "--store-dir" {
             opts.store_dir = val
+        } else if key == "--tautpkg-dir" {
+            opts.tautpkg_dir = val
         } else if key == "--fast-noop" {
             let nm = NoopMode.parse_env(val)?
             opts.fast_noop = Some(nm)
@@ -491,6 +493,10 @@ impl DriverCliParser {
                 opts.force_test = true
             } else if a == "--no-cache" {
                 opts.no_cache = true
+            } else if a == "--no-tautpkg" {
+                opts.no_tautpkg = true
+            } else if a == "--tautpkg" {
+                opts.no_tautpkg = false
             } else if a == "--daemon" {
                 opts.use_daemon = true
             } else if a == "--mc-jit" {

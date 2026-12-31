@@ -85,6 +85,7 @@ import "../../mir/lower_call_bind.taut"
 import "../../mir/lower_containers.taut"
 import "../../mir/lower_gpu_graph.taut"
 import "../../mir/lower_import_qual.taut"
+import "../../mir/lower_std_extra_shims.taut"
 import "../../mir/lower_std_shims.taut"
 import "../../mir/lower_expr.taut"
 import "../../mir/lower_fstr.taut"
@@ -217,6 +218,7 @@ import "../../loader/policy.taut"
 import "../spec/ddc_spec.taut"
 import "../build_store_model.taut"
 import "../types.taut"
+import "../tautpkg_model.taut"
 
 /// Standalone `Bytes` little-endian word-load shim for self-hosted Stage-2 execution
 /// (mirrors `std.collections.Bytes.{read_u64_le, read_u32_le}` without pulling full `std.collections`).
@@ -583,8 +585,14 @@ pub fn main() Int {
         embed_blobs = []
         prune_roots = []
         extern_fn_names = []
+        skip_std_shim_mods = []
+        precompiled_std_stub_src = ""
         fn_escape_hints = m_escs
         hosted_c_main = true
+    }
+    if !TautPkgModelSelfTest.verify() {
+        println("SELFHOST_COMPILER_FAIL: tautpkg_model")
+        return 19
     }
     var m = match AstLowerer.lower_program_with_config("stage2_demo", parsed.arena, parsed.program, m_cfg) {
         Ok(mm) => mm

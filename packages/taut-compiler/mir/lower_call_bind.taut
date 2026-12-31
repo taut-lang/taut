@@ -36,6 +36,8 @@ impl MirLowerConfig {
             embed_blobs = []
             prune_roots = []
             extern_fn_names = []
+            skip_std_shim_mods = []
+            precompiled_std_stub_src = ""
             fn_escape_hints = []
             hosted_c_main = true
         }
@@ -56,6 +58,8 @@ impl MirLowerConfig {
                 embed_blobs = []
                 prune_roots = []
                 extern_fn_names = []
+                skip_std_shim_mods = []
+                precompiled_std_stub_src = ""
                 fn_escape_hints = []
                 hosted_c_main = true
             }
@@ -71,6 +75,8 @@ impl MirLowerConfig {
             embed_blobs = []
             prune_roots = []
             extern_fn_names = []
+            skip_std_shim_mods = []
+            precompiled_std_stub_src = ""
             fn_escape_hints = []
             hosted_c_main = true
         }

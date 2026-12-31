@@ -336,6 +336,8 @@ impl CacheStore {
             "pkg-kbc"
         } else if rel_top.match("test-v1" | "tautc-test-v1" | "test-results") {
             "test"
+        } else if rel_top.match("tautpkg" | "std-tautpkg") {
+            "tautpkg"
         } else {
             "other"
         }
@@ -956,6 +958,7 @@ impl CacheCmd {
         b.push_line("  tautc cache doctor [--fix|--quarantine] [--json] [--cache-dir <dir>] [--store-dir <dir>]")
         b.push_line("  tautc cache gc [--max-mb <N>] [--json] [--cache-dir <dir>] [--store-dir <dir>]")
         b.push_line("  tautc cache limit <MB> [--json] [--cache-dir <dir>] [--store-dir <dir>]")
+        b.push_line("  tautc cache warmup-std [--std <dir>] [--out-dir <dir>] [--opt O0|O2] [--target <triple>] [--jobs <N>] [--json]")
         b.push_line("  tautc cache clear [--json] [--cache-dir <dir>] [--store-dir <dir>]")
         b.push_line("  tautc cache --help")
         b.finish()
@@ -1094,6 +1097,18 @@ impl CacheCmd {
     pub fn run_argv(tail List[Text]) Int
         ensures result >= 0 && result <= 2
     {
+        if tail.len() > 0 && tail[0] == "warmup-std" {
+            var wargs List[Text] = []
+            var wi = 1
+            while wi < tail.len()
+                invariant wi >= 1
+            {
+                wargs.push(tail[wi])
+                wi = d_inc(wi)
+            }
+            let wrc = TautPkgStdManager.run_precompile_std_args(wargs)
+            return if wrc >= 0 && wrc <= 2 { wrc } else { 1 }
+        }
         let cfg = match CacheCmd.parse_args(tail) {
             Ok(c) => c
             Err(e) => {

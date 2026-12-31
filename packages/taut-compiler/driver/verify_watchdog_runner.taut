@@ -684,10 +684,16 @@ impl CowStore {
         if path.ends_with(".tautmeta.bin") || path.ends_with(".tautfn.bin") {
             let b_ok = VerifyFineCache.verify_bin_artifact_for_doctor(path)?; return Ok(b_ok)
         }
+        if path.ends_with(".tautpkg") || path.ends_with(".tpkgidx") {
+            let t_ok = TautPkgStdManager.verify_tautpkg_for_doctor(path)?; return Ok(t_ok)
+        }
         if path.ends_with(".objmeta") {
             let o_ok = PkgObjCache.verify_objmeta_for_doctor(path)?; return Ok(o_ok)
         }
         if path.ends_with(".o") {
+            if path.contains("/tautpkg/.objs/") {
+                return Ok(true)
+            }
             let base_o = path.strip_suffix(".o") ?? path
             if !fs.is_file(base_o ++ ".objmeta.json") && !fs.is_file(base_o ++ ".objmeta") {
                 return Err("orphaned .o missing companion .objmeta.json/.objmeta")
@@ -897,116 +903,10 @@ impl CompilerPipeline {
         if in_path.len() == 0 || mod_name.len() == 0 {
             return Err("empty build path or module name")
         }
-        let enable_mir_opt = opts.opt_level.tag() != spec.OptLevel.OptO0.tag()
-        if opts.skip_verify {
-            let out = CompilerPipeline.compile_source_to_kbc_full_with_embeds_opt_ext(
-                mod_name, bp.source, opts.strict_overflow, opts.max_z3_per_fn,
-                opts.skip_verify, target, is_lib_mode, opts.no_runtime, bp.embeds, enable_mir_opt, simd_ext
-            )?
-            return Ok(out)
-        }
-        let (expanded_src, parsed) = match CompilerPipeline.expand_source_to_parsed_for_target(
-            mod_name, bp.source, target
-        ) {
-            Ok(v) => v
-            Err(e) => { return Err("FAIL-CLOSED comptime expansion rejected `" ++ mod_name ++ "`:\n" ++ e) }
-        }
-        let ptr_bits = mir.MirType.target_ptr_bits(target)
-        let vres = VerifyFineCache.check_parsed_cached_and_profiled(
-            in_path, mod_name, bp.source, expanded_src, parsed, bp.embeds, [], opts
-        )
-        let rep = vres.report
-        let vstats = vres.stats
-        if !vstats.watchdog_advisory.is_empty() { io.eprintln(vstats.watchdog_advisory) }
-        let summary = CompilerPipeline.summary_from_report(rep)
-        let clauses_ok = spec.verify_gate_all_clauses_proved(
-            summary.ok, summary.clauses_refuted.raw(), summary.clauses_unsupported.raw()
-        )
-        let lean_cert = !clauses_ok && verify_report_certified_by_lean_pins(in_path, parsed, rep)
-        if !lean_cert && (!clauses_ok || !summary.all_clauses_proved()
-            || !spec.verify_gate_fail_closed(summary.ok)
-            || !spec.verify_gate_allows_emit(clauses_ok, false)) {
-            return Err("FAIL-CLOSED verification gate rejected `" ++ mod_name ++ "`:\n" ++ summary.format_human())
-        }
-        var hir = rep.hir
-        if hir.expr_types.len() == 0 {
-            var res = tv.Resolver.new()
-            var h_res = res.resolve_program(parsed.arena, parsed.program)
-            h_res.frames = tv.FrameAnalyzer.compute_program_frames(parsed.arena, parsed.program)
-            h_res.effects = hir.effects
-            h_res.escape_summaries = hir.escape_summaries
-            h_res.fn_safety = hir.fn_safety
-            h_res.fn_metrics = hir.fn_metrics
-            h_res.proved_sites = hir.proved_sites
-            h_res.float_sites = hir.float_sites
-            h_res.has_sorry_taint = hir.has_sorry_taint
-            hir = h_res
-        }
-        let ffi_renames = CHeaderEmitter.collect_ffi_export_renames(parsed.arena, parsed.program)
-        var taut_roots List[Text] = []
-        if opts.no_runtime && ffi_renames.len() > 0 {
-            var tri = 0
-            while tri < ffi_renames.len() {
-                taut_roots.push(ffi_renames[tri].taut_name)
-                tri = d_inc(tri)
-            }
-            if !is_lib_mode { taut_roots.push("main") }
-        }
-        var m = CompilerPipeline.lower_parsed_with_hir_for_kbc_hosted(
-            mod_name, parsed, hir, ptr_bits, bp.embeds, taut_roots, !is_lib_mode && !opts.no_runtime
+        let out = CompilerPipeline.compile_bundled_to_kbc_cached_with_tautpkg(
+            in_path, mod_name, bp, target, is_lib_mode, opts, simd_ext, TautPkgBuildPreload.empty()
         )?
-        if ffi_renames.len() > 0 { LibArtifactLinker.apply_ffi_export_renames(m, ffi_renames) }
-        if opts.no_runtime && ffi_renames.len() > 0 {
-            var roots List[Text] = []
-            var ri = 0
-            while ri < ffi_renames.len() {
-                roots.push(ffi_renames[ri].export_name)
-                ri = d_inc(ri)
-            }
-            if !is_lib_mode { roots.push("main") }
-            m.prune_unreachable_from_roots(roots)
-        }
-        match m.validate_ssa() {
-            Ok(_) => {}
-            Err(e) => { return Err("MIR SSA validation failed: " ++ e) }
-        }
-        if enable_mir_opt && !opts.no_runtime {
-            match m.run_inline_and_spec_pass() {
-                Ok(_) => {}
-                Err(e) => { return Err("MIR inline/spec pass failed: " ++ e) }
-            }
-        }
-        let planner = mir.PerceusPlanner.new()
-        let rc_plans = match planner.run_module_count(m) {
-            Ok(n) => n
-            Err(e) => { return Err("Perceus RC planning failed: " ++ e) }
-        }
-        let emitter = mir.KbcEmitter { target_c_main = !is_lib_mode }
-        let kbc = if opts.no_runtime {
-            let kbc_opts = if mir.kbc_target_is_mcu32(target) {
-                mir.KbcEmitOptions.freestanding_mcu32(target)
-            } else {
-                mir.KbcEmitOptions.for_freestanding(target, !is_lib_mode)
-            }
-            match emitter.emit_module_with_options(m, kbc_opts) {
-                Ok(bs) => bs
-                Err(e) => { return Err("freestanding KBC v1 emission failed: " ++ e) }
-            }
-        } else {
-            match emitter.emit_module_prevalidated_for_target_with_simd_ext(m, target, simd_ext) {
-                Ok(bs) => bs
-                Err(e) => { return Err("KBC v1 emission failed: " ++ e) }
-            }
-        }
-        let hdr = match mir.KbcEmitter.validate_header(kbc) {
-            Ok(h) => h
-            Err(e) => { return Err("KBC header validation failed: " ++ e) }
-        }
-        Ok(KbcCompileOutput {
-                kbc = kbc, fn_count = hdr.fn_count, rc_plans = rc_plans,
-                gate = spec.GateVerdict.GatePassed, summary = summary,
-                expanded_src = expanded_src, parsed = parsed, has_report = true, report = rep
-        })
+        Ok(out)
     }
 
     fn persist_compiled_obj(

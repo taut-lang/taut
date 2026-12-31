@@ -1224,7 +1224,7 @@ impl VerifyFineCache {
         }
         let empty_stats = VerifyFineCacheStats.empty(false, "target=any")
         let empty_prof = VerifyProfileReport.empty(path, "target=any", false)
-        let bp = match CompilerPipeline.bundle_entry_path(path, opts.std_override, false) {
+        let bp = match CompilerPipeline.bundle_entry_path_with_opts(path, opts, false) {
             Ok(b) => b
             Err(msg) => {
                 return PolicyFileCheckOutcome {

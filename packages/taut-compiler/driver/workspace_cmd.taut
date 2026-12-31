@@ -952,11 +952,26 @@ impl CompilerPipeline {
     ) Result[BundledPackage, Text]
         ensures match result { Ok(bp) => bp.files_bundled >= 1 && path.len() > 0, Err(_) => true }
     {
+        if path.len() == 0 { return Err("error[E0101]: empty entry path") }
+        var opts = CompileOptions.default()
+        opts.std_override = std_override
+        let bp = CompilerPipeline.bundle_entry_path_with_opts(path, opts, include_tests)?
+        if bp.files_bundled < 1 { return Err("error[E0101]: empty bundle") }
+        Ok(bp)
+    }
+
+    pub fn bundle_entry_path_with_opts(
+        path Text,
+        opts CompileOptions,
+        include_tests Bool
+    ) Result[BundledPackage, Text]
+        ensures match result { Ok(bp) => bp.files_bundled >= 1 && path.len() > 0, Err(_) => true }
+    {
         if path.len() == 0 {
             return Err("error[E0101]: empty entry path")
         }
         if fs.is_dir(path) {
-            let bp = CompilerPipeline.bundle_package_dir_with_entry(path, "", std_override, include_tests)?
+            let bp = CompilerPipeline.bundle_package_dir_with_entry_opts(path, "", opts, include_tests)?
             if bp.files_bundled < 1 { return Err("error[E0101]: empty bundle") }
             return Ok(bp)
         }
@@ -966,13 +981,13 @@ impl CompilerPipeline {
         let use_pkg = fs.is_file(loader.PathUtil.join(pdir, "taut.toml"))
             || ws_entry_uses_enclosing_package(norm_p, pdir)?
         if use_pkg && (include_tests || !fname.ends_with("_test.taut")) {
-            let bp = CompilerPipeline.bundle_package_dir_with_entry(pdir, norm_p, std_override, include_tests)?
+            let bp = CompilerPipeline.bundle_package_dir_with_entry_opts(pdir, norm_p, opts, include_tests)?
             if bp.files_bundled < 1 { return Err("error[E0101]: empty bundle") }
             return Ok(bp)
         }
         if (include_tests || !fname.ends_with("_test.taut"))
             && ws_entry_uses_enclosing_workspace(norm_p, pdir)? {
-            let proj = loader.ProjectLoader.load_single_file_project(norm_p, std_override)
+            let proj = loader.ProjectLoader.load_single_file_project(norm_p, opts.std_override)
             let bp = CompilerPipeline.bundle_from_loaded_project(proj, pdir, norm_p)?
             if bp.files_bundled < 1 { return Err("error[E0101]: empty bundle") }
             return Ok(bp)
@@ -1031,7 +1046,22 @@ impl CompilerPipeline {
     ) Result[BundledPackage, Text]
         ensures match result { Ok(bp) => bp.files_bundled >= 1, Err(_) => true }
     {
-        let proj = loader.ProjectLoader.load_project(pkg_dir, std_override, include_tests)
+        var opts = CompileOptions.default()
+        opts.std_override = std_override
+        let bp = CompilerPipeline.bundle_package_dir_with_entry_opts(pkg_dir, entry_file, opts, include_tests)?
+        if bp.files_bundled < 1 { return Err("error[E0101]: empty bundle") }
+        Ok(bp)
+    }
+
+    pub fn bundle_package_dir_with_entry_opts(
+        pkg_dir Text,
+        entry_file Text,
+        opts CompileOptions,
+        include_tests Bool
+    ) Result[BundledPackage, Text]
+        ensures match result { Ok(bp) => bp.files_bundled >= 1, Err(_) => true }
+    {
+        let proj = TautPkgStdManager.load_project_with_tautpkg(pkg_dir, opts, include_tests)
         let bp = CompilerPipeline.bundle_from_loaded_project(proj, pkg_dir, entry_file)?
         if bp.files_bundled < 1 { return Err("error[E0101]: empty bundle") }
         Ok(bp)

@@ -378,6 +378,8 @@ pub record CompileOptions {
     pub parallel_gid               Bool
     pub pbt_on_unknown             Bool
     pub pbt_seed                   Int
+    pub tautpkg_dir                Text
+    pub no_tautpkg                 Bool
 }
 
 impl CompileOptions {
@@ -484,6 +486,8 @@ impl CompileOptions {
             parallel_gid = false
             pbt_on_unknown = false
             pbt_seed = 42
+            tautpkg_dir = ""
+            no_tautpkg = false
         }
     }
 
@@ -598,6 +602,8 @@ impl CompileOptions {
             parallel_gid = self.parallel_gid
             pbt_on_unknown = self.pbt_on_unknown
             pbt_seed = self.pbt_seed
+            tautpkg_dir = self.tautpkg_dir
+            no_tautpkg = self.no_tautpkg
         }
     }
 }

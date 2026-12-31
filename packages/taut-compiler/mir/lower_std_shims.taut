@@ -20,20 +20,30 @@ pub record StdShimNeeds {
     pub collections Bool
     pub math        Bool
     pub fft         Bool
+    pub random      Bool
 }
 
 impl StdShimNeeds {
     pure fn any(self) Bool {
         self.io || self.args || self.env || self.fs || self.process || self.vmem || self.crypto || self.json
-            || self.time || self.sync || self.collections || self.math || self.fft
+            || self.time || self.sync || self.collections || self.math || self.fft || self.random
     }
+}
+
+pure fn shim_mod_skipped(skips List[Text], mod_key Text) Bool {
+    var i = 0
+    while i < skips.len() {
+        if skips[i] == mod_key { return true }
+        i = mir_inc(i)
+    }
+    false
 }
 
 impl AstLowerer {
     /// Resolves `collections.Map[K, V]` / `Map[K, V]` retaining `V`'s `MirType` key in `elem_name`.
     pure fn resolve_map_type_node(self, tn syntax.TypeNode, depth Int) MirType {
         let vty = if tn.args.len() >= 2 { self.resolve_type_id(tn.args[1], mir_inc(depth)) } else { MirType.int64() }
-        var mty = MirType.record_ty("Map", 4)
+        var mty = MirType.record_ty("Map", 7)
         mty.elem_name = AstLowerer.mir_type_key(vty)
         mty
     }
@@ -87,6 +97,8 @@ impl AstLowerer {
         var n_coll = false
         var n_math = false
         var n_fft = false
+        var n_rand = false
+        let skips = self.skip_std_shim_mods
         var i = 0
         while i < decls.len() {
             let did = decls[i]
@@ -95,19 +107,25 @@ impl AstLowerer {
                 if idx >= 0 && idx < self.arena.decls.len() {
                     let d = self.arena.decls[idx]
                     if d.kind.tag() == syntax.DeclKind.DkImport.tag() {
-                        if d.name == "std.os.io" { n_io = true }
-                        else if d.name == "std.os.args" { n_args = true }
-                        else if d.name == "std.os.env" { n_env = true }
-                        else if d.name == "std.os.fs" { n_fs = true }
-                        else if d.name == "std.os.process" { n_proc = true }
-                        else if d.name == "std.os.vmem" { n_vmem = true }
-                        else if d.name == "std.crypto" { n_cryp = true }
-                        else if d.name == "std.encoding.json" { n_json = true }
-                        else if d.name == "std.time" { n_time = true }
-                        else if d.name == "std.sync" { n_sync = true }
-                        else if d.name == "std.math" { n_math = true }
-                        else if d.name == "std.math.fft" { n_fft = true }
-                        else if d.name == "std.collections" || d.name.starts_with("std.collections.") {
+                        if d.name == "std.os.io" && !shim_mod_skipped(skips, "std.os.io") { n_io = true }
+                        else if d.name == "std.os.args" && !shim_mod_skipped(skips, "std.os.args") { n_args = true }
+                        else if d.name == "std.os.env" && !shim_mod_skipped(skips, "std.os.env") { n_env = true }
+                        else if d.name == "std.os.fs" && !shim_mod_skipped(skips, "std.os.fs") { n_fs = true }
+                        else if d.name == "std.os.process" && !shim_mod_skipped(skips, "std.os.process") {
+                            n_proc = true
+                        }
+                        else if d.name == "std.os.vmem" && !shim_mod_skipped(skips, "std.os.vmem") { n_vmem = true }
+                        else if d.name == "std.crypto" && !shim_mod_skipped(skips, "std.crypto") { n_cryp = true }
+                        else if d.name == "std.encoding.json" && !shim_mod_skipped(skips, "std.encoding.json") {
+                            n_json = true
+                        }
+                        else if d.name == "std.time" && !shim_mod_skipped(skips, "std.time") { n_time = true }
+                        else if d.name == "std.sync" && !shim_mod_skipped(skips, "std.sync") { n_sync = true }
+                        else if d.name == "std.math" && !shim_mod_skipped(skips, "std.math") { n_math = true }
+                        else if d.name == "std.math.fft" && !shim_mod_skipped(skips, "std.math.fft") { n_fft = true }
+                        else if d.name == "std.random" && !shim_mod_skipped(skips, "std.random") { n_rand = true }
+                        else if (d.name == "std.collections" || d.name.starts_with("std.collections."))
+                            && !shim_mod_skipped(skips, "std.collections") {
                             n_coll = true
                         }
                     }
@@ -129,11 +147,14 @@ impl AstLowerer {
             collections = n_coll
             math = n_math
             fft = n_fft
+            random = n_rand
         }
     }
 
     /// Builds the combined Pure-Taut shim source for all requested `std.*` modules.
-    pure fn build_std_shim_source(needs StdShimNeeds) Text {
+    pure fn build_std_shim_source(needs StdShimNeeds) Text
+        ensures result.len() >= 0
+    {
         let b = text.TextBuilder.new()
         if needs.io || needs.fs {
             b.push("extern \"C\" { fn __mir_os_write_fd(fd Int, s Text) Int }\n")
@@ -154,6 +175,7 @@ impl AstLowerer {
         if needs.json { b.push(std_shim_json_src()) }
         if needs.collections { b.push(std_shim_collections_src()) }
         if needs.math || needs.fft { b.push(std_shim_math_src(needs.math, needs.fft)) }
+        if needs.random { b.push(std_shim_random_src()) }
         b.finish()
     }
 
@@ -162,7 +184,12 @@ impl AstLowerer {
     pure fn parse_and_register_std_shims(
         inout self,
         decls List[syntax.DeclId]
-    ) Result[Option[syntax.ParseOutput], Text] {
+    ) Result[Option[syntax.ParseOutput], Text]
+        ensures match result { Ok(_) => true, Err(_) => decls.len() > 0 }
+    {
+        if decls.len() == 0 {
+            return Ok(None)
+        }
         let needs = self.detect_std_shim_needs(decls)
         if !needs.any() {
             return Ok(None)
@@ -1230,33 +1257,13 @@ pure fn std_shim_json_src() Text {
         ++ "    }\n"
         ++ "    pub pure fn display(self) Text { self.stringify() }\n"
         ++ "}\n"
+        ++ "pub pure fn parse(src Text) Result[JsonValue, JsonError] { JsonValue.parse(src) }\n"
     )
     b.finish()
 }
 
-pure fn std_shim_collections_src() Text {
-    let b = text.TextBuilder.new()
-    b.push(
-        "pub record Map {\n    pub keys List[Text]\n    pub vals_i List[Int]\n    pub vals_p List[Bytes]\n    pub vals_t List[Text]\n}\n"
-        ++ "impl Map {\n    pub pure fn new() Map { Map { keys = [], vals_i = [], vals_p = [], vals_t = [] } }\n"
-        ++ "    pub pure fn len(self) Int { len(self.keys) }\n    pub pure fn is_empty(self) Bool { len(self.keys) == 0 }\n"
-        ++ "    pub pure fn keys(self) List[Text] { self.keys }\n    pub pure fn values_i(self) List[Int] { self.vals_i }\n"
-        ++ "    pub pure fn values_p(self) List[Bytes] { self.vals_p }\n    pub pure fn values_t(self) List[Text] { self.vals_t }\n"
-        ++ "    pub pure fn values(self) List[Int] { self.vals_i }\n"
-        ++ "    pub pure fn clear(inout self) { self.keys = []; self.vals_i = []; self.vals_p = []; self.vals_t = [] }\n"
-        ++ "    pub pure fn has(self, k Text) Bool { var i = 0; while i < len(self.keys) { if self.keys[i] == k { return true }; i = i + 1 }; false }\n"
-    )
-    b.push(
-        "    pub pure fn get_i(self, k Text) Option[Int] { var i = 0; while i < len(self.keys) && i < len(self.vals_i) { if self.keys[i] == k { return Some(self.vals_i[i]) }; i = i + 1 }; None }\n"
-        ++ "    pub pure fn get_p(self, k Text) Option[Bytes] { var i = 0; while i < len(self.keys) && i < len(self.vals_p) { if self.keys[i] == k { return Some(self.vals_p[i]) }; i = i + 1 }; None }\n"
-        ++ "    pub pure fn get_t(self, k Text) Option[Text] { var i = 0; while i < len(self.keys) && i < len(self.vals_t) { if self.keys[i] == k { return Some(self.vals_t[i]) }; i = i + 1 }; None }\n"
-        ++ "    pub pure fn set_i(inout self, k Text, v Int) { var ks = self.keys; var vs = self.vals_i; var i = 0; while i < len(ks) && i < len(vs) { if ks[i] == k { vs[i] = v; self.vals_i = vs; return }; i = i + 1 }; ks.push(k); vs.push(v); self.keys = ks; self.vals_i = vs }\n"
-        ++ "    pub pure fn set_p(inout self, k Text, v Bytes) { var ks = self.keys; var vs = self.vals_p; var i = 0; while i < len(ks) && i < len(vs) { if ks[i] == k { vs[i] = v; self.vals_p = vs; return }; i = i + 1 }; ks.push(k); vs.push(v); self.keys = ks; self.vals_p = vs }\n"
-        ++ "    pub pure fn set_t(inout self, k Text, v Text) { var ks = self.keys; var vs = self.vals_t; var i = 0; while i < len(ks) && i < len(vs) { if ks[i] == k { vs[i] = v; self.vals_t = vs; return }; i = i + 1 }; ks.push(k); vs.push(v); self.keys = ks; self.vals_t = vs }\n"
-        ++ "    pub pure fn get(self, k Text) Option[Int] { self.get_i(k) }\n    pub pure fn set(inout self, k Text, v Int) { self.set_i(k, v) }\n    pub pure fn insert(inout self, k Text, v Int) { self.set_i(k, v) }\n"
-        ++ "    pub pure fn remove(inout self, k Text) {\n        var ks List[Text] = []; var vi List[Int] = []; var vp List[Bytes] = []; var vt List[Text] = []; var i = 0\n"
-        ++ "        while i < len(self.keys) { if self.keys[i] != k { ks.push(self.keys[i]); if i < len(self.vals_i) { vi.push(self.vals_i[i]) }; if i < len(self.vals_p) { vp.push(self.vals_p[i]) }; if i < len(self.vals_t) { vt.push(self.vals_t[i]) } }; i = i + 1 }\n"
-        ++ "        self.keys = ks; self.vals_i = vi; self.vals_p = vp; self.vals_t = vt\n    }\n}\n"
-    )
-    b.finish()
+pure fn std_shim_collections_src() Text
+    ensures result.len() >= 0
+{
+    std_shim_collections_fast_src()
 }

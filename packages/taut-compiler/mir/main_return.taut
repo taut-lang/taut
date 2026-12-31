@@ -108,18 +108,20 @@ pub record MirResolvedCallHint {
 }
 
 pub record MirLowerConfig {
-    pub ptr_bits        Int
-    pub has_hir         Bool
-    pub record_prov     Bool
-    pub expr_hints      List[MirExprTypeHint]
-    pub proved_sites    List[MirProvedSiteHint]
-    pub resolved_calls  List[MirResolvedCallHint]
-    pub call_bindings   List[MirCallBindingHint]
-    pub embed_blobs     List[MirEmbedBlob]
-    pub prune_roots     List[Text]
-    pub extern_fn_names List[Text]
-    pub fn_escape_hints List[MirFnEscapeHint]
-    pub hosted_c_main   Bool
+    pub ptr_bits           Int
+    pub has_hir            Bool
+    pub record_prov        Bool
+    pub expr_hints         List[MirExprTypeHint]
+    pub proved_sites       List[MirProvedSiteHint]
+    pub resolved_calls     List[MirResolvedCallHint]
+    pub call_bindings      List[MirCallBindingHint]
+    pub embed_blobs        List[MirEmbedBlob]
+    pub prune_roots        List[Text]
+    pub extern_fn_names        List[Text]
+    pub skip_std_shim_mods     List[Text]
+    pub precompiled_std_stub_src Text
+    pub fn_escape_hints        List[MirFnEscapeHint]
+    pub hosted_c_main          Bool
 }
 
 // ============================================================================

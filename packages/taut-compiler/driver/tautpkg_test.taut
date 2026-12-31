@@ -1,0 +1,378 @@
+// packages/taut-compiler/driver/tautpkg_test.taut
+// Perf-1A Comprehensive Unit, Adversarial Tamper / Stale-Source / Policy-Mismatch Negative Control,
+// and Fail-Closed Proof Non-Upgrade Tests for Binary `.tautpkg` v1 (`TPKG\x01`) Exports.
+
+import std.crypto
+import std.os.fs
+import std.testing
+import std.text
+import taut_compiler.loader
+import taut_compiler.mir
+import taut_compiler_driver.spec
+import taut_verify_pure as tv
+
+pure fn make_sample_valid_kbc() Bytes {
+    match mir.AstLowerer.lower_source("sample_std", "pub pure fn helper(x Int) Int { x + 1 }\n") {
+        Ok(mm) => {
+            let em = mir.KbcEmitter { target_c_main = false }
+            match em.emit_module(mm) {
+                Ok(bs) => bs
+                Err(_) => Bytes.with_capacity(0)
+            }
+        }
+        Err(_) => Bytes.with_capacity(0)
+    }
+}
+
+pure fn make_sample_bundle(
+    pol TautPkgPolicy,
+    src_sha Text,
+    deps List[TautPkgDepEntry],
+    pstatus TautPkgProofStatus,
+    needs_cnt Int,
+    has_sorry Bool,
+    ve_fns List[Text],
+    proved_fns List[Text]
+) TautPkgBundle {
+    let kbc = make_sample_valid_kbc()
+    let kbc_sha = CompilerPipeline.sha256_hex_bytes(kbc)
+    let fake_obj = "ELF_SAMPLE_OBJ_SLICE_V1".to_bytes()
+    let obj_sha = CompilerPipeline.sha256_hex_bytes(fake_obj)
+    let syms = [
+        TautPkgSymbolEntry { name = "Map__new", decl_tag = 1, w0 = 11, w1 = 22, w2 = 33, w3 = 44 },
+        TautPkgSymbolEntry { name = "Map__get_t", decl_tag = 1, w0 = 55, w1 = 66, w2 = 77, w3 = 88 }
+    ]
+    let fr = tv.FnFrameSummary.from_verified_parts(
+        "helper", true,
+        [tv.ParamFrame {
+                param_name = "x", is_inout = false
+                reads = tv.FieldFrameSet.all(), writes = tv.FieldFrameSet { is_all = false, paths = [] }
+                len_writes = tv.FieldFrameSet { is_all = false, paths = [] }
+                pub_boundary_writes = tv.FieldFrameSet { is_all = false, paths = [] }
+        }],
+        false, false, true, true
+    )
+    let rc = TautPkgProofReceipt {
+        status = pstatus
+        total_fns = 2
+        proved_fns_cnt = 2 - needs_cnt
+        needs_proof_cnt = needs_cnt
+        l0_proofs = 12
+        farkas_certified = 4
+        bv_certified = 3
+        clauses_proved = 2
+        has_sorry = has_sorry
+        receipt_sha256 = crypto.crypto_sha256_hex("receipt-sample")
+    }
+    let ps = TautPkgPubSigs {
+        stub_src = "pub pure fn helper(x Int) Int ensures result == x + 1 {}\n"
+        symbol_table = syms
+        symbol_gid_digest = TautPkgCodec.compute_symbol_gid_digest(syms)
+        verified_ensures_fns = ve_fns
+        proved_fns = proved_fns
+        extern_fns = ["helper"]
+        may_trap_fns = []
+        frame_summaries = [fr]
+        proof_receipt = rc
+        source_file_names = ["map.taut", "algo.taut"]
+        dep_mod_keys = ["std.text"]
+    }
+    let ko = TautPkgKbcObj {
+        has_kbc = true
+        kbc_bytes = kbc
+        kbc_sha256 = kbc_sha
+        fn_count = 1
+        rc_plans = 1
+        has_obj = true
+        kova_ver = "kova 1.4.0"
+        obj_bytes = fake_obj
+        obj_sha256 = obj_sha
+    }
+    let dm = TautPkgDepManifest.from_deps(deps)
+    let hdr = TautPkgHeader {
+        pkg_name = "std.collections"
+        policy = pol
+        has_kbc = true
+        has_obj = true
+        proof_status = pstatus
+        source_tree_sha256 = src_sha
+        dep_closure_sha256 = dm.closure_sha256
+        section_table_sha256 = ""
+        payload_sha256 = ""
+    }
+    TautPkgBundle { header = hdr, pub_sigs = ps, kbc_obj = ko, dep_manifest = dm }
+}
+
+pure fn flip_byte_at(src Bytes, idx Int) Bytes {
+    var out = Bytes.with_capacity(src.len())
+    var i = 0
+    while i < src.len() {
+        if i == idx {
+            out.push((src[i].as(Int) ^ 255).wrapping_as(UInt8))
+        } else {
+            out.push(src[i])
+        }
+        i = d_inc(i)
+    }
+    out
+}
+
+pure fn truncate_bytes(src Bytes, new_len Int) Bytes {
+    let lim = if new_len < 0 { 0 } else if new_len > src.len() { src.len() } else { new_len }
+    var out = Bytes.with_capacity(lim)
+    var i = 0
+    while i < lim {
+        out.push(src[i])
+        i = d_inc(i)
+    }
+    out
+}
+
+@test
+pub fn test_tautpkg_v1_codec_roundtrip_and_dep_order_invariance() {
+    testing.assert_true(TautPkgModelSelfTest.verify(), "TautPkgModelSelfTest must pass")
+    let pol = TautPkgPolicy.new(VERIFY_CACHE_COMPILER_VER, "aarch64-macos", spec.OptLevel.OptO2, false, false)
+    let src_sha = crypto.crypto_sha256_hex("std.collections-src-v1")
+    let dep_a = TautPkgDepEntry {
+        pkg_name = "std.text"
+        pkg_sha256 = crypto.crypto_sha256_hex("pkg-std-text")
+        source_tree_sha256 = crypto.crypto_sha256_hex("src-std-text")
+    }
+    let dep_b = TautPkgDepEntry {
+        pkg_name = "std.core"
+        pkg_sha256 = crypto.crypto_sha256_hex("pkg-std-core")
+        source_tree_sha256 = crypto.crypto_sha256_hex("src-std-core")
+    }
+    let c_ab = TautPkgCodec.compute_dep_closure_sha256([dep_a, dep_b])
+    let c_ba = TautPkgCodec.compute_dep_closure_sha256([dep_b, dep_a])
+    testing.assert_true(c_ab == c_ba && c_ab.len() == 64, "dep closure SHA-256 is order-independent")
+
+    let bundle = make_sample_bundle(
+        pol, src_sha, [dep_a, dep_b], TautPkgProofStatus.ProofLocked100, 0, false,
+        ["helper"], ["helper", "Map__new"]
+    )
+    let encoded = match TautPkgCodec.encode_bundle(bundle) {
+        Ok(bs) => bs
+        Err(e) => {
+            testing.assert_true(false, "encode_bundle failed: " ++ e.message())
+            return
+        }
+    }
+    testing.assert_true(encoded.len() >= TAUTPKG_MIN_FRAME_BYTES, "encoded frame meets min length")
+    testing.assert_true(tpkg_has_magic(encoded), "encoded frame has TPKG\\x01 magic")
+
+    match TautPkgCodec.decode_bundle_verified(encoded, "std.collections", pol, src_sha, c_ab) {
+        Ok(dec) => {
+            testing.assert_true(dec.header.pkg_name == "std.collections", "pkg_name roundtrip")
+            testing.assert_true(dec.header.source_tree_sha256 == src_sha, "source_tree_sha256 roundtrip")
+            testing.assert_true(dec.header.dep_closure_sha256 == c_ab, "dep_closure_sha256 roundtrip")
+            testing.assert_true(dec.header.proof_status == TautPkgProofStatus.ProofLocked100, "proof_status roundtrip")
+            testing.assert_true(dec.pub_sigs.symbol_table.len() == 2, "symbol_table roundtrip")
+            testing.assert_true(dec.pub_sigs.verified_ensures_fns.len() == 1, "verified_ensures_fns roundtrip")
+            testing.assert_true(dec.pub_sigs.proved_fns.len() == 2, "proved_fns roundtrip")
+            testing.assert_true(dec.pub_sigs.frame_summaries.len() == 1, "frame_summaries roundtrip")
+            testing.assert_true(dec.pub_sigs.frame_summaries[0].fn_name == "helper", "frame fn_name roundtrip")
+            testing.assert_true(dec.kbc_obj.has_kbc && dec.kbc_obj.has_obj, "kbc + obj preserved")
+            testing.assert_true(dec.kbc_obj.kova_ver == "kova 1.4.0", "kova_ver roundtrip")
+            testing.assert_true(dec.dep_manifest.deps.len() == 2, "dep_manifest roundtrip")
+        }
+        Err(e) => { testing.assert_true(false, "decode_bundle_verified failed: " ++ e.message()) }
+    }
+}
+
+@test
+pub fn test_tautpkg_v1_adversarial_negative_controls_fail_closed() {
+    let pol = TautPkgPolicy.new(VERIFY_CACHE_COMPILER_VER, "aarch64-macos", spec.OptLevel.OptO2, false, false)
+    let src_sha = crypto.crypto_sha256_hex("std.collections-src-v1")
+    let dep_a = TautPkgDepEntry {
+        pkg_name = "std.text"
+        pkg_sha256 = crypto.crypto_sha256_hex("pkg-std-text")
+        source_tree_sha256 = crypto.crypto_sha256_hex("src-std-text")
+    }
+    let dep_sha = TautPkgCodec.compute_dep_closure_sha256([dep_a])
+    let bundle = make_sample_bundle(
+        pol, src_sha, [dep_a], TautPkgProofStatus.ProofLocked100, 0, false, ["helper"], ["helper"]
+    )
+    let encoded = match TautPkgCodec.encode_bundle(bundle) {
+        Ok(bs) => bs
+        Err(_) => {
+            testing.assert_true(false, "valid encode failed")
+            return
+        }
+    }
+
+    // 1. Red-Formal: stale source edit (`source_tree_sha256` mismatch) -> MUST reject!
+    let stale_src = crypto.crypto_sha256_hex("std.collections-src-EDITED")
+    match TautPkgCodec.decode_bundle_verified(encoded, "std.collections", pol, stale_src, dep_sha) {
+        Err(e) => testing.assert_true(e == TautPkgVerifyError.ErrSourceStale, "stale source rejects with ErrSourceStale")
+        Ok(_) => testing.assert_true(false, "stale source MUST fail closed")
+    }
+
+    // 2. Red-Formal: transitive dependency mutation (`dep_closure_sha256` mismatch) -> MUST reject!
+    let stale_dep = crypto.crypto_sha256_hex("mutated-upstream-dep-closure")
+    match TautPkgCodec.decode_bundle_verified(encoded, "std.collections", pol, src_sha, stale_dep) {
+        Err(e) => testing.assert_true(e == TautPkgVerifyError.ErrDepClosureStale, "mutated dep rejects with ErrDepClosureStale")
+        Ok(_) => testing.assert_true(false, "mutated dep closure MUST fail closed")
+    }
+
+    // 3. Red-Formal: policy & target mismatches across ALL dimensions -> MUST reject!
+    let pol_o0 = TautPkgPolicy.new(VERIFY_CACHE_COMPILER_VER, "aarch64-macos", spec.OptLevel.OptO0, false, false)
+    match TautPkgCodec.decode_bundle_verified(encoded, "std.collections", pol_o0, src_sha, dep_sha) {
+        Err(e) => testing.assert_true(e == TautPkgVerifyError.ErrPolicyMismatch, "O0 vs O2 rejects")
+        Ok(_) => testing.assert_true(false, "opt_level mismatch MUST fail closed")
+    }
+    let pol_so = TautPkgPolicy.new(VERIFY_CACHE_COMPILER_VER, "aarch64-macos", spec.OptLevel.OptO2, true, false)
+    match TautPkgCodec.decode_bundle_verified(encoded, "std.collections", pol_so, src_sha, dep_sha) {
+        Err(e) => testing.assert_true(e == TautPkgVerifyError.ErrPolicyMismatch, "strict_overflow drift rejects")
+        Ok(_) => testing.assert_true(false, "strict_overflow mismatch MUST fail closed")
+    }
+    let pol_nrt = TautPkgPolicy.new(VERIFY_CACHE_COMPILER_VER, "aarch64-macos", spec.OptLevel.OptO2, false, true)
+    match TautPkgCodec.decode_bundle_verified(encoded, "std.collections", pol_nrt, src_sha, dep_sha) {
+        Err(e) => testing.assert_true(e == TautPkgVerifyError.ErrPolicyMismatch, "no_runtime drift rejects")
+        Ok(_) => testing.assert_true(false, "no_runtime mismatch MUST fail closed")
+    }
+    let pol_tgt = TautPkgPolicy.new(VERIFY_CACHE_COMPILER_VER, "x86_64-linux", spec.OptLevel.OptO2, false, false)
+    match TautPkgCodec.decode_bundle_verified(encoded, "std.collections", pol_tgt, src_sha, dep_sha) {
+        Err(e) => testing.assert_true(e == TautPkgVerifyError.ErrTargetMismatch, "target drift rejects")
+        Ok(_) => testing.assert_true(false, "target_triple mismatch MUST fail closed")
+    }
+    let pol_cver = TautPkgPolicy.new("0.0.0-old", "aarch64-macos", spec.OptLevel.OptO2, false, false)
+    match TautPkgCodec.decode_bundle_verified(encoded, "std.collections", pol_cver, src_sha, dep_sha) {
+        Err(e) => testing.assert_true(e == TautPkgVerifyError.ErrCompilerMismatch, "compiler_ver drift rejects")
+        Ok(_) => testing.assert_true(false, "compiler_ver mismatch MUST fail closed")
+    }
+    var pol_abi = pol
+    pol_abi.abi_ver = TautPkgAbiVer.from(2)
+    match TautPkgCodec.decode_bundle_verified(encoded, "std.collections", pol_abi, src_sha, dep_sha) {
+        Err(e) => testing.assert_true(e == TautPkgVerifyError.ErrAbiMismatch, "abi_ver drift rejects")
+        Ok(_) => testing.assert_true(false, "abi_ver mismatch MUST fail closed")
+    }
+    match TautPkgCodec.decode_bundle_verified(encoded, "std.other", pol, src_sha, dep_sha) {
+        Err(e) => testing.assert_true(e == TautPkgVerifyError.ErrPkgNameMismatch, "pkg_name drift rejects")
+        Ok(_) => testing.assert_true(false, "pkg_name mismatch MUST fail closed")
+    }
+
+    // 4. Red-Formal: bad magic, truncated buffer, header tamper, payload tamper -> MUST reject!
+    match TautPkgCodec.decode_bundle_self_verified(flip_byte_at(encoded, 0)) {
+        Err(e) => testing.assert_true(e == TautPkgVerifyError.ErrBadMagic, "bad magic rejects")
+        Ok(_) => testing.assert_true(false, "bad magic MUST fail closed")
+    }
+    match TautPkgCodec.decode_bundle_self_verified(truncate_bytes(encoded, 50)) {
+        Err(e) => testing.assert_true(e == TautPkgVerifyError.ErrTruncatedOrOverflow, "truncated header rejects")
+        Ok(_) => testing.assert_true(false, "truncated header MUST fail closed")
+    }
+    match TautPkgCodec.decode_bundle_self_verified(truncate_bytes(encoded, encoded.len() - 7)) {
+        Err(e) => testing.assert_true(e == TautPkgVerifyError.ErrTruncatedOrOverflow, "truncated payload rejects")
+        Ok(_) => testing.assert_true(false, "truncated payload MUST fail closed")
+    }
+    match TautPkgCodec.decode_bundle_self_verified(flip_byte_at(encoded, 20)) {
+        Err(_) => {}
+        Ok(_) => testing.assert_true(false, "tampered header byte MUST fail closed")
+    }
+    match TautPkgCodec.decode_bundle_self_verified(flip_byte_at(encoded, encoded.len() - 3)) {
+        Err(e) => testing.assert_true(e == TautPkgVerifyError.ErrPayloadCorrupt, "tampered payload rejects")
+        Ok(_) => testing.assert_true(false, "tampered payload byte MUST fail closed")
+    }
+
+    // 5. Red-Formal: Proof Non-Upgrade Barrier -> MUST reject on encode!
+    let unsound_locked = make_sample_bundle(
+        pol, src_sha, [dep_a], TautPkgProofStatus.ProofLocked100, 1, false, ["helper"], ["helper"]
+    )
+    match TautPkgCodec.encode_bundle(unsound_locked) {
+        Err(e) => testing.assert_true(e == TautPkgVerifyError.ErrProofReceiptUnsound, "LOCKED_100 w/ gap rejects")
+        Ok(_) => testing.assert_true(false, "LOCKED_100 with needs_proof > 0 MUST fail closed")
+    }
+    let unsound_sorry = make_sample_bundle(
+        pol, src_sha, [dep_a], TautPkgProofStatus.ProofProvedClean, 0, true, ["helper"], ["helper"]
+    )
+    match TautPkgCodec.encode_bundle(unsound_sorry) {
+        Err(e) => testing.assert_true(e == TautPkgVerifyError.ErrProofReceiptUnsound, "PROVED_CLEAN w/ sorry rejects")
+        Ok(_) => testing.assert_true(false, "PROVED_CLEAN with has_sorry MUST fail closed")
+    }
+    let unsound_upgrade = make_sample_bundle(
+        pol, src_sha, [dep_a], TautPkgProofStatus.ProofUnverified, 0, false, ["helper"], []
+    )
+    match TautPkgCodec.encode_bundle(unsound_upgrade) {
+        Err(e) => testing.assert_true(e == TautPkgVerifyError.ErrProofReceiptUnsound, "UNVERIFIED w/ ensures rejects")
+        Ok(_) => testing.assert_true(false, "UNVERIFIED with trusted ensures MUST fail closed")
+    }
+}
+
+@test
+pub fn test_tautpkg_std_index_live_staleness_doctor_and_cli_flags() {
+    // 1. CLI option parsing (`--tautpkg-dir`, `--no-tautpkg`, `--tautpkg`)
+    let p1 = DriverCliParser.parse(["build", "--tautpkg-dir", "/var/tmp/tpkgs", "main.taut"])
+    testing.assert_true(p1.exit_code == 0, "parse --tautpkg-dir exit 0")
+    testing.assert_true(p1.opts.tautpkg_dir == "/var/tmp/tpkgs", "tautpkg_dir parsed")
+    testing.assert_true(!p1.opts.no_tautpkg, "tautpkg enabled by default")
+    let p2 = DriverCliParser.parse(["build", "--no-tautpkg", "main.taut"])
+    testing.assert_true(p2.exit_code == 0, "parse --no-tautpkg exit 0")
+    testing.assert_true(p2.opts.no_tautpkg, "--no-tautpkg disables preload")
+    testing.assert_true(TautPkgStdManager.resolve_tautpkg_dir(p2.opts) == "", "resolve empty under --no-tautpkg")
+
+    // 2. `std_index.tpkgidx` round-trip + tamper rejection
+    let pol = TautPkgPolicy.new(VERIFY_CACHE_COMPILER_VER, "aarch64-macos", spec.OptLevel.OptO2, false, false)
+    let ent = TautPkgIndexEntry {
+        pkg_name = "std.text"
+        rel_dir = "text"
+        file_name = "std.text.tautpkg"
+        pkg_sha256 = crypto.crypto_sha256_hex("pkg-text")
+        source_tree_sha256 = crypto.crypto_sha256_hex("src-text")
+        dep_closure_sha256 = TautPkgCodec.compute_dep_closure_sha256([])
+        has_kbc = true
+        has_obj = true
+        kova_ver = "kova 1.4.0"
+        obj_sha256 = crypto.crypto_sha256_hex("obj-text")
+        proof_status = TautPkgProofStatus.ProofUnverified
+        source_file_names = ["text.taut"]
+        dep_mod_keys = []
+    }
+    let idx = TautPkgStdIndex { policy = pol, std_tree_sha = crypto.crypto_sha256_hex("tree"), entries = [ent] }
+    let idx_raw = TautPkgCodec.encode_std_index(idx)
+    testing.assert_true(TautPkgCodec.decode_std_index_verified(idx_raw, pol, true).is_some(), "valid std_index decodes")
+    testing.assert_true(
+        TautPkgCodec.decode_std_index_verified(flip_byte_at(idx_raw, 12), pol, true).is_none(),
+        "tampered std_index MUST fail closed"
+    )
+    let pol_o0 = TautPkgPolicy.new(VERIFY_CACHE_COMPILER_VER, "aarch64-macos", spec.OptLevel.OptO0, false, false)
+    testing.assert_true(
+        TautPkgCodec.decode_std_index_verified(idx_raw, pol_o0, true).is_none(),
+        "policy-mismatched std_index MUST fail closed under strict check"
+    )
+
+    // 3. Live `source_tree_sha256` detects 1-byte edit & added file + doctor checks
+    let td = match make_unique_temp_dir("tautpkg_live_test") {
+        Ok(d) => d
+        Err(_) => {
+            testing.assert_true(false, "temp dir failed")
+            return
+        }
+    }
+    let mod_dir = loader.PathUtil.join(td, "mini")
+    discard fs.mkdir_all(mod_dir)
+    let f1 = loader.PathUtil.join(mod_dir, "a.taut")
+    discard fs.write(f1, "pub pure fn f() Int { 1 }\n")
+    let h1 = TautPkgStdManager.compute_std_pkg_source_sha256("std.mini", mod_dir) ?? ""
+    testing.assert_true(h1.len() == 64, "source_tree_sha256 is 64 hex chars")
+    discard fs.write(f1, "pub pure fn f() Int { 2 }\n")
+    let h2 = TautPkgStdManager.compute_std_pkg_source_sha256("std.mini", mod_dir) ?? ""
+    testing.assert_true(h1 != h2, "1-byte source edit MUST invalidate source_tree_sha256")
+    let f2 = loader.PathUtil.join(mod_dir, "b.taut")
+    discard fs.write(f2, "pub pure fn g() Int { 3 }\n")
+    let h3 = TautPkgStdManager.compute_std_pkg_source_sha256("std.mini", mod_dir) ?? ""
+    testing.assert_true(h2 != h3, "adding a file MUST invalidate source_tree_sha256")
+
+    // Doctor accepts valid `.tautpkg` & `.tpkgidx` and rejects tampered ones
+    let good_b = make_sample_bundle(pol, h3, [], TautPkgProofStatus.ProofLocked100, 0, false, ["helper"], ["helper"])
+    let good_raw = match TautPkgCodec.encode_bundle(good_b) { Ok(bs) => bs, Err(_) => Bytes.with_capacity(0) }
+    let fp_good = loader.PathUtil.join(td, "good.tautpkg")
+    let fp_bad = loader.PathUtil.join(td, "bad.tautpkg")
+    let fp_idx = loader.PathUtil.join(td, "std_index.tpkgidx")
+    discard fs.write_bytes(fp_good, good_raw)
+    discard fs.write_bytes(fp_bad, flip_byte_at(good_raw, good_raw.len() - 2))
+    discard fs.write_bytes(fp_idx, idx_raw)
+    testing.assert_true(TautPkgStdManager.verify_tautpkg_for_doctor(fp_good).is_ok(), "doctor accepts valid .tautpkg")
+    testing.assert_true(TautPkgStdManager.verify_tautpkg_for_doctor(fp_bad).is_err(), "doctor rejects tampered .tautpkg")
+    testing.assert_true(TautPkgStdManager.verify_tautpkg_for_doctor(fp_idx).is_ok(), "doctor accepts valid .tpkgidx")
+    remove_temp_dir_best_effort(td)
+}
