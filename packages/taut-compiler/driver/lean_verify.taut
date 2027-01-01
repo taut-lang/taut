@@ -440,6 +440,34 @@ impl CompilerPipeline {
             json.JsonValue.object().set("path", json.JStr(receipt_file)).set("sha256", json.JStr(receipt_sha))
         )
 
+        if bridge.obligations.len() > 0 {
+            match LeanStaticAuditor.tokenize(bridge.lean_source) {
+                Ok(btoks) => {
+                    if LeanStaticAuditor.scan_forbidden_tokens(btoks).is_none() {
+                        let (_, _, bman_sha) = write_lean4_bridge_artifacts(out_dir, bridge)?
+                        let bspec_file = "TautSpec.lean"
+                        let bman_file = "lean4_manifest.json"
+                        let bspec_sha = CompilerPipeline.sha256_hex_bytes(bridge.lean_source.to_bytes())
+                        file_paths.push(bspec_file)
+                        file_shas.push(bspec_sha)
+                        file_paths.push(bman_file)
+                        file_shas.push(bman_sha)
+                        file_json_items.push(
+                            json.JsonValue.object()
+                            .set("path", json.JStr(bspec_file))
+                            .set("sha256", json.JStr(bspec_sha))
+                        )
+                        file_json_items.push(
+                            json.JsonValue.object()
+                            .set("path", json.JStr(bman_file))
+                            .set("sha256", json.JStr(bman_sha))
+                        )
+                    }
+                }
+                Err(_) => {}
+            }
+        }
+
         let src_sha = CompilerPipeline.sha256_hex_bytes(src.to_bytes())
         let m_sha = compute_lean_manifest_seal(
             src_path, src_sha, spec_file, spec_sha, kernel_file, kernel_sha, receipt_file, receipt_sha,
@@ -462,16 +490,6 @@ impl CompilerPipeline {
         match fs.write(manifest_path, manifest_obj.stringify()) {
             Ok(_) => {}
             Err(e) => { return Err("failed to write `" ++ manifest_path ++ "`: " ++ e.message()) }
-        }
-        if bridge.obligations.len() > 0 {
-            match LeanStaticAuditor.tokenize(bridge.lean_source) {
-                Ok(btoks) => {
-                    if LeanStaticAuditor.scan_forbidden_tokens(btoks).is_none() {
-                        discard write_lean4_bridge_artifacts(out_dir, bridge)
-                    }
-                }
-                Err(_) => {}
-            }
         }
 
         Ok(LeanExportResult {
@@ -705,6 +723,52 @@ impl CompilerPipeline {
             Err(e) => { return ProofVerifyReport.failed(solver, dir, e) }
         }
         var files_checked = 3
+        // 4b. Verify sealed paired `taut-lean4-bridge-v1` artifacts (`TautSpec.lean` + `lean4_manifest.json`)
+        //     when covered by `manifest.json`, and reject unsealed rogue bridge files on disk fail-closed!
+        var sealed_bspec_sha = ""
+        var sealed_bman_sha = ""
+        var bfi = 0
+        while bfi < file_paths.len() && bfi < file_shas.len() {
+            if file_paths[bfi] == "TautSpec.lean" {
+                sealed_bspec_sha = file_shas[bfi]
+            } else if file_paths[bfi] == "lean4_manifest.json" {
+                sealed_bman_sha = file_shas[bfi]
+            }
+            bfi = d_inc(bfi)
+        }
+        let bspec_disk_path = loader.PathUtil.join(dir, "TautSpec.lean")
+        let bman_disk_path = loader.PathUtil.join(dir, "lean4_manifest.json")
+        if !sealed_bspec_sha.is_empty() {
+            let bspec_src = match fs.read(bspec_disk_path) {
+                Ok(s) => s
+                Err(_) => { return ProofVerifyReport.failed(solver, dir, "missing sealed `TautSpec.lean`") }
+            }
+            if CompilerPipeline.sha256_hex_bytes(bspec_src.to_bytes()) != sealed_bspec_sha {
+                return ProofVerifyReport.failed(solver, dir, "TAMPERED `TautSpec.lean`: SHA-256 mismatch")
+            }
+            let bspec_toks = match LeanStaticAuditor.tokenize(bspec_src) {
+                Ok(ts) => ts
+                Err(e) => { return ProofVerifyReport.failed(solver, dir, "TautSpec.lean: " ++ e) }
+            }
+            match LeanStaticAuditor.scan_forbidden_tokens(bspec_toks) {
+                Some(reason) => { return ProofVerifyReport.failed(solver, dir, "TautSpec.lean: " ++ reason) }
+                None => {}
+            }
+            let bman_src = match fs.read(bman_disk_path) {
+                Ok(s) => s
+                Err(_) => { return ProofVerifyReport.failed(solver, dir, "missing sealed `lean4_manifest.json`") }
+            }
+            if CompilerPipeline.sha256_hex_bytes(bman_src.to_bytes()) != sealed_bman_sha {
+                return ProofVerifyReport.failed(solver, dir, "TAMPERED `lean4_manifest.json`: SHA-256 mismatch")
+            }
+            files_checked = d_add(files_checked, 2)
+        } else if fs.is_file(bspec_disk_path) || fs.is_file(bman_disk_path) {
+            return ProofVerifyReport.failed(
+                solver,
+                dir,
+                "TAMPERED bundle: unsealed `TautSpec.lean` or `lean4_manifest.json` not covered by manifest.json"
+            )
+        }
         var obl_srcs List[Text] = []
         var obl_toks List[List[LeanLexTok]] = []
         oi = 0

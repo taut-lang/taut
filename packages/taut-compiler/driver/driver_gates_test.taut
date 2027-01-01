@@ -19,7 +19,6 @@ import std.os.process
 import std.text
 import taut_compiler.loader
 import taut_compiler.mir
-import taut_compiler.syntax
 import taut_compiler_driver.spec
 import taut_verify_pure
 
@@ -46,7 +45,7 @@ fn find_driver_dir_for_gate_tests() Text {
 
 pure fn gate_messages_contain(msgs List[Text], needle Text) bool {
     var i = 0
-    while i < len(msgs) {
+    while i < msgs.len() {
         if msgs[i].contains(needle) {
             return true
         }
@@ -179,7 +178,7 @@ fn test_wave_t5_gate_c2a_verified_math_and_taut_kernel_gate_passed_native_kova()
     ]
     let kb = text.TextBuilder.new()
     var ki = 0
-    while ki < len(k_rel_paths) {
+    while ki < k_rel_paths.len() {
         let kp = loader.PathUtil.join(repo_root, k_rel_paths[ki])
         assert fs.is_file(kp)
         match fs.read(kp) {
@@ -377,7 +376,7 @@ fn test_wave_t5_gate_c2b_workspace_check_build_test_and_soundness_controls() {
     assert fs.write(bad_ws ++ "/taut.toml", "[workspace]\nmembers = [invalid]\n").is_ok()
     assert fs.write(bad_ws_sub ++ "/x.taut", "pub pure fn fx() int { 1 }\n").is_ok()
     let bad_ws_proj = loader.ProjectLoader.load_project(bad_ws, "", false)
-    assert !bad_ws_proj.is_ok() && len(bad_ws_proj.modules) == 0
+    assert !bad_ws_proj.is_ok() && bad_ws_proj.modules.len() == 0
 
     //    5b. Cyclic multi-package `[workspace]` fails closed (`E0102`)
     let cyc_dir = base ++ "/cyc_ws"
@@ -577,7 +576,7 @@ fn test_wave_t5_gate_c3_export_lean4_and_verify_proofs_3_solvers_fail_closed() {
         "theorem neg_sneak : Prop := ¬sorry\n",
     ]
     var fi = 0
-    while fi < len(forbidden_cases) {
+    while fi < forbidden_cases.len() {
         assert LeanStaticAuditor.scan_forbidden_constructs(forbidden_cases[fi]).is_some()
         fi = d_inc(fi)
     }
@@ -610,7 +609,7 @@ fn test_wave_t5_gate_c3_export_lean4_and_verify_proofs_3_solvers_fail_closed() {
         "pub record OBox { pub v int }\nimpl OBox {\n    @verify.opaque\n    pub pure fn get(self) int\n        ensures result == self.v\n    {\n        self.v\n    }\n}\n",
     ]
     var ui = 0
-    while ui < len(unsup_sources) {
+    while ui < unsup_sources.len() {
         let up = base_dir ++ "/unsup_" ++ text.from_int(ui) ++ ".taut"
         let uout = base_dir ++ "/unsup_out_" ++ text.from_int(ui)
         assert fs.write(up, unsup_sources[ui]).is_ok()
@@ -734,6 +733,31 @@ fn test_wave_t5_gate_c3_export_lean4_and_verify_proofs_3_solvers_fail_closed() {
     assert fs.write(exp_res.spec_path, orig_spec ++ "\n-- tampered\n").is_ok()
     assert !CompilerPipeline.verify_proofs_dir(out_dir, spec.ProofSolver.SolverKernel).ok
     assert fs.write(exp_res.spec_path, orig_spec).is_ok()
+
+    //    6a. Tampering sealed `TautSpec.lean` or `lean4_manifest.json` in a dual-format bundle MUST fail closed!
+    let bspec_p = loader.PathUtil.join(out_dir, "TautSpec.lean")
+    let bman_p = loader.PathUtil.join(out_dir, "lean4_manifest.json")
+    assert fs.is_file(bspec_p) && fs.is_file(bman_p)
+    let orig_bspec = match fs.read(bspec_p) {
+        Ok(s) => s, Err(_) => {
+            assert false
+            ""
+        }
+    }
+    assert fs.write(bspec_p, orig_bspec ++ "\n-- tampered\n").is_ok()
+    let rep_bspec_t = CompilerPipeline.verify_proofs_dir(out_dir, spec.ProofSolver.SolverKernel)
+    assert !rep_bspec_t.ok && rep_bspec_t.detail.contains("TautSpec.lean")
+    assert fs.write(bspec_p, orig_bspec).is_ok()
+    let orig_bman = match fs.read(bman_p) {
+        Ok(s) => s, Err(_) => {
+            assert false
+            ""
+        }
+    }
+    assert fs.write(bman_p, orig_bman ++ " ").is_ok()
+    let rep_bman_t = CompilerPipeline.verify_proofs_dir(out_dir, spec.ProofSolver.SolverKernel)
+    assert !rep_bman_t.ok && rep_bman_t.detail.contains("lean4_manifest.json")
+    assert fs.write(bman_p, orig_bman).is_ok()
 
     let orig_man = match fs.read(exp_res.manifest_path) {
         Ok(s) => s, Err(_) => {
@@ -1059,7 +1083,7 @@ pub fn main() int {
         }
     }
     assert full_v.gate.tag() == spec.GateVerdict.GatePassed.tag()
-    assert full_v.has_report && len(full_v.report.hir.proved_sites) >= 5
+    assert full_v.has_report && full_v.report.hir.proved_sites.len() >= 5
     let m_v = match CompilerPipeline.lower_parsed_with_hir("ir1d_verified", full_v.parsed, full_v.report.hir, 64) {
         Ok(mm) => mm
         Err(_) => {
@@ -1242,7 +1266,7 @@ pub fn reserve(inout s Stock, qty Positive[int])
     assert r_unspec.safety_lowering_endpoint == Some(taut_kernel.ProofEndpoint.Hir)
     assert r_unspec.functional_spec_endpoint.is_none()
     assert r_unspec.functional_spec_verdict == taut_kernel.CoverageVerdict.Uncovered
-    assert len(r_unspec.unspec_pub_fns) == 1 && r_unspec.unspec_pub_fns[0] == "unspec_reset"
+    assert r_unspec.unspec_pub_fns.len() == 1 && r_unspec.unspec_pub_fns[0] == "unspec_reset"
     assert !r_unspec.strict_gate_passed
     assert taut_kernel.ReceiptAuditor.new().audit_json_strict(r_unspec.receipt_json).status()
         == taut_kernel.AuditStatus.Rejected
@@ -1324,7 +1348,7 @@ fn test_d82_slice2_lean4_container_view_replay_and_s3a_differential_oracle() {
     ]
     var expected_lean = "["
     var vi = 0
-    while vi < len(t_verdicts) {
+    while vi < t_verdicts.len() {
         if vi > 0 { expected_lean = expected_lean ++ ", " }
         expected_lean = expected_lean ++ (if t_verdicts[vi] { "true" } else { "false" })
         vi = d_inc(vi)

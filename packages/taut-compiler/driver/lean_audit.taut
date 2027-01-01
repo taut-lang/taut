@@ -671,6 +671,7 @@ impl LeanStaticAuditor {
             return false
         }
         match LeanStaticAuditor.tokenize(src) {
+            // @allow(silent_err_swallow: fail-closed boolean predicate returns false on unlexable Lean source)
             Err(_) => false
             Ok(toks) => LeanStaticAuditor.extract_theorem_prop_from_tokens(toks, thm_name).is_ok()
         }
@@ -920,6 +921,7 @@ pure fn lean4_axioms_output_matches_all(stdout Text, expected_thms List[Text]) b
 }
 
 /// Validates `files` manifest array matches exact expected `{spec, kernel, receipt} ∪ obl_files`
+/// (plus optional paired `{TautSpec.lean, lean4_manifest.json}` bridge artifacts)
 /// with zero duplicates, zero extra entries, zero missing entries, and exact matching SHA-256s.
 pure fn validate_manifest_files_table(
     file_paths List[Text],
@@ -941,7 +943,15 @@ pure fn validate_manifest_files_table(
         exp_shas.push(obl_shas[oi])
         oi = d_inc(oi)
     }
-    if file_paths.len() != exp_paths.len() {
+    let bspec_in_exp = lean_text_list_contains(exp_paths, "TautSpec.lean")
+    let bman_in_exp = lean_text_list_contains(exp_paths, "lean4_manifest.json")
+    let extra_bspec = !bspec_in_exp && lean_text_list_contains(file_paths, "TautSpec.lean")
+    let extra_bman = !bman_in_exp && lean_text_list_contains(file_paths, "lean4_manifest.json")
+    if extra_bspec != extra_bman {
+        return Err("manifest.json `files` has unpaired Lean 4 bridge artifact")
+    }
+    let exp_len = if extra_bspec { d_add(exp_paths.len(), 2) } else { exp_paths.len() }
+    if file_paths.len() != exp_len {
         return Err("manifest.json `files` array length mismatch")
     }
     var ei = 0
@@ -1110,6 +1120,7 @@ impl LeanStaticAuditor {
         }
         let ptoks = match LeanStaticAuditor.tokenize(prop_text) {
             Ok(ts) => ts
+            // @allow(silent_err_swallow: fail-closed classifier degrades unlexable prop to ExternalLeanWeakened)
             Err(_) => { return ProofStrength.ExternalLeanWeakened }
         }
         var depth = 0
