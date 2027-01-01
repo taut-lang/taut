@@ -66,7 +66,7 @@ pure fn lb_param_refinement_pred(
                 preds.push("((" ++ lb_format_int_lit(lo) ++ " ≤ " ++ psan ++ ") ∧ (" ++ psan ++ " ≤ " ++ lb_format_int_lit(hi) ++ "))")
             }
             None => {
-                if base_ty == "u64" || base_ty == "UInt64" || base_ty == "usize" || base_ty == "USize" {
+                if base_ty.match("u64" | "UInt64" | "usize" | "USize") {
                     let psan = lb_sanitize_ident(p.name)
                     preds.push("(0 ≤ " ++ psan ++ ")")
                 }
@@ -260,12 +260,12 @@ pure fn lb_emit_enums(
                 b.push_line("] at * <;> omega")
                 b.push_line("")
                 obls.push(LeanBridgeObligation {
-                    obligation_id = tag_fn ++ "::ensures_0"
-                    fn_name = tag_fn
-                    kind = "ensures"
-                    lean_theorem_name = tag_thm
-                    lean_statement = tag_stmt
-                    statement_sha256 = tag_sha
+                        obligation_id = tag_fn ++ "::ensures_0"
+                        fn_name = tag_fn
+                        kind = "ensures"
+                        lean_theorem_name = tag_thm
+                        lean_statement = tag_stmt
+                        statement_sha256 = tag_sha
                 })
             }
 
@@ -595,12 +595,12 @@ pure fn lb_export_parsed_impl(
                                                 body_b.push(tactic)
                                                 body_b.push_line("")
                                                 obls.push(LeanBridgeObligation {
-                                                    obligation_id = ent.key ++ "::ensures_" ++ text.from_int(ei)
-                                                    fn_name = ent.key
-                                                    kind = "ensures"
-                                                    lean_theorem_name = thm_name
-                                                    lean_statement = stmt
-                                                    statement_sha256 = sha
+                                                        obligation_id = ent.key ++ "::ensures_" ++ text.from_int(ei)
+                                                        fn_name = ent.key
+                                                        kind = "ensures"
+                                                        lean_theorem_name = thm_name
+                                                        lean_statement = stmt
+                                                        statement_sha256 = sha
                                                 })
                                             }
                                             ei = v_inc(ei)
@@ -623,12 +623,12 @@ pure fn lb_export_parsed_impl(
                                                 body_b.push(tactic)
                                                 body_b.push_line("")
                                                 obls.push(LeanBridgeObligation {
-                                                    obligation_id = ent.key ++ "::ret_refinement"
-                                                    fn_name = ent.key
-                                                    kind = "ret_refinement"
-                                                    lean_theorem_name = thm_name
-                                                    lean_statement = stmt
-                                                    statement_sha256 = sha
+                                                        obligation_id = ent.key ++ "::ret_refinement"
+                                                        fn_name = ent.key
+                                                        kind = "ret_refinement"
+                                                        lean_theorem_name = thm_name
+                                                        lean_statement = stmt
+                                                        statement_sha256 = sha
                                                 })
                                             }
                                             None => {}
@@ -714,12 +714,12 @@ pure fn lb_export_parsed_impl(
                                                 body_b.push(lb_inout_ensures_tactic(fn_san, call_expr, inout_rec_invs, callees, uses_slice))
                                                 body_b.push_line("")
                                                 obls.push(LeanBridgeObligation {
-                                                    obligation_id = ent.key ++ "::inout_inv"
-                                                    fn_name = ent.key
-                                                    kind = "inout_inv"
-                                                    lean_theorem_name = ithm
-                                                    lean_statement = istmt
-                                                    statement_sha256 = isha
+                                                        obligation_id = ent.key ++ "::inout_inv"
+                                                        fn_name = ent.key
+                                                        kind = "inout_inv"
+                                                        lean_theorem_name = ithm
+                                                        lean_statement = istmt
+                                                        statement_sha256 = isha
                                                 })
                                             }
 
@@ -751,12 +751,12 @@ pure fn lb_export_parsed_impl(
                                                             body_b.push(lb_inout_frame_tactic(fn_san, call_expr, callees))
                                                             body_b.push_line("")
                                                             obls.push(LeanBridgeObligation {
-                                                                obligation_id = ent.key ++ "::inout_frame"
-                                                                fn_name = ent.key
-                                                                kind = "inout_frame"
-                                                                lean_theorem_name = fthm
-                                                                lean_statement = fstmt
-                                                                statement_sha256 = fsha
+                                                                    obligation_id = ent.key ++ "::inout_frame"
+                                                                    fn_name = ent.key
+                                                                    kind = "inout_frame"
+                                                                    lean_theorem_name = fthm
+                                                                    lean_statement = fstmt
+                                                                    statement_sha256 = fsha
                                                             })
                                                         }
                                                     }
@@ -794,12 +794,12 @@ pure fn lb_export_parsed_impl(
                                                     body_b.push(lb_inout_ensures_tactic(fn_san, call_expr, inout_rec_invs, callees, uses_slice))
                                                     body_b.push_line("")
                                                     obls.push(LeanBridgeObligation {
-                                                        obligation_id = ent.key ++ "::ensures_" ++ text.from_int(ei)
-                                                        fn_name = ent.key
-                                                        kind = "ensures"
-                                                        lean_theorem_name = ethm
-                                                        lean_statement = estmt
-                                                        statement_sha256 = esha
+                                                            obligation_id = ent.key ++ "::ensures_" ++ text.from_int(ei)
+                                                            fn_name = ent.key
+                                                            kind = "ensures"
+                                                            lean_theorem_name = ethm
+                                                            lean_statement = estmt
+                                                            statement_sha256 = esha
                                                     })
                                                 }
                                                 ei = v_inc(ei)

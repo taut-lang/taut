@@ -631,7 +631,7 @@ fn test_wave_t5_gate_c3_export_lean4_and_verify_proofs_3_solvers_fail_closed() {
         "pub record Box { pub v int }\nimpl Box {\n    pub pure fn get(self) int\n        ensures result == self.v\n    {\n        self.v\n    }\n}\n",
     ]
     var bidx = 0
-    while bidx < len(bridge_sources) {
+    while bidx < bridge_sources.len() {
         let bp = base_dir ++ "/bridge_" ++ text.from_int(bidx) ++ ".taut"
         let bout = base_dir ++ "/bridge_out_" ++ text.from_int(bidx)
         assert fs.write(bp, bridge_sources[bidx]).is_ok()
@@ -644,7 +644,7 @@ fn test_wave_t5_gate_c3_export_lean4_and_verify_proofs_3_solvers_fail_closed() {
                 assert fs.is_file(loader.PathUtil.join(bout, "lean4_manifest.json"))
                 let brep = CompilerPipeline.verify_proofs_dir(bout, spec.ProofSolver.SolverLean4)
                 assert brep.ok && brep.axioms_clean && brep.solver_ok && brep.obligations_verified >= 1
-                let rj = format_verify_proofs_report_json(brep)
+                let rj = brep.format_report_json()
                 assert rj.contains("\"solver\":\"lean4-kernel\"") && rj.contains("\"ok\":true")
                 if bidx == 0 {
                     // Negative controls on `taut-lean4-bridge-v1`: tampered spec, injected sorry, tampered sha256

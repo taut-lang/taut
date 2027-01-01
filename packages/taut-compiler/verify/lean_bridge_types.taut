@@ -379,11 +379,11 @@ pure fn lb_build_ctx(arena syntax.AstArena, prog syntax.ProgramNode, src Text) L
                     if !d.is_ghost && !d.name.starts_with("__") && !lb_is_prelude_builtin_type(d.name) {
                         let we = if d.clauses.len() > 0 { d.clauses[0] } else { syntax.ExprId.none() }
                         aliases.push(LeanBridgeAliasInfo {
-                            name = d.name
-                            base_ty_id = d.ret_ty
-                            where_expr = we
-                            is_distinct = d.is_distinct
-                            type_params = d.type_params
+                                name = d.name
+                                base_ty_id = d.ret_ty
+                                where_expr = we
+                                is_distinct = d.is_distinct
+                                type_params = d.type_params
                         })
                         if d.is_distinct {
                             lb_list_push_unique(distinct_types, d.name)
@@ -416,12 +416,12 @@ pure fn lb_build_ctx(arena syntax.AstArena, prog syntax.ProgramNode, src Text) L
                         }
                         let has_repr = lb_has_attr(d.attrs, "ffi.repr")
                         enums.push(LeanBridgeEnumInfo {
-                            name = d.name
-                            variants = vnames
-                            variant_tags = vtags
-                            is_unit = is_unit
-                            has_ffi_repr = has_repr
-                            type_params = d.type_params
+                                name = d.name
+                                variants = vnames
+                                variant_tags = vtags
+                                is_unit = is_unit
+                                has_ffi_repr = has_repr
+                                type_params = d.type_params
                         })
                         if is_unit && d.type_params.len() == 0 {
                             let ename = lb_sanitize_ident_raw(d.name)
@@ -465,15 +465,15 @@ pure fn lb_build_ctx(arena syntax.AstArena, prog syntax.ProgramNode, src Text) L
                             fi = v_inc(fi)
                         }
                         raw_recs.push(LeanBridgeRecInfo {
-                            name = d.name
-                            decl_id = did
-                            field_names = fnames
-                            field_ty_ids = ftids
-                            field_ty_strs = ftstrs
-                            field_preds = fpreds
-                            where_clauses = d.clauses
-                            type_params = d.type_params
-                            has_inv = has_inv
+                                name = d.name
+                                decl_id = did
+                                field_names = fnames
+                                field_ty_ids = ftids
+                                field_ty_strs = ftstrs
+                                field_preds = fpreds
+                                where_clauses = d.clauses
+                                type_params = d.type_params
+                                has_inv = has_inv
                         })
                     }
                 }
@@ -631,7 +631,7 @@ pure fn lb_render_type_erased(
                 if lb_is_text_type_name(short) || short == "CStr" {
                     return "String"
                 }
-                if short == "Unit" || short == "void" || short == "Never" {
+                if short.match("Unit" | "void" | "Never") {
                     return "Unit"
                 }
                 if short == "Bytes" {
@@ -640,7 +640,7 @@ pure fn lb_render_type_erased(
                 if short == "BytesSlice" {
                     return "BytesSlice"
                 }
-                if (short == "List" || short == "Slice" || short == "GhostSeq") && tn.args.len() >= 1 {
+                if short.match("List" | "Slice" | "GhostSeq") && tn.args.len() >= 1 {
                     let elem = lb_render_type_erased(arena, ctx, tn.args[0], self_target, v_inc(depth))
                     return "(List " ++ elem ++ ")"
                 }
@@ -666,7 +666,7 @@ pure fn lb_render_type_erased(
                     let k = lb_render_type_erased(arena, ctx, tn.args[0], self_target, v_inc(depth))
                     return "(TautGhostMultiset " ++ k ++ ")"
                 }
-                if (short == "NonNegative" || short == "Positive" || short == "Finite") && tn.args.len() >= 1 {
+                if short.match("NonNegative" | "Positive" | "Finite") && tn.args.len() >= 1 {
                     return lb_render_type_erased(arena, ctx, tn.args[0], self_target, v_inc(depth))
                 }
                 // Check user type alias / nominal type
@@ -845,7 +845,7 @@ pure fn lb_infer_expr_ty(
                 if en.text == "is_empty" {
                     return "bool"
                 }
-                if en.text == "name" || en.text == "label" || en.text == "display" {
+                if en.text.match("name" | "label" | "display") {
                     return "Text"
                 }
                 let recv_ty = lb_infer_expr_ty(arena, ctx, loc_k, loc_v, en.lhs, v_inc(depth))

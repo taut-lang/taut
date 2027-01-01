@@ -89,8 +89,10 @@ impl CompilerPipeline {
                     Ok(None) => match loader.ManifestParser.find_enclosing_workspace_manifest(pdir) {
                         Ok(Some(_)) => true
                         Ok(None) => false
+                        // @allow(silent_err_swallow: fallback to single-file bundle when workspace manifest probe fails)
                         Err(_) => false
                     }
+                    // @allow(silent_err_swallow: fallback to single-file bundle when package manifest probe fails)
                     Err(_) => false
                 }
                 if has_enclosing && cov_discover_dir_taut_files(pdir).len() > 1 {

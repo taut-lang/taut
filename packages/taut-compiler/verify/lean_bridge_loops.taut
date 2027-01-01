@@ -33,10 +33,7 @@ pure fn lb_render_expr_subst(
         None => "()"
         Some(en) => match en.kind {
             syntax.ExprKind.ExIdent => {
-                match lb_map_get(sub_k, sub_v, en.text) {
-                    Some(rep) => rep
-                    None => lb_render_expr(arena, ctx, env.with_prop(as_prop), eid, v_inc(depth))
-                }
+                lb_map_get(sub_k, sub_v, en.text) ?? lb_render_expr(arena, ctx, env.with_prop(as_prop), eid, v_inc(depth))
             }
             syntax.ExprKind.ExBinary => {
                 match en.bin_op {
@@ -213,10 +210,7 @@ pure fn lb_explore_loop_stmts(
                     var pi = 0
                     while pi < cur.len() {
                         var p = cur[pi]
-                        let cur_v = match lb_map_get(p.vars_k, p.vars_v, lhs_name) {
-                            Some(cv) => cv
-                            None => lb_sanitize_ident(lhs_name)
-                        }
+                        let cur_v = lb_map_get(p.vars_k, p.vars_v, lhs_name) ?? lb_sanitize_ident(lhs_name)
                         let rhs_s = lb_render_expr_subst(arena, ctx, env, p.vars_k, p.vars_v, st.expr, false, 0)
                         let nv = lb_apply_assign_op(st.assign_op, cur_v, rhs_s)
                         lb_map_set(p.vars_k, p.vars_v, lhs_name, nv)
@@ -498,12 +492,12 @@ pure fn lb_try_emit_single_while_vcs(
     b.push_line("  omega")
     b.push_line("")
     obls.push(LeanBridgeObligation {
-        obligation_id = ent.key ++ "::loop0_init"
-        fn_name = ent.key
-        kind = "loop_init"
-        lean_theorem_name = init_thm
-        lean_statement = init_stmt
-        statement_sha256 = init_sha
+            obligation_id = ent.key ++ "::loop0_init"
+            fn_name = ent.key
+            kind = "loop_init"
+            lean_theorem_name = init_thm
+            lean_statement = init_stmt
+            statement_sha256 = init_sha
     })
 
     // 2. Emit `loop0_pres`
@@ -524,6 +518,7 @@ pure fn lb_try_emit_single_while_vcs(
         var ci = p.conds.len()
         while ci > 0 {
             ci = v_dec(ci)
+            // @allow(loop_text_concat: right-nested implication wrapping over bounded path conditions)
             g = "(" ++ p.conds[ci] ++ " → " ++ g ++ ")"
         }
         var ic = 0
@@ -569,12 +564,12 @@ pure fn lb_try_emit_single_while_vcs(
     }
     b.push_line("")
     obls.push(LeanBridgeObligation {
-        obligation_id = ent.key ++ "::loop0_pres"
-        fn_name = ent.key
-        kind = "loop_pres"
-        lean_theorem_name = pres_thm
-        lean_statement = pres_stmt
-        statement_sha256 = pres_sha
+            obligation_id = ent.key ++ "::loop0_pres"
+            fn_name = ent.key
+            kind = "loop_pres"
+            lean_theorem_name = pres_thm
+            lean_statement = pres_stmt
+            statement_sha256 = pres_sha
     })
 
     // 3. Emit loop-exit `ensures_N`
@@ -601,12 +596,12 @@ pure fn lb_try_emit_single_while_vcs(
         b.push_line("  omega")
         b.push_line("")
         obls.push(LeanBridgeObligation {
-            obligation_id = ent.key ++ "::ensures_" ++ text.from_int(ei)
-            fn_name = ent.key
-            kind = "loop_exit"
-            lean_theorem_name = ens_thm
-            lean_statement = ens_stmt
-            statement_sha256 = ens_sha
+                obligation_id = ent.key ++ "::ensures_" ++ text.from_int(ei)
+                fn_name = ent.key
+                kind = "loop_exit"
+                lean_theorem_name = ens_thm
+                lean_statement = ens_stmt
+                statement_sha256 = ens_sha
         })
         ei = v_inc(ei)
     }

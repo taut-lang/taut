@@ -212,6 +212,7 @@ pure fn lb_render_pack_bits(
                     if emitted_terms == 0 {
                         acc = term
                     } else {
+                        // @allow(loop_text_concat: binary tree wrapping over bounded bitfield fields <= 64)
                         acc = "(tautBor " ++ acc ++ " " ++ term ++ ")"
                     }
                     emitted_terms = v_inc(emitted_terms)
@@ -940,7 +941,7 @@ pure fn lb_render_expr(
                     return "(if " ++ inner ++ " then 1 else 0)"
                 }
                 if en.text == "wrapping_as" {
-                    if dst_ty == "u8" || dst_ty == "UInt8" || dst_ty == "byte" {
+                    if dst_ty.match("u8" | "UInt8" | "byte") {
                         return "(tautBand " ++ inner ++ " 255)"
                     }
                     if dst_ty == "u16" || dst_ty == "UInt16" {
@@ -1241,78 +1242,4 @@ pure fn lb_render_binary(
         }
         syntax.BinOpKind.BinNone | syntax.BinOpKind.BinMatMul => "0"
     }
-}
-
-pure fn lb_render_match(
-    arena syntax.AstArena,
-    ctx LeanBridgeCtx,
-    env LbRenderEnv,
-    en syntax.ExprNode,
-    depth int
-) Text {
-    let scrut = lb_render_expr(arena, ctx, env.with_prop(false), en.lhs, v_inc(depth))
-    let scrut_ty = lb_infer_expr_ty(arena, ctx, env.loc_k, env.loc_v, en.lhs, v_inc(depth))
-    if en.text == ".match" && en.arms.len() >= 1 {
-        let cond = lb_render_pat_cond(arena, ctx, env, scrut, scrut_ty, en.arms[0].pat, v_inc(depth))
-        if env.as_prop {
-            return cond
-        }
-        return "(if " ++ cond ++ " then true else false)"
-    }
-    // If any match arm compares against a `const` identifier, lower as `if-else` chain so Lean 4
-    // never treats uppercase `const` names as catch-all pattern variables!
-    var has_const_pat = false
-    var ci = 0
-    while ci < en.arms.len() {
-        if lb_pat_uses_const(arena, ctx, en.arms[ci].pat, 0) {
-            has_const_pat = true
-            break
-        }
-        ci = v_inc(ci)
-    }
-    if has_const_pat {
-        var acc = if env.as_prop { "False" } else { "0" }
-        var k = en.arms.len()
-        while k > 0 {
-            k = k - 1
-            let arm = en.arms[k]
-            let body_s = if env.as_prop {
-                lb_render_expr_as_prop(arena, ctx, env, arm.body, v_inc(depth))
-            } else {
-                lb_render_expr(arena, ctx, env, arm.body, v_inc(depth))
-            }
-            let cond = lb_render_pat_cond(arena, ctx, env, scrut, scrut_ty, arm.pat, v_inc(depth))
-            if cond == "True" || k == en.arms.len() - 1 {
-                acc = body_s
-            } else {
-                acc = "(if " ++ cond ++ " then " ++ body_s ++ " else " ++ acc ++ ")"
-            }
-        }
-        return acc
-    }
-    let b = text.TextBuilder.new()
-    b.push("(match ")
-    b.push(scrut)
-    b.push(" with")
-    var ai = 0
-    while ai < en.arms.len() {
-        let arm = en.arms[ai]
-        let pats = lb_render_pat_single(arena, ctx, scrut_ty, arm.pat, v_inc(depth))
-        let body_s = if env.as_prop {
-            lb_render_expr_as_prop(arena, ctx, env, arm.body, v_inc(depth))
-        } else {
-            lb_render_expr(arena, ctx, env, arm.body, v_inc(depth))
-        }
-        var pi = 0
-        while pi < pats.len() {
-            b.push(" | ")
-            b.push(pats[pi])
-            b.push(" => ")
-            b.push(body_s)
-            pi = v_inc(pi)
-        }
-        ai = v_inc(ai)
-    }
-    b.push(")")
-    b.finish()
 }

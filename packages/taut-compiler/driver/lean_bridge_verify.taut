@@ -6,10 +6,10 @@
 import std.crypto
 import std.encoding.json
 import std.os.fs
+import std.os.io
 import std.os.process
 import std.text
 import taut_compiler.loader
-import taut_compiler.syntax
 import taut_compiler_driver.spec
 import taut_verify_pure
 
@@ -284,37 +284,83 @@ pub fn verify_lean4_bridge_dir(dir Text) ProofVerifyReport
     }
 }
 
-/// Formats the canonical D-53 `--report-json` certificate report consumed by `verifykit/lean4_audit.taut`.
-/// NEVER emits `"solver": "lean4-kernel"` unless official Lean 4 actually ran and verified every obligation!
-pub pure fn format_verify_proofs_report_json(rep ProofVerifyReport) Text
-    ensures result.len() >= 0
-{
-    let is_l4_kernel = rep.ok && rep.solver_ok && rep.axioms_clean
-        && rep.solver.tag() == spec.ProofSolver.SolverLean4.tag()
-    let solver_label = if is_l4_kernel {
-        "lean4-kernel"
-    } else if rep.ok && rep.solver_ok {
-        rep.solver.name()
-    } else {
-        rep.solver.name() ++ "-failed"
+impl ProofVerifyReport {
+    /// Formats the canonical D-53 `--report-json` certificate report consumed by `verifykit/lean4_audit.taut`.
+    /// NEVER emits `"solver": "lean4-kernel"` unless official Lean 4 actually ran and verified every obligation!
+    pub pure fn format_report_json(self) Text
+        ensures result.len() >= 0
+    {
+        let is_l4_kernel = self.ok && self.solver_ok && self.axioms_clean
+            && self.solver.tag() == spec.ProofSolver.SolverLean4.tag()
+        let solver_label = if is_l4_kernel {
+            "lean4-kernel"
+        } else if self.ok && self.solver_ok {
+            self.solver.name()
+        } else {
+            self.solver.name() ++ "-failed"
+        }
+        let failed_arr = if self.ok {
+            json.JArr([])
+        } else {
+            json.JArr([json.JStr(self.detail)])
+        }
+        let total_n = if self.ok { self.obligations_verified } else { 0 }
+        let verified_n = if self.ok { self.obligations_verified } else { 0 }
+        let certs = json.JsonValue.object()
+        .set("ok", json.JBool(self.ok))
+        .set("solver", json.JStr(solver_label))
+        .set("failed", failed_arr)
+        .set("total", json.JInt(total_n))
+        .set("verified", json.JInt(verified_n))
+        let layers = json.JsonValue.object()
+        .set("proof_certificates", certs)
+        json.JsonValue.object()
+        .set("ok", json.JBool(self.ok))
+        .set("layers", layers)
+        .stringify()
     }
-    let failed_arr = if rep.ok {
-        json.JArr([])
-    } else {
-        json.JArr([json.JStr(rep.detail)])
+
+    /// Runs `verify-proofs` for `target` and writes `--report-json` when requested.
+    pub fn run_and_maybe_write_report(target Text, opts CompileOptions) Result[ProofVerifyReport, Text]
+        ensures match result { Ok(_) => target.len() > 0, Err(_) => true }
+    {
+        if target.len() == 0 {
+            return Err("empty verify-proofs target")
+        }
+        let rep = if !opts.report_json_path.is_empty()
+            && opts.proof_solver.tag() == spec.ProofSolver.SolverLean4.tag()
+            && fs.is_file(loader.PathUtil.join(target, "lean4_manifest.json")) {
+            verify_lean4_bridge_dir(target)
+        } else {
+            CompilerPipeline.verify_proofs_dir(target, opts.proof_solver)
+        }
+        if !opts.report_json_path.is_empty() {
+            match fs.write(opts.report_json_path, rep.format_report_json()) {
+                Ok(_) => {}
+                Err(e) => {
+                    return Err("error: failed to write `--report-json` file `" ++ opts.report_json_path ++ "`: " ++ e.message())
+                }
+            }
+        }
+        Ok(rep)
     }
-    let total_n = if rep.ok { rep.obligations_verified } else { 0 }
-    let verified_n = if rep.ok { rep.obligations_verified } else { 0 }
-    let certs = json.JsonValue.object()
-    .set("ok", json.JBool(rep.ok))
-    .set("solver", json.JStr(solver_label))
-    .set("failed", failed_arr)
-    .set("total", json.JInt(total_n))
-    .set("verified", json.JInt(verified_n))
-    let layers = json.JsonValue.object()
-    .set("proof_certificates", certs)
-    json.JsonValue.object()
-    .set("ok", json.JBool(rep.ok))
-    .set("layers", layers)
-    .stringify()
+
+    /// Runs `verify-proofs` for `target`, writes optional `--report-json`, prints summary, and returns exit code.
+    pub fn exec_cli(target Text, opts CompileOptions) int
+        ensures result == 0 || result == 1
+    {
+        let rep = match ProofVerifyReport.run_and_maybe_write_report(target, opts) {
+            Ok(r) => r
+            Err(e) => {
+                io.eprintln(e)
+                return 1
+            }
+        }
+        if opts.json_output {
+            io.println(rep.to_json())
+        } else {
+            io.println(rep.format_human())
+        }
+        if rep.ok { 0 } else { 1 }
+    }
 }

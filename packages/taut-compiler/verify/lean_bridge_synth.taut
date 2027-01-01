@@ -64,6 +64,7 @@ pure fn lb_build_rcases_pattern(n int) Text {
     var cur = "_heq"
     var i = 1
     while i < n {
+        // @allow(loop_text_concat: nested rcases disjunction pattern over bounded case count)
         cur = "(" ++ cur ++ " | _heq)"
         i = v_inc(i)
     }

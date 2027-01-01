@@ -3,7 +3,6 @@
 // unmodified-field frame theorems, record-invariant preservation, and postcondition
 // proof synthesis for Pure-Taut `taut-lean4-bridge-v1`.
 
-import std.crypto
 import std.text
 import taut_compiler.syntax
 
@@ -449,7 +448,7 @@ pure fn lb_lower_inout_stmts(
                                     None => {}
                                 }
                             }
-                            if (en.text == "write_u16_le" || en.text == "write_u32_le" || en.text == "write_u64_le")
+                            if en.text.match("write_u16_le" | "write_u32_le" | "write_u64_le")
                                 && en.args.len() == 2 {
                                 match arena_get_expr(arena, en.lhs) {
                                     Some(recv) => {

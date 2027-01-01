@@ -80,7 +80,7 @@ pure fn lb_expr_is_exportable(
             syntax.ExprKind.ExFStr | syntax.ExprKind.ExCStr => false
             syntax.ExprKind.ExIdent => {
                 let raw = en.text
-                if raw == "None" || raw == "self" || raw == "result" || raw == "true" || raw == "false" {
+                if raw.match("None" | "self" | "result" | "true" | "false") {
                     return true
                 }
                 if lb_map_get(loc_k, loc_v, raw).is_some() {
@@ -236,8 +236,8 @@ pure fn lb_expr_is_exportable(
                     return rty == "Set" || rty == "GhostSet"
                 }
                 if m.match("raw" | "len" | "is_empty" | "read_u16_le" | "read_u32_le" | "read_u64_le"
-                    | "write_u16_le" | "write_u32_le" | "write_u64_le" | "get"
-                    | "is_some" | "is_none" | "is_ok" | "is_err") {
+                        | "write_u16_le" | "write_u32_le" | "write_u64_le" | "get"
+                        | "is_some" | "is_none" | "is_ok" | "is_err") {
                     return true
                 }
                 if m == "tag" && lb_map_get(ctx.repr_tag_e, ctx.repr_tag_f, rty).is_some() {
@@ -656,4 +656,77 @@ pure fn lb_render_pat_single(
             syntax.PatKind.PatRange | syntax.PatKind.PatRecord | syntax.PatKind.PatUnquote => ["_"]
         }
     }
+}
+
+pure fn lb_render_match(
+    arena syntax.AstArena,
+    ctx LeanBridgeCtx,
+    env LbRenderEnv,
+    en syntax.ExprNode,
+    depth int
+) Text {
+    let scrut = lb_render_expr(arena, ctx, env.with_prop(false), en.lhs, v_inc(depth))
+    let scrut_ty = lb_infer_expr_ty(arena, ctx, env.loc_k, env.loc_v, en.lhs, v_inc(depth))
+    if en.text == ".match" && en.arms.len() >= 1 {
+        let cond = lb_render_pat_cond(arena, ctx, env, scrut, scrut_ty, en.arms[0].pat, v_inc(depth))
+        if env.as_prop {
+            return cond
+        }
+        return "(if " ++ cond ++ " then true else false)"
+    }
+    var has_const_pat = false
+    var ci = 0
+    while ci < en.arms.len() {
+        if lb_pat_uses_const(arena, ctx, en.arms[ci].pat, 0) {
+            has_const_pat = true
+            break
+        }
+        ci = v_inc(ci)
+    }
+    if has_const_pat {
+        var acc = if env.as_prop { "False" } else { "0" }
+        var k = en.arms.len()
+        while k > 0 {
+            k = k - 1
+            let arm = en.arms[k]
+            let body_s = if env.as_prop {
+                lb_render_expr_as_prop(arena, ctx, env, arm.body, v_inc(depth))
+            } else {
+                lb_render_expr(arena, ctx, env, arm.body, v_inc(depth))
+            }
+            let cond = lb_render_pat_cond(arena, ctx, env, scrut, scrut_ty, arm.pat, v_inc(depth))
+            if cond == "True" || k == en.arms.len() - 1 {
+                acc = body_s
+            } else {
+                // @allow(loop_text_concat: right-nested if-else chain over bounded const match arms)
+                acc = "(if " ++ cond ++ " then " ++ body_s ++ " else " ++ acc ++ ")"
+            }
+        }
+        return acc
+    }
+    let b = text.TextBuilder.new()
+    b.push("(match ")
+    b.push(scrut)
+    b.push(" with")
+    var ai = 0
+    while ai < en.arms.len() {
+        let arm = en.arms[ai]
+        let pats = lb_render_pat_single(arena, ctx, scrut_ty, arm.pat, v_inc(depth))
+        let body_s = if env.as_prop {
+            lb_render_expr_as_prop(arena, ctx, env, arm.body, v_inc(depth))
+        } else {
+            lb_render_expr(arena, ctx, env, arm.body, v_inc(depth))
+        }
+        var pi = 0
+        while pi < pats.len() {
+            b.push(" | ")
+            b.push(pats[pi])
+            b.push(" => ")
+            b.push(body_s)
+            pi = v_inc(pi)
+        }
+        ai = v_inc(ai)
+    }
+    b.push(")")
+    b.finish()
 }

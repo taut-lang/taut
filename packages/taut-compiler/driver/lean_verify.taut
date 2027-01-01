@@ -315,14 +315,14 @@ impl CompilerPipeline {
                 }
                 let (bspec, bman, bsha) = write_lean4_bridge_artifacts(out_dir, bridge)?
                 return Ok(LeanExportResult {
-                    out_dir = out_dir
-                    manifest_path = bman
-                    spec_path = bspec
-                    kernel_bundle_path = ""
-                    manifest_sha256 = bsha
-                    obligation_count = bridge.obligations.len()
-                    frame_theorem_count = 0
-                    contract_theorem_count = bridge.obligations.len()
+                        out_dir = out_dir
+                        manifest_path = bman
+                        spec_path = bspec
+                        kernel_bundle_path = ""
+                        manifest_sha256 = bsha
+                        obligation_count = bridge.obligations.len()
+                        frame_theorem_count = 0
+                        contract_theorem_count = bridge.obligations.len()
                 })
             }
         }

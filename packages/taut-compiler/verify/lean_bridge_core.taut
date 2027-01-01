@@ -318,7 +318,7 @@ pure fn lb_is_text_type_name(name Text) bool {
 
 pure fn lb_int_width_bounds(name Text) Option[(int, int)] {
     let short = lb_short_name(name)
-    if short == "u8" || short == "UInt8" || short == "byte" || short == "Byte" {
+    if short.match("u8" | "UInt8" | "byte" | "Byte") {
         return Some((0, 255))
     }
     if short == "u16" || short == "UInt16" {
