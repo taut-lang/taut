@@ -2811,7 +2811,8 @@ pub fn main() int {
     let dump = m.dump()
     assert dump.contains("__mir_os_utimensat")
     assert dump.contains("__mir_os_lstat_mtime_ns")
-    let kbc = match mir.KbcEmitter.new().emit_module(m) {
+    let target = detect_kova_target_for_mir_test()
+    let kbc = match mir.KbcEmitter.new().emit_module_for_target(m, target) {
         Ok(bs) => bs
         Err(e) => {
             io.println("fs_utimensat_native emit err: " ++ e)
