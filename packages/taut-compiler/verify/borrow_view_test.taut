@@ -924,4 +924,33 @@ pub pure fn bad_refuted(x int) int {
 """
     let r_ref = PureVerifier.check_source(neg_refuted, false)
     testing.assert_true(!r_ref.ok && r_ref.has_code(DiagCode.E0414), "NEG: statically refuted assert false MUST emit E0414")
+
+    // 6. Positive + Negative: pure 1-arg predicate in `requires` (e.g. `is_valid_align(16)` OK, `is_valid_align(3)` E0411!)
+    let pos_pred_req = """
+pure fn is_pow2_align(a int) bool {
+    a == 1 || a == 2 || a == 4 || a == 8 || a == 16
+}
+pub pure fn slot_with_align(a int) int
+    requires is_pow2_align(a)
+    ensures result == a
+{ a }
+pub pure fn caller_ok() int
+    ensures result == 16
+{ slot_with_align(16) }
+"""
+    let r_pok = PureVerifier.check_source(pos_pred_req, false)
+    testing.assert_true(r_pok.ok, "POS: pure 1-arg predicate in requires must discharge constant valid arg")
+
+    let neg_pred_req = """
+pure fn is_pow2_align(a int) bool {
+    a == 1 || a == 2 || a == 4 || a == 8 || a == 16
+}
+pub pure fn slot_with_align(a int) int
+    requires is_pow2_align(a)
+    ensures result == a
+{ a }
+pub pure fn caller_bad() int { slot_with_align(3) }
+"""
+    let r_pbad = PureVerifier.check_source(neg_pred_req, false)
+    testing.assert_true(!r_pbad.ok && r_pbad.has_code(DiagCode.E0411), "NEG: invalid arg 3 to requires is_pow2_align(a) MUST fail closed with E0411")
 }

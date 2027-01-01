@@ -904,17 +904,16 @@ impl PkgKbcCache {
             )
             let rep = vres.report
             let vstats = vres.stats
-            if !vstats.watchdog_advisory.is_empty() {
-                io.eprintln(vstats.watchdog_advisory)
-            }
+            if !vstats.watchdog_advisory.is_empty() { io.eprintln(vstats.watchdog_advisory) }
             report = rep
             has_report = true
             summary = CompilerPipeline.summary_from_report(rep)
             let clauses_ok = spec.verify_gate_all_clauses_proved(
                 summary.ok, summary.clauses_refuted.raw(), summary.clauses_unsupported.raw()
             )
-            let pin_base = if !opts.lean_pin_base_path.is_empty() { opts.lean_pin_base_path } else { in_path }
-            let lean_cert = !clauses_ok && verify_report_certified_by_lean_pins(pin_base, parsed, rep)
+            let lean_cert = !clauses_ok && verify_report_certified_by_lean_pins(
+                if !opts.lean_pin_base_path.is_empty() { opts.lean_pin_base_path } else { in_path }, parsed, rep
+            )
             if lean_cert {
                 summary = clear_summary_for_lean_cert(summary)
             } else if !clauses_ok || !summary.all_clauses_proved()
@@ -1230,22 +1229,14 @@ impl PkgKbcCache {
         bopts.out_path = harness_bin_path
         var pre_embs List[PreloadedEmbed] = []
         var pei = 0
-        while pei < bp.embeds.len()
-            invariant pei >= 0
-        {
+        while pei < bp.embeds.len() invariant pei >= 0 {
             let eb = bp.embeds[pei]
-            pre_embs.push(PreloadedEmbed {
-                    const_name = eb.const_name
-                    rel_path = eb.rel_path
-                    bytes = eb.bytes
-                    section_name = eb.section_name
-            })
+            pre_embs.push(PreloadedEmbed { const_name = eb.const_name, rel_path = eb.rel_path, bytes = eb.bytes, section_name = eb.section_name })
             pei = d_inc(pei)
         }
         bopts.preloaded_embeds = pre_embs
         bopts.lean_pin_base_path = path
-        let build_res = CompilerPipeline.compile_file_to_native(harness_src_path, bopts)
-        let art = match build_res {
+        let art = match CompilerPipeline.compile_file_to_native(harness_src_path, bopts) {
             Ok(a) => a
             Err(e) => {
                 discard process.Process.spawn_capture("rm", ["-rf", tmp_run_dir])

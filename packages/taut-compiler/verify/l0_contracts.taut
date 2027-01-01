@@ -490,18 +490,18 @@ impl L0Verifier {
             }
             return AtomicCheckRes.unsupported("non-constant boolean `result` predicate unproved by L0")
         }
-        // Pure 1-arg predicate function call on `result` (`ensures mask16_in_range(result)`):
-        // unfold non-opaque, precondition-verified, non-recursive single-expression pure helper body
-        // with strictly isolated callee parameter type / non-reflexivity context (ZERO caller type leak!).
-        if allow_result && en.kind.tag() == syntax.ExprKind.ExCall.tag() && en.args.len() == 1 {
-            let arg_is_result = match arena_get_expr(arena, en.args[0]) {
+        // Pure 1-arg predicate call (`ensures mask16_in_range(result)` or `requires is_valid_align(align)`):
+        // unfold non-opaque, non-recursive single-expression pure helper with isolated callee type context.
+        if en.kind.tag() == syntax.ExprKind.ExCall.tag() && en.args.len() == 1 {
+            let arg_is_result = allow_result && match arena_get_expr(arena, en.args[0]) {
                 Some(a0) => a0.kind.tag() == syntax.ExprKind.ExIdent.tag() && a0.text == "result"
                 None => false
             }
-            if arg_is_result {
+            let arg_iv = if arg_is_result { ret_iv } else { self.eval_expr_silent(arena, en.args[0], env, types) }
+            if arg_is_result || (!arg_iv.empty && !arg_iv.is_top()) {
                 match arena_get_expr(arena, en.lhs) {
                     Some(cn) => {
-                        if cn.kind.tag() == syntax.ExprKind.ExIdent.tag() {
+                        if cn.kind.tag() == syntax.ExprKind.ExIdent.tag() && cn.text != self.active_fn_name {
                             let matched_idx = self.find_unique_fn_decl_idx(arena, cn.text)
                             if matched_idx >= 0 && matched_idx < arena.decls.len() {
                                 let pd = arena.decls[matched_idx]
@@ -509,28 +509,18 @@ impl L0Verifier {
                                     && pd.params.len() == 1 && pd.body.len() == 1 {
                                     match arena_get_stmt(arena, pd.body[0]) {
                                         Some(bs) => {
-                                            if bs.kind.tag() == syntax.StmtKind.StExpr.tag() && bs.expr.is_some() {
+                                            if bs.kind.tag() == syntax.StmtKind.StExpr.tag() && bs.expr.is_some()
+                                                && !expr_mentions_ident(arena, bs.expr, cn.text, 0) {
                                                 let p0 = pd.params[0].name
                                                 let p0_ty_nm = if pd.params[0].ty.is_some() {
                                                     let tidx = pd.params[0].ty.raw() - 1
-                                                    if tidx >= 0 && tidx < arena.types.len() {
-                                                        arena.types[tidx].name
-                                                    } else {
-                                                        ""
-                                                    }
-                                                } else {
-                                                    ""
-                                                }
-                                                let p0_is_refl = is_definitely_reflexive_param_type(
-                                                    arena,
-                                                    pd.params[0].ty,
-                                                    pd.type_params,
-                                                    types,
-                                                    0
+                                                    if tidx >= 0 && tidx < arena.types.len() { arena.types[tidx].name } else { "" }
+                                                } else { "" }
+                                                let p0_non_refl = !is_definitely_reflexive_param_type(
+                                                    arena, pd.params[0].ty, pd.type_params, types, 0
                                                 )
-                                                let p0_non_refl = !p0_is_refl
                                                 var pred_env = L0Env.new()
-                                                pred_env.set(p0, if p0_non_refl { Interval.top() } else { ret_iv })
+                                                pred_env.set(p0, if p0_non_refl { Interval.top() } else { arg_iv })
                                                 let saved_vn = self.active_var_names
                                                 let saved_vt = self.active_var_tys
                                                 let saved_ve = self.active_var_elems
@@ -546,15 +536,8 @@ impl L0Verifier {
                                                 while rqi < pd.clauses.len() && rqi < pd.clause_kinds.len() {
                                                     if pd.clause_kinds[rqi] == "requires" {
                                                         let rres = self.verify_pred_expr(
-                                                            arena,
-                                                            pd.clauses[rqi],
-                                                            true,
-                                                            pred_env,
-                                                            syntax.ExprId.none(),
-                                                            Interval.top(),
-                                                            false,
-                                                            types,
-                                                            1
+                                                            arena, pd.clauses[rqi], true, pred_env,
+                                                            syntax.ExprId.none(), Interval.top(), false, types, 1
                                                         )
                                                         if rres.status.tag() != ClauseStatus.Proved.tag() {
                                                             reqs_ok = false
@@ -565,15 +548,8 @@ impl L0Verifier {
                                                 }
                                                 if reqs_ok {
                                                     let ures = self.verify_pred_expr(
-                                                        arena,
-                                                        bs.expr,
-                                                        polarity,
-                                                        pred_env,
-                                                        syntax.ExprId.none(),
-                                                        ret_iv,
-                                                        false,
-                                                        types,
-                                                        1
+                                                        arena, bs.expr, polarity, pred_env,
+                                                        syntax.ExprId.none(), ret_iv, false, types, 1
                                                     )
                                                     self.active_var_names = saved_vn
                                                     self.active_var_tys = saved_vt
