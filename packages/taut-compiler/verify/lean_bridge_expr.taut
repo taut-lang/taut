@@ -1,0 +1,1318 @@
+// packages/taut-compiler/verify/lean_bridge_expr.taut
+// Exhaustive 0-wildcard AST-to-Lean 4 expression, block, pattern, and dependency
+// renderer for Pure-Taut `taut-lean4-bridge-v1`.
+
+import std.text
+import taut_compiler.syntax
+
+record LbRenderEnv {
+    loc_k           List[Text]
+    loc_v           List[Text]
+    as_prop         bool
+    in_wrapping     bool
+    self_target     Text
+    ret_enum_hint   Text
+    subst_self_name Text
+    subst_old_var   Text
+    subst_out_var   Text
+    in_old_ctx      bool
+    rec_field_names List[Text]
+}
+
+impl LbRenderEnv {
+    pure fn empty() LbRenderEnv {
+        LbRenderEnv {
+            loc_k = []
+            loc_v = []
+            as_prop = false
+            in_wrapping = false
+            self_target = ""
+            ret_enum_hint = ""
+            subst_self_name = ""
+            subst_old_var = ""
+            subst_out_var = ""
+            in_old_ctx = false
+            rec_field_names = []
+        }
+    }
+
+    pure fn with_prop(self, p bool) LbRenderEnv {
+        LbRenderEnv {
+            loc_k = self.loc_k
+            loc_v = self.loc_v
+            as_prop = p
+            in_wrapping = self.in_wrapping
+            self_target = self.self_target
+            ret_enum_hint = self.ret_enum_hint
+            subst_self_name = self.subst_self_name
+            subst_old_var = self.subst_old_var
+            subst_out_var = self.subst_out_var
+            in_old_ctx = self.in_old_ctx
+            rec_field_names = self.rec_field_names
+        }
+    }
+
+    pure fn with_wrapping(self, w bool) LbRenderEnv {
+        LbRenderEnv {
+            loc_k = self.loc_k
+            loc_v = self.loc_v
+            as_prop = self.as_prop
+            in_wrapping = w
+            self_target = self.self_target
+            ret_enum_hint = self.ret_enum_hint
+            subst_self_name = self.subst_self_name
+            subst_old_var = self.subst_old_var
+            subst_out_var = self.subst_out_var
+            in_old_ctx = self.in_old_ctx
+            rec_field_names = self.rec_field_names
+        }
+    }
+
+    pure fn with_old_ctx(self, o bool) LbRenderEnv {
+        LbRenderEnv {
+            loc_k = self.loc_k
+            loc_v = self.loc_v
+            as_prop = self.as_prop
+            in_wrapping = self.in_wrapping
+            self_target = self.self_target
+            ret_enum_hint = self.ret_enum_hint
+            subst_self_name = self.subst_self_name
+            subst_old_var = self.subst_old_var
+            subst_out_var = self.subst_out_var
+            in_old_ctx = o
+            rec_field_names = self.rec_field_names
+        }
+    }
+
+    pure fn with_local(self, k Text, v Text) LbRenderEnv {
+        var nk = self.loc_k
+        var nv = self.loc_v
+        lb_map_set(nk, nv, k, v)
+        LbRenderEnv {
+            loc_k = nk
+            loc_v = nv
+            as_prop = self.as_prop
+            in_wrapping = self.in_wrapping
+            self_target = self.self_target
+            ret_enum_hint = self.ret_enum_hint
+            subst_self_name = self.subst_self_name
+            subst_old_var = self.subst_old_var
+            subst_out_var = self.subst_out_var
+            in_old_ctx = self.in_old_ctx
+            rec_field_names = self.rec_field_names
+        }
+    }
+}
+
+pure fn lb_expr_is_prop_native(arena syntax.AstArena, eid syntax.ExprId) bool {
+    match arena_get_expr(arena, eid) {
+        None => false
+        Some(en) => match en.kind {
+            syntax.ExprKind.ExBinary => {
+                en.bin_op.is_comparison()
+                    || en.bin_op.tag() == syntax.BinOpKind.BinAnd.tag()
+                    || en.bin_op.tag() == syntax.BinOpKind.BinOr.tag()
+            }
+            syntax.ExprKind.ExUnary => en.un_op.tag() == syntax.UnOpKind.UnNot.tag()
+            syntax.ExprKind.ExImplies | syntax.ExprKind.ExForall | syntax.ExprKind.ExExists
+                | syntax.ExprKind.ExBool | syntax.ExprKind.ExMatch | syntax.ExprKind.ExIf
+                | syntax.ExprKind.ExBlock => true
+            syntax.ExprKind.ExInt | syntax.ExprKind.ExFloat | syntax.ExprKind.ExStr | syntax.ExprKind.ExCStr
+                | syntax.ExprKind.ExByteStr | syntax.ExprKind.ExFStr | syntax.ExprKind.ExIdent
+                | syntax.ExprKind.ExRange | syntax.ExprKind.ExCoalesce | syntax.ExprKind.ExCast
+                | syntax.ExprKind.ExCall | syntax.ExprKind.ExMethodCall | syntax.ExprKind.ExField
+                | syntax.ExprKind.ExTupleIdx | syntax.ExprKind.ExIndex | syntax.ExprKind.ExSlice
+                | syntax.ExprKind.ExTry | syntax.ExprKind.ExAwait | syntax.ExprKind.ExMacroCall
+                | syntax.ExprKind.ExTuple
+                | syntax.ExprKind.ExList | syntax.ExprKind.ExArrayRepeat | syntax.ExprKind.ExRecordLit
+                | syntax.ExprKind.ExLambda | syntax.ExprKind.ExComptime | syntax.ExprKind.ExUnsafe
+                | syntax.ExprKind.ExWrapping | syntax.ExprKind.ExOld | syntax.ExprKind.ExPackBits
+                | syntax.ExprKind.ExQuote | syntax.ExprKind.ExUnquote | syntax.ExprKind.ExBreak
+                | syntax.ExprKind.ExContinue => false
+        }
+    }
+}
+
+pure fn lb_render_expr_as_prop(
+    arena syntax.AstArena,
+    ctx LeanBridgeCtx,
+    env LbRenderEnv,
+    eid syntax.ExprId,
+    depth int
+) Text {
+    let rendered = lb_render_expr(arena, ctx, env.with_prop(true), eid, v_inc(depth))
+    if lb_expr_is_prop_native(arena, eid) {
+        rendered
+    } else {
+        "(" ++ rendered ++ " = true)"
+    }
+}
+
+pure fn lb_render_pack_bits(
+    arena syntax.AstArena,
+    ctx LeanBridgeCtx,
+    env LbRenderEnv,
+    eid syntax.ExprId,
+    depth int
+) Text {
+    match extract_valid_pack_fields(arena, eid) {
+        None => "0"
+        Some(raw_fields) => {
+            if raw_fields.len() == 0 {
+                return "0"
+            }
+            // Sort fields descending by `lo` to match canonical `taut-lean4-bridge-v1` order
+            var fields = raw_fields
+            var i = 0
+            while i < fields.len() {
+                var best = i
+                var j = v_inc(i)
+                while j < fields.len() {
+                    if fields[j].lo > fields[best].lo {
+                        best = j
+                    }
+                    j = v_inc(j)
+                }
+                if best != i {
+                    let tmp = fields[i]
+                    fields[i] = fields[best]
+                    fields[best] = tmp
+                }
+                i = v_inc(i)
+            }
+            var acc = ""
+            var emitted_terms = 0
+            var fi = 0
+            while fi < fields.len() {
+                let f = fields[fi]
+                // Skip reserved zero literal fields (`31: 0`, `31..18: 0`) since `0 | x = x`
+                var is_zero_lit = false
+                match eval_const_int_expr(arena, f.val_eid, 0) {
+                    Some(zv) => {
+                        if zv == 0 {
+                            is_zero_lit = true
+                        }
+                    }
+                    None => {}
+                }
+                if !is_zero_lit {
+                    let width = f.hi - f.lo + 1
+                    let val_s = lb_render_expr(arena, ctx, env.with_prop(false), f.val_eid, v_inc(depth))
+                    let masked = if width >= 1 && width <= 62 {
+                        let mask = lb_pow2_int(width) - 1
+                        "(tautBand " ++ val_s ++ " " ++ text.from_int(mask) ++ ")"
+                    } else {
+                        val_s
+                    }
+                    let term = if f.lo > 0 {
+                        "(tautShl " ++ masked ++ " " ++ text.from_int(f.lo) ++ ")"
+                    } else {
+                        masked
+                    }
+                    if emitted_terms == 0 {
+                        acc = term
+                    } else {
+                        acc = "(tautBor " ++ acc ++ " " ++ term ++ ")"
+                    }
+                    emitted_terms = v_inc(emitted_terms)
+                }
+                fi = v_inc(fi)
+            }
+            if emitted_terms == 0 { "0" } else { acc }
+        }
+    }
+}
+
+pure fn lb_render_record_lit(
+    arena syntax.AstArena,
+    ctx LeanBridgeCtx,
+    env LbRenderEnv,
+    en syntax.ExprNode,
+    depth int
+) Text {
+    let rec_name = lb_short_name(en.text)
+    let r_san = lb_sanitize_ident(rec_name)
+    let b = text.TextBuilder.new()
+    if en.rhs.is_some() {
+        let base_s = lb_render_expr(arena, ctx, env.with_prop(false), en.rhs, v_inc(depth))
+        b.push("({ ")
+        b.push(base_s)
+        b.push(" with ")
+        var i = 0
+        while i < en.arg_names.len() && i < en.args.len() {
+            if i > 0 { b.push(", ") }
+            b.push(lb_sanitize_ident(en.arg_names[i]))
+            b.push(" := ")
+            b.push(lb_render_expr(arena, ctx, env.with_prop(false), en.args[i], v_inc(depth)))
+            i = v_inc(i)
+        }
+        b.push(" })")
+        return b.finish()
+    }
+    b.push("({ ")
+    var emitted = 0
+    match lb_find_rec(ctx, rec_name) {
+        Some(rinfo) => {
+            var fi = 0
+            while fi < rinfo.field_names.len() {
+                let fnm = rinfo.field_names[fi]
+                var found_idx = -1
+                var ai = 0
+                while ai < en.arg_names.len() && ai < en.args.len() {
+                    if en.arg_names[ai] == fnm {
+                        found_idx = ai
+                        break
+                    }
+                    ai = v_inc(ai)
+                }
+                if found_idx >= 0 && found_idx < en.args.len() {
+                    if emitted > 0 { b.push(", ") }
+                    b.push(lb_sanitize_ident(fnm))
+                    b.push(" := ")
+                    b.push(lb_render_expr(arena, ctx, env.with_prop(false), en.args[found_idx], v_inc(depth)))
+                    emitted = v_inc(emitted)
+                }
+                fi = v_inc(fi)
+            }
+        }
+        None => {
+            var ai = 0
+            while ai < en.arg_names.len() && ai < en.args.len() {
+                if emitted > 0 { b.push(", ") }
+                b.push(lb_sanitize_ident(en.arg_names[ai]))
+                b.push(" := ")
+                b.push(lb_render_expr(arena, ctx, env.with_prop(false), en.args[ai], v_inc(depth)))
+                emitted = v_inc(emitted)
+                ai = v_inc(ai)
+            }
+        }
+    }
+    b.push(" } : ")
+    b.push(r_san)
+    b.push(")")
+    b.finish()
+}
+
+pure fn lb_render_method_call(
+    arena syntax.AstArena,
+    ctx LeanBridgeCtx,
+    env LbRenderEnv,
+    en syntax.ExprNode,
+    depth int
+) Text {
+    let m = en.text
+    let recv_ty = lb_infer_expr_ty(arena, ctx, env.loc_k, env.loc_v, en.lhs, v_inc(depth))
+    // Static associated calls on a type name: `Type.method(args)` or `Enum.from_tag(x)` or `T.from(x)`
+    var recv_is_type = false
+    var recv_ident = ""
+    match arena_get_expr(arena, en.lhs) {
+        Some(le) => {
+            if le.kind.tag() == syntax.ExprKind.ExIdent.tag() {
+                recv_ident = lb_short_name(le.text)
+                if !lb_map_get(env.loc_k, env.loc_v, le.text).is_some()
+                    && (lb_find_rec(ctx, recv_ident).is_some()
+                        || lb_find_enum(ctx, recv_ident).is_some()
+                        || lb_find_alias(ctx, recv_ident).is_some()) {
+                    recv_is_type = true
+                }
+            }
+        }
+        None => {}
+    }
+    if recv_is_type {
+        if (m == "from" || m == "new_unchecked") && en.args.len() == 1
+            && lb_list_contains(ctx.distinct_types, recv_ident) {
+            return lb_render_expr(arena, ctx, env.with_prop(false), en.args[0], v_inc(depth))
+        }
+        if m == "from_tag" && en.args.len() == 1 {
+            match lb_map_get(ctx.repr_from_e, ctx.repr_from_f, recv_ident) {
+                Some(ffn) => {
+                    let a0 = lb_render_expr(arena, ctx, env.with_prop(false), en.args[0], v_inc(depth))
+                    return "(" ++ ffn ++ " " ++ a0 ++ ")"
+                }
+                None => {}
+            }
+        }
+        match lb_pair_get(ctx.lifted_t, ctx.lifted_m, ctx.lifted_k, recv_ident, m) {
+            Some(lkey) => {
+                let b = text.TextBuilder.new()
+                b.push("(")
+                b.push(lb_sanitize_ident(lkey))
+                var ai = 0
+                while ai < en.args.len() {
+                    b.push(" ")
+                    b.push(lb_render_expr(arena, ctx, env.with_prop(false), en.args[ai], v_inc(depth)))
+                    ai = v_inc(ai)
+                }
+                b.push(")")
+                return b.finish()
+            }
+            None => {}
+        }
+    }
+
+    let recv_s = lb_render_expr(arena, ctx, env.with_prop(false), en.lhs, v_inc(depth))
+    if m == "raw" && en.args.len() == 0 {
+        return recv_s
+    }
+    if m == "len" && en.args.len() == 0 {
+        if recv_ty == "Bytes" || recv_ty == "BytesSlice" {
+            return "(bytesLen " ++ recv_s ++ ")"
+        }
+        if lb_is_text_type_name(recv_ty) {
+            return "(Int.ofNat (" ++ recv_s ++ ").length)"
+        }
+        return "(Int.ofNat (" ++ recv_s ++ ").length)"
+    }
+    if m == "is_empty" && en.args.len() == 0 {
+        if env.as_prop {
+            return "((" ++ recv_s ++ ").length = 0)"
+        }
+        return "((" ++ recv_s ++ ").length == 0)"
+    }
+    if m == "tag" && en.args.len() == 0 {
+        match lb_map_get(ctx.repr_tag_e, ctx.repr_tag_f, recv_ty) {
+            Some(tfn) => { return "(" ++ tfn ++ " " ++ recv_s ++ ")" }
+            None => {}
+        }
+    }
+    if m == "name" && en.args.len() == 0 {
+        match lb_map_get(ctx.repr_name_e, ctx.repr_name_f, recv_ty) {
+            Some(nfn) => { return "(" ++ nfn ++ " " ++ recv_s ++ ")" }
+            None => {}
+        }
+    }
+    if m == "read_u16_le" && en.args.len() == 1 {
+        let a0 = lb_render_expr(arena, ctx, env.with_prop(false), en.args[0], v_inc(depth))
+        return "(bytesReadU16Le " ++ recv_s ++ " " ++ a0 ++ ")"
+    }
+    if m == "read_u32_le" && en.args.len() == 1 {
+        let a0 = lb_render_expr(arena, ctx, env.with_prop(false), en.args[0], v_inc(depth))
+        return "(bytesReadU32Le " ++ recv_s ++ " " ++ a0 ++ ")"
+    }
+    if m == "read_u64_le" && en.args.len() == 1 {
+        let a0 = lb_render_expr(arena, ctx, env.with_prop(false), en.args[0], v_inc(depth))
+        return "(bytesReadU64Le " ++ recv_s ++ " " ++ a0 ++ ")"
+    }
+    if m == "write_u16_le" && en.args.len() == 2 {
+        let a0 = lb_render_expr(arena, ctx, env.with_prop(false), en.args[0], v_inc(depth))
+        let a1 = lb_render_expr(arena, ctx, env.with_prop(false), en.args[1], v_inc(depth))
+        return "(bytesWriteU16Le " ++ recv_s ++ " " ++ a0 ++ " " ++ a1 ++ ")"
+    }
+    if m == "write_u32_le" && en.args.len() == 2 {
+        let a0 = lb_render_expr(arena, ctx, env.with_prop(false), en.args[0], v_inc(depth))
+        let a1 = lb_render_expr(arena, ctx, env.with_prop(false), en.args[1], v_inc(depth))
+        return "(bytesWriteU32Le " ++ recv_s ++ " " ++ a0 ++ " " ++ a1 ++ ")"
+    }
+    if m == "write_u64_le" && en.args.len() == 2 {
+        let a0 = lb_render_expr(arena, ctx, env.with_prop(false), en.args[0], v_inc(depth))
+        let a1 = lb_render_expr(arena, ctx, env.with_prop(false), en.args[1], v_inc(depth))
+        return "(bytesWriteU64Le " ++ recv_s ++ " " ++ a0 ++ " " ++ a1 ++ ")"
+    }
+    if m == "get" && en.args.len() == 1 {
+        let a0 = lb_render_expr(arena, ctx, env.with_prop(false), en.args[0], v_inc(depth))
+        return "(tautGet " ++ recv_s ++ " " ++ a0 ++ ")"
+    }
+    if m == "contains" && en.args.len() == 1 {
+        let a0 = lb_render_expr(arena, ctx, env.with_prop(false), en.args[0], v_inc(depth))
+        return "(tautSetContains " ++ recv_s ++ " " ++ a0 ++ ")"
+    }
+    if (m == "is_some" || m == "is_none") && en.args.len() == 0 {
+        let res = if m == "is_some" { "(" ++ recv_s ++ ").isSome" } else { "(" ++ recv_s ++ ").isNone" }
+        return res
+    }
+    if m == "is_ok" && en.args.len() == 0 {
+        return "(match " ++ recv_s ++ " with | TautResult.Ok _ => true | TautResult.Err _ => false)"
+    }
+    if m == "is_err" && en.args.len() == 0 {
+        return "(match " ++ recv_s ++ " with | TautResult.Ok _ => false | TautResult.Err _ => true)"
+    }
+    // Check lifted impl method on receiver's inferred type
+    if !recv_ty.is_empty() {
+        match lb_pair_get(ctx.lifted_t, ctx.lifted_m, ctx.lifted_k, recv_ty, m) {
+            Some(lkey) => {
+                let b = text.TextBuilder.new()
+                b.push("(")
+                b.push(lb_sanitize_ident(lkey))
+                b.push(" ")
+                b.push(recv_s)
+                var ai = 0
+                while ai < en.args.len() {
+                    b.push(" ")
+                    b.push(lb_render_expr(arena, ctx, env.with_prop(false), en.args[ai], v_inc(depth)))
+                    ai = v_inc(ai)
+                }
+                b.push(")")
+                return b.finish()
+            }
+            None => {}
+        }
+    }
+    let b = text.TextBuilder.new()
+    b.push("(")
+    b.push(recv_s)
+    b.push(".")
+    b.push(lb_sanitize_ident(m))
+    var ai = 0
+    while ai < en.args.len() {
+        b.push(" ")
+        b.push(lb_render_expr(arena, ctx, env.with_prop(false), en.args[ai], v_inc(depth)))
+        ai = v_inc(ai)
+    }
+    b.push(")")
+    b.finish()
+}
+
+pure fn lb_render_call(
+    arena syntax.AstArena,
+    ctx LeanBridgeCtx,
+    env LbRenderEnv,
+    en syntax.ExprNode,
+    depth int
+) Text {
+    match arena_get_expr(arena, en.lhs) {
+        Some(ce) => {
+            if ce.kind.tag() == syntax.ExprKind.ExIdent.tag() {
+                let cname = lb_short_name(ce.text)
+                if cname == "len" && en.args.len() == 1 {
+                    let a0 = lb_render_expr(arena, ctx, env.with_prop(false), en.args[0], v_inc(depth))
+                    return "(Int.ofNat (" ++ a0 ++ ").length)"
+                }
+                if cname == "old" && en.args.len() == 1 {
+                    return lb_render_expr(arena, ctx, env.with_old_ctx(true), en.args[0], v_inc(depth))
+                }
+                if cname == "Some" && en.args.len() == 1 {
+                    let a0 = lb_render_expr(arena, ctx, env.with_prop(false), en.args[0], v_inc(depth))
+                    return "(some " ++ a0 ++ ")"
+                }
+                if cname == "Ok" && en.args.len() == 1 {
+                    let a0 = lb_render_expr(arena, ctx, env.with_prop(false), en.args[0], v_inc(depth))
+                    return "(TautResult.Ok " ++ a0 ++ ")"
+                }
+                if cname == "Err" && en.args.len() == 1 {
+                    let a0 = lb_render_expr(arena, ctx, env.with_prop(false), en.args[0], v_inc(depth))
+                    return "(TautResult.Err " ++ a0 ++ ")"
+                }
+                let f_san = lb_sanitize_ident(cname)
+                if en.args.len() == 0 {
+                    return f_san
+                }
+                let b = text.TextBuilder.new()
+                b.push("(")
+                b.push(f_san)
+                var ai = 0
+                while ai < en.args.len() {
+                    b.push(" ")
+                    b.push(lb_render_expr(arena, ctx, env.with_prop(false), en.args[ai], v_inc(depth)))
+                    ai = v_inc(ai)
+                }
+                b.push(")")
+                return b.finish()
+            }
+            if ce.kind.tag() == syntax.ExprKind.ExField.tag() {
+                // Qualified call: `pkg.fn(args)` or `Type.method(args)` or `Enum.Variant(args)`
+                match arena_get_expr(arena, ce.lhs) {
+                    Some(le) => {
+                        if le.kind.tag() == syntax.ExprKind.ExIdent.tag() {
+                            let lshort = lb_short_name(le.text)
+                            if (ce.text == "from" || ce.text == "new_unchecked") && en.args.len() == 1
+                                && lb_list_contains(ctx.distinct_types, lshort) {
+                                return lb_render_expr(arena, ctx, env.with_prop(false), en.args[0], v_inc(depth))
+                            }
+                            if ce.text == "from_tag" && en.args.len() == 1 {
+                                match lb_map_get(ctx.repr_from_e, ctx.repr_from_f, lshort) {
+                                    Some(ffn) => {
+                                        let a0 = lb_render_expr(arena, ctx, env.with_prop(false), en.args[0], v_inc(depth))
+                                        return "(" ++ ffn ++ " " ++ a0 ++ ")"
+                                    }
+                                    None => {}
+                                }
+                            }
+                            match lb_pair_get(ctx.lifted_t, ctx.lifted_m, ctx.lifted_k, lshort, ce.text) {
+                                Some(lkey) => {
+                                    let b = text.TextBuilder.new()
+                                    b.push("(")
+                                    b.push(lb_sanitize_ident(lkey))
+                                    var ai = 0
+                                    while ai < en.args.len() {
+                                        b.push(" ")
+                                        b.push(lb_render_expr(arena, ctx, env.with_prop(false), en.args[ai], v_inc(depth)))
+                                        ai = v_inc(ai)
+                                    }
+                                    b.push(")")
+                                    return b.finish()
+                                }
+                                None => {}
+                            }
+                            if lb_enum_has_variant(ctx, lshort, ce.text) {
+                                let b = text.TextBuilder.new()
+                                b.push("(")
+                                b.push(lb_sanitize_ident(lshort))
+                                b.push(".")
+                                b.push(lb_sanitize_ident(ce.text))
+                                var ai = 0
+                                while ai < en.args.len() {
+                                    b.push(" ")
+                                    b.push(lb_render_expr(arena, ctx, env.with_prop(false), en.args[ai], v_inc(depth)))
+                                    ai = v_inc(ai)
+                                }
+                                b.push(")")
+                                return b.finish()
+                            }
+                            // Module-qualified call `mod.fn(args)` -> `fn`
+                            let b = text.TextBuilder.new()
+                            b.push("(")
+                            b.push(lb_sanitize_ident(ce.text))
+                            var ai = 0
+                            while ai < en.args.len() {
+                                b.push(" ")
+                                b.push(lb_render_expr(arena, ctx, env.with_prop(false), en.args[ai], v_inc(depth)))
+                                ai = v_inc(ai)
+                            }
+                            b.push(")")
+                            return b.finish()
+                        }
+                    }
+                    None => {}
+                }
+            }
+        }
+        None => {}
+    }
+    let callee_s = lb_render_expr(arena, ctx, env.with_prop(false), en.lhs, v_inc(depth))
+    if en.args.len() == 0 {
+        return callee_s
+    }
+    let b = text.TextBuilder.new()
+    b.push("(")
+    b.push(callee_s)
+    var ai = 0
+    while ai < en.args.len() {
+        b.push(" ")
+        b.push(lb_render_expr(arena, ctx, env.with_prop(false), en.args[ai], v_inc(depth)))
+        ai = v_inc(ai)
+    }
+    b.push(")")
+    b.finish()
+}
+
+pure fn lb_render_cond_decidable(
+    arena syntax.AstArena,
+    ctx LeanBridgeCtx,
+    env LbRenderEnv,
+    eid syntax.ExprId,
+    depth int
+) Text {
+    match arena_get_expr(arena, eid) {
+        Some(en) => {
+            if en.kind.tag() == syntax.ExprKind.ExMatch.tag() && en.text != ".match" {
+                return "(" ++ lb_render_expr(arena, ctx, env.with_prop(false), eid, v_inc(depth)) ++ " = true)"
+            }
+        }
+        None => {}
+    }
+    lb_render_expr_as_prop(arena, ctx, env, eid, v_inc(depth))
+}
+
+pure fn lb_pat_uses_const(arena syntax.AstArena, ctx LeanBridgeCtx, pid syntax.PatId, depth int) bool {
+    if depth > 16 {
+        return false
+    }
+    match arena_get_pat(arena, pid) {
+        None => false
+        Some(pn) => match pn.kind {
+            syntax.PatKind.PatIdent => lb_list_contains(ctx.const_names, lb_short_name(pn.name))
+            syntax.PatKind.PatVariant => {
+                if lb_list_contains(ctx.const_names, lb_short_name(pn.name)) {
+                    return true
+                }
+                var i = 0
+                while i < pn.sub_pats.len() {
+                    if lb_pat_uses_const(arena, ctx, pn.sub_pats[i], v_inc(depth)) {
+                        return true
+                    }
+                    i = v_inc(i)
+                }
+                false
+            }
+            syntax.PatKind.PatOr | syntax.PatKind.PatTuple => {
+                var i = 0
+                while i < pn.sub_pats.len() {
+                    if lb_pat_uses_const(arena, ctx, pn.sub_pats[i], v_inc(depth)) {
+                        return true
+                    }
+                    i = v_inc(i)
+                }
+                false
+            }
+            syntax.PatKind.PatWild | syntax.PatKind.PatInt | syntax.PatKind.PatBool
+                | syntax.PatKind.PatStr | syntax.PatKind.PatRange | syntax.PatKind.PatRecord
+                | syntax.PatKind.PatBind | syntax.PatKind.PatUnquote => false
+        }
+    }
+}
+
+pure fn lb_render_if_chain_with_cont(
+    arena syntax.AstArena,
+    ctx LeanBridgeCtx,
+    env LbRenderEnv,
+    en syntax.ExprNode,
+    cont List[syntax.StmtId],
+    cont_idx int,
+    depth int
+) Text {
+    if depth > 128 {
+        return if env.as_prop { "True" } else { "()" }
+    }
+    let cond_s = lb_render_cond_decidable(arena, ctx, env, en.cond, v_inc(depth))
+    let then_stmts = if lb_stmts_always_return(arena, en.stmts, 0) {
+        en.stmts
+    } else {
+        lb_concat_stmts(en.stmts, cont, cont_idx)
+    }
+    let then_s = lb_render_pure_stmts(arena, ctx, env, then_stmts, 0, v_inc(depth))
+    let else_s = if en.rhs.is_some() {
+        match arena_get_expr(arena, en.rhs) {
+            Some(re) => {
+                if re.kind.tag() == syntax.ExprKind.ExBlock.tag() {
+                    let es = if lb_stmts_always_return(arena, re.stmts, 0) {
+                        re.stmts
+                    } else {
+                        lb_concat_stmts(re.stmts, cont, cont_idx)
+                    }
+                    lb_render_pure_stmts(arena, ctx, env, es, 0, v_inc(depth))
+                } else if re.kind.tag() == syntax.ExprKind.ExIf.tag() {
+                    lb_render_if_chain_with_cont(arena, ctx, env, re, cont, cont_idx, v_inc(depth))
+                } else {
+                    lb_render_expr(arena, ctx, env, en.rhs, v_inc(depth))
+                }
+            }
+            None => lb_render_pure_stmts(arena, ctx, env, cont, cont_idx, v_inc(depth))
+        }
+    } else {
+        lb_render_pure_stmts(arena, ctx, env, cont, cont_idx, v_inc(depth))
+    }
+    "(if " ++ cond_s ++ " then " ++ then_s ++ " else " ++ else_s ++ ")"
+}
+
+pure fn lb_render_pure_stmts(
+    arena syntax.AstArena,
+    ctx LeanBridgeCtx,
+    env LbRenderEnv,
+    stmts List[syntax.StmtId],
+    idx int,
+    depth int
+) Text {
+    if depth > 128 || idx < 0 || idx >= stmts.len() {
+        return if env.as_prop { "True" } else { "()" }
+    }
+    match arena_get_stmt(arena, stmts[idx]) {
+        None => lb_render_pure_stmts(arena, ctx, env, stmts, v_inc(idx), v_inc(depth))
+        Some(st) => match st.kind {
+            syntax.StmtKind.StGhost | syntax.StmtKind.StProof | syntax.StmtKind.StAssert
+                | syntax.StmtKind.StDiscard | syntax.StmtKind.StDefer | syntax.StmtKind.StPhase
+                | syntax.StmtKind.StDecl => {
+                lb_render_pure_stmts(arena, ctx, env, stmts, v_inc(idx), v_inc(depth))
+            }
+            syntax.StmtKind.StReturn => {
+                if st.expr.is_some() {
+                    if env.as_prop {
+                        lb_render_expr_as_prop(arena, ctx, env, st.expr, v_inc(depth))
+                    } else {
+                        lb_render_expr(arena, ctx, env, st.expr, v_inc(depth))
+                    }
+                } else {
+                    if env.as_prop { "True" } else { "()" }
+                }
+            }
+            syntax.StmtKind.StLet | syntax.StmtKind.StVar => {
+                let val_s = lb_render_expr(arena, ctx, env.with_prop(false), st.expr, v_inc(depth))
+                let vty = if st.ty.is_some() {
+                    lb_type_short_name(arena, st.ty)
+                } else {
+                    lb_infer_expr_ty(arena, ctx, env.loc_k, env.loc_v, st.expr, v_inc(depth))
+                }
+                let next_env = if !st.name.is_empty() { env.with_local(st.name, vty) } else { env }
+                if v_inc(idx) >= stmts.len() {
+                    return if env.as_prop { "True" } else { "()" }
+                }
+                let rest = lb_render_pure_stmts(arena, ctx, next_env, stmts, v_inc(idx), v_inc(depth))
+                if !st.name.is_empty() {
+                    "(let " ++ lb_sanitize_ident(st.name) ++ " := " ++ val_s ++ "; " ++ rest ++ ")"
+                } else {
+                    let pats = lb_render_pat_single(arena, ctx, "", st.pat, v_inc(depth))
+                    let p0 = if pats.len() > 0 { pats[0] } else { "_" }
+                    "(let " ++ p0 ++ " := " ++ val_s ++ "; " ++ rest ++ ")"
+                }
+            }
+            syntax.StmtKind.StAssign => {
+                let rhs_s = lb_render_expr(arena, ctx, env.with_prop(false), st.expr, v_inc(depth))
+                var var_name = ""
+                match arena_get_expr(arena, st.lhs) {
+                    Some(le) => {
+                        if le.kind.tag() == syntax.ExprKind.ExIdent.tag() {
+                            var_name = le.text
+                        }
+                    }
+                    None => {}
+                }
+                if var_name.is_empty() {
+                    return lb_render_pure_stmts(arena, ctx, env, stmts, v_inc(idx), v_inc(depth))
+                }
+                let v_san = lb_sanitize_ident(var_name)
+                let new_val = match st.assign_op {
+                    syntax.AssignOpKind.AssignEq => rhs_s
+                    syntax.AssignOpKind.AssignAdd => "(" ++ v_san ++ " + " ++ rhs_s ++ ")"
+                    syntax.AssignOpKind.AssignSub => "(" ++ v_san ++ " - " ++ rhs_s ++ ")"
+                    syntax.AssignOpKind.AssignMul => "(" ++ v_san ++ " * " ++ rhs_s ++ ")"
+                    syntax.AssignOpKind.AssignDiv => "(" ++ v_san ++ " / " ++ rhs_s ++ ")"
+                    syntax.AssignOpKind.AssignBitAnd => "(tautBand " ++ v_san ++ " " ++ rhs_s ++ ")"
+                    syntax.AssignOpKind.AssignBitOr => "(tautBor " ++ v_san ++ " " ++ rhs_s ++ ")"
+                    syntax.AssignOpKind.AssignBitXor => "(tautBxor " ++ v_san ++ " " ++ rhs_s ++ ")"
+                    syntax.AssignOpKind.AssignShl => "(tautShl " ++ v_san ++ " " ++ rhs_s ++ ")"
+                    syntax.AssignOpKind.AssignShr => "(tautShr " ++ v_san ++ " " ++ rhs_s ++ ")"
+                }
+                if v_inc(idx) >= stmts.len() {
+                    return if env.as_prop { "True" } else { "()" }
+                }
+                let rest = lb_render_pure_stmts(arena, ctx, env, stmts, v_inc(idx), v_inc(depth))
+                "(let " ++ v_san ++ " := " ++ new_val ++ "; " ++ rest ++ ")"
+            }
+            syntax.StmtKind.StExpr => {
+                if v_inc(idx) < stmts.len() {
+                    match arena_get_expr(arena, st.expr) {
+                        Some(en) => {
+                            if en.kind.tag() == syntax.ExprKind.ExIf.tag() {
+                                let cond_s = lb_render_cond_decidable(arena, ctx, env, en.cond, v_inc(depth))
+                                // Continuation-passing: if branch doesn't unconditionally return, append `rest`!
+                                let then_stmts = if lb_stmts_always_return(arena, en.stmts, 0) {
+                                    en.stmts
+                                } else {
+                                    lb_concat_stmts(en.stmts, stmts, v_inc(idx))
+                                }
+                                let then_s = lb_render_pure_stmts(arena, ctx, env, then_stmts, 0, v_inc(depth))
+                                let else_s = if en.rhs.is_some() {
+                                    match arena_get_expr(arena, en.rhs) {
+                                        Some(re) => {
+                                            if re.kind.tag() == syntax.ExprKind.ExBlock.tag() {
+                                                let es = if lb_stmts_always_return(arena, re.stmts, 0) {
+                                                    re.stmts
+                                                } else {
+                                                    lb_concat_stmts(re.stmts, stmts, v_inc(idx))
+                                                }
+                                                lb_render_pure_stmts(arena, ctx, env, es, 0, v_inc(depth))
+                                            } else if re.kind.tag() == syntax.ExprKind.ExIf.tag() {
+                                                lb_render_if_chain_with_cont(arena, ctx, env, re, stmts, v_inc(idx), v_inc(depth))
+                                            } else {
+                                                lb_render_expr(arena, ctx, env, en.rhs, v_inc(depth))
+                                            }
+                                        }
+                                        None => lb_render_pure_stmts(arena, ctx, env, stmts, v_inc(idx), v_inc(depth))
+                                    }
+                                } else {
+                                    lb_render_pure_stmts(arena, ctx, env, stmts, v_inc(idx), v_inc(depth))
+                                }
+                                return "(if " ++ cond_s ++ " then " ++ then_s ++ " else " ++ else_s ++ ")"
+                            }
+                        }
+                        None => {}
+                    }
+                    return lb_render_pure_stmts(arena, ctx, env, stmts, v_inc(idx), v_inc(depth))
+                }
+                if env.as_prop {
+                    lb_render_expr_as_prop(arena, ctx, env, st.expr, v_inc(depth))
+                } else {
+                    lb_render_expr(arena, ctx, env, st.expr, v_inc(depth))
+                }
+            }
+            syntax.StmtKind.StWhile | syntax.StmtKind.StFor | syntax.StmtKind.StBreak
+                | syntax.StmtKind.StContinue => if env.as_prop { "True" } else { "()" }
+        }
+    }
+}
+
+pure fn lb_render_expr(
+    arena syntax.AstArena,
+    ctx LeanBridgeCtx,
+    env LbRenderEnv,
+    eid syntax.ExprId,
+    depth int
+) Text {
+    if depth > 128 {
+        return "0"
+    }
+    match arena_get_expr(arena, eid) {
+        None => "()"
+        Some(en) => match en.kind {
+            syntax.ExprKind.ExInt => {
+                match lb_parse_int_lit_i64(en.text) {
+                    Some(v) => lb_format_int_lit(v)
+                    None => en.text
+                }
+            }
+            syntax.ExprKind.ExFloat => en.text
+            syntax.ExprKind.ExBool => {
+                if env.as_prop {
+                    if en.text == "true" { "True" } else { "False" }
+                } else {
+                    en.text
+                }
+            }
+            syntax.ExprKind.ExStr | syntax.ExprKind.ExCStr => {
+                "\"" ++ lb_escape_lean_string(en.text) ++ "\""
+            }
+            syntax.ExprKind.ExFStr => "\"" ++ lb_escape_lean_string(en.text) ++ "\""
+            syntax.ExprKind.ExByteStr => "[]"
+            syntax.ExprKind.ExIdent => {
+                let raw = en.text
+                if raw == "None" {
+                    return "none"
+                }
+                if raw == "self" && !env.subst_self_name.is_empty() {
+                    return lb_sanitize_ident(env.subst_self_name)
+                }
+                if !env.subst_old_var.is_empty() && raw == env.subst_old_var {
+                    if env.in_old_ctx {
+                        return lb_sanitize_ident(env.subst_old_var)
+                    } else if !env.subst_out_var.is_empty() {
+                        return env.subst_out_var
+                    }
+                }
+                if env.rec_field_names.len() > 0 && lb_list_contains(env.rec_field_names, raw) {
+                    return "self." ++ lb_sanitize_ident(raw)
+                }
+                if raw.starts_with(".") {
+                    return lb_qualify_variant_name(ctx, env.ret_enum_hint, raw)
+                }
+                let short = lb_short_name(raw)
+                if !lb_map_get(env.loc_k, env.loc_v, raw).is_some()
+                    && !lb_list_contains(ctx.const_names, raw)
+                    && lb_starts_upper(short) {
+                    if !env.ret_enum_hint.is_empty() && lb_enum_has_variant(ctx, env.ret_enum_hint, short) {
+                        return lb_sanitize_ident(env.ret_enum_hint) ++ "." ++ lb_sanitize_ident(short)
+                    }
+                    match lb_resolve_unique_enum_variant(ctx, short) {
+                        Some(enm) => { return lb_sanitize_ident(enm) ++ "." ++ lb_sanitize_ident(short) }
+                        None => {}
+                    }
+                }
+                lb_sanitize_ident(short)
+            }
+            syntax.ExprKind.ExUnary => match en.un_op {
+                syntax.UnOpKind.UnNeg => {
+                    match arena_get_expr(arena, en.lhs) {
+                        Some(le) => {
+                            if le.kind.tag() == syntax.ExprKind.ExInt.tag() {
+                                match lb_parse_int_lit_i64(le.text) {
+                                    Some(v) => { return lb_format_int_lit(wrapping { 0 - v }) }
+                                    None => {}
+                                }
+                            }
+                        }
+                        None => {}
+                    }
+                    "(-" ++ lb_render_expr(arena, ctx, env.with_prop(false), en.lhs, v_inc(depth)) ++ ")"
+                }
+                syntax.UnOpKind.UnNot => {
+                    if env.as_prop {
+                        "(¬ " ++ lb_render_expr_as_prop(arena, ctx, env, en.lhs, v_inc(depth)) ++ ")"
+                    } else {
+                        "(!" ++ lb_render_expr(arena, ctx, env.with_prop(false), en.lhs, v_inc(depth)) ++ ")"
+                    }
+                }
+                syntax.UnOpKind.UnBitNot => {
+                    let ls = lb_render_expr(arena, ctx, env.with_prop(false), en.lhs, v_inc(depth))
+                    "((-" ++ ls ++ ") - 1)"
+                }
+                syntax.UnOpKind.UnAwait => lb_render_expr(arena, ctx, env, en.lhs, v_inc(depth))
+            }
+            syntax.ExprKind.ExBinary => lb_render_binary(arena, ctx, env, en, v_inc(depth))
+            syntax.ExprKind.ExImplies => {
+                let l = lb_render_expr_as_prop(arena, ctx, env, en.lhs, v_inc(depth))
+                let r = lb_render_expr_as_prop(arena, ctx, env, en.rhs, v_inc(depth))
+                "(" ++ l ++ " → " ++ r ++ ")"
+            }
+            syntax.ExprKind.ExCast => {
+                let inner = lb_render_expr(arena, ctx, env.with_prop(false), en.lhs, v_inc(depth))
+                let src_ty = lb_infer_expr_ty(arena, ctx, env.loc_k, env.loc_v, en.lhs, v_inc(depth))
+                let dst_ty = lb_type_short_name(arena, en.ty)
+                if lb_is_bool_type_name(src_ty) && lb_is_int_type_name(dst_ty) {
+                    return "(if " ++ inner ++ " then 1 else 0)"
+                }
+                if en.text == "wrapping_as" {
+                    if dst_ty == "u8" || dst_ty == "UInt8" || dst_ty == "byte" {
+                        return "(tautBand " ++ inner ++ " 255)"
+                    }
+                    if dst_ty == "u16" || dst_ty == "UInt16" {
+                        return "(tautBand " ++ inner ++ " 65535)"
+                    }
+                    if dst_ty == "u32" || dst_ty == "UInt32" {
+                        return "(tautBand " ++ inner ++ " 4294967295)"
+                    }
+                }
+                inner
+            }
+            syntax.ExprKind.ExCall => lb_render_call(arena, ctx, env, en, v_inc(depth))
+            syntax.ExprKind.ExMethodCall => lb_render_method_call(arena, ctx, env, en, v_inc(depth))
+            syntax.ExprKind.ExField => {
+                match arena_get_expr(arena, en.lhs) {
+                    Some(le) => {
+                        if le.kind.tag() == syntax.ExprKind.ExIdent.tag() {
+                            let lshort = lb_short_name(le.text)
+                            if lb_enum_has_variant(ctx, lshort, en.text) {
+                                return lb_sanitize_ident(lshort) ++ "." ++ lb_sanitize_ident(en.text)
+                            }
+                            // Module-qualified const or enum: `mod.CONST`
+                            if lb_list_contains(ctx.const_names, en.text)
+                                && !lb_map_get(env.loc_k, env.loc_v, le.text).is_some()
+                                && lb_find_rec(ctx, lshort).is_none() {
+                                return lb_sanitize_ident(en.text)
+                            }
+                        }
+                    }
+                    None => {}
+                }
+                let ls = lb_render_expr(arena, ctx, env.with_prop(false), en.lhs, v_inc(depth))
+                ls ++ "." ++ lb_sanitize_ident(en.text)
+            }
+            syntax.ExprKind.ExTupleIdx => {
+                let ls = lb_render_expr(arena, ctx, env.with_prop(false), en.lhs, v_inc(depth))
+                let idx_n = match parse_int_lit(en.text) {
+                    Some(v) => v_inc(v)
+                    None => 1
+                }
+                ls ++ "." ++ text.from_int(idx_n)
+            }
+            syntax.ExprKind.ExIndex => {
+                let arr_s = lb_render_expr(arena, ctx, env.with_prop(false), en.lhs, v_inc(depth))
+                let idx_s = lb_render_expr(arena, ctx, env.with_prop(false), en.rhs, v_inc(depth))
+                let arr_ty = lb_infer_expr_ty(arena, ctx, env.loc_k, env.loc_v, en.lhs, v_inc(depth))
+                if arr_ty == "Bytes" || arr_ty == "BytesSlice" {
+                    return "(Int.ofNat (bytesGetByte " ++ arr_s ++ " (" ++ idx_s ++ ").toNat))"
+                }
+                "(tautIdx " ++ arr_s ++ " " ++ idx_s ++ ")"
+            }
+            syntax.ExprKind.ExIf => {
+                let cond_s = lb_render_cond_decidable(arena, ctx, env, en.cond, v_inc(depth))
+                let then_s = lb_render_pure_stmts(arena, ctx, env, en.stmts, 0, v_inc(depth))
+                let else_s = if en.rhs.is_some() {
+                    if env.as_prop {
+                        lb_render_expr_as_prop(arena, ctx, env, en.rhs, v_inc(depth))
+                    } else {
+                        lb_render_expr(arena, ctx, env, en.rhs, v_inc(depth))
+                    }
+                } else {
+                    if env.as_prop { "True" } else { "()" }
+                }
+                "(if " ++ cond_s ++ " then " ++ then_s ++ " else " ++ else_s ++ ")"
+            }
+            syntax.ExprKind.ExMatch => lb_render_match(arena, ctx, env, en, v_inc(depth))
+            syntax.ExprKind.ExBlock => lb_render_pure_stmts(arena, ctx, env, en.stmts, 0, v_inc(depth))
+            syntax.ExprKind.ExWrapping => lb_render_pure_stmts(arena, ctx, env.with_wrapping(true), en.stmts, 0, v_inc(depth))
+            syntax.ExprKind.ExOld => {
+                if en.args.len() > 0 {
+                    lb_render_expr(arena, ctx, env.with_old_ctx(true), en.args[0], v_inc(depth))
+                } else {
+                    "()"
+                }
+            }
+            syntax.ExprKind.ExPackBits => lb_render_pack_bits(arena, ctx, env, eid, v_inc(depth))
+            syntax.ExprKind.ExRecordLit => lb_render_record_lit(arena, ctx, env, en, v_inc(depth))
+            syntax.ExprKind.ExTuple => {
+                if en.args.len() == 0 {
+                    return "()"
+                }
+                var parts List[Text] = []
+                var ai = 0
+                while ai < en.args.len() {
+                    parts.push(lb_render_expr(arena, ctx, env.with_prop(false), en.args[ai], v_inc(depth)))
+                    ai = v_inc(ai)
+                }
+                "(" ++ lb_join_text(parts, ", ") ++ ")"
+            }
+            syntax.ExprKind.ExList => {
+                var parts List[Text] = []
+                var ai = 0
+                while ai < en.args.len() {
+                    parts.push(lb_render_expr(arena, ctx, env.with_prop(false), en.args[ai], v_inc(depth)))
+                    ai = v_inc(ai)
+                }
+                "[" ++ lb_join_text(parts, ", ") ++ "]"
+            }
+            syntax.ExprKind.ExCoalesce => {
+                let l = lb_render_expr(arena, ctx, env.with_prop(false), en.lhs, v_inc(depth))
+                let r = lb_render_expr(arena, ctx, env.with_prop(false), en.rhs, v_inc(depth))
+                "(match " ++ l ++ " with | some _v => _v | none => " ++ r ++ ")"
+            }
+            syntax.ExprKind.ExForall | syntax.ExprKind.ExExists => {
+                let qsym = if en.kind.tag() == syntax.ExprKind.ExForall.tag() { "∀" } else { "∃" }
+                var qenv = env
+                let b = text.TextBuilder.new()
+                b.push("(")
+                b.push(qsym)
+                var bi = 0
+                while bi < en.arg_names.len() {
+                    let bname = en.arg_names[bi]
+                    let bty_s = if bi < en.param_types.len() && en.param_types[bi].is_some() {
+                        qenv = qenv.with_local(bname, lb_type_short_name(arena, en.param_types[bi]))
+                        lb_render_type_erased(arena, ctx, en.param_types[bi], env.self_target, 0)
+                    } else {
+                        qenv = qenv.with_local(bname, "int")
+                        "Int"
+                    }
+                    b.push(" (")
+                    b.push(lb_sanitize_ident(bname))
+                    b.push(" : ")
+                    b.push(bty_s)
+                    b.push(")")
+                    bi = v_inc(bi)
+                }
+                b.push(", ")
+                // Handle range-bounded quantifiers `forall i in lo..hi: body`
+                var guards List[Text] = []
+                var ri = 0
+                while ri < en.args.len() && ri < en.arg_names.len() {
+                    match arena_get_expr(arena, en.args[ri]) {
+                        Some(re) => {
+                            if re.kind.tag() == syntax.ExprKind.ExRange.tag() {
+                                let lo = lb_render_expr(arena, ctx, qenv.with_prop(false), re.lhs, v_inc(depth))
+                                let hi = lb_render_expr(arena, ctx, qenv.with_prop(false), re.rhs, v_inc(depth))
+                                let bv = lb_sanitize_ident(en.arg_names[ri])
+                                let cmp = if re.text == "..=" { " ≤ " } else { " < " }
+                                guards.push("((" ++ lo ++ " ≤ " ++ bv ++ ") ∧ (" ++ bv ++ cmp ++ hi ++ "))")
+                            }
+                        }
+                        None => {}
+                    }
+                    ri = v_inc(ri)
+                }
+                let body_s = lb_render_expr_as_prop(arena, ctx, qenv, en.lhs, v_inc(depth))
+                if guards.len() > 0 {
+                    let g = lb_join_text(guards, " ∧ ")
+                    if en.kind.tag() == syntax.ExprKind.ExForall.tag() {
+                        b.push("(" ++ g ++ " → " ++ body_s ++ ")")
+                    } else {
+                        b.push("(" ++ g ++ " ∧ " ++ body_s ++ ")")
+                    }
+                } else {
+                    b.push(body_s)
+                }
+                b.push(")")
+                b.finish()
+            }
+            syntax.ExprKind.ExRange | syntax.ExprKind.ExSlice | syntax.ExprKind.ExTry
+                | syntax.ExprKind.ExAwait | syntax.ExprKind.ExMacroCall | syntax.ExprKind.ExArrayRepeat
+                | syntax.ExprKind.ExLambda | syntax.ExprKind.ExComptime | syntax.ExprKind.ExUnsafe
+                | syntax.ExprKind.ExQuote | syntax.ExprKind.ExUnquote | syntax.ExprKind.ExBreak
+                | syntax.ExprKind.ExContinue => "()"
+        }
+    }
+}
+
+pure fn lb_render_binary(
+    arena syntax.AstArena,
+    ctx LeanBridgeCtx,
+    env LbRenderEnv,
+    en syntax.ExprNode,
+    depth int
+) Text {
+    match en.bin_op {
+        syntax.BinOpKind.BinAnd => {
+            if env.as_prop {
+                let l = lb_render_expr_as_prop(arena, ctx, env, en.lhs, v_inc(depth))
+                let r = lb_render_expr_as_prop(arena, ctx, env, en.rhs, v_inc(depth))
+                "(" ++ l ++ " ∧ " ++ r ++ ")"
+            } else {
+                let l = lb_render_expr(arena, ctx, env.with_prop(false), en.lhs, v_inc(depth))
+                let r = lb_render_expr(arena, ctx, env.with_prop(false), en.rhs, v_inc(depth))
+                "(" ++ l ++ " && " ++ r ++ ")"
+            }
+        }
+        syntax.BinOpKind.BinOr => {
+            if env.as_prop {
+                let l = lb_render_expr_as_prop(arena, ctx, env, en.lhs, v_inc(depth))
+                let r = lb_render_expr_as_prop(arena, ctx, env, en.rhs, v_inc(depth))
+                "(" ++ l ++ " ∨ " ++ r ++ ")"
+            } else {
+                let l = lb_render_expr(arena, ctx, env.with_prop(false), en.lhs, v_inc(depth))
+                let r = lb_render_expr(arena, ctx, env.with_prop(false), en.rhs, v_inc(depth))
+                "(" ++ l ++ " || " ++ r ++ ")"
+            }
+        }
+        syntax.BinOpKind.BinEq | syntax.BinOpKind.BinNe
+            | syntax.BinOpKind.BinLt | syntax.BinOpKind.BinLe
+            | syntax.BinOpKind.BinGt | syntax.BinOpKind.BinGe => {
+            let l = lb_render_expr(arena, ctx, env.with_prop(false), en.lhs, v_inc(depth))
+            let r = lb_render_expr(arena, ctx, env.with_prop(false), en.rhs, v_inc(depth))
+            if env.as_prop {
+                let op = match en.bin_op {
+                    syntax.BinOpKind.BinEq => " = "
+                    syntax.BinOpKind.BinNe => " ≠ "
+                    syntax.BinOpKind.BinLt => " < "
+                    syntax.BinOpKind.BinLe => " ≤ "
+                    syntax.BinOpKind.BinGt => " > "
+                    syntax.BinOpKind.BinGe => " ≥ "
+                    syntax.BinOpKind.BinNone | syntax.BinOpKind.BinOr | syntax.BinOpKind.BinAnd
+                        | syntax.BinOpKind.BinBitOr | syntax.BinOpKind.BinBitXor | syntax.BinOpKind.BinBitAnd
+                        | syntax.BinOpKind.BinShl | syntax.BinOpKind.BinShr | syntax.BinOpKind.BinAdd
+                        | syntax.BinOpKind.BinSub | syntax.BinOpKind.BinConcat | syntax.BinOpKind.BinMul
+                        | syntax.BinOpKind.BinDiv | syntax.BinOpKind.BinRem | syntax.BinOpKind.BinMatMul => " = "
+                }
+                "(" ++ l ++ op ++ r ++ ")"
+            } else {
+                match en.bin_op {
+                    syntax.BinOpKind.BinEq => "(" ++ l ++ " == " ++ r ++ ")"
+                    syntax.BinOpKind.BinNe => "(" ++ l ++ " != " ++ r ++ ")"
+                    syntax.BinOpKind.BinLt => "(decide (" ++ l ++ " < " ++ r ++ "))"
+                    syntax.BinOpKind.BinLe => "(decide (" ++ l ++ " ≤ " ++ r ++ "))"
+                    syntax.BinOpKind.BinGt => "(decide (" ++ l ++ " > " ++ r ++ "))"
+                    syntax.BinOpKind.BinGe => "(decide (" ++ l ++ " ≥ " ++ r ++ "))"
+                    syntax.BinOpKind.BinNone | syntax.BinOpKind.BinOr | syntax.BinOpKind.BinAnd
+                        | syntax.BinOpKind.BinBitOr | syntax.BinOpKind.BinBitXor | syntax.BinOpKind.BinBitAnd
+                        | syntax.BinOpKind.BinShl | syntax.BinOpKind.BinShr | syntax.BinOpKind.BinAdd
+                        | syntax.BinOpKind.BinSub | syntax.BinOpKind.BinConcat | syntax.BinOpKind.BinMul
+                        | syntax.BinOpKind.BinDiv | syntax.BinOpKind.BinRem | syntax.BinOpKind.BinMatMul => "(" ++ l ++ " == " ++ r ++ ")"
+                }
+            }
+        }
+        syntax.BinOpKind.BinAdd => {
+            let l = lb_render_expr(arena, ctx, env.with_prop(false), en.lhs, v_inc(depth))
+            let r = lb_render_expr(arena, ctx, env.with_prop(false), en.rhs, v_inc(depth))
+            if env.in_wrapping { "(tautWrapAdd " ++ l ++ " " ++ r ++ ")" } else { "(" ++ l ++ " + " ++ r ++ ")" }
+        }
+        syntax.BinOpKind.BinSub => {
+            let l = lb_render_expr(arena, ctx, env.with_prop(false), en.lhs, v_inc(depth))
+            let r = lb_render_expr(arena, ctx, env.with_prop(false), en.rhs, v_inc(depth))
+            if env.in_wrapping { "(tautWrapSub " ++ l ++ " " ++ r ++ ")" } else { "(" ++ l ++ " - " ++ r ++ ")" }
+        }
+        syntax.BinOpKind.BinMul => {
+            let l = lb_render_expr(arena, ctx, env.with_prop(false), en.lhs, v_inc(depth))
+            let r = lb_render_expr(arena, ctx, env.with_prop(false), en.rhs, v_inc(depth))
+            if env.in_wrapping { "(tautWrapMul " ++ l ++ " " ++ r ++ ")" } else { "(" ++ l ++ " * " ++ r ++ ")" }
+        }
+        syntax.BinOpKind.BinDiv => {
+            let l = lb_render_expr(arena, ctx, env.with_prop(false), en.lhs, v_inc(depth))
+            let r = lb_render_expr(arena, ctx, env.with_prop(false), en.rhs, v_inc(depth))
+            "(" ++ l ++ " / " ++ r ++ ")"
+        }
+        syntax.BinOpKind.BinRem => {
+            let l = lb_render_expr(arena, ctx, env.with_prop(false), en.lhs, v_inc(depth))
+            let r = lb_render_expr(arena, ctx, env.with_prop(false), en.rhs, v_inc(depth))
+            "(" ++ l ++ " % " ++ r ++ ")"
+        }
+        syntax.BinOpKind.BinConcat => {
+            let l = lb_render_expr(arena, ctx, env.with_prop(false), en.lhs, v_inc(depth))
+            let r = lb_render_expr(arena, ctx, env.with_prop(false), en.rhs, v_inc(depth))
+            "(" ++ l ++ " ++ " ++ r ++ ")"
+        }
+        syntax.BinOpKind.BinBitAnd => {
+            let l = lb_render_expr(arena, ctx, env.with_prop(false), en.lhs, v_inc(depth))
+            let r = lb_render_expr(arena, ctx, env.with_prop(false), en.rhs, v_inc(depth))
+            "(tautBand " ++ l ++ " " ++ r ++ ")"
+        }
+        syntax.BinOpKind.BinBitOr => {
+            let l = lb_render_expr(arena, ctx, env.with_prop(false), en.lhs, v_inc(depth))
+            let r = lb_render_expr(arena, ctx, env.with_prop(false), en.rhs, v_inc(depth))
+            "(tautBor " ++ l ++ " " ++ r ++ ")"
+        }
+        syntax.BinOpKind.BinBitXor => {
+            let l = lb_render_expr(arena, ctx, env.with_prop(false), en.lhs, v_inc(depth))
+            let r = lb_render_expr(arena, ctx, env.with_prop(false), en.rhs, v_inc(depth))
+            "(tautBxor " ++ l ++ " " ++ r ++ ")"
+        }
+        syntax.BinOpKind.BinShl => {
+            let l = lb_render_expr(arena, ctx, env.with_prop(false), en.lhs, v_inc(depth))
+            let r = lb_render_expr(arena, ctx, env.with_prop(false), en.rhs, v_inc(depth))
+            "(tautShl " ++ l ++ " " ++ r ++ ")"
+        }
+        syntax.BinOpKind.BinShr => {
+            let l = lb_render_expr(arena, ctx, env.with_prop(false), en.lhs, v_inc(depth))
+            let r = lb_render_expr(arena, ctx, env.with_prop(false), en.rhs, v_inc(depth))
+            let lty = lb_infer_expr_ty(arena, ctx, env.loc_k, env.loc_v, en.lhs, v_inc(depth))
+            if lb_is_u32_type_name(lty) {
+                "(tautUshr32 " ++ l ++ " " ++ r ++ ")"
+            } else if lb_is_i32_type_name(lty) {
+                "(tautShr32 " ++ l ++ " " ++ r ++ ")"
+            } else if en.text == ">>>" || lb_is_unsigned_type_name(lty) {
+                "(tautUshr " ++ l ++ " " ++ r ++ ")"
+            } else {
+                "(tautShr " ++ l ++ " " ++ r ++ ")"
+            }
+        }
+        syntax.BinOpKind.BinNone | syntax.BinOpKind.BinMatMul => "0"
+    }
+}
+
+pure fn lb_render_match(
+    arena syntax.AstArena,
+    ctx LeanBridgeCtx,
+    env LbRenderEnv,
+    en syntax.ExprNode,
+    depth int
+) Text {
+    let scrut = lb_render_expr(arena, ctx, env.with_prop(false), en.lhs, v_inc(depth))
+    let scrut_ty = lb_infer_expr_ty(arena, ctx, env.loc_k, env.loc_v, en.lhs, v_inc(depth))
+    if en.text == ".match" && en.arms.len() >= 1 {
+        let cond = lb_render_pat_cond(arena, ctx, env, scrut, scrut_ty, en.arms[0].pat, v_inc(depth))
+        if env.as_prop {
+            return cond
+        }
+        return "(if " ++ cond ++ " then true else false)"
+    }
+    // If any match arm compares against a `const` identifier, lower as `if-else` chain so Lean 4
+    // never treats uppercase `const` names as catch-all pattern variables!
+    var has_const_pat = false
+    var ci = 0
+    while ci < en.arms.len() {
+        if lb_pat_uses_const(arena, ctx, en.arms[ci].pat, 0) {
+            has_const_pat = true
+            break
+        }
+        ci = v_inc(ci)
+    }
+    if has_const_pat {
+        var acc = if env.as_prop { "False" } else { "0" }
+        var k = en.arms.len()
+        while k > 0 {
+            k = k - 1
+            let arm = en.arms[k]
+            let body_s = if env.as_prop {
+                lb_render_expr_as_prop(arena, ctx, env, arm.body, v_inc(depth))
+            } else {
+                lb_render_expr(arena, ctx, env, arm.body, v_inc(depth))
+            }
+            let cond = lb_render_pat_cond(arena, ctx, env, scrut, scrut_ty, arm.pat, v_inc(depth))
+            if cond == "True" || k == en.arms.len() - 1 {
+                acc = body_s
+            } else {
+                acc = "(if " ++ cond ++ " then " ++ body_s ++ " else " ++ acc ++ ")"
+            }
+        }
+        return acc
+    }
+    let b = text.TextBuilder.new()
+    b.push("(match ")
+    b.push(scrut)
+    b.push(" with")
+    var ai = 0
+    while ai < en.arms.len() {
+        let arm = en.arms[ai]
+        let pats = lb_render_pat_single(arena, ctx, scrut_ty, arm.pat, v_inc(depth))
+        let body_s = if env.as_prop {
+            lb_render_expr_as_prop(arena, ctx, env, arm.body, v_inc(depth))
+        } else {
+            lb_render_expr(arena, ctx, env, arm.body, v_inc(depth))
+        }
+        var pi = 0
+        while pi < pats.len() {
+            b.push(" | ")
+            b.push(pats[pi])
+            b.push(" => ")
+            b.push(body_s)
+            pi = v_inc(pi)
+        }
+        ai = v_inc(ai)
+    }
+    b.push(")")
+    b.finish()
+}

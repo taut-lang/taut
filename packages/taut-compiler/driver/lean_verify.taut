@@ -290,7 +290,42 @@ impl CompilerPipeline {
     ) Result[LeanExportResult, Text]
         ensures match result { Ok(r) => r.obligation_count >= 1, Err(_) => true }
     {
-        let bundle = taut_verify_pure.LeanExporter.export_lean4_bundle_parsed(parsed, src, rep)?
+        let mod_name = lean_bridge_module_name_from_path(src_path)
+        let bridge = taut_verify_pure.LeanBridgeExporter.export_parsed(parsed, src, mod_name)
+        if bridge.has_opaque_contract {
+            return Err(
+                "FAIL-CLOSED: `@verify.opaque` contract on `" ++ bridge.opaque_fn_name
+                    ++ "` cannot be exported to Lean 4 without exposing opaque body"
+            )
+        }
+        let c3_res = taut_verify_pure.LeanExporter.export_lean4_bundle_parsed(parsed, src, rep)
+        let bundle = match c3_res {
+            Ok(b) => b
+            Err(c3_err) => {
+                if bridge.obligations.len() == 0 {
+                    return Err(c3_err)
+                }
+                let btoks = match LeanStaticAuditor.tokenize(bridge.lean_source) {
+                    Ok(ts) => ts
+                    Err(e) => { return Err("FAIL-CLOSED internal bridge export audit failed on TautSpec.lean: " ++ e) }
+                }
+                match LeanStaticAuditor.scan_forbidden_tokens(btoks) {
+                    Some(bad) => { return Err("FAIL-CLOSED internal bridge export audit failed on TautSpec.lean: " ++ bad) }
+                    None => {}
+                }
+                let (bspec, bman, bsha) = write_lean4_bridge_artifacts(out_dir, bridge)?
+                return Ok(LeanExportResult {
+                    out_dir = out_dir
+                    manifest_path = bman
+                    spec_path = bspec
+                    kernel_bundle_path = ""
+                    manifest_sha256 = bsha
+                    obligation_count = bridge.obligations.len()
+                    frame_theorem_count = 0
+                    contract_theorem_count = bridge.obligations.len()
+                })
+            }
+        }
         if bundle.obligations.len() == 0 {
             return Err("FAIL-CLOSED: source `" ++ src_path ++ "` produced 0 exportable Lean 4 obligations (non-vacuous export requires >= 1 obligation)")
         }
@@ -428,6 +463,16 @@ impl CompilerPipeline {
             Ok(_) => {}
             Err(e) => { return Err("failed to write `" ++ manifest_path ++ "`: " ++ e.message()) }
         }
+        if bridge.obligations.len() > 0 {
+            match LeanStaticAuditor.tokenize(bridge.lean_source) {
+                Ok(btoks) => {
+                    if LeanStaticAuditor.scan_forbidden_tokens(btoks).is_none() {
+                        discard write_lean4_bridge_artifacts(out_dir, bridge)
+                    }
+                }
+                Err(_) => {}
+            }
+        }
 
         Ok(LeanExportResult {
                 out_dir = out_dir
@@ -455,6 +500,10 @@ impl CompilerPipeline {
         }
         let manifest_path = loader.PathUtil.join(dir, "manifest.json")
         if !fs.is_file(manifest_path) {
+            if solver.tag() == spec.ProofSolver.SolverLean4.tag()
+                && fs.is_file(loader.PathUtil.join(dir, "lean4_manifest.json")) {
+                return verify_lean4_bridge_dir(dir)
+            }
             return ProofVerifyReport.failed(solver, dir, "missing required `" ++ manifest_path ++ "`")
         }
         let m_text = match fs.read(manifest_path) {

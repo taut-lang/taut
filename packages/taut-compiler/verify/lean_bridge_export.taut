@@ -1,0 +1,876 @@
+// packages/taut-compiler/verify/lean_bridge_export.taut
+// Main orchestrator for Pure-Taut `taut-lean4-bridge-v1` export:
+// emits conditional preludes, consts, refined type aliases, inductive enums + @ffi.repr
+// helpers, topologically sorted records + Record.inv defs, pure functions & obligations,
+// single-inout state-transition projections, and single-while loop-invariant VCs.
+
+import std.crypto
+import std.text
+import taut_compiler.syntax
+
+pub record LeanBridgeExporter {}
+
+impl LeanBridgeExporter {
+    /// Exports a verified parsed AST to standalone zero-Mathlib Lean 4 (`taut-lean4-bridge-v1`)
+    /// with deterministic SHA-256 obligation digests.
+    pub pure fn export_parsed(
+        parsed syntax.ParseOutput,
+        src Text,
+        module_name Text
+    ) LeanBridgeOutput
+        ensures result.obligations.len() >= 0
+    {
+        lb_export_parsed_impl(parsed.arena, parsed.program, src, module_name)
+    }
+}
+
+pure fn lb_param_refinement_pred(
+    arena syntax.AstArena,
+    ctx LeanBridgeCtx,
+    p syntax.ParamNode,
+    self_target Text,
+    env LbRenderEnv
+) Option[Text] {
+    var preds List[Text] = []
+    if p.where_expr.is_some() {
+        var renv = env
+        renv.subst_self_name = p.name
+        if lb_expr_is_exportable(arena, ctx, env.loc_k, env.loc_v, p.where_expr, false, 0) {
+            preds.push(lb_render_expr_as_prop(arena, ctx, renv, p.where_expr, 0))
+        }
+    }
+    let pty_short = if p.name == "self" && !self_target.is_empty() && !p.ty.is_some() {
+        self_target
+    } else {
+        lb_type_short_name(arena, p.ty)
+    }
+    let resolved_pty = if pty_short == "Self" && !self_target.is_empty() { self_target } else { pty_short }
+    // Check alias `where` predicate
+    match lb_find_alias(ctx, resolved_pty) {
+        Some(al) => {
+            if al.where_expr.is_some()
+                && lb_expr_is_exportable(arena, ctx, env.loc_k, env.loc_v, al.where_expr, false, 0) {
+                var renv = env
+                renv.subst_self_name = p.name
+                preds.push(lb_render_expr_as_prop(arena, ctx, renv, al.where_expr, 0))
+            }
+        }
+        None => {}
+    }
+    // Check unsigned/bounded primitive width constraints when no explicit `where` on param
+    if preds.len() == 0 {
+        let base_ty = lb_resolve_underlying_ty_name(arena, ctx, p.ty, self_target, 0)
+        match lb_int_width_bounds(base_ty) {
+            Some((lo, hi)) => {
+                let psan = lb_sanitize_ident(p.name)
+                preds.push("((" ++ lb_format_int_lit(lo) ++ " ≤ " ++ psan ++ ") ∧ (" ++ psan ++ " ≤ " ++ lb_format_int_lit(hi) ++ "))")
+            }
+            None => {
+                if base_ty == "u64" || base_ty == "UInt64" || base_ty == "usize" || base_ty == "USize" {
+                    let psan = lb_sanitize_ident(p.name)
+                    preds.push("(0 ≤ " ++ psan ++ ")")
+                }
+            }
+        }
+    }
+    // Check D-80 generic refinement wrappers (`NonNegative[T]`, `Positive[T]`)
+    match lb_get_type(arena, p.ty) {
+        Some(tn) => {
+            if tn.kind.tag() == syntax.TypeKind.TyNamed.tag() {
+                let sn = lb_short_name(tn.name)
+                let psan = lb_sanitize_ident(p.name)
+                if sn == "NonNegative" {
+                    preds.push("(0 ≤ " ++ psan ++ ")")
+                } else if sn == "Positive" {
+                    preds.push("(0 < " ++ psan ++ ")")
+                }
+            }
+        }
+        None => {}
+    }
+    // Check record `.inv` if emitted
+    if lb_list_contains(ctx.emitted_rec_invs, resolved_pty) {
+        preds.push("(" ++ lb_sanitize_ident(resolved_pty) ++ ".inv " ++ lb_sanitize_ident(p.name) ++ ")")
+    }
+    if preds.len() == 0 {
+        None
+    } else {
+        Some(lb_join_text(preds, " ∧ "))
+    }
+}
+
+pure fn lb_ret_refinement_pred(
+    arena syntax.AstArena,
+    ctx LeanBridgeCtx,
+    d syntax.DeclNode,
+    self_target Text,
+    env LbRenderEnv
+) Option[Text] {
+    let rty_short = lb_type_short_name(arena, d.ret_ty)
+    let resolved_rty = if rty_short == "Self" && !self_target.is_empty() { self_target } else { rty_short }
+    match lb_find_alias(ctx, resolved_rty) {
+        Some(al) => {
+            if al.where_expr.is_some()
+                && lb_expr_is_exportable(arena, ctx, env.loc_k, env.loc_v, al.where_expr, false, 0) {
+                var renv = env
+                renv.subst_self_name = "result"
+                return Some(lb_render_expr_as_prop(arena, ctx, renv, al.where_expr, 0))
+            }
+        }
+        None => {}
+    }
+    None
+}
+
+pure fn lb_emit_consts(arena syntax.AstArena, ctx LeanBridgeCtx, b text.TextBuilder) {
+    var emitted = 0
+    var i = 0
+    while i < ctx.consts.len() {
+        let c = ctx.consts[i]
+        let env = LbRenderEnv.empty()
+        if lb_expr_is_exportable(arena, ctx, [], [], c.val_expr, false, 0) {
+            let ty_s = if c.ty_id.is_some() {
+                lb_render_type_erased(arena, ctx, c.ty_id, "", 0)
+            } else {
+                let it = lb_infer_expr_ty(arena, ctx, [], [], c.val_expr, 0)
+                if lb_is_text_type_name(it) { "String" } else if lb_is_bool_type_name(it) { "Bool" } else { "Int" }
+            }
+            let val_s = lb_render_expr(arena, ctx, env, c.val_expr, 0)
+            b.push("def ")
+            b.push(lb_sanitize_ident(c.name))
+            b.push(" : ")
+            b.push(ty_s)
+            b.push(" := ")
+            b.push_line(val_s)
+            emitted = v_inc(emitted)
+        }
+        i = v_inc(i)
+    }
+    if emitted > 0 {
+        b.push_line("")
+    }
+}
+
+pure fn lb_emit_refined_aliases(arena syntax.AstArena, ctx LeanBridgeCtx, b text.TextBuilder) {
+    var emitted = 0
+    var i = 0
+    while i < ctx.aliases.len() {
+        let al = ctx.aliases[i]
+        if al.where_expr.is_some() && al.type_params.len() == 0 {
+            var env = LbRenderEnv.empty()
+            env.subst_self_name = "value"
+            if lb_expr_is_exportable(arena, ctx, ["value", "self"], ["int", "int"], al.where_expr, false, 0) {
+                let base_s = lb_render_type_erased(arena, ctx, al.base_ty_id, "", 0)
+                let pred_s = lb_render_expr_as_prop(arena, ctx, env, al.where_expr, 0)
+                b.push("def ")
+                b.push(lb_sanitize_ident(al.name))
+                b.push(" := { value : ")
+                b.push(base_s)
+                b.push(" // ")
+                b.push(pred_s)
+                b.push_line(" }")
+                emitted = v_inc(emitted)
+            }
+        }
+        i = v_inc(i)
+    }
+    if emitted > 0 {
+        b.push_line("")
+    }
+}
+
+pure fn lb_emit_enums(
+    arena syntax.AstArena,
+    inout ctx LeanBridgeCtx,
+    b text.TextBuilder,
+    inout obls List[LeanBridgeObligation]
+)
+    ensures ctx.emitted_fn_keys.len() >= 0 && obls.len() >= 0
+{
+    var i = 0
+    while i < ctx.enums.len()
+        invariant i >= 0 && ctx.emitted_fn_keys.len() >= 0 && obls.len() >= 0
+    {
+        let e = ctx.enums[i]
+        if e.is_unit && e.type_params.len() == 0 {
+            let ename = lb_sanitize_ident(e.name)
+            b.push("inductive ")
+            b.push(ename)
+            b.push_line(" where")
+            var vi = 0
+            while vi < e.variants.len() {
+                b.push("  | ")
+                b.push_line(lb_sanitize_ident(e.variants[vi]))
+                vi = v_inc(vi)
+            }
+            b.push_line("  deriving Inhabited, DecidableEq")
+            b.push("open ")
+            b.push_line(ename)
+            b.push_line("")
+
+            // Synthesize `_tag`, `_from_tag`, `_name` helpers for unit enums
+            let eraw = lb_sanitize_ident_raw(e.name)
+            let tag_fn = eraw ++ "_tag"
+            let from_fn = eraw ++ "_from_tag"
+            let name_fn = eraw ++ "_name"
+            b.push("def ")
+            b.push(tag_fn)
+            b.push(" (self : ")
+            b.push(ename)
+            b.push_line(") : Int :=")
+            b.push("  (match self with")
+            var ti = 0
+            while ti < e.variants.len() && ti < e.variant_tags.len() {
+                b.push(" | ")
+                b.push(ename)
+                b.push(".")
+                b.push(lb_sanitize_ident(e.variants[ti]))
+                b.push(" => ")
+                b.push(lb_format_int_lit(e.variant_tags[ti]))
+                ti = v_inc(ti)
+            }
+            b.push_line(")")
+            b.push_line("")
+
+            if e.has_ffi_repr && e.variants.len() > 0 && e.variants.len() == e.variant_tags.len() {
+                var min_t = e.variant_tags[0]
+                var max_t = e.variant_tags[0]
+                var mti = 1
+                while mti < e.variant_tags.len()
+                    invariant mti >= 1
+                {
+                    if e.variant_tags[mti] < min_t { min_t = e.variant_tags[mti] }
+                    if e.variant_tags[mti] > max_t { max_t = e.variant_tags[mti] }
+                    mti = v_inc(mti)
+                }
+                let tag_thm = "taut_obl_" ++ eraw ++ "_tag_ensures_0"
+                let tag_stmt = "theorem " ++ tag_thm ++ " (self : " ++ ename
+                    ++ ") : (let result := (" ++ tag_fn ++ " self); ((result ≥ "
+                    ++ lb_format_int_lit(min_t) ++ ") ∧ (result ≤ "
+                    ++ lb_format_int_lit(max_t) ++ ")))"
+                let tag_sha = crypto.crypto_sha256_hex(tag_stmt)
+                b.push("-- Taut Obligation: ")
+                b.push(tag_fn)
+                b.push("::ensures_0 [ensures] sha256=")
+                b.push_line(tag_sha[0..16])
+                b.push(tag_stmt)
+                b.push_line(" := by")
+                b.push("  cases self <;> dsimp only [")
+                b.push(tag_fn)
+                b.push_line("] at * <;> omega")
+                b.push_line("")
+                obls.push(LeanBridgeObligation {
+                    obligation_id = tag_fn ++ "::ensures_0"
+                    fn_name = tag_fn
+                    kind = "ensures"
+                    lean_theorem_name = tag_thm
+                    lean_statement = tag_stmt
+                    statement_sha256 = tag_sha
+                })
+            }
+
+            b.push("def ")
+            b.push(from_fn)
+            b.push(" (raw : Int) : (Option ")
+            b.push(ename)
+            b.push_line(") :=")
+            b.push("  (match raw with")
+            var fi = 0
+            while fi < e.variants.len() && fi < e.variant_tags.len() {
+                b.push(" | ")
+                b.push(lb_format_int_lit(e.variant_tags[fi]))
+                b.push(" => some ")
+                b.push(ename)
+                b.push(".")
+                b.push(lb_sanitize_ident(e.variants[fi]))
+                fi = v_inc(fi)
+            }
+            b.push_line(" | _ => none)")
+            b.push_line("")
+
+            b.push("def ")
+            b.push(name_fn)
+            b.push(" (self : ")
+            b.push(ename)
+            b.push_line(") : String :=")
+            b.push("  (match self with")
+            var ni = 0
+            while ni < e.variants.len() {
+                b.push(" | ")
+                b.push(ename)
+                b.push(".")
+                b.push(lb_sanitize_ident(e.variants[ni]))
+                b.push(" => \"")
+                b.push(lb_escape_lean_string(e.variants[ni]))
+                b.push("\"")
+                ni = v_inc(ni)
+            }
+            b.push_line(")")
+            b.push_line("")
+
+            lb_list_push_unique(ctx.emitted_fn_keys, tag_fn)
+            lb_list_push_unique(ctx.emitted_fn_keys, from_fn)
+            lb_list_push_unique(ctx.emitted_fn_keys, name_fn)
+        }
+        i = v_inc(i)
+    }
+}
+
+pure fn lb_emit_records(arena syntax.AstArena, inout ctx LeanBridgeCtx, b text.TextBuilder)
+    ensures ctx.emitted_rec_invs.len() >= 0
+{
+    var i = 0
+    while i < ctx.recs.len()
+        invariant i >= 0 && ctx.emitted_rec_invs.len() >= 0
+    {
+        let r = ctx.recs[i]
+        if r.type_params.len() == 0 {
+            let rname = lb_sanitize_ident(r.name)
+            b.push("structure ")
+            b.push(rname)
+            b.push_line(" where")
+            var fi = 0
+            while fi < r.field_names.len() && fi < r.field_ty_ids.len() {
+                b.push("  ")
+                b.push(lb_sanitize_ident(r.field_names[fi]))
+                b.push(" : ")
+                b.push_line(lb_render_type_erased(arena, ctx, r.field_ty_ids[fi], r.name, 0))
+                fi = v_inc(fi)
+            }
+            b.push_line("  deriving Inhabited")
+            b.push_line("")
+
+            // Emit `Record.inv` if record has field/record `where` predicates OR refined alias-typed fields!
+            var has_field_alias_inv = false
+            var afi = 0
+            while afi < r.field_ty_strs.len() {
+                match lb_find_alias(ctx, r.field_ty_strs[afi]) {
+                    Some(al) => {
+                        if al.where_expr.is_some() {
+                            has_field_alias_inv = true
+                        }
+                    }
+                    None => {}
+                }
+                afi = v_inc(afi)
+            }
+            if r.has_inv || has_field_alias_inv {
+                var renv = LbRenderEnv.empty()
+                renv.self_target = r.name
+                renv.rec_field_names = r.field_names
+                renv = renv.with_local("self", r.name)
+                var fidx = 0
+                while fidx < r.field_names.len() && fidx < r.field_ty_strs.len() {
+                    renv = renv.with_local(r.field_names[fidx], r.field_ty_strs[fidx])
+                    fidx = v_inc(fidx)
+                }
+                var preds List[Text] = []
+                var ok = true
+                var pi = 0
+                while pi < r.field_preds.len() && pi < r.field_names.len() && pi < r.field_ty_strs.len() {
+                    let fp = r.field_preds[pi]
+                    if fp.is_some() {
+                        if !lb_expr_is_exportable(arena, ctx, renv.loc_k, renv.loc_v, fp, false, 0) {
+                            ok = false
+                            break
+                        }
+                        var fenv = renv
+                        fenv.subst_self_name = r.field_names[pi]
+                        preds.push(lb_render_expr_as_prop(arena, ctx, fenv, fp, 0))
+                    } else {
+                        match lb_find_alias(ctx, r.field_ty_strs[pi]) {
+                            Some(al) => {
+                                if al.where_expr.is_some()
+                                    && lb_expr_is_exportable(arena, ctx, renv.loc_k, renv.loc_v, al.where_expr, false, 0) {
+                                    var aenv = renv
+                                    aenv.rec_field_names = []
+                                    aenv.subst_self_name = ""
+                                    // Render alias predicate substituting `self` with `self.<field>`
+                                    let raw_p = lb_render_expr_as_prop(arena, ctx, aenv, al.where_expr, 0)
+                                    preds.push(raw_p.replace_all("self", "self." ++ lb_sanitize_ident(r.field_names[pi])))
+                                }
+                            }
+                            None => {}
+                        }
+                    }
+                    pi = v_inc(pi)
+                }
+                var wi = 0
+                while ok && wi < r.where_clauses.len() {
+                    let wc = r.where_clauses[wi]
+                    if !lb_expr_is_exportable(arena, ctx, renv.loc_k, renv.loc_v, wc, false, 0) {
+                        ok = false
+                        break
+                    }
+                    preds.push(lb_render_expr_as_prop(arena, ctx, renv, wc, 0))
+                    wi = v_inc(wi)
+                }
+                if ok && preds.len() > 0 {
+                    b.push("def ")
+                    b.push(rname)
+                    b.push(".inv (self : ")
+                    b.push(rname)
+                    b.push_line(") : Prop :=")
+                    b.push("  ")
+                    b.push_line(lb_join_text(preds, " ∧ "))
+                    b.push_line("")
+                    lb_list_push_unique(ctx.emitted_rec_invs, r.name)
+                }
+            }
+        }
+        i = v_inc(i)
+    }
+}
+
+pure fn lb_build_fn_binders(
+    arena syntax.AstArena,
+    ctx LeanBridgeCtx,
+    ent LeanBridgeFnEntry,
+    d syntax.DeclNode
+) (Text, Text, Text, LbRenderEnv) {
+    var env = LbRenderEnv.empty()
+    env.self_target = ent.impl_target
+    if lb_find_enum(ctx, ent.ret_ty_str).is_some() {
+        env.ret_enum_hint = ent.ret_ty_str
+    }
+    let pb = text.TextBuilder.new()
+    let cb = text.TextBuilder.new()
+    let rb = text.TextBuilder.new()
+    var pi = 0
+    while pi < d.params.len() {
+        let p = d.params[pi]
+        let pty_s = if p.name == "self" && !ent.impl_target.is_empty() && !p.ty.is_some() {
+            ent.impl_target
+        } else {
+            let s = lb_type_short_name(arena, p.ty)
+            if s == "Self" && !ent.impl_target.is_empty() { ent.impl_target } else { s }
+        }
+        let lean_ty = if p.name == "self" && !ent.impl_target.is_empty() && !p.ty.is_some() {
+            match lb_find_alias(ctx, ent.impl_target) {
+                Some(al) => lb_render_type_erased(arena, ctx, al.base_ty_id, "", 0)
+                None => lb_sanitize_ident(ent.impl_target)
+            }
+        } else {
+            lb_render_type_erased(arena, ctx, p.ty, ent.impl_target, 0)
+        }
+        let psan = lb_sanitize_ident(p.name)
+        env = env.with_local(p.name, pty_s)
+        if pi > 0 { pb.push(" ") }
+        pb.push("(")
+        pb.push(psan)
+        pb.push(" : ")
+        pb.push(lean_ty)
+        pb.push(")")
+        cb.push(" ")
+        cb.push(psan)
+        pi = v_inc(pi)
+    }
+    // Parameter refinements (`h_ref_<p>`)
+    var pj = 0
+    while pj < d.params.len() {
+        let p = d.params[pj]
+        match lb_param_refinement_pred(arena, ctx, p, ent.impl_target, env) {
+            Some(pred) => {
+                rb.push(" (h_ref_")
+                rb.push(lb_sanitize_ident_raw(p.name))
+                rb.push(" : ")
+                rb.push(pred)
+                rb.push(")")
+            }
+            None => {}
+        }
+        pj = v_inc(pj)
+    }
+    // Explicit `requires` hypotheses (`h_req_N`)
+    var ri = 0
+    while ri < ent.req_clauses.len() {
+        if lb_expr_is_exportable(arena, ctx, env.loc_k, env.loc_v, ent.req_clauses[ri], false, 0) {
+            let rprop = lb_render_expr_as_prop(arena, ctx, env, ent.req_clauses[ri], 0)
+            rb.push(" (h_req_")
+            rb.push_int(ri)
+            rb.push(" : ")
+            rb.push(rprop)
+            rb.push(")")
+        }
+        ri = v_inc(ri)
+    }
+    (pb.finish(), cb.finish(), rb.finish(), env)
+}
+
+pure fn lb_export_parsed_impl(
+    arena syntax.AstArena,
+    prog syntax.ProgramNode,
+    src Text,
+    module_name Text
+) LeanBridgeOutput {
+    let mod_san = lb_sanitize_ident_raw(if module_name.is_empty() { "TautModule" } else { module_name })
+    var ctx = lb_build_ctx(arena, prog, src)
+
+    // Fail-closed check for `@verify.opaque` contracts (`ensures` on an opaque fn/method)
+    var has_opaque = false
+    var opaque_name = ""
+    var oi = 0
+    while oi < ctx.fns.len() {
+        let f = ctx.fns[oi]
+        if f.has_opaque_attr && f.ens_clauses.len() > 0 {
+            has_opaque = true
+            opaque_name = f.key
+            break
+        }
+        oi = v_inc(oi)
+    }
+
+    let body_b = text.TextBuilder.new()
+    var obls List[LeanBridgeObligation] = []
+
+    lb_emit_consts(arena, ctx, body_b)
+    lb_emit_refined_aliases(arena, ctx, body_b)
+    lb_emit_enums(arena, ctx, body_b, obls)
+    lb_emit_records(arena, ctx, body_b)
+
+    // Process functions in source order (multi-pass fixed point up to 3 passes so forward helpers resolve!)
+    var emitted_flags List[bool] = []
+    var fi0 = 0
+    while fi0 < ctx.fns.len() {
+        emitted_flags.push(false)
+        fi0 = v_inc(fi0)
+    }
+
+    var pass = 0
+    while pass < 3 {
+        var progressed = false
+        var fi = 0
+        while fi < ctx.fns.len() && fi < emitted_flags.len() {
+            if !emitted_flags[fi] {
+                let ent = ctx.fns[fi]
+                if !ent.is_ghost && !ent.is_test && !ent.is_unsafe && !ent.is_extern && !ent.has_opaque_attr {
+                    match arena_get_decl(arena, ent.decl_id) {
+                        None => {}
+                        Some(d) => {
+                            if d.type_params.len() == 0 && d.generic_params.len() == 0 {
+                                let (param_binders, call_args, req_binders, base_env) = lb_build_fn_binders(arena, ctx, ent, d)
+                                let fn_san = lb_sanitize_ident(ent.key)
+                                let fn_raw = lb_sanitize_ident_raw(ent.key)
+                                let ret_lean = lb_render_type_erased(arena, ctx, d.ret_ty, ent.impl_target, 0)
+                                let call_expr = if d.params.len() == 0 { fn_san } else { "(" ++ fn_san ++ call_args ++ ")" }
+
+                                // Case A: Pure function/method without loops or `inout`
+                                if ent.inout_count == 0 && !ent.has_while && !ent.has_for {
+                                    if lb_stmts_are_pure_exportable(arena, ctx, base_env.loc_k, base_env.loc_v, d.body, false, 0) {
+                                        let body_lean = lb_render_pure_stmts(arena, ctx, base_env.with_prop(false), d.body, 0, 0)
+                                        body_b.push("def ")
+                                        body_b.push(fn_san)
+                                        body_b.push(" ")
+                                        body_b.push(param_binders)
+                                        body_b.push(" : ")
+                                        body_b.push(ret_lean)
+                                        body_b.push_line(" :=")
+                                        body_b.push("  ")
+                                        body_b.push_line(body_lean)
+                                        body_b.push_line("")
+                                        lb_list_push_unique(ctx.emitted_fn_keys, ent.key)
+                                        emitted_flags[fi] = true
+                                        progressed = true
+
+                                        // Emit `ensures_N` theorems
+                                        let ens_env = base_env.with_local("result", ent.ret_ty_str)
+                                        var ei = 0
+                                        while ei < ent.ens_clauses.len() {
+                                            let eeid = ent.ens_clauses[ei]
+                                            if lb_expr_is_exportable(arena, ctx, ens_env.loc_k, ens_env.loc_v, eeid, false, 0) {
+                                                let ens_prop = lb_render_expr_as_prop(arena, ctx, ens_env, eeid, 0)
+                                                let thm_name = "taut_obl_" ++ fn_raw ++ "_ensures_" ++ text.from_int(ei)
+                                                let stmt = "theorem " ++ thm_name ++ " " ++ param_binders ++ req_binders
+                                                    ++ " : (let result := " ++ call_expr ++ "; " ++ ens_prop ++ ")"
+                                                let sha = crypto.crypto_sha256_hex(stmt)
+                                                let tactic = lb_synth_pure_tactic(arena, ctx, ent, d, body_lean, ens_prop, eeid, base_env)
+                                                body_b.push("-- Taut Obligation: ")
+                                                body_b.push(ent.key)
+                                                body_b.push("::ensures_")
+                                                body_b.push_int(ei)
+                                                body_b.push(" [ensures] sha256=")
+                                                body_b.push_line(sha[0..16])
+                                                body_b.push(stmt)
+                                                body_b.push_line(" := by")
+                                                body_b.push(tactic)
+                                                body_b.push_line("")
+                                                obls.push(LeanBridgeObligation {
+                                                    obligation_id = ent.key ++ "::ensures_" ++ text.from_int(ei)
+                                                    fn_name = ent.key
+                                                    kind = "ensures"
+                                                    lean_theorem_name = thm_name
+                                                    lean_statement = stmt
+                                                    statement_sha256 = sha
+                                                })
+                                            }
+                                            ei = v_inc(ei)
+                                        }
+
+                                        // Emit `ret_refinement` if return type has a `where` refinement
+                                        match lb_ret_refinement_pred(arena, ctx, d, ent.impl_target, ens_env) {
+                                            Some(rpred) => {
+                                                let thm_name = "taut_obl_" ++ fn_raw ++ "_ret_refinement"
+                                                let stmt = "theorem " ++ thm_name ++ " " ++ param_binders ++ req_binders
+                                                    ++ " : (let result := " ++ call_expr ++ "; " ++ rpred ++ ")"
+                                                let sha = crypto.crypto_sha256_hex(stmt)
+                                                let tactic = lb_synth_pure_tactic(arena, ctx, ent, d, body_lean, rpred, syntax.ExprId.none(), base_env)
+                                                body_b.push("-- Taut Obligation: ")
+                                                body_b.push(ent.key)
+                                                body_b.push("::ret_refinement [ret_refinement] sha256=")
+                                                body_b.push_line(sha[0..16])
+                                                body_b.push(stmt)
+                                                body_b.push_line(" := by")
+                                                body_b.push(tactic)
+                                                body_b.push_line("")
+                                                obls.push(LeanBridgeObligation {
+                                                    obligation_id = ent.key ++ "::ret_refinement"
+                                                    fn_name = ent.key
+                                                    kind = "ret_refinement"
+                                                    lean_theorem_name = thm_name
+                                                    lean_statement = stmt
+                                                    statement_sha256 = sha
+                                                })
+                                            }
+                                            None => {}
+                                        }
+                                    }
+                                } else if ent.inout_count == 1 && !ent.has_while && !ent.has_for
+                                    && ent.inout_param_idx >= 0 && ent.inout_param_idx < d.params.len() {
+                                    // Case B: Sequential single-`inout` state-transition projection
+                                    let sp = d.params[ent.inout_param_idx]
+                                    let s_ty_short = if sp.name == "self" && !ent.impl_target.is_empty() && !sp.ty.is_some() {
+                                        ent.impl_target
+                                    } else {
+                                        let st = lb_type_short_name(arena, sp.ty)
+                                        if st == "Self" && !ent.impl_target.is_empty() { ent.impl_target } else { st }
+                                    }
+                                    let s_ty_lean = if sp.name == "self" && !ent.impl_target.is_empty() && !sp.ty.is_some() {
+                                        lb_sanitize_ident(ent.impl_target)
+                                    } else {
+                                        lb_render_type_erased(arena, ctx, sp.ty, ent.impl_target, 0)
+                                    }
+                                    let s_san = lb_sanitize_ident(sp.name)
+                                    let ret_is_unit = ret_lean == "Unit"
+                                    var mod_fields List[Text] = []
+                                    var mutated_all = false
+                                    var uses_slice = false
+                                    var callees List[Text] = []
+                                    match lb_lower_inout_stmts(
+                                        arena, ctx, base_env, sp.name, s_san, ret_is_unit, false, d.body, 0,
+                                        mod_fields, mutated_all, uses_slice, callees, 0
+                                    ) {
+                                        Some(proj_body) => {
+                                            body_b.push("-- Sequential single-inout state-transition projection (")
+                                            body_b.push(s_ty_lean)
+                                            body_b.push(" × A → ")
+                                            body_b.push(s_ty_lean)
+                                            body_b.push(" × ")
+                                            body_b.push(ret_lean)
+                                            body_b.push_line(")")
+                                            body_b.push("def ")
+                                            body_b.push(fn_san)
+                                            body_b.push(" ")
+                                            body_b.push(param_binders)
+                                            body_b.push(" : ")
+                                            body_b.push(s_ty_lean)
+                                            body_b.push(" × ")
+                                            body_b.push(ret_lean)
+                                            body_b.push_line(" :=")
+                                            body_b.push("  ")
+                                            body_b.push_line(proj_body)
+                                            body_b.push_line("")
+                                            emitted_flags[fi] = true
+                                            progressed = true
+
+                                            // Collect `Record.inv` names for all record parameters (for `_inv` & `_ensures_N`)
+                                            var inout_rec_invs List[Text] = []
+                                            var iri = 0
+                                            while iri < d.params.len() {
+                                                let ip = d.params[iri]
+                                                let ipt = if ip.name == "self" && !ent.impl_target.is_empty() && !ip.ty.is_some() {
+                                                    ent.impl_target
+                                                } else {
+                                                    let it = lb_type_short_name(arena, ip.ty)
+                                                    if it == "Self" && !ent.impl_target.is_empty() { ent.impl_target } else { it }
+                                                }
+                                                if lb_list_contains(ctx.emitted_rec_invs, ipt) {
+                                                    lb_list_push_unique(inout_rec_invs, lb_sanitize_ident(ipt) ++ ".inv")
+                                                }
+                                                iri = v_inc(iri)
+                                            }
+
+                                            // Emit invariant preservation theorem (`<Rec>.inv (fn ...).1`) when state record has `.inv`
+                                            if lb_list_contains(ctx.emitted_rec_invs, s_ty_short) {
+                                                let ithm = "taut_obl_" ++ fn_raw ++ "_inv"
+                                                let istmt = "theorem " ++ ithm ++ " " ++ param_binders ++ req_binders
+                                                    ++ " : (" ++ s_ty_lean ++ ".inv (" ++ call_expr ++ ").1)"
+                                                let isha = crypto.crypto_sha256_hex(istmt)
+                                                body_b.push("-- Taut Obligation: ")
+                                                body_b.push(ent.key)
+                                                body_b.push("::inout_inv [inout_inv] sha256=")
+                                                body_b.push_line(isha[0..16])
+                                                body_b.push(istmt)
+                                                body_b.push_line(" := by")
+                                                body_b.push(lb_inout_ensures_tactic(fn_san, call_expr, inout_rec_invs, callees, uses_slice))
+                                                body_b.push_line("")
+                                                obls.push(LeanBridgeObligation {
+                                                    obligation_id = ent.key ++ "::inout_inv"
+                                                    fn_name = ent.key
+                                                    kind = "inout_inv"
+                                                    lean_theorem_name = ithm
+                                                    lean_statement = istmt
+                                                    statement_sha256 = isha
+                                                })
+                                            }
+
+                                            // Emit frame theorem for unmodified record fields
+                                            if !mutated_all {
+                                                match lb_find_rec(ctx, s_ty_short) {
+                                                    Some(rinfo) => {
+                                                        var frame_eqs List[Text] = []
+                                                        var rfi = 0
+                                                        while rfi < rinfo.field_names.len() {
+                                                            let fnm = rinfo.field_names[rfi]
+                                                            if !lb_list_contains(mod_fields, fnm) {
+                                                                let fsan = lb_sanitize_ident(fnm)
+                                                                frame_eqs.push("((" ++ call_expr ++ ").1." ++ fsan ++ " = " ++ s_san ++ "." ++ fsan ++ ")")
+                                                            }
+                                                            rfi = v_inc(rfi)
+                                                        }
+                                                        if frame_eqs.len() > 0 {
+                                                            let fthm = "taut_obl_" ++ fn_raw ++ "_frame"
+                                                            let fgoal = if frame_eqs.len() == 1 { frame_eqs[0] } else { "(" ++ lb_join_text(frame_eqs, " ∧ ") ++ ")" }
+                                                            let fstmt = "theorem " ++ fthm ++ " " ++ param_binders ++ req_binders ++ " : " ++ fgoal
+                                                            let fsha = crypto.crypto_sha256_hex(fstmt)
+                                                            body_b.push("-- Taut Obligation: ")
+                                                            body_b.push(ent.key)
+                                                            body_b.push("::inout_frame [inout_frame] sha256=")
+                                                            body_b.push_line(fsha[0..16])
+                                                            body_b.push(fstmt)
+                                                            body_b.push_line(" := by")
+                                                            body_b.push(lb_inout_frame_tactic(fn_san, call_expr, callees))
+                                                            body_b.push_line("")
+                                                            obls.push(LeanBridgeObligation {
+                                                                obligation_id = ent.key ++ "::inout_frame"
+                                                                fn_name = ent.key
+                                                                kind = "inout_frame"
+                                                                lean_theorem_name = fthm
+                                                                lean_statement = fstmt
+                                                                statement_sha256 = fsha
+                                                            })
+                                                        }
+                                                    }
+                                                    None => {}
+                                                }
+                                            }
+
+                                            // Emit `ensures_N` theorems
+                                            let s_out = lb_sanitize_ident_raw(sp.name) ++ "_out"
+                                            var ens_env = base_env.with_local("result", ent.ret_ty_str)
+                                            ens_env.subst_old_var = sp.name
+                                            ens_env.subst_out_var = s_out
+                                            var ei = 0
+                                            while ei < ent.ens_clauses.len() {
+                                                let eeid = ent.ens_clauses[ei]
+                                                if lb_expr_is_exportable(arena, ctx, ens_env.loc_k, ens_env.loc_v, eeid, true, 0) {
+                                                    let ens_prop = lb_render_expr_as_prop(arena, ctx, ens_env, eeid, 0)
+                                                    let let_prefix = if ret_is_unit {
+                                                        "let " ++ s_out ++ " := (" ++ call_expr ++ ").1; "
+                                                    } else {
+                                                        "let " ++ s_out ++ " := (" ++ call_expr ++ ").1; let result := (" ++ call_expr ++ ").2; "
+                                                    }
+                                                    let ethm = "taut_obl_" ++ fn_raw ++ "_ensures_" ++ text.from_int(ei)
+                                                    let estmt = "theorem " ++ ethm ++ " " ++ param_binders ++ req_binders
+                                                        ++ " : (" ++ let_prefix ++ ens_prop ++ ")"
+                                                    let esha = crypto.crypto_sha256_hex(estmt)
+                                                    body_b.push("-- Taut Obligation: ")
+                                                    body_b.push(ent.key)
+                                                    body_b.push("::ensures_")
+                                                    body_b.push_int(ei)
+                                                    body_b.push(" [ensures] sha256=")
+                                                    body_b.push_line(esha[0..16])
+                                                    body_b.push(estmt)
+                                                    body_b.push_line(" := by")
+                                                    body_b.push(lb_inout_ensures_tactic(fn_san, call_expr, inout_rec_invs, callees, uses_slice))
+                                                    body_b.push_line("")
+                                                    obls.push(LeanBridgeObligation {
+                                                        obligation_id = ent.key ++ "::ensures_" ++ text.from_int(ei)
+                                                        fn_name = ent.key
+                                                        kind = "ensures"
+                                                        lean_theorem_name = ethm
+                                                        lean_statement = estmt
+                                                        statement_sha256 = esha
+                                                    })
+                                                }
+                                                ei = v_inc(ei)
+                                            }
+                                        }
+                                        None => {}
+                                    }
+                                } else if ent.inout_count == 0 && ent.has_while && !ent.has_for {
+                                    // Case C: Single-`while` Hoare loop-invariant VCs
+                                    if lb_try_emit_single_while_vcs(
+                                        arena, ctx, ent, d, param_binders, req_binders, base_env, body_b, obls
+                                    ) {
+                                        emitted_flags[fi] = true
+                                        progressed = true
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            fi = v_inc(fi)
+        }
+        if !progressed {
+            break
+        }
+        pass = v_inc(pass)
+    }
+
+    let body_src = body_b.finish()
+
+    // Assemble final `TautSpec.lean` with conditional preludes
+    let full = text.TextBuilder.new()
+    full.push_line("-- Auto-generated by Taut Lean 4 Bridge (taut-lean4-bridge-v1)")
+    full.push_line("-- Standalone zero-Mathlib Lean 4 formal specification & proof obligations.")
+    full.push_line("set_option linter.unusedVariables false")
+    full.push_line("set_option linter.unusedSimpArgs false")
+    full.push_line("")
+    full.push("namespace ")
+    full.push_line(mod_san)
+    full.push_line("")
+    full.push_line(LB_CORE_PRELUDE)
+    full.push_line("")
+    if body_src.contains("tautSet") || body_src.contains("tautListView") || body_src.contains("tautIdx_append") {
+        full.push_line(LB_SLICE_SET_PRELUDE)
+        full.push_line("")
+    }
+    let need_bytes = body_src.contains("bytesRead") || body_src.contains("bytesWrite") || body_src.contains("bytesLen")
+        || body_src.contains("bytesGetByte")
+    if need_bytes || body_src.contains("tautBand") || body_src.contains("tautBor") || body_src.contains("tautBxor")
+        || body_src.contains("tautShl") || body_src.contains("tautShr") || body_src.contains("tautUshr") {
+        full.push_line(LB_BITWISE_PRELUDE)
+        full.push_line("")
+    }
+    if need_bytes {
+        full.push_line(LB_BYTES_PRELUDE)
+        full.push_line("")
+    }
+    if body_src.contains("TautUnsignedInt") || body_src.contains("tautFloat") {
+        full.push_line(LB_D80_PRELUDE)
+        full.push_line("")
+    }
+    full.push(body_src)
+    full.push("end ")
+    full.push_line(mod_san)
+
+    LeanBridgeOutput {
+        module_name = mod_san
+        lean_source = full.finish()
+        obligations = obls
+        has_opaque_contract = has_opaque
+        opaque_fn_name = opaque_name
+    }
+}

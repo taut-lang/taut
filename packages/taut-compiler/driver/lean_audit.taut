@@ -850,7 +850,25 @@ pure fn lean4_axioms_output_matches_all(stdout Text, expected_thms List[Text]) b
         || stdout.contains("unknown constant") || stdout.contains("error:") {
         return false
     }
-    let lines = stdout.lines()
+    // Reassemble multi-line `#print axioms` output (Lean 4 wraps long `[propext,\n Classical.choice,\n Quot.sound]` lines).
+    let raw_lines = stdout.lines()
+    var lines List[Text] = []
+    var ri = 0
+    while ri < raw_lines.len() {
+        let rl = raw_lines[ri]
+        let rt = rl.trim()
+        if rt.is_empty() {
+            ri = d_inc(ri)
+            continue
+        }
+        if !rt.starts_with("'") && lines.len() > 0 {
+            let last_i = lines.len() - 1
+            lines[last_i] = lines[last_i] ++ " " ++ rt
+        } else {
+            lines.push(rt)
+        }
+        ri = d_inc(ri)
+    }
     var verified_thms List[Text] = []
     var i = 0
     while i < lines.len() {

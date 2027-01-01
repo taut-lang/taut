@@ -1,0 +1,932 @@
+// packages/taut-compiler/verify/lean_bridge_synth.taut
+// Zero-`sorry` Lean 4 proof tactic synthesizer for Pure-Taut `taut-lean4-bridge-v1`:
+// definitional rfl, finite equality-disjunction rcases, N-field pack_bits/BitOr extraction,
+// bitmask/shift/sext bounds, unit-enum case splits, Bytes endian lemmas, record constructors,
+// and transitive pure-callee unfolding.
+
+import std.text
+import taut_compiler.syntax
+
+record LbPackFieldInfo {
+    lo      int
+    hi      int
+    width   int
+    val_var Text
+}
+
+/// Checks if `eid` is an equality disjunction `v == c1 || v == c2 || ...` and returns
+/// `(var_name, count)` if count >= 2 and count <= 16.
+pure fn lb_detect_eq_disj(arena syntax.AstArena, eid syntax.ExprId, depth int) Option[(Text, int)] {
+    if depth > 20 {
+        return None
+    }
+    match arena_get_expr(arena, eid) {
+        None => None
+        Some(en) => {
+            if en.kind.tag() == syntax.ExprKind.ExBinary.tag() {
+                if en.bin_op.tag() == syntax.BinOpKind.BinEq.tag() {
+                    match arena_get_expr(arena, en.lhs) {
+                        Some(le) => {
+                            if le.kind.tag() == syntax.ExprKind.ExIdent.tag() {
+                                match eval_const_int_expr(arena, en.rhs, 0) {
+                                    Some(_) => { return Some((le.text, 1)) }
+                                    None => {}
+                                }
+                            }
+                        }
+                        None => {}
+                    }
+                    return None
+                }
+                if en.bin_op.tag() == syntax.BinOpKind.BinOr.tag() {
+                    match lb_detect_eq_disj(arena, en.lhs, v_inc(depth)) {
+                        Some((v1, c1)) => match lb_detect_eq_disj(arena, en.rhs, v_inc(depth)) {
+                            Some((v2, c2)) => {
+                                if v1 == v2 && c1 + c2 <= 16 {
+                                    return Some((v1, c1 + c2))
+                                }
+                            }
+                            None => {}
+                        }
+                        None => {}
+                    }
+                }
+            }
+            None
+        }
+    }
+}
+
+pure fn lb_build_rcases_pattern(n int) Text {
+    if n <= 1 {
+        return "_heq"
+    }
+    var cur = "_heq"
+    var i = 1
+    while i < n {
+        cur = "(" ++ cur ++ " | _heq)"
+        i = v_inc(i)
+    }
+    cur
+}
+
+/// Extracts `pack_bits` fields from a function body (if the body is a single `pack_bits` expr
+/// or a `let`-chain ending in `pack_bits` or a nested `|`/`<<`/`&` expression).
+pure fn lb_extract_body_pack_fields(arena syntax.AstArena, body List[syntax.StmtId]) List[LbPackFieldInfo] {
+    if body.len() == 0 {
+        return []
+    }
+    let last_sid = body[body.len() - 1]
+    let tail_eid = match arena_get_stmt(arena, last_sid) {
+        Some(st) => {
+            if st.kind.tag() == syntax.StmtKind.StExpr.tag()
+                || st.kind.tag() == syntax.StmtKind.StReturn.tag() {
+                st.expr
+            } else {
+                syntax.ExprId.none()
+            }
+        }
+        None => syntax.ExprId.none()
+    }
+    if !tail_eid.is_some() {
+        return []
+    }
+    match extract_valid_pack_fields(arena, tail_eid) {
+        Some(raw_fs) => {
+            var out List[LbPackFieldInfo] = []
+            var i = 0
+            while i < raw_fs.len() {
+                let f = raw_fs[i]
+                var vname = ""
+                match arena_get_expr(arena, f.val_eid) {
+                    Some(ve) => {
+                        if ve.kind.tag() == syntax.ExprKind.ExIdent.tag() {
+                            vname = ve.text
+                        } else if ve.kind.tag() == syntax.ExprKind.ExCast.tag() {
+                            match arena_get_expr(arena, ve.lhs) {
+                                Some(inner) => {
+                                    if inner.kind.tag() == syntax.ExprKind.ExIdent.tag() {
+                                        vname = inner.text
+                                    }
+                                }
+                                None => {}
+                            }
+                        }
+                    }
+                    None => {}
+                }
+                // Skip literal-0 fields (also skipped in `lb_render_pack_bits`)
+                var is_zero_lit = false
+                match eval_const_int_expr(arena, f.val_eid, 0) {
+                    Some(zv) => { if zv == 0 { is_zero_lit = true } }
+                    None => {}
+                }
+                let w = f.hi - f.lo + 1
+                if !is_zero_lit && !vname.is_empty() && w >= 1 && w <= 62 {
+                    out.push(LbPackFieldInfo { lo = f.lo, hi = f.hi, width = w, val_var = vname })
+                }
+                i = v_inc(i)
+            }
+            return out
+        }
+        None => {}
+    }
+    // Also recognize manual `((a & mask_a) << s_a) | ((b & mask_b) << s_b) | ...` bit-packing
+    var manual List[LbPackFieldInfo] = []
+    if lb_collect_bitor_pack_terms(arena, tail_eid, manual, 0) && manual.len() >= 2 {
+        return manual
+    }
+    []
+}
+
+pure fn lb_unwrap_cast_ident(arena syntax.AstArena, eid syntax.ExprId) Text
+    ensures result.len() >= 0
+{
+    match arena_get_expr(arena, eid) {
+        None => ""
+        Some(en) => {
+            if en.kind.tag() == syntax.ExprKind.ExIdent.tag() {
+                return en.text
+            }
+            if en.kind.tag() == syntax.ExprKind.ExCast.tag() {
+                return lb_unwrap_cast_ident(arena, en.lhs)
+            }
+            ""
+        }
+    }
+}
+
+pure fn lb_collect_bitor_pack_terms(
+    arena syntax.AstArena,
+    eid syntax.ExprId,
+    inout out List[LbPackFieldInfo],
+    depth int
+) bool {
+    if depth > 16 {
+        return false
+    }
+    match arena_get_expr(arena, eid) {
+        None => false
+        Some(en) => {
+            if en.kind.tag() == syntax.ExprKind.ExBinary.tag()
+                && en.bin_op.tag() == syntax.BinOpKind.BinBitOr.tag() {
+                let ok1 = lb_collect_bitor_pack_terms(arena, en.lhs, out, v_inc(depth))
+                let ok2 = lb_collect_bitor_pack_terms(arena, en.rhs, out, v_inc(depth))
+                return ok1 && ok2
+            }
+            // Match `(x << s)` or `((x & mask) << s)` or `(x & mask)` or `x`
+            var shift = 0
+            var cur_eid = eid
+            if en.kind.tag() == syntax.ExprKind.ExBinary.tag()
+                && en.bin_op.tag() == syntax.BinOpKind.BinShl.tag() {
+                match eval_const_int_expr(arena, en.rhs, 0) {
+                    Some(s) => {
+                        if s >= 0 && s <= 62 {
+                            shift = s
+                            cur_eid = en.lhs
+                        } else {
+                            return false
+                        }
+                    }
+                    None => { return false }
+                }
+            }
+            var width = 0
+            var vname = ""
+            match arena_get_expr(arena, cur_eid) {
+                Some(ce) => {
+                    if ce.kind.tag() == syntax.ExprKind.ExBinary.tag()
+                        && ce.bin_op.tag() == syntax.BinOpKind.BinBitAnd.tag() {
+                        match eval_const_int_expr(arena, ce.rhs, 0) {
+                            Some(m) => match lb_mask_width(m) {
+                                Some(w) => {
+                                    width = w
+                                    vname = lb_unwrap_cast_ident(arena, ce.lhs)
+                                }
+                                None => { return false }
+                            }
+                            None => { return false }
+                        }
+                    } else {
+                        vname = lb_unwrap_cast_ident(arena, cur_eid)
+                        if shift > 0 {
+                            width = 63 - shift
+                        } else {
+                            width = 0
+                        }
+                    }
+                }
+                None => { return false }
+            }
+            if vname.is_empty() {
+                return false
+            }
+            let hi = if width > 0 { shift + width - 1 } else { shift }
+            out.push(LbPackFieldInfo { lo = shift, hi = hi, width = width, val_var = vname })
+            true
+        }
+    }
+}
+
+/// Checks if `ens_eid` is a bit-field extraction equality:
+///   `(result & mask) == target_var`  -> `Some((0, width, target_var))`
+///   `((result >> s) & mask) == target_var` -> `Some((s, width, target_var))`
+///   `(result >> s) == target_var` -> `Some((s, 0, target_var))`
+pure fn lb_match_extract_ensures(arena syntax.AstArena, ens_eid syntax.ExprId) Option[(int, int, Text)] {
+    match arena_get_expr(arena, ens_eid) {
+        None => None
+        Some(en) => {
+            if en.kind.tag() != syntax.ExprKind.ExBinary.tag()
+                || en.bin_op.tag() != syntax.BinOpKind.BinEq.tag() {
+                return None
+            }
+            var rhs_v = lb_unwrap_cast_ident(arena, en.rhs)
+            if rhs_v.is_empty() {
+                match eval_const_int_expr(arena, en.rhs, 0) {
+                    Some(rv) => {
+                        if rv == 0 {
+                            rhs_v = "0"
+                        }
+                    }
+                    None => {}
+                }
+            }
+            if rhs_v.is_empty() {
+                return None
+            }
+            match arena_get_expr(arena, en.lhs) {
+                None => None
+                Some(le) => {
+                    if le.kind.tag() != syntax.ExprKind.ExBinary.tag() {
+                        return None
+                    }
+                    if le.bin_op.tag() == syntax.BinOpKind.BinBitAnd.tag() {
+                        let mask = match eval_const_int_expr(arena, le.rhs, 0) {
+                            Some(m) => m
+                            None => { return None }
+                        }
+                        let w = match lb_mask_width(mask) {
+                            Some(wk) => wk
+                            None => { return None }
+                        }
+                        // Check if LHS of `&` is `result` (possibly cast) or `(result >> s)`
+                        if lb_unwrap_cast_ident(arena, le.lhs) == "result" {
+                            return Some((0, w, rhs_v))
+                        }
+                        match arena_get_expr(arena, le.lhs) {
+                            Some(ae) => {
+                                if ae.kind.tag() == syntax.ExprKind.ExBinary.tag()
+                                    && ae.bin_op.tag() == syntax.BinOpKind.BinShr.tag()
+                                    && lb_unwrap_cast_ident(arena, ae.lhs) == "result" {
+                                    match eval_const_int_expr(arena, ae.rhs, 0) {
+                                        Some(s) => {
+                                            if s >= 0 && s <= 62 {
+                                                return Some((s, w, rhs_v))
+                                            }
+                                        }
+                                        None => {}
+                                    }
+                                }
+                            }
+                            None => {}
+                        }
+                    }
+                    if le.bin_op.tag() == syntax.BinOpKind.BinShr.tag()
+                        && lb_unwrap_cast_ident(arena, le.lhs) == "result" {
+                        match eval_const_int_expr(arena, le.rhs, 0) {
+                            Some(s) => {
+                                if s >= 0 && s <= 62 {
+                                    return Some((s, 0, rhs_v))
+                                }
+                            }
+                            None => {}
+                        }
+                    }
+                    None
+                }
+            }
+        }
+    }
+}
+
+pure fn lb_synth_pack_extract_proof(
+    fn_san Text,
+    fields List[LbPackFieldInfo],
+    ext_s int,
+    ext_w int,
+    target_var Text
+) Option[Text] {
+    if fields.len() < 2 || ext_w <= 0 || ext_s + ext_w > 63 {
+        return None
+    }
+    // Verify target field exists in `fields` at `(ext_s, ext_w)`, OR `target_var == "0"`
+    // where ALL fields are disjoint from `[ext_s, ext_s + ext_w - 1]`!
+    var found_target = target_var == "0"
+    var i = 0
+    while i < fields.len() {
+        let f = fields[i]
+        if target_var == "0" {
+            if f.lo < ext_s + ext_w && f.lo + f.width > ext_s {
+                found_target = false
+            }
+        } else if f.val_var == target_var && f.lo == ext_s && (f.width == ext_w || f.width == 0) {
+            found_target = true
+        }
+        i = v_inc(i)
+    }
+    if !found_target {
+        return None
+    }
+    // Collect unique shift amounts and mask widths for `rw [...]`
+    var shifts List[int] = []
+    var widths List[int] = []
+    if ext_s > 0 {
+        shifts.push(ext_s)
+    }
+    widths.push(ext_w)
+    var fi = 0
+    while fi < fields.len() {
+        let f = fields[fi]
+        if f.lo > 0 {
+            var dup_s = false
+            var j = 0
+            while j < shifts.len() {
+                if shifts[j] == f.lo { dup_s = true }
+                j = v_inc(j)
+            }
+            if !dup_s { shifts.push(f.lo) }
+        }
+        if f.width > 0 {
+            var dup_w = false
+            var j = 0
+            while j < widths.len() {
+                if widths[j] == f.width { dup_w = true }
+                j = v_inc(j)
+            }
+            if !dup_w { widths.push(f.width) }
+        }
+        fi = v_inc(fi)
+    }
+    let b = text.TextBuilder.new()
+    b.push("  dsimp only [")
+    b.push(fn_san)
+    b.push_line("]")
+    b.push_line("  apply taut_bv_band_eq_int _ _ _ (by omega)")
+    if ext_s == 0 {
+        b.push_line("  simp only [taut_bv_ofInt_band, taut_bv_ofInt_shr, taut_bv_ofInt_ushr, taut_bv_ofInt_bor, taut_bv_ofInt_shl, taut_bv_and_idem, taut_bv_and_or]")
+    } else {
+        b.push_line("  simp only [taut_bv_ofInt_band, taut_bv_ofInt_shr, taut_bv_ofInt_ushr, taut_bv_ofInt_bor, taut_bv_ofInt_shl, taut_bv_and_idem, taut_bv_extract_or]")
+    }
+    var rws List[Text] = []
+    var si = 0
+    while si < shifts.len() {
+        let sv = text.from_int(shifts[si])
+        rws.push("show ((" ++ sv ++ " : Int)).toNat = " ++ sv ++ " from rfl")
+        si = v_inc(si)
+    }
+    var wi = 0
+    while wi < widths.len() {
+        let w = widths[wi]
+        let mv = text.from_int(lb_pow2_int(w) - 1)
+        rws.push("show (" ++ mv ++ " : Int) = ((2^" ++ text.from_int(w) ++ " - 1 : Nat) : Int) from rfl")
+        wi = v_inc(wi)
+    }
+    // Emit disjointness rewrites for every non-target field and self-extraction for target
+    var k = 0
+    while k < fields.len() {
+        let f = fields[k]
+        let t_san = lb_sanitize_ident(f.val_var)
+        if f.val_var == target_var && f.lo == ext_s {
+            if ext_s == 0 {
+                rws.push("taut_bv_extract_self0 " ++ t_san ++ " " ++ text.from_int(ext_w) ++ " (by omega) (by omega)")
+            } else if f.width > 0 {
+                rws.push("taut_bv_extract_masked_self " ++ t_san ++ " " ++ text.from_int(ext_s) ++ " " ++ text.from_int(ext_w) ++ " (by omega) (by omega)")
+            } else {
+                rws.push("taut_bv_extract_self " ++ t_san ++ " " ++ text.from_int(ext_s) ++ " " ++ text.from_int(ext_w) ++ " (by omega) (by omega)")
+            }
+        } else if ext_s == 0 {
+            if f.lo >= ext_w {
+                rws.push("taut_bv_disjoint_hi0 _ " ++ text.from_int(f.lo) ++ " " ++ text.from_int(ext_w) ++ " (by omega) (by omega)")
+            }
+        } else {
+            if f.lo >= ext_s + ext_w {
+                rws.push("taut_bv_disjoint_hi _ " ++ text.from_int(f.lo) ++ " " ++ text.from_int(ext_s) ++ " " ++ text.from_int(ext_w) ++ " (by omega) (by omega)")
+            } else if f.width > 0 && f.lo + f.width <= ext_s {
+                if f.lo == 0 {
+                    rws.push("taut_bv_disjoint_lo_masked0 _ " ++ text.from_int(f.width) ++ " " ++ text.from_int(ext_s) ++ " " ++ text.from_int(ext_w) ++ " (by omega) (by omega) (by omega)")
+                } else {
+                    rws.push("taut_bv_disjoint_lo_masked _ " ++ text.from_int(f.width) ++ " " ++ text.from_int(f.lo) ++ " " ++ text.from_int(ext_s) ++ " " ++ text.from_int(ext_w) ++ " (by omega) (by omega) (by omega)")
+                }
+            }
+        }
+        k = v_inc(k)
+    }
+    b.push("  rw [")
+    b.push(lb_join_text(rws, ", "))
+    b.push_line("]")
+    if target_var == "0" {
+        b.push_line("  simp only [BitVec.zero_or, BitVec.or_zero]; rfl")
+    } else {
+        b.push_line("  simp only [BitVec.zero_or, BitVec.or_zero]")
+    }
+    Some(b.finish())
+}
+
+pure fn lb_expr_only_uses_params(
+    arena syntax.AstArena,
+    ctx LeanBridgeCtx,
+    param_names List[Text],
+    eid syntax.ExprId,
+    depth int
+) bool
+    ensures depth > 20 => !result
+{
+    if depth > 20 {
+        return false
+    }
+    match arena_get_expr(arena, eid) {
+        None => true
+        Some(en) => match en.kind {
+            syntax.ExprKind.ExInt | syntax.ExprKind.ExBool | syntax.ExprKind.ExStr => true
+            syntax.ExprKind.ExIdent => {
+                lb_list_contains(param_names, en.text) || lb_list_contains(ctx.const_names, en.text)
+            }
+            syntax.ExprKind.ExBinary => {
+                lb_expr_only_uses_params(arena, ctx, param_names, en.lhs, v_inc(depth))
+                    && lb_expr_only_uses_params(arena, ctx, param_names, en.rhs, v_inc(depth))
+            }
+            syntax.ExprKind.ExUnary | syntax.ExprKind.ExCast | syntax.ExprKind.ExField => {
+                lb_expr_only_uses_params(arena, ctx, param_names, en.lhs, v_inc(depth))
+            }
+            syntax.ExprKind.ExFloat | syntax.ExprKind.ExCStr | syntax.ExprKind.ExByteStr
+                | syntax.ExprKind.ExFStr | syntax.ExprKind.ExImplies | syntax.ExprKind.ExRange
+                | syntax.ExprKind.ExCoalesce | syntax.ExprKind.ExCall | syntax.ExprKind.ExMethodCall
+                | syntax.ExprKind.ExTupleIdx | syntax.ExprKind.ExIndex | syntax.ExprKind.ExSlice
+                | syntax.ExprKind.ExTry | syntax.ExprKind.ExAwait | syntax.ExprKind.ExMacroCall
+                | syntax.ExprKind.ExIf | syntax.ExprKind.ExMatch | syntax.ExprKind.ExBlock
+                | syntax.ExprKind.ExTuple | syntax.ExprKind.ExList | syntax.ExprKind.ExArrayRepeat
+                | syntax.ExprKind.ExRecordLit | syntax.ExprKind.ExLambda | syntax.ExprKind.ExComptime
+                | syntax.ExprKind.ExUnsafe | syntax.ExprKind.ExWrapping | syntax.ExprKind.ExOld
+                | syntax.ExprKind.ExPackBits | syntax.ExprKind.ExQuote | syntax.ExprKind.ExUnquote
+                | syntax.ExprKind.ExForall | syntax.ExprKind.ExExists | syntax.ExprKind.ExBreak
+                | syntax.ExprKind.ExContinue => false
+        }
+    }
+}
+
+/// Checks if an expression contains a `tautBand x mask` / `tautUshr32` / `tautShr32` / `tautShr`
+/// / `tautUshr` call over theorem parameters and returns zero-recursion `have` lemmas for `omega`.
+pure fn lb_collect_bitwise_bound_hints(
+    arena syntax.AstArena,
+    ctx LeanBridgeCtx,
+    env LbRenderEnv,
+    param_names List[Text],
+    eid syntax.ExprId,
+    inout hints List[Text],
+    depth int
+) {
+    if depth > 24 || hints.len() >= 6 {
+        return
+    }
+    match arena_get_expr(arena, eid) {
+        None => {}
+        Some(en) => match en.kind {
+            syntax.ExprKind.ExBinary => {
+                if en.bin_op.tag() == syntax.BinOpKind.BinBitAnd.tag()
+                    && lb_expr_only_uses_params(arena, ctx, param_names, en.lhs, 0) {
+                    match eval_const_int_expr(arena, en.rhs, 0) {
+                        Some(m) => match lb_mask_width(m) {
+                            Some(k) => {
+                                if k >= 1 && k <= 62 {
+                                    let xs = lb_render_expr(arena, ctx, env.with_prop(false), en.lhs, 0)
+                                    let mv = text.from_int(m)
+                                    let ks = text.from_int(k)
+                                    let h = "  have _hbm_" ++ text.from_int(hints.len()) ++ " : 0 ≤ tautBand " ++ xs ++ " " ++ mv ++ " ∧ tautBand " ++ xs ++ " " ++ mv ++ " ≤ " ++ mv ++ " := by\n    rw [show (" ++ mv ++ " : Int) = ((2^" ++ ks ++ " - 1 : Nat) : Int) from rfl]\n    exact tautBand_mask_bounds " ++ xs ++ " " ++ ks ++ " (by omega)"
+                                    lb_list_push_unique(hints, h)
+                                }
+                            }
+                            None => {}
+                        }
+                        None => {}
+                    }
+                }
+                if en.bin_op.tag() == syntax.BinOpKind.BinShr.tag()
+                    && lb_expr_only_uses_params(arena, ctx, param_names, en.lhs, 0) {
+                    let lty = lb_infer_expr_ty(arena, ctx, env.loc_k, env.loc_v, en.lhs, 0)
+                    match eval_const_int_expr(arena, en.rhs, 0) {
+                        Some(s) => {
+                            let xs = lb_render_expr(arena, ctx, env.with_prop(false), en.lhs, 0)
+                            let ss = text.from_int(s)
+                            if lb_is_u32_type_name(lty) && s >= 0 && s <= 32 {
+                                let h = "  have _hbs_" ++ text.from_int(hints.len()) ++ " := taut_ushr32_bounds " ++ xs ++ " " ++ ss ++ " (by omega) (by omega)"
+                                lb_list_push_unique(hints, h)
+                            } else if lb_is_i32_type_name(lty) && s >= 0 && s <= 31 {
+                                let h = "  have _hbs_" ++ text.from_int(hints.len()) ++ " := taut_shr32_bounds " ++ xs ++ " " ++ ss ++ " (by omega) (by omega)"
+                                lb_list_push_unique(hints, h)
+                            } else if (en.text == ">>>" || lb_is_unsigned_type_name(lty)) && s >= 1 && s <= 64 {
+                                let h = "  have _hbs_" ++ text.from_int(hints.len()) ++ " := taut_ushr64_bounds " ++ xs ++ " " ++ ss ++ " (by omega) (by omega)"
+                                lb_list_push_unique(hints, h)
+                            } else if s >= 0 && s <= 63 {
+                                let h = "  have _hbs_" ++ text.from_int(hints.len()) ++ " := taut_shr64_bounds " ++ xs ++ " " ++ ss ++ " (by omega) (by omega)"
+                                lb_list_push_unique(hints, h)
+                            }
+                        }
+                        None => {}
+                    }
+                }
+                lb_collect_bitwise_bound_hints(arena, ctx, env, param_names, en.lhs, hints, v_inc(depth))
+                lb_collect_bitwise_bound_hints(arena, ctx, env, param_names, en.rhs, hints, v_inc(depth))
+            }
+            syntax.ExprKind.ExUnary | syntax.ExprKind.ExCast | syntax.ExprKind.ExField
+                | syntax.ExprKind.ExTupleIdx => {
+                lb_collect_bitwise_bound_hints(arena, ctx, env, param_names, en.lhs, hints, v_inc(depth))
+            }
+            syntax.ExprKind.ExIf => {
+                lb_collect_bitwise_bound_hints(arena, ctx, env, param_names, en.cond, hints, v_inc(depth))
+                var si = 0
+                while si < en.stmts.len() {
+                    match arena_get_stmt(arena, en.stmts[si]) {
+                        Some(st) => { lb_collect_bitwise_bound_hints(arena, ctx, env, param_names, st.expr, hints, v_inc(depth)) }
+                        None => {}
+                    }
+                    si = v_inc(si)
+                }
+                if en.rhs.is_some() {
+                    lb_collect_bitwise_bound_hints(arena, ctx, env, param_names, en.rhs, hints, v_inc(depth))
+                }
+            }
+            syntax.ExprKind.ExBlock | syntax.ExprKind.ExWrapping => {
+                var si = 0
+                while si < en.stmts.len() {
+                    match arena_get_stmt(arena, en.stmts[si]) {
+                        Some(st) => { lb_collect_bitwise_bound_hints(arena, ctx, env, param_names, st.expr, hints, v_inc(depth)) }
+                        None => {}
+                    }
+                    si = v_inc(si)
+                }
+            }
+            syntax.ExprKind.ExInt | syntax.ExprKind.ExFloat | syntax.ExprKind.ExBool
+                | syntax.ExprKind.ExStr | syntax.ExprKind.ExCStr | syntax.ExprKind.ExByteStr
+                | syntax.ExprKind.ExFStr | syntax.ExprKind.ExIdent | syntax.ExprKind.ExImplies
+                | syntax.ExprKind.ExRange | syntax.ExprKind.ExCoalesce | syntax.ExprKind.ExCall
+                | syntax.ExprKind.ExMethodCall | syntax.ExprKind.ExIndex | syntax.ExprKind.ExSlice
+                | syntax.ExprKind.ExTry | syntax.ExprKind.ExAwait | syntax.ExprKind.ExMacroCall
+                | syntax.ExprKind.ExMatch | syntax.ExprKind.ExTuple | syntax.ExprKind.ExList
+                | syntax.ExprKind.ExArrayRepeat | syntax.ExprKind.ExRecordLit | syntax.ExprKind.ExLambda
+                | syntax.ExprKind.ExComptime | syntax.ExprKind.ExUnsafe | syntax.ExprKind.ExOld
+                | syntax.ExprKind.ExPackBits | syntax.ExprKind.ExQuote | syntax.ExprKind.ExUnquote
+                | syntax.ExprKind.ExForall | syntax.ExprKind.ExExists | syntax.ExprKind.ExBreak
+                | syntax.ExprKind.ExContinue => {}
+        }
+    }
+}
+
+/// Collects transitive pure callees (up to 3 hops) referenced by `fn_entry` so `dsimp only [...]`
+/// can unfold helper functions cleanly (e.g. `coro_part_lb_checked` -> `coro_partitioned_lower_bound`,
+/// `coro_align8`, `coro_align_up`).
+pure fn lb_collect_transitive_callees(
+    arena syntax.AstArena,
+    ctx LeanBridgeCtx,
+    d syntax.DeclNode,
+    loc_k List[Text],
+    loc_v List[Text],
+    ens_eid syntax.ExprId
+) List[Text] {
+    var direct List[Text] = []
+    var si = 0
+    while si < d.body.len() {
+        match arena_get_stmt(arena, d.body[si]) {
+            Some(st) => { lb_expr_collect_called_fns(arena, ctx, loc_k, loc_v, st.expr, direct, 0) }
+            None => {}
+        }
+        si = v_inc(si)
+    }
+    if ens_eid.is_some() {
+        lb_expr_collect_called_fns(arena, ctx, loc_k, loc_v, ens_eid, direct, 0)
+    }
+    var all = direct
+    var frontier = direct
+    var hop = 0
+    while hop < 3 && frontier.len() > 0 && all.len() < 16 {
+        var next_f List[Text] = []
+        var fi = 0
+        while fi < frontier.len() {
+            let ck = frontier[fi]
+            match lb_find_fn(ctx, ck) {
+                Some(ce) => match arena_get_decl(arena, ce.decl_id) {
+                    Some(cd) => {
+                        var ck_k List[Text] = []
+                        var ck_v List[Text] = []
+                        var pi = 0
+                        while pi < cd.params.len() {
+                            let pt = lb_type_short_name(arena, cd.params[pi].ty)
+                            let rpt = if pt == "Self" && !ce.impl_target.is_empty() { ce.impl_target } else { pt }
+                            lb_map_set(ck_k, ck_v, cd.params[pi].name, rpt)
+                            pi = v_inc(pi)
+                        }
+                        var sub List[Text] = []
+                        var sj = 0
+                        while sj < cd.body.len() {
+                            match arena_get_stmt(arena, cd.body[sj]) {
+                                Some(st) => { lb_expr_collect_called_fns(arena, ctx, ck_k, ck_v, st.expr, sub, 0) }
+                                None => {}
+                            }
+                            sj = v_inc(sj)
+                        }
+                        var k = 0
+                        while k < sub.len() {
+                            if !lb_list_contains(all, sub[k]) && all.len() < 16 {
+                                all.push(sub[k])
+                                next_f.push(sub[k])
+                            }
+                            k = v_inc(k)
+                        }
+                    }
+                    None => {}
+                }
+                None => {}
+            }
+            fi = v_inc(fi)
+        }
+        frontier = next_f
+        hop = v_inc(hop)
+    }
+    all
+}
+
+/// Collects `const` identifiers referenced in `body_lean` or `ens_lean` so `dsimp only` can unfold
+/// arithmetic constants like `QSBR_SLOTS` for `omega`.
+pure fn lb_collect_used_consts(ctx LeanBridgeCtx, body_lean Text, ens_lean Text) List[Text] {
+    var out List[Text] = []
+    var i = 0
+    while i < ctx.const_names.len() && out.len() < 12 {
+        let cn = lb_sanitize_ident(ctx.const_names[i])
+        if body_lean.contains(cn) || ens_lean.contains(cn) {
+            lb_list_push_unique(out, cn)
+        }
+        i = v_inc(i)
+    }
+    out
+}
+
+/// Synthesizes a zero-`sorry` Lean 4 tactic proof block for a pure function `ensures` or
+/// `ret_refinement` obligation.
+pure fn lb_synth_pure_tactic(
+    arena syntax.AstArena,
+    ctx LeanBridgeCtx,
+    ent LeanBridgeFnEntry,
+    d syntax.DeclNode,
+    body_lean Text,
+    ens_lean Text,
+    ens_eid syntax.ExprId,
+    base_env LbRenderEnv
+) Text {
+    let fn_san = lb_sanitize_ident(ent.key)
+
+    // Pattern 0: Definitional `rfl` (`result = <body_lean>` or `result = result`)
+    if ens_lean == "(result = " ++ body_lean ++ ")" || ens_lean == "(result = result)" {
+        return "  first | rfl | (dsimp only [" ++ fn_san ++ "]; rfl)\n"
+    }
+
+    // Pattern 1: N-field bit-packing extraction (`pack_bits` / `BitOr` roundtrip!)
+    if ens_eid.is_some() {
+        let pack_fields = lb_extract_body_pack_fields(arena, d.body)
+        if pack_fields.len() >= 2 {
+            match lb_match_extract_ensures(arena, ens_eid) {
+                Some((es, ew, tv)) => match lb_synth_pack_extract_proof(fn_san, pack_fields, es, ew, tv) {
+                    Some(pf) => { return pf }
+                    None => {}
+                }
+                None => {}
+            }
+        }
+    }
+
+    // Collect transitive callees & unit-enum params
+    let callees = lb_collect_transitive_callees(arena, ctx, d, base_env.loc_k, base_env.loc_v, ens_eid)
+    // Collect param names, record `.inv` predicates, and unit-enum params (or unit-enum fields of record params!)
+    var param_names List[Text] = []
+    var rec_invs List[Text] = []
+    var enum_params List[Text] = []
+    var enum_field_exprs List[Text] = []
+    var pi = 0
+    while pi < d.params.len() {
+        param_names.push(d.params[pi].name)
+        let pt = if d.params[pi].name == "self" && !ent.impl_target.is_empty() && !d.params[pi].ty.is_some() {
+            ent.impl_target
+        } else {
+            let s = lb_type_short_name(arena, d.params[pi].ty)
+            if s == "Self" && !ent.impl_target.is_empty() { ent.impl_target } else { s }
+        }
+        if lb_list_contains(ctx.emitted_rec_invs, pt) {
+            lb_list_push_unique(rec_invs, lb_sanitize_ident(pt) ++ ".inv")
+        }
+        match lb_find_enum(ctx, pt) {
+            Some(ei) => {
+                if ei.is_unit && ei.type_params.len() == 0 && enum_params.len() < 2 {
+                    enum_params.push(lb_sanitize_ident(d.params[pi].name))
+                }
+            }
+            None => match lb_find_rec(ctx, pt) {
+                Some(ri) => {
+                    let psan = lb_sanitize_ident(d.params[pi].name)
+                    var fi = 0
+                    while fi < ri.field_names.len() && fi < ri.field_ty_strs.len() && enum_field_exprs.len() < 1 {
+                        let fexpr = psan ++ "." ++ lb_sanitize_ident(ri.field_names[fi])
+                        if body_lean.contains(fexpr) {
+                            match lb_find_enum(ctx, ri.field_ty_strs[fi]) {
+                                Some(ef) => {
+                                    if ef.is_unit && ef.type_params.len() == 0 && ef.variants.len() <= 12 {
+                                        enum_field_exprs.push(fexpr)
+                                    }
+                                }
+                                None => {}
+                            }
+                        }
+                        fi = v_inc(fi)
+                    }
+                }
+                None => {}
+            }
+        }
+        pi = v_inc(pi)
+    }
+
+    // Pattern 2: Finite equality-disjunction `requires` (`rcases h_req_k with ...`)
+    var ri = 0
+    while ri < ent.req_clauses.len() {
+        match lb_detect_eq_disj(arena, ent.req_clauses[ri], 0) {
+            Some((_, cnt)) => {
+                if cnt >= 2 && cnt <= 16 {
+                    let b = text.TextBuilder.new()
+                    b.push("  dsimp only [")
+                    b.push(fn_san)
+                    var ci = 0
+                    while ci < callees.len() {
+                        b.push(", ")
+                        b.push(lb_sanitize_ident(callees[ci]))
+                        ci = v_inc(ci)
+                    }
+                    b.push_line("]")
+                    b.push("  rcases h_req_")
+                    b.push_int(ri)
+                    b.push(" with ")
+                    b.push(lb_build_rcases_pattern(cnt))
+                    b.push_line(" <;> subst _heq <;> repeat (first | omega | split | decide)")
+                    return b.finish()
+                }
+            }
+            None => {}
+        }
+        ri = v_inc(ri)
+    }
+
+    // Also check param `where` refinement for finite equality-disjunction (e.g., `SpecPow2Align`)
+    var pwi = 0
+    while pwi < d.params.len() {
+        let p = d.params[pwi]
+        var ref_eid = p.where_expr
+        if !ref_eid.is_some() {
+            let pt = lb_type_short_name(arena, p.ty)
+            match lb_find_alias(ctx, pt) {
+                Some(al) => { ref_eid = al.where_expr }
+                None => {}
+            }
+        }
+        if ref_eid.is_some() {
+            match lb_detect_eq_disj(arena, ref_eid, 0) {
+                Some((_, cnt)) => {
+                    if cnt >= 2 && cnt <= 16 {
+                        let b = text.TextBuilder.new()
+                        b.push("  dsimp only [")
+                        b.push(fn_san)
+                        var ci = 0
+                        while ci < callees.len() {
+                            b.push(", ")
+                            b.push(lb_sanitize_ident(callees[ci]))
+                            ci = v_inc(ci)
+                        }
+                        b.push_line("]")
+                        b.push("  rcases h_ref_")
+                        b.push(lb_sanitize_ident_raw(p.name))
+                        b.push(" with ")
+                        b.push(lb_build_rcases_pattern(cnt))
+                        b.push_line(" <;> subst _heq <;> repeat (first | omega | split | decide)")
+                        return b.finish()
+                    }
+                }
+                None => {}
+            }
+        }
+        pwi = v_inc(pwi)
+    }
+
+    // Pattern 3: Record constructor return (`FrameOptimalityCert_unknown`, etc.)
+    let ret_is_rec = lb_find_rec(ctx, ent.ret_ty_str).is_some()
+    if ret_is_rec && enum_params.len() == 0 {
+        let b = text.TextBuilder.new()
+        b.push("  dsimp only [")
+        b.push(fn_san)
+        var ci = 0
+        while ci < callees.len() {
+            b.push(", ")
+            b.push(lb_sanitize_ident(callees[ci]))
+            ci = v_inc(ci)
+        }
+        b.push_line("]")
+        b.push_line("  repeat (first | rfl | omega | split | decide | (constructor <;> first | rfl | omega))")
+        return b.finish()
+    }
+
+    // Pattern 4: Bitwise mask/shift bound hints (only over theorem params!)
+    var bw_hints List[Text] = []
+    var bsi = 0
+    while bsi < d.body.len() {
+        match arena_get_stmt(arena, d.body[bsi]) {
+            Some(st) => { lb_collect_bitwise_bound_hints(arena, ctx, base_env, param_names, st.expr, bw_hints, 0) }
+            None => {}
+        }
+        bsi = v_inc(bsi)
+    }
+
+    // Pattern 5: General pure solver (dsimp + rec_invs + consts + enum splits + bitwise hints + repeat omega/split/simp)
+    let used_consts = lb_collect_used_consts(ctx, body_lean, ens_lean)
+    let b = text.TextBuilder.new()
+    b.push("  dsimp only [")
+    b.push(fn_san)
+    var rii = 0
+    while rii < rec_invs.len() {
+        b.push(", ")
+        b.push(rec_invs[rii])
+        rii = v_inc(rii)
+    }
+    var uci = 0
+    while uci < used_consts.len() {
+        b.push(", ")
+        b.push(used_consts[uci])
+        uci = v_inc(uci)
+    }
+    b.push_line("] at *")
+    if bw_hints.len() > 0 {
+        var hi = 0
+        while hi < bw_hints.len() {
+            b.push_line(bw_hints[hi])
+            hi = v_inc(hi)
+        }
+    }
+    if enum_params.len() > 0 || enum_field_exprs.len() > 0 {
+        b.push("  ")
+        var ei = 0
+        while ei < enum_params.len() {
+            if ei > 0 { b.push(" <;> ") }
+            b.push("cases ")
+            b.push(enum_params[ei])
+            ei = v_inc(ei)
+        }
+        var efi = 0
+        while efi < enum_field_exprs.len() {
+            if enum_params.len() > 0 || efi > 0 { b.push(" <;> ") }
+            b.push("cases _hef_")
+            b.push_int(efi)
+            b.push(" : ")
+            b.push(enum_field_exprs[efi])
+            efi = v_inc(efi)
+        }
+        b.push_line("")
+        b.push("  all_goals repeat' (first | rfl | omega | decide | split | (rename_i _heq; split at _heq) | contradiction | apply And.intro | apply Iff.intro | (apply Bool.eq_iff_iff.mpr; try simp only [")
+        b.push(LB_BOOL_PROP_SIMP)
+        b.push("]) | simp only [")
+        b.push(LB_BOOL_PROP_SIMP)
+        b.push("] at *")
+        var ce = 0
+        while ce < callees.len() {
+            if callees[ce] != ent.key {
+                b.push(" | dsimp only [")
+                b.push(lb_sanitize_ident(callees[ce]))
+                b.push("] at *")
+            }
+            ce = v_inc(ce)
+        }
+        b.push_line(" | intro _h | trivial)")
+        return b.finish()
+    }
+    if body_lean.contains("bytesRead") || body_lean.contains("bytesWrite") || ens_lean.contains("bytesRead") {
+        b.push_line("  try simp only [bytesWriteU16Le_length, bytesWriteU32Le_length, bytesWriteU64Le_length, bytesLen_writeU16Le, bytesLen_writeU32Le, bytesLen_writeU64Le, bytesReadU16Le_write_same_bounded, bytesReadU32Le_write_same_bounded, bytesReadU64Le_write_same_bounded, bytesReadU16Le_write_same_mask, bytesReadU32Le_write_same_mask, bytesReadU16Le_writeU16Le_disjoint, bytesReadU32Le_writeU32Le_disjoint, bytesReadU64Le_writeU64Le_disjoint] at *")
+    }
+    b.push("  repeat' (first | rfl | omega | decide | split | (rename_i _heq; split at _heq) | contradiction | apply And.intro | apply Iff.intro | (apply Bool.eq_iff_iff.mpr; try simp only [")
+    b.push(LB_BOOL_PROP_SIMP)
+    b.push("]) | simp only [")
+    b.push(LB_BOOL_PROP_SIMP)
+    b.push("] at *")
+    var cj = 0
+    while cj < callees.len() {
+        if callees[cj] != ent.key {
+            b.push(" | dsimp only [")
+            b.push(lb_sanitize_ident(callees[cj]))
+            b.push("] at *")
+        }
+        cj = v_inc(cj)
+    }
+    b.push_line(" | intro _h | trivial)")
+    b.finish()
+}

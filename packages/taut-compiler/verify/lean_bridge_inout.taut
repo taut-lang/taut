@@ -1,0 +1,643 @@
+// packages/taut-compiler/verify/lean_bridge_inout.taut
+// Sequential single-`inout` state-transition projection (`S × A -> S × R`),
+// unmodified-field frame theorems, record-invariant preservation, and postcondition
+// proof synthesis for Pure-Taut `taut-lean4-bridge-v1`.
+
+import std.crypto
+import std.text
+import taut_compiler.syntax
+
+const LB_BOOL_PROP_SIMP Text = "Bool.false_eq_true, Bool.true_eq_false, Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', Bool.not_eq_false', Bool.and_eq_false_iff, Bool.or_eq_false_iff, decide_eq_true_eq, decide_eq_false_iff_not, beq_iff_eq, beq_eq_false_iff_ne, bne_iff_ne, bne_eq_false_iff_eq, ite_eq_left_iff, ite_eq_right_iff, imp_false, Decidable.not_not, eq_self, and_true, true_and, true_iff, false_iff, or_assoc, not_false_eq_true, not_true_eq_false, or_true, true_or, or_false, false_or, Int.ofNat_eq_natCast, Option.some.injEq, TautResult.Ok.injEq, TautResult.Err.injEq, reduceCtorEq"
+
+record LbInoutProjResult {
+    ok              bool
+    body_lean       Text
+    modified_fields List[Text]
+    mutated_all     bool
+    uses_slice_ops  bool
+    callees         List[Text]
+}
+
+pure fn lb_inout_fail() LbInoutProjResult {
+    LbInoutProjResult {
+        ok = false
+        body_lean = ""
+        modified_fields = []
+        mutated_all = false
+        uses_slice_ops = false
+        callees = []
+    }
+}
+
+pure fn lb_expr_collect_called_fns(
+    arena syntax.AstArena,
+    ctx LeanBridgeCtx,
+    loc_k List[Text],
+    loc_v List[Text],
+    eid syntax.ExprId,
+    inout out List[Text],
+    depth int
+) {
+    if depth > 32 {
+        return
+    }
+    match arena_get_expr(arena, eid) {
+        None => {}
+        Some(en) => match en.kind {
+            syntax.ExprKind.ExCall => {
+                match arena_get_expr(arena, en.lhs) {
+                    Some(ce) => {
+                        if ce.kind.tag() == syntax.ExprKind.ExIdent.tag() {
+                            let k = lb_sanitize_ident_raw(lb_short_name(ce.text))
+                            if lb_list_contains(ctx.emitted_fn_keys, k) {
+                                lb_list_push_unique(out, k)
+                            }
+                        } else if ce.kind.tag() == syntax.ExprKind.ExField.tag() {
+                            match arena_get_expr(arena, ce.lhs) {
+                                Some(le) => {
+                                    if le.kind.tag() == syntax.ExprKind.ExIdent.tag() {
+                                        let ls = lb_short_name(le.text)
+                                        match lb_pair_get(ctx.lifted_t, ctx.lifted_m, ctx.lifted_k, ls, ce.text) {
+                                            Some(lk) => {
+                                                if lb_list_contains(ctx.emitted_fn_keys, lk) {
+                                                    lb_list_push_unique(out, lk)
+                                                }
+                                            }
+                                            None => {
+                                                let k = lb_sanitize_ident_raw(ce.text)
+                                                if lb_list_contains(ctx.emitted_fn_keys, k) {
+                                                    lb_list_push_unique(out, k)
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                                None => {}
+                            }
+                        }
+                    }
+                    None => {}
+                }
+                var ai = 0
+                while ai < en.args.len() {
+                    lb_expr_collect_called_fns(arena, ctx, loc_k, loc_v, en.args[ai], out, v_inc(depth))
+                    ai = v_inc(ai)
+                }
+            }
+            syntax.ExprKind.ExMethodCall => {
+                lb_expr_collect_called_fns(arena, ctx, loc_k, loc_v, en.lhs, out, v_inc(depth))
+                let rty = lb_infer_expr_ty(arena, ctx, loc_k, loc_v, en.lhs, v_inc(depth))
+                if !rty.is_empty() {
+                    match lb_pair_get(ctx.lifted_t, ctx.lifted_m, ctx.lifted_k, rty, en.text) {
+                        Some(lk) => {
+                            if lb_list_contains(ctx.emitted_fn_keys, lk) {
+                                lb_list_push_unique(out, lk)
+                            }
+                        }
+                        None => {}
+                    }
+                    if en.text == "tag" {
+                        match lb_map_get(ctx.repr_tag_e, ctx.repr_tag_f, rty) {
+                            Some(tf) => { lb_list_push_unique(out, tf) }
+                            None => {}
+                        }
+                    }
+                }
+                var ai = 0
+                while ai < en.args.len() {
+                    lb_expr_collect_called_fns(arena, ctx, loc_k, loc_v, en.args[ai], out, v_inc(depth))
+                    ai = v_inc(ai)
+                }
+            }
+            syntax.ExprKind.ExBinary | syntax.ExprKind.ExImplies | syntax.ExprKind.ExCoalesce
+                | syntax.ExprKind.ExIndex => {
+                lb_expr_collect_called_fns(arena, ctx, loc_k, loc_v, en.lhs, out, v_inc(depth))
+                lb_expr_collect_called_fns(arena, ctx, loc_k, loc_v, en.rhs, out, v_inc(depth))
+            }
+            syntax.ExprKind.ExUnary | syntax.ExprKind.ExCast | syntax.ExprKind.ExField
+                | syntax.ExprKind.ExTupleIdx => {
+                lb_expr_collect_called_fns(arena, ctx, loc_k, loc_v, en.lhs, out, v_inc(depth))
+            }
+            syntax.ExprKind.ExIf => {
+                lb_expr_collect_called_fns(arena, ctx, loc_k, loc_v, en.cond, out, v_inc(depth))
+                var si = 0
+                while si < en.stmts.len() {
+                    match arena_get_stmt(arena, en.stmts[si]) {
+                        Some(st) => { lb_expr_collect_called_fns(arena, ctx, loc_k, loc_v, st.expr, out, v_inc(depth)) }
+                        None => {}
+                    }
+                    si = v_inc(si)
+                }
+                if en.rhs.is_some() {
+                    lb_expr_collect_called_fns(arena, ctx, loc_k, loc_v, en.rhs, out, v_inc(depth))
+                }
+            }
+            syntax.ExprKind.ExMatch => {
+                lb_expr_collect_called_fns(arena, ctx, loc_k, loc_v, en.lhs, out, v_inc(depth))
+                var ai = 0
+                while ai < en.arms.len() {
+                    lb_expr_collect_called_fns(arena, ctx, loc_k, loc_v, en.arms[ai].body, out, v_inc(depth))
+                    ai = v_inc(ai)
+                }
+            }
+            syntax.ExprKind.ExBlock | syntax.ExprKind.ExWrapping => {
+                var si = 0
+                while si < en.stmts.len() {
+                    match arena_get_stmt(arena, en.stmts[si]) {
+                        Some(st) => { lb_expr_collect_called_fns(arena, ctx, loc_k, loc_v, st.expr, out, v_inc(depth)) }
+                        None => {}
+                    }
+                    si = v_inc(si)
+                }
+            }
+            syntax.ExprKind.ExRecordLit | syntax.ExprKind.ExTuple | syntax.ExprKind.ExList
+                | syntax.ExprKind.ExOld | syntax.ExprKind.ExPackBits => {
+                if en.rhs.is_some() {
+                    lb_expr_collect_called_fns(arena, ctx, loc_k, loc_v, en.rhs, out, v_inc(depth))
+                }
+                var ai = 0
+                while ai < en.args.len() {
+                    lb_expr_collect_called_fns(arena, ctx, loc_k, loc_v, en.args[ai], out, v_inc(depth))
+                    ai = v_inc(ai)
+                }
+            }
+            syntax.ExprKind.ExForall | syntax.ExprKind.ExExists => {
+                lb_expr_collect_called_fns(arena, ctx, loc_k, loc_v, en.lhs, out, v_inc(depth))
+            }
+            syntax.ExprKind.ExInt | syntax.ExprKind.ExFloat | syntax.ExprKind.ExBool
+                | syntax.ExprKind.ExStr | syntax.ExprKind.ExCStr | syntax.ExprKind.ExByteStr
+                | syntax.ExprKind.ExFStr | syntax.ExprKind.ExIdent | syntax.ExprKind.ExRange
+                | syntax.ExprKind.ExSlice | syntax.ExprKind.ExTry | syntax.ExprKind.ExAwait
+                | syntax.ExprKind.ExMacroCall | syntax.ExprKind.ExArrayRepeat | syntax.ExprKind.ExLambda
+                | syntax.ExprKind.ExComptime | syntax.ExprKind.ExUnsafe | syntax.ExprKind.ExQuote
+                | syntax.ExprKind.ExUnquote | syntax.ExprKind.ExBreak | syntax.ExprKind.ExContinue => {}
+        }
+    }
+}
+
+pure fn lb_stmts_end_with_return(arena syntax.AstArena, stmts List[syntax.StmtId]) bool {
+    if stmts.len() == 0 {
+        return false
+    }
+    match arena_get_stmt(arena, stmts[stmts.len() - 1]) {
+        Some(st) => st.kind.tag() == syntax.StmtKind.StReturn.tag()
+        None => false
+    }
+}
+
+pure fn lb_apply_assign_op(op syntax.AssignOpKind, cur Text, rhs Text) Text {
+    match op {
+        syntax.AssignOpKind.AssignEq => rhs
+        syntax.AssignOpKind.AssignAdd => "(" ++ cur ++ " + " ++ rhs ++ ")"
+        syntax.AssignOpKind.AssignSub => "(" ++ cur ++ " - " ++ rhs ++ ")"
+        syntax.AssignOpKind.AssignMul => "(" ++ cur ++ " * " ++ rhs ++ ")"
+        syntax.AssignOpKind.AssignDiv => "(" ++ cur ++ " / " ++ rhs ++ ")"
+        syntax.AssignOpKind.AssignBitAnd => "(tautBand " ++ cur ++ " " ++ rhs ++ ")"
+        syntax.AssignOpKind.AssignBitOr => "(tautBor " ++ cur ++ " " ++ rhs ++ ")"
+        syntax.AssignOpKind.AssignBitXor => "(tautBxor " ++ cur ++ " " ++ rhs ++ ")"
+        syntax.AssignOpKind.AssignShl => "(tautShl " ++ cur ++ " " ++ rhs ++ ")"
+        syntax.AssignOpKind.AssignShr => "(tautShr " ++ cur ++ " " ++ rhs ++ ")"
+    }
+}
+
+/// Lowers a sequential block of statements mutating a single `inout` state variable `s_name`.
+/// When `state_only == true`, produces just the updated state `s_san` (for non-returning `if` blocks);
+/// when `state_only == false`, produces the `(s_san, ret_val)` pair.
+pure fn lb_lower_inout_stmts(
+    arena syntax.AstArena,
+    ctx LeanBridgeCtx,
+    env LbRenderEnv,
+    s_name Text,
+    s_san Text,
+    ret_is_unit bool,
+    state_only bool,
+    stmts List[syntax.StmtId],
+    idx int,
+    inout mod_fields List[Text],
+    inout mutated_all bool,
+    inout uses_slice bool,
+    inout callees List[Text],
+    depth int
+) Option[Text] {
+    if depth > 40 {
+        return None
+    }
+    if idx < 0 || idx >= stmts.len() {
+        if state_only {
+            return Some(s_san)
+        }
+        if ret_is_unit {
+            return Some("(" ++ s_san ++ ", ())")
+        }
+        return None
+    }
+    let is_last = v_inc(idx) >= stmts.len()
+    match arena_get_stmt(arena, stmts[idx]) {
+        None => lb_lower_inout_stmts(
+            arena, ctx, env, s_name, s_san, ret_is_unit, state_only, stmts, v_inc(idx),
+            mod_fields, mutated_all, uses_slice, callees, v_inc(depth)
+        )
+        Some(st) => match st.kind {
+            syntax.StmtKind.StGhost | syntax.StmtKind.StProof | syntax.StmtKind.StAssert
+                | syntax.StmtKind.StDiscard => {
+                lb_lower_inout_stmts(
+                    arena, ctx, env, s_name, s_san, ret_is_unit, state_only, stmts, v_inc(idx),
+                    mod_fields, mutated_all, uses_slice, callees, v_inc(depth)
+                )
+            }
+            syntax.StmtKind.StLet | syntax.StmtKind.StVar => {
+                if !lb_expr_is_exportable(arena, ctx, env.loc_k, env.loc_v, st.expr, false, 0) {
+                    return None
+                }
+                lb_expr_collect_called_fns(arena, ctx, env.loc_k, env.loc_v, st.expr, callees, 0)
+                let val_s = lb_render_expr(arena, ctx, env.with_prop(false), st.expr, 0)
+                let vty = if st.ty.is_some() {
+                    lb_type_short_name(arena, st.ty)
+                } else {
+                    lb_infer_expr_ty(arena, ctx, env.loc_k, env.loc_v, st.expr, 0)
+                }
+                let next_env = if !st.name.is_empty() { env.with_local(st.name, vty) } else { env }
+                let rest = match lb_lower_inout_stmts(
+                    arena, ctx, next_env, s_name, s_san, ret_is_unit, state_only, stmts, v_inc(idx),
+                    mod_fields, mutated_all, uses_slice, callees, v_inc(depth)
+                ) {
+                    Some(r) => r
+                    None => { return None }
+                }
+                if !st.name.is_empty() {
+                    Some("(let " ++ lb_sanitize_ident(st.name) ++ " := " ++ val_s ++ "; " ++ rest ++ ")")
+                } else {
+                    let pats = lb_render_pat_single(arena, ctx, "", st.pat, 0)
+                    let p0 = if pats.len() > 0 { pats[0] } else { "_" }
+                    Some("(let " ++ p0 ++ " := " ++ val_s ++ "; " ++ rest ++ ")")
+                }
+            }
+            syntax.StmtKind.StReturn => {
+                if state_only {
+                    return None
+                }
+                if st.expr.is_some() {
+                    if !lb_expr_is_exportable(arena, ctx, env.loc_k, env.loc_v, st.expr, false, 0) {
+                        return None
+                    }
+                    lb_expr_collect_called_fns(arena, ctx, env.loc_k, env.loc_v, st.expr, callees, 0)
+                    let rs = lb_render_expr(arena, ctx, env.with_prop(false), st.expr, 0)
+                    Some("(" ++ s_san ++ ", " ++ rs ++ ")")
+                } else {
+                    Some("(" ++ s_san ++ ", ())")
+                }
+            }
+            syntax.StmtKind.StAssign => {
+                if !lb_expr_is_exportable(arena, ctx, env.loc_k, env.loc_v, st.expr, false, 0) {
+                    return None
+                }
+                lb_expr_collect_called_fns(arena, ctx, env.loc_k, env.loc_v, st.expr, callees, 0)
+                let rhs_s = lb_render_expr(arena, ctx, env.with_prop(false), st.expr, 0)
+                let rest = match lb_lower_inout_stmts(
+                    arena, ctx, env, s_name, s_san, ret_is_unit, state_only, stmts, v_inc(idx),
+                    mod_fields, mutated_all, uses_slice, callees, v_inc(depth)
+                ) {
+                    Some(r) => r
+                    None => { return None }
+                }
+                match arena_get_expr(arena, st.lhs) {
+                    None => None
+                    Some(le) => match le.kind {
+                        syntax.ExprKind.ExIdent => {
+                            if le.text == s_name {
+                                mutated_all = true
+                                let nv = lb_apply_assign_op(st.assign_op, s_san, rhs_s)
+                                return Some("(let " ++ s_san ++ " := " ++ nv ++ "; " ++ rest ++ ")")
+                            }
+                            let vs = lb_sanitize_ident(le.text)
+                            let nv = lb_apply_assign_op(st.assign_op, vs, rhs_s)
+                            Some("(let " ++ vs ++ " := " ++ nv ++ "; " ++ rest ++ ")")
+                        }
+                        syntax.ExprKind.ExField => {
+                            match arena_get_expr(arena, le.lhs) {
+                                Some(base) => {
+                                    if base.kind.tag() == syntax.ExprKind.ExIdent.tag() && base.text == s_name {
+                                        let fsan = lb_sanitize_ident(le.text)
+                                        lb_list_push_unique(mod_fields, le.text)
+                                        let nv = lb_apply_assign_op(st.assign_op, s_san ++ "." ++ fsan, rhs_s)
+                                        let upd = "{ " ++ s_san ++ " with " ++ fsan ++ " := " ++ nv ++ " }"
+                                        if is_last && ret_is_unit && !state_only {
+                                            return Some("(" ++ upd ++ ", ())")
+                                        }
+                                        return Some("(let " ++ s_san ++ " := " ++ upd ++ "; " ++ rest ++ ")")
+                                    }
+                                    None
+                                }
+                                None => None
+                            }
+                        }
+                        syntax.ExprKind.ExIndex => {
+                            if !lb_expr_is_exportable(arena, ctx, env.loc_k, env.loc_v, le.rhs, false, 0) {
+                                return None
+                            }
+                            let idx_s = lb_render_expr(arena, ctx, env.with_prop(false), le.rhs, 0)
+                            uses_slice = true
+                            match arena_get_expr(arena, le.lhs) {
+                                Some(arr) => {
+                                    if arr.kind.tag() == syntax.ExprKind.ExIdent.tag() && arr.text == s_name {
+                                        mutated_all = true
+                                        let upd = "(tautSet " ++ s_san ++ " " ++ idx_s ++ " " ++ rhs_s ++ ")"
+                                        if is_last && ret_is_unit && !state_only {
+                                            return Some("(" ++ upd ++ ", ())")
+                                        }
+                                        return Some("(let " ++ s_san ++ " := " ++ upd ++ "; " ++ rest ++ ")")
+                                    }
+                                    if arr.kind.tag() == syntax.ExprKind.ExField.tag() {
+                                        match arena_get_expr(arena, arr.lhs) {
+                                            Some(base) => {
+                                                if base.kind.tag() == syntax.ExprKind.ExIdent.tag() && base.text == s_name {
+                                                    let fsan = lb_sanitize_ident(arr.text)
+                                                    lb_list_push_unique(mod_fields, arr.text)
+                                                    let upd = "{ " ++ s_san ++ " with " ++ fsan ++ " := (tautSet " ++ s_san ++ "." ++ fsan ++ " " ++ idx_s ++ " " ++ rhs_s ++ ") }"
+                                                    if is_last && ret_is_unit && !state_only {
+                                                        return Some("(" ++ upd ++ ", ())")
+                                                    }
+                                                    return Some("(let " ++ s_san ++ " := " ++ upd ++ "; " ++ rest ++ ")")
+                                                }
+                                            }
+                                            None => {}
+                                        }
+                                    }
+                                    None
+                                }
+                                None => None
+                            }
+                        }
+                        syntax.ExprKind.ExInt | syntax.ExprKind.ExFloat | syntax.ExprKind.ExBool
+                            | syntax.ExprKind.ExStr | syntax.ExprKind.ExCStr | syntax.ExprKind.ExByteStr
+                            | syntax.ExprKind.ExFStr | syntax.ExprKind.ExBinary | syntax.ExprKind.ExUnary
+                            | syntax.ExprKind.ExImplies | syntax.ExprKind.ExRange | syntax.ExprKind.ExCoalesce
+                            | syntax.ExprKind.ExCast | syntax.ExprKind.ExCall | syntax.ExprKind.ExMethodCall
+                            | syntax.ExprKind.ExTupleIdx | syntax.ExprKind.ExSlice | syntax.ExprKind.ExTry
+                            | syntax.ExprKind.ExAwait | syntax.ExprKind.ExMacroCall | syntax.ExprKind.ExIf
+                            | syntax.ExprKind.ExMatch | syntax.ExprKind.ExBlock | syntax.ExprKind.ExTuple
+                            | syntax.ExprKind.ExList | syntax.ExprKind.ExArrayRepeat | syntax.ExprKind.ExRecordLit
+                            | syntax.ExprKind.ExLambda | syntax.ExprKind.ExComptime | syntax.ExprKind.ExUnsafe
+                            | syntax.ExprKind.ExWrapping | syntax.ExprKind.ExOld | syntax.ExprKind.ExPackBits
+                            | syntax.ExprKind.ExQuote | syntax.ExprKind.ExUnquote | syntax.ExprKind.ExForall
+                            | syntax.ExprKind.ExExists | syntax.ExprKind.ExBreak | syntax.ExprKind.ExContinue => None
+                    }
+                }
+            }
+            syntax.StmtKind.StExpr => {
+                match arena_get_expr(arena, st.expr) {
+                    None => None
+                    Some(en) => {
+                        // Case 1: `s.field.push(v)` or `s.push(v)` or `s.write_u{16,32,64}_le(off, v)`
+                        if en.kind.tag() == syntax.ExprKind.ExMethodCall.tag() {
+                            if en.text == "push" && en.args.len() == 1 {
+                                if !lb_expr_is_exportable(arena, ctx, env.loc_k, env.loc_v, en.args[0], false, 0) {
+                                    return None
+                                }
+                                lb_expr_collect_called_fns(arena, ctx, env.loc_k, env.loc_v, en.args[0], callees, 0)
+                                let vs = lb_render_expr(arena, ctx, env.with_prop(false), en.args[0], 0)
+                                uses_slice = true
+                                match arena_get_expr(arena, en.lhs) {
+                                    Some(recv) => {
+                                        if recv.kind.tag() == syntax.ExprKind.ExIdent.tag() && recv.text == s_name {
+                                            mutated_all = true
+                                            let upd = "(" ++ s_san ++ " ++ [" ++ vs ++ "])"
+                                            if is_last && ret_is_unit && !state_only {
+                                                return Some("(" ++ upd ++ ", ())")
+                                            }
+                                            let rest = match lb_lower_inout_stmts(
+                                                arena, ctx, env, s_name, s_san, ret_is_unit, state_only, stmts, v_inc(idx),
+                                                mod_fields, mutated_all, uses_slice, callees, v_inc(depth)
+                                            ) {
+                                                Some(r) => r
+                                                None => { return None }
+                                            }
+                                            return Some("(let " ++ s_san ++ " := " ++ upd ++ "; " ++ rest ++ ")")
+                                        }
+                                        if recv.kind.tag() == syntax.ExprKind.ExField.tag() {
+                                            match arena_get_expr(arena, recv.lhs) {
+                                                Some(base) => {
+                                                    if base.kind.tag() == syntax.ExprKind.ExIdent.tag() && base.text == s_name {
+                                                        let fsan = lb_sanitize_ident(recv.text)
+                                                        lb_list_push_unique(mod_fields, recv.text)
+                                                        let fty_opt = match lb_map_get(env.loc_k, env.loc_v, s_name) {
+                                                            Some(st_nm) => lb_rec_field_ty(ctx, st_nm, recv.text)
+                                                            None => None
+                                                        }
+                                                        let elem_s = match fty_opt {
+                                                            Some(ft) => if ft == "Bytes" || ft == "BytesSlice" { "(UInt8.ofNat (" ++ vs ++ ").toNat)" } else { vs }
+                                                            None => vs
+                                                        }
+                                                        let upd = "{ " ++ s_san ++ " with " ++ fsan ++ " := (" ++ s_san ++ "." ++ fsan ++ " ++ [" ++ elem_s ++ "]) }"
+                                                        if is_last && ret_is_unit && !state_only {
+                                                            return Some("(" ++ upd ++ ", ())")
+                                                        }
+                                                        let rest = match lb_lower_inout_stmts(
+                                                            arena, ctx, env, s_name, s_san, ret_is_unit, state_only, stmts, v_inc(idx),
+                                                            mod_fields, mutated_all, uses_slice, callees, v_inc(depth)
+                                                        ) {
+                                                            Some(r) => r
+                                                            None => { return None }
+                                                        }
+                                                        return Some("(let " ++ s_san ++ " := " ++ upd ++ "; " ++ rest ++ ")")
+                                                    }
+                                                }
+                                                None => {}
+                                            }
+                                        }
+                                    }
+                                    None => {}
+                                }
+                            }
+                            if (en.text == "write_u16_le" || en.text == "write_u32_le" || en.text == "write_u64_le")
+                                && en.args.len() == 2 {
+                                match arena_get_expr(arena, en.lhs) {
+                                    Some(recv) => {
+                                        if recv.kind.tag() == syntax.ExprKind.ExIdent.tag() && recv.text == s_name {
+                                            if !lb_args_exportable(arena, ctx, env.loc_k, env.loc_v, en.args, false, 0) {
+                                                return None
+                                            }
+                                            mutated_all = true
+                                            let a0 = lb_render_expr(arena, ctx, env.with_prop(false), en.args[0], 0)
+                                            let a1 = lb_render_expr(arena, ctx, env.with_prop(false), en.args[1], 0)
+                                            let fnm = if en.text == "write_u16_le" { "bytesWriteU16Le" } else if en.text == "write_u32_le" { "bytesWriteU32Le" } else { "bytesWriteU64Le" }
+                                            let upd = "(" ++ fnm ++ " " ++ s_san ++ " " ++ a0 ++ " " ++ a1 ++ ")"
+                                            if is_last && ret_is_unit && !state_only {
+                                                return Some("(" ++ upd ++ ", ())")
+                                            }
+                                            let rest = match lb_lower_inout_stmts(
+                                                arena, ctx, env, s_name, s_san, ret_is_unit, state_only, stmts, v_inc(idx),
+                                                mod_fields, mutated_all, uses_slice, callees, v_inc(depth)
+                                            ) {
+                                                Some(r) => r
+                                                None => { return None }
+                                            }
+                                            return Some("(let " ++ s_san ++ " := " ++ upd ++ "; " ++ rest ++ ")")
+                                        }
+                                    }
+                                    None => {}
+                                }
+                            }
+                        }
+                        // Case 2: `if cond { ... } [else ...]`
+                        if en.kind.tag() == syntax.ExprKind.ExIf.tag() {
+                            if en.pat.is_some()
+                                || !lb_expr_is_exportable(arena, ctx, env.loc_k, env.loc_v, en.cond, false, 0) {
+                                return None
+                            }
+                            lb_expr_collect_called_fns(arena, ctx, env.loc_k, env.loc_v, en.cond, callees, 0)
+                            let cond_s = lb_render_expr_as_prop(arena, ctx, env, en.cond, 0)
+                            if !state_only && lb_stmts_end_with_return(arena, en.stmts) && !en.rhs.is_some() {
+                                let then_s = match lb_lower_inout_stmts(
+                                    arena, ctx, env, s_name, s_san, ret_is_unit, false, en.stmts, 0,
+                                    mod_fields, mutated_all, uses_slice, callees, v_inc(depth)
+                                ) {
+                                    Some(r) => r
+                                    None => { return None }
+                                }
+                                let else_s = match lb_lower_inout_stmts(
+                                    arena, ctx, env, s_name, s_san, ret_is_unit, false, stmts, v_inc(idx),
+                                    mod_fields, mutated_all, uses_slice, callees, v_inc(depth)
+                                ) {
+                                    Some(r) => r
+                                    None => { return None }
+                                }
+                                return Some("(if " ++ cond_s ++ " then " ++ then_s ++ " else " ++ else_s ++ ")")
+                            }
+                            // State-updating `if cond { self.f = ... } [else { ... }]` followed by rest
+                            let then_st = match lb_lower_inout_stmts(
+                                arena, ctx, env, s_name, s_san, true, true, en.stmts, 0,
+                                mod_fields, mutated_all, uses_slice, callees, v_inc(depth)
+                            ) {
+                                Some(r) => r
+                                None => { return None }
+                            }
+                            var else_st = s_san
+                            if en.rhs.is_some() {
+                                match arena_get_expr(arena, en.rhs) {
+                                    Some(re) => {
+                                        if re.kind.tag() == syntax.ExprKind.ExBlock.tag() {
+                                            match lb_lower_inout_stmts(
+                                                arena, ctx, env, s_name, s_san, true, true, re.stmts, 0,
+                                                mod_fields, mutated_all, uses_slice, callees, v_inc(depth)
+                                            ) {
+                                                Some(r) => { else_st = r }
+                                                None => { return None }
+                                            }
+                                        } else {
+                                            return None
+                                        }
+                                    }
+                                    None => { return None }
+                                }
+                            }
+                            let next_s = "(if " ++ cond_s ++ " then " ++ then_st ++ " else " ++ else_st ++ ")"
+                            if is_last && state_only {
+                                return Some(next_s)
+                            }
+                            if is_last && ret_is_unit {
+                                return Some("(" ++ next_s ++ ", ())")
+                            }
+                            let rest = match lb_lower_inout_stmts(
+                                arena, ctx, env, s_name, s_san, ret_is_unit, state_only, stmts, v_inc(idx),
+                                mod_fields, mutated_all, uses_slice, callees, v_inc(depth)
+                            ) {
+                                Some(r) => r
+                                None => { return None }
+                            }
+                            return Some("(let " ++ s_san ++ " := " ++ next_s ++ "; " ++ rest ++ ")")
+                        }
+                        // Case 3: tail return expression
+                        if is_last && !state_only {
+                            if !lb_expr_is_exportable(arena, ctx, env.loc_k, env.loc_v, st.expr, false, 0) {
+                                return None
+                            }
+                            lb_expr_collect_called_fns(arena, ctx, env.loc_k, env.loc_v, st.expr, callees, 0)
+                            let rs = lb_render_expr(arena, ctx, env.with_prop(false), st.expr, 0)
+                            return Some("(" ++ s_san ++ ", " ++ rs ++ ")")
+                        }
+                        None
+                    }
+                }
+            }
+            syntax.StmtKind.StWhile | syntax.StmtKind.StFor | syntax.StmtKind.StBreak
+                | syntax.StmtKind.StContinue | syntax.StmtKind.StDefer | syntax.StmtKind.StPhase
+                | syntax.StmtKind.StDecl => None
+        }
+    }
+}
+
+pure fn lb_inout_frame_tactic(fn_san Text, call_expr Text, callees List[Text]) Text {
+    let b = text.TextBuilder.new()
+    b.push("  rcases h_call : ")
+    b.push(call_expr)
+    b.push_line(" with ⟨__s_out, __r_out⟩")
+    b.push("  dsimp only [")
+    b.push(fn_san)
+    var i = 0
+    while i < callees.len() {
+        b.push(", ")
+        b.push(lb_sanitize_ident(callees[i]))
+        i = v_inc(i)
+    }
+    b.push_line("] at h_call")
+    b.push_line("  repeat (any_goals (first | split at h_call | (dsimp only at h_call; split at h_call)))")
+    b.push_line("  all_goals (try dsimp only at h_call)")
+    b.push_line("  all_goals (try simp only [Prod.mk.injEq] at h_call)")
+    b.push_line("  all_goals (try rcases h_call with ⟨h_s_eq, h_r_eq⟩)")
+    b.push_line("  all_goals (try subst h_s_eq)")
+    b.push_line("  all_goals (try subst h_r_eq)")
+    b.push_line("  all_goals (try dsimp only at *)")
+    b.push_line("  all_goals (first | rfl | (repeat constructor) <;> rfl)")
+    b.finish()
+}
+
+pure fn lb_inout_ensures_tactic(fn_san Text, call_expr Text, rec_invs List[Text], callees List[Text], uses_slice bool) Text {
+    let b = text.TextBuilder.new()
+    b.push("  rcases h_call : ")
+    b.push(call_expr)
+    b.push_line(" with ⟨__s_out, __r_out⟩")
+    b.push("  dsimp only [")
+    b.push(fn_san)
+    var i = 0
+    while i < callees.len() {
+        b.push(", ")
+        b.push(lb_sanitize_ident(callees[i]))
+        i = v_inc(i)
+    }
+    b.push_line("] at h_call")
+    b.push_line("  repeat (any_goals (first | split at h_call | (dsimp only at h_call; split at h_call)))")
+    b.push_line("  all_goals (try dsimp only at h_call)")
+    b.push_line("  all_goals (try simp only [Prod.mk.injEq] at h_call)")
+    b.push_line("  all_goals (try rcases h_call with ⟨h_s_eq, h_r_eq⟩)")
+    b.push_line("  all_goals (try subst h_s_eq)")
+    b.push_line("  all_goals (try subst h_r_eq)")
+    if rec_invs.len() > 0 {
+        b.push("  all_goals (try dsimp only [")
+        var ri = 0
+        while ri < rec_invs.len() {
+            if ri > 0 { b.push(", ") }
+            b.push(rec_invs[ri])
+            ri = v_inc(ri)
+        }
+        b.push_line("] at *)")
+    }
+    b.push_line("  all_goals (try dsimp only at *)")
+    if uses_slice {
+        b.push_line("  all_goals (try dsimp only [tautListView] at *)")
+        b.push("  all_goals (try simp only [tautSet_length, List.length_append, List.length_cons, List.length_nil, Int.ofNat_eq_natCast, ")
+        b.push(LB_BOOL_PROP_SIMP)
+        b.push_line("] at *)")
+        b.push_line("  all_goals (try repeat (any_goals split))")
+        b.push_line("  all_goals (try repeat intro _)")
+        b.push_line("  all_goals (try repeat ((first | rw [Decidable.or_iff_not_imp_left] | rw [Classical.or_iff_not_imp_left]); intro _))")
+        b.push_line("  all_goals (try simp (discharger := first | omega | (simp only [tautSet_length, List.length_append, List.length_cons, List.length_nil, Int.ofNat_eq_natCast]; omega)) only [tautIdx_tautSet_eq, tautIdx_tautSet_ne, tautIdx_append_self, tautIdx_append_eq, tautIdx_append_left, List.length_append, List.length_cons, List.length_nil, Int.ofNat_eq_natCast])")
+    } else {
+        b.push("  all_goals (try simp only [List.length_append, List.length_cons, List.length_nil, Int.ofNat_eq_natCast, ")
+        b.push(LB_BOOL_PROP_SIMP)
+        b.push_line("] at *)")
+        b.push_line("  all_goals (try repeat (any_goals split))")
+    }
+    b.push_line("  all_goals (first | rfl | trivial | omega | (repeat constructor) <;> first | rfl | trivial | omega)")
+    b.finish()
+}

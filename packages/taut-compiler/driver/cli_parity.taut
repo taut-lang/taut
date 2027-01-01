@@ -1309,7 +1309,23 @@ impl CliMultiPathRunner {
             }
             return if prep.ok && prep.parity_ok { 0 } else { 1 }
         }
-        let rep = CompilerPipeline.verify_proofs_dir(target, opts.proof_solver)
+        let rep = if !opts.report_json_path.is_empty()
+            && opts.proof_solver.tag() == spec.ProofSolver.SolverLean4.tag()
+            && fs.is_file(loader.PathUtil.join(target, "lean4_manifest.json")) {
+            verify_lean4_bridge_dir(target)
+        } else {
+            CompilerPipeline.verify_proofs_dir(target, opts.proof_solver)
+        }
+        if !opts.report_json_path.is_empty() {
+            let rj = format_verify_proofs_report_json(rep)
+            match fs.write(opts.report_json_path, rj) {
+                Ok(_) => {}
+                Err(e) => {
+                    io.eprintln("error: failed to write `--report-json` file `" ++ opts.report_json_path ++ "`: " ++ e.message())
+                    return 1
+                }
+            }
+        }
         if opts.json_output {
             io.println(rep.to_json())
         } else {

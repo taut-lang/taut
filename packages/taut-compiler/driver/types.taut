@@ -303,6 +303,7 @@ pub record CompileOptions {
     pub link_dirs             List[Text]
     pub link_frameworks       List[Text]
     pub receipt_out_path      Text
+    pub report_json_path      Text
     pub export_lean4_dir      Text
     pub proof_coverage_out    Text
     pub std_override          Text
@@ -415,6 +416,7 @@ impl CompileOptions {
             link_dirs = []
             link_frameworks = []
             receipt_out_path = ""
+            report_json_path = ""
             export_lean4_dir = ""
             proof_coverage_out = ""
             std_override = ""
@@ -535,6 +537,7 @@ impl CompileOptions {
             link_dirs = self.link_dirs
             link_frameworks = merged_fws
             receipt_out_path = self.receipt_out_path
+            report_json_path = self.report_json_path
             export_lean4_dir = self.export_lean4_dir
             proof_coverage_out = self.proof_coverage_out
             std_override = self.std_override

@@ -1,0 +1,941 @@
+// packages/taut-compiler/verify/lean_bridge_types.taut
+// Type/declaration collector, topological sorting, @ffi.repr enum lifting,
+// impl method lifting, type rendering, and expression type inference for
+// Pure-Taut `taut-lean4-bridge-v1`.
+
+import std.text
+import taut_compiler.syntax
+
+pure fn lb_find_alias(ctx LeanBridgeCtx, name Text) Option[LeanBridgeAliasInfo] {
+    let short = lb_short_name(name)
+    var i = 0
+    while i < ctx.aliases.len() {
+        if ctx.aliases[i].name == name || ctx.aliases[i].name == short {
+            return Some(ctx.aliases[i])
+        }
+        i = v_inc(i)
+    }
+    None
+}
+
+pure fn lb_find_enum(ctx LeanBridgeCtx, name Text) Option[LeanBridgeEnumInfo] {
+    let short = lb_short_name(name)
+    var i = 0
+    while i < ctx.enums.len() {
+        if ctx.enums[i].name == name || ctx.enums[i].name == short {
+            return Some(ctx.enums[i])
+        }
+        i = v_inc(i)
+    }
+    None
+}
+
+pure fn lb_find_rec(ctx LeanBridgeCtx, name Text) Option[LeanBridgeRecInfo] {
+    let short = lb_short_name(name)
+    var i = 0
+    while i < ctx.recs.len() {
+        if ctx.recs[i].name == name || ctx.recs[i].name == short {
+            return Some(ctx.recs[i])
+        }
+        i = v_inc(i)
+    }
+    None
+}
+
+pure fn lb_find_fn(ctx LeanBridgeCtx, key Text) Option[LeanBridgeFnEntry] {
+    var i = 0
+    while i < ctx.fns.len() {
+        if ctx.fns[i].key == key {
+            return Some(ctx.fns[i])
+        }
+        i = v_inc(i)
+    }
+    None
+}
+
+pure fn lb_rec_field_ty(ctx LeanBridgeCtx, rec_name Text, field_name Text) Option[Text] {
+    match lb_find_rec(ctx, rec_name) {
+        Some(r) => {
+            var i = 0
+            while i < r.field_names.len() && i < r.field_ty_strs.len() {
+                if r.field_names[i] == field_name {
+                    return Some(r.field_ty_strs[i])
+                }
+                i = v_inc(i)
+            }
+            None
+        }
+        None => None
+    }
+}
+
+pure fn lb_enum_has_variant(ctx LeanBridgeCtx, enum_name Text, vname Text) bool {
+    match lb_find_enum(ctx, enum_name) {
+        Some(e) => lb_list_contains(e.variants, vname)
+        None => false
+    }
+}
+
+pure fn lb_resolve_unique_enum_variant(ctx LeanBridgeCtx, vname Text) Option[Text] {
+    var hits = 0
+    var found = ""
+    var i = 0
+    while i < ctx.enums.len() {
+        if lb_list_contains(ctx.enums[i].variants, vname) {
+            found = ctx.enums[i].name
+            hits = v_inc(hits)
+        }
+        i = v_inc(i)
+    }
+    if hits == 1 && !found.is_empty() { Some(found) } else { None }
+}
+
+pure fn lb_type_short_name(arena syntax.AstArena, tid syntax.TypeId) Text {
+    match lb_get_type(arena, tid) {
+        Some(tn) => match tn.kind {
+            syntax.TypeKind.TyNamed => lb_short_name(tn.name)
+            syntax.TypeKind.TyTuple => "Tuple"
+            syntax.TypeKind.TyArray => "List"
+            syntax.TypeKind.TyFn => "Fn"
+            syntax.TypeKind.TyDyn => "Int"
+            syntax.TypeKind.TyInferred => "Int"
+        }
+        None => "Unit"
+    }
+}
+
+pure fn lb_stmts_have_loops(arena syntax.AstArena, stmts List[syntax.StmtId], depth int) (bool, bool) {
+    if depth > 40 {
+        return (false, false)
+    }
+    var has_w = false
+    var has_f = false
+    var i = 0
+    while i < stmts.len() {
+        match arena_get_stmt(arena, stmts[i]) {
+            Some(st) => match st.kind {
+                syntax.StmtKind.StWhile => { has_w = true }
+                syntax.StmtKind.StFor => { has_f = true }
+                syntax.StmtKind.StExpr | syntax.StmtKind.StLet | syntax.StmtKind.StVar
+                    | syntax.StmtKind.StAssign | syntax.StmtKind.StReturn | syntax.StmtKind.StAssert
+                    | syntax.StmtKind.StDiscard => {
+                    let (ew, ef) = lb_expr_has_loops(arena, st.expr, v_inc(depth))
+                    if ew { has_w = true }
+                    if ef { has_f = true }
+                }
+                syntax.StmtKind.StBreak | syntax.StmtKind.StContinue | syntax.StmtKind.StDefer
+                    | syntax.StmtKind.StGhost | syntax.StmtKind.StProof | syntax.StmtKind.StPhase
+                    | syntax.StmtKind.StDecl => {}
+            }
+            None => {}
+        }
+        i = v_inc(i)
+    }
+    (has_w, has_f)
+}
+
+pure fn lb_expr_has_loops(arena syntax.AstArena, eid syntax.ExprId, depth int) (bool, bool) {
+    if depth > 40 {
+        return (false, false)
+    }
+    match arena_get_expr(arena, eid) {
+        Some(en) => match en.kind {
+            syntax.ExprKind.ExIf => {
+                let (w1, f1) = lb_stmts_have_loops(arena, en.stmts, v_inc(depth))
+                let (w2, f2) = lb_expr_has_loops(arena, en.rhs, v_inc(depth))
+                (w1 || w2, f1 || f2)
+            }
+            syntax.ExprKind.ExBlock | syntax.ExprKind.ExWrapping | syntax.ExprKind.ExUnsafe => {
+                lb_stmts_have_loops(arena, en.stmts, v_inc(depth))
+            }
+            syntax.ExprKind.ExMatch => {
+                var hw = false
+                var hf = false
+                var ai = 0
+                while ai < en.arms.len() {
+                    let (wa, fa) = lb_expr_has_loops(arena, en.arms[ai].body, v_inc(depth))
+                    if wa { hw = true }
+                    if fa { hf = true }
+                    ai = v_inc(ai)
+                }
+                (hw, hf)
+            }
+            syntax.ExprKind.ExInt | syntax.ExprKind.ExFloat | syntax.ExprKind.ExBool
+                | syntax.ExprKind.ExStr | syntax.ExprKind.ExCStr | syntax.ExprKind.ExByteStr
+                | syntax.ExprKind.ExFStr | syntax.ExprKind.ExIdent | syntax.ExprKind.ExBinary
+                | syntax.ExprKind.ExUnary | syntax.ExprKind.ExImplies | syntax.ExprKind.ExRange
+                | syntax.ExprKind.ExCoalesce | syntax.ExprKind.ExCast | syntax.ExprKind.ExCall
+                | syntax.ExprKind.ExMethodCall | syntax.ExprKind.ExField | syntax.ExprKind.ExTupleIdx
+                | syntax.ExprKind.ExIndex | syntax.ExprKind.ExSlice | syntax.ExprKind.ExTry
+                | syntax.ExprKind.ExAwait | syntax.ExprKind.ExMacroCall | syntax.ExprKind.ExTuple
+                | syntax.ExprKind.ExList | syntax.ExprKind.ExArrayRepeat | syntax.ExprKind.ExRecordLit
+                | syntax.ExprKind.ExLambda | syntax.ExprKind.ExComptime | syntax.ExprKind.ExOld
+                | syntax.ExprKind.ExPackBits | syntax.ExprKind.ExQuote | syntax.ExprKind.ExUnquote
+                | syntax.ExprKind.ExForall | syntax.ExprKind.ExExists | syntax.ExprKind.ExBreak
+                | syntax.ExprKind.ExContinue => (false, false)
+        }
+        None => (false, false)
+    }
+}
+
+pure fn lb_make_fn_entry(
+    src Text,
+    arena syntax.AstArena,
+    did syntax.DeclId,
+    d syntax.DeclNode,
+    key Text,
+    impl_target Text,
+    is_method bool
+) LeanBridgeFnEntry {
+    var inout_count = 0
+    var inout_idx = -1
+    var has_self = false
+    var pi = 0
+    while pi < d.params.len() {
+        if d.params[pi].name == "self" {
+            has_self = true
+        }
+        if d.params[pi].is_inout {
+            inout_count = v_inc(inout_count)
+            if inout_idx < 0 {
+                inout_idx = pi
+            }
+        }
+        pi = v_inc(pi)
+    }
+    var reqs List[syntax.ExprId] = []
+    var enss List[syntax.ExprId] = []
+    var ci = 0
+    while ci < d.clauses.len() {
+        match lb_decl_clause_kind(src, arena, d, ci) {
+            FnClauseKind.FnRequires => { reqs.push(d.clauses[ci]) }
+            FnClauseKind.FnEnsures => { enss.push(d.clauses[ci]) }
+            FnClauseKind.FnDecreases | FnClauseKind.FnWhere => {}
+        }
+        ci = v_inc(ci)
+    }
+    let (has_w, has_f) = lb_stmts_have_loops(arena, d.body, 0)
+    let is_test = lb_has_attr(d.attrs, "test") || d.name.starts_with("test_")
+    let is_opaque = lb_has_attr(d.attrs, "verify.opaque")
+    let has_vlean = lb_has_attr(d.attrs, "verify.lean")
+    let is_extern = lb_has_attr_prefix(d.attrs, "ffi.extern")
+    let ret_str = lb_type_short_name(arena, d.ret_ty)
+    let resolved_ret = if ret_str == "Self" && !impl_target.is_empty() { impl_target } else { ret_str }
+    LeanBridgeFnEntry {
+        key = key
+        orig_name = d.name
+        decl_id = did
+        impl_target = impl_target
+        is_method = is_method
+        has_self = has_self
+        is_pure = d.is_pure
+        is_unsafe = d.is_unsafe
+        is_extern = is_extern
+        is_ghost = d.is_ghost
+        is_test = is_test
+        has_opaque_attr = is_opaque
+        has_verify_lean = has_vlean
+        inout_count = inout_count
+        inout_param_idx = inout_idx
+        req_clauses = reqs
+        ens_clauses = enss
+        has_while = has_w
+        has_for = has_f
+        ret_ty_str = resolved_ret
+        emitted = false
+    }
+}
+
+pure fn lb_collect_type_refs_from_ty(
+    arena syntax.AstArena,
+    tid syntax.TypeId,
+    inout refs List[Text],
+    depth int
+) {
+    if depth > 24 {
+        return
+    }
+    match lb_get_type(arena, tid) {
+        Some(tn) => match tn.kind {
+            syntax.TypeKind.TyNamed => {
+                let s = lb_short_name(tn.name)
+                if !lb_is_prelude_builtin_type(s) {
+                    lb_list_push_unique(refs, s)
+                }
+                var ai = 0
+                while ai < tn.args.len() {
+                    lb_collect_type_refs_from_ty(arena, tn.args[ai], refs, v_inc(depth))
+                    ai = v_inc(ai)
+                }
+            }
+            syntax.TypeKind.TyTuple | syntax.TypeKind.TyArray | syntax.TypeKind.TyFn => {
+                var ai = 0
+                while ai < tn.args.len() {
+                    lb_collect_type_refs_from_ty(arena, tn.args[ai], refs, v_inc(depth))
+                    ai = v_inc(ai)
+                }
+                if tn.ret_ty.is_some() {
+                    lb_collect_type_refs_from_ty(arena, tn.ret_ty, refs, v_inc(depth))
+                }
+            }
+            syntax.TypeKind.TyDyn | syntax.TypeKind.TyInferred => {}
+        }
+        None => {}
+    }
+}
+
+pure fn lb_topo_sort_recs(arena syntax.AstArena, recs List[LeanBridgeRecInfo]) List[LeanBridgeRecInfo] {
+    var out List[LeanBridgeRecInfo] = []
+    var placed List[Text] = []
+    var pass = 0
+    while pass < recs.len() && out.len() < recs.len() {
+        var progressed = false
+        var ri = 0
+        while ri < recs.len() {
+            let r = recs[ri]
+            if !lb_list_contains(placed, r.name) {
+                var deps List[Text] = []
+                var fi = 0
+                while fi < r.field_ty_ids.len() {
+                    lb_collect_type_refs_from_ty(arena, r.field_ty_ids[fi], deps, 0)
+                    fi = v_inc(fi)
+                }
+                var ready = true
+                var di = 0
+                while di < deps.len() {
+                    let dep = deps[di]
+                    if dep != r.name && !lb_list_contains(placed, dep) {
+                        var j = 0
+                        while j < recs.len() {
+                            if recs[j].name == dep {
+                                ready = false
+                            }
+                            j = v_inc(j)
+                        }
+                    }
+                    di = v_inc(di)
+                }
+                if ready {
+                    out.push(r)
+                    placed.push(r.name)
+                    progressed = true
+                }
+            }
+            ri = v_inc(ri)
+        }
+        if !progressed {
+            var k = 0
+            while k < recs.len() {
+                if !lb_list_contains(placed, recs[k].name) {
+                    out.push(recs[k])
+                    placed.push(recs[k].name)
+                }
+                k = v_inc(k)
+            }
+            break
+        }
+        pass = v_inc(pass)
+    }
+    out
+}
+
+pure fn lb_build_ctx(arena syntax.AstArena, prog syntax.ProgramNode, src Text) LeanBridgeCtx {
+    var consts List[LeanBridgeConstInfo] = []
+    var aliases List[LeanBridgeAliasInfo] = []
+    var enums List[LeanBridgeEnumInfo] = []
+    var raw_recs List[LeanBridgeRecInfo] = []
+    var fns List[LeanBridgeFnEntry] = []
+    var const_names List[Text] = []
+    var distinct_types List[Text] = []
+    var fn_ret_k List[Text] = []
+    var fn_ret_v List[Text] = []
+    var lifted_t List[Text] = []
+    var lifted_m List[Text] = []
+    var lifted_k List[Text] = []
+    var repr_tag_e List[Text] = []
+    var repr_tag_f List[Text] = []
+    var repr_from_e List[Text] = []
+    var repr_from_f List[Text] = []
+    var repr_name_e List[Text] = []
+    var repr_name_f List[Text] = []
+    var known_globals List[Text] = []
+    var fn_name_counts_k List[Text] = []
+    var fn_name_counts_v List[Text] = []
+
+    // Pass 1: collect consts, aliases, enums, records, and top-level fn names
+    var di = 0
+    while di < prog.decls.len() {
+        let did = prog.decls[di]
+        match arena_get_decl(arena, did) {
+            Some(d) => match d.kind {
+                syntax.DeclKind.DkConst => {
+                    if !d.is_ghost && !lb_list_contains(const_names, d.name) {
+                        consts.push(LeanBridgeConstInfo { name = d.name, ty_id = d.ret_ty, val_expr = d.expr })
+                        const_names.push(d.name)
+                        lb_list_push_unique(known_globals, lb_sanitize_ident(d.name))
+                    }
+                }
+                syntax.DeclKind.DkTypeAlias => {
+                    if !d.is_ghost && !d.name.starts_with("__") && !lb_is_prelude_builtin_type(d.name) {
+                        let we = if d.clauses.len() > 0 { d.clauses[0] } else { syntax.ExprId.none() }
+                        aliases.push(LeanBridgeAliasInfo {
+                            name = d.name
+                            base_ty_id = d.ret_ty
+                            where_expr = we
+                            is_distinct = d.is_distinct
+                            type_params = d.type_params
+                        })
+                        if d.is_distinct {
+                            lb_list_push_unique(distinct_types, d.name)
+                        }
+                    }
+                }
+                syntax.DeclKind.DkEnum => {
+                    if !d.is_ghost && !lb_is_prelude_builtin_type(d.name) && d.variants.len() > 0 {
+                        var vnames List[Text] = []
+                        var vtags List[int] = []
+                        var is_unit = true
+                        var next_tag = 0
+                        var vi = 0
+                        while vi < d.variants.len() {
+                            let vn = d.variants[vi]
+                            if vn.payload.len() > 0 || vn.fields.len() > 0 {
+                                is_unit = false
+                            }
+                            vnames.push(vn.name)
+                            var tv = next_tag
+                            if vn.discr.is_some() {
+                                match eval_const_int_expr(arena, vn.discr, 0) {
+                                    Some(dv) => { tv = dv }
+                                    None => {}
+                                }
+                            }
+                            vtags.push(tv)
+                            next_tag = v_inc(tv)
+                            vi = v_inc(vi)
+                        }
+                        let has_repr = lb_has_attr(d.attrs, "ffi.repr")
+                        enums.push(LeanBridgeEnumInfo {
+                            name = d.name
+                            variants = vnames
+                            variant_tags = vtags
+                            is_unit = is_unit
+                            has_ffi_repr = has_repr
+                            type_params = d.type_params
+                        })
+                        if is_unit && d.type_params.len() == 0 {
+                            let ename = lb_sanitize_ident_raw(d.name)
+                            let tag_fn = ename ++ "_tag"
+                            let from_fn = ename ++ "_from_tag"
+                            let name_fn = ename ++ "_name"
+                            repr_tag_e.push(d.name)
+                            repr_tag_f.push(tag_fn)
+                            repr_from_e.push(d.name)
+                            repr_from_f.push(from_fn)
+                            repr_name_e.push(d.name)
+                            repr_name_f.push(name_fn)
+                            lb_map_set(fn_ret_k, fn_ret_v, tag_fn, "Int")
+                            lb_map_set(fn_ret_k, fn_ret_v, from_fn, "Option")
+                            lb_map_set(fn_ret_k, fn_ret_v, name_fn, "String")
+                            lb_list_push_unique(known_globals, tag_fn)
+                            lb_list_push_unique(known_globals, from_fn)
+                            lb_list_push_unique(known_globals, name_fn)
+                        }
+                    }
+                }
+                syntax.DeclKind.DkRecord => {
+                    if !d.is_ghost && !lb_is_prelude_builtin_type(d.name) {
+                        var fnames List[Text] = []
+                        var ftids List[syntax.TypeId] = []
+                        var ftstrs List[Text] = []
+                        var fpreds List[syntax.ExprId] = []
+                        var has_inv = d.clauses.len() > 0
+                        var fi = 0
+                        while fi < d.fields.len() {
+                            let fl = d.fields[fi]
+                            if !fl.is_ghost && fl.name != "__comptime_splice" {
+                                fnames.push(fl.name)
+                                ftids.push(fl.ty)
+                                ftstrs.push(lb_type_short_name(arena, fl.ty))
+                                fpreds.push(fl.pred)
+                                if fl.has_pred && fl.pred.is_some() {
+                                    has_inv = true
+                                }
+                            }
+                            fi = v_inc(fi)
+                        }
+                        raw_recs.push(LeanBridgeRecInfo {
+                            name = d.name
+                            decl_id = did
+                            field_names = fnames
+                            field_ty_ids = ftids
+                            field_ty_strs = ftstrs
+                            field_preds = fpreds
+                            where_clauses = d.clauses
+                            type_params = d.type_params
+                            has_inv = has_inv
+                        })
+                    }
+                }
+                syntax.DeclKind.DkFn => {
+                    match lb_map_get(fn_name_counts_k, fn_name_counts_v, d.name) {
+                        Some(_) => { lb_map_set(fn_name_counts_k, fn_name_counts_v, d.name, "2") }
+                        None => { lb_map_set(fn_name_counts_k, fn_name_counts_v, d.name, "1") }
+                    }
+                }
+                syntax.DeclKind.DkImpl | syntax.DeclKind.DkImport | syntax.DeclKind.DkUnion
+                    | syntax.DeclKind.DkTrait | syntax.DeclKind.DkStaticVar | syntax.DeclKind.DkExtern
+                    | syntax.DeclKind.DkMacro | syntax.DeclKind.DkAttr | syntax.DeclKind.DkComptime
+                    | syntax.DeclKind.DkMacroCall => {}
+            }
+            None => {}
+        }
+        di = v_inc(di)
+    }
+
+    var overloaded List[Text] = []
+    var oi = 0
+    while oi < fn_name_counts_k.len() && oi < fn_name_counts_v.len() {
+        if fn_name_counts_v[oi] == "2" {
+            overloaded.push(fn_name_counts_k[oi])
+        }
+        oi = v_inc(oi)
+    }
+
+    // Pass 2: collect all top-level functions and lifted impl methods in source order
+    var used_keys List[Text] = []
+    var d2 = 0
+    while d2 < prog.decls.len() {
+        let did = prog.decls[d2]
+        match arena_get_decl(arena, did) {
+            Some(d) => match d.kind {
+                syntax.DeclKind.DkFn => {
+                    let base_key = lb_sanitize_ident_raw(d.name)
+                    var key = base_key
+                    if lb_list_contains(used_keys, key) {
+                        var suffix = 1
+                        while lb_list_contains(used_keys, base_key ++ "_" ++ text.from_int(suffix)) && suffix < 1000 {
+                            suffix = v_inc(suffix)
+                        }
+                        key = base_key ++ "_" ++ text.from_int(suffix)
+                    }
+                    used_keys.push(key)
+                    let ent = lb_make_fn_entry(src, arena, did, d, key, "", false)
+                    lb_map_set(fn_ret_k, fn_ret_v, key, ent.ret_ty_str)
+                    lb_list_push_unique(known_globals, lb_sanitize_ident(key))
+                    fns.push(ent)
+                }
+                syntax.DeclKind.DkImpl => {
+                    let target = lb_short_name(d.name)
+                    if !target.is_empty() && !lb_is_prelude_builtin_type(target) {
+                        let t_san = lb_sanitize_ident_raw(target)
+                        var mi = 0
+                        while mi < d.methods.len() {
+                            let mdid = d.methods[mi]
+                            match arena_get_decl(arena, mdid) {
+                                Some(md) => {
+                                    if md.kind.tag() == syntax.DeclKind.DkFn.tag() {
+                                        let m_san = lb_sanitize_ident_raw(md.name)
+                                        let base_key = t_san ++ "_" ++ m_san
+                                        var key = base_key
+                                        if lb_list_contains(used_keys, key) {
+                                            var suffix = 1
+                                            while lb_list_contains(used_keys, base_key ++ "_" ++ text.from_int(suffix)) && suffix < 1000 {
+                                                suffix = v_inc(suffix)
+                                            }
+                                            key = base_key ++ "_" ++ text.from_int(suffix)
+                                        }
+                                        used_keys.push(key)
+                                        let ent = lb_make_fn_entry(src, arena, mdid, md, key, target, true)
+                                        lifted_t.push(target)
+                                        lifted_m.push(md.name)
+                                        lifted_k.push(key)
+                                        lb_map_set(fn_ret_k, fn_ret_v, key, ent.ret_ty_str)
+                                        lb_list_push_unique(known_globals, lb_sanitize_ident(key))
+                                        fns.push(ent)
+                                    }
+                                }
+                                None => {}
+                            }
+                            mi = v_inc(mi)
+                        }
+                    }
+                }
+                syntax.DeclKind.DkImport | syntax.DeclKind.DkRecord | syntax.DeclKind.DkEnum
+                    | syntax.DeclKind.DkUnion | syntax.DeclKind.DkTrait | syntax.DeclKind.DkTypeAlias
+                    | syntax.DeclKind.DkConst | syntax.DeclKind.DkStaticVar | syntax.DeclKind.DkExtern
+                    | syntax.DeclKind.DkMacro | syntax.DeclKind.DkAttr | syntax.DeclKind.DkComptime
+                    | syntax.DeclKind.DkMacroCall => {}
+            }
+            None => {}
+        }
+        d2 = v_inc(d2)
+    }
+
+    let sorted_recs = lb_topo_sort_recs(arena, raw_recs)
+    LeanBridgeCtx {
+        src = src
+        consts = consts
+        aliases = aliases
+        enums = enums
+        recs = sorted_recs
+        fns = fns
+        const_names = const_names
+        distinct_types = distinct_types
+        overloaded_names = overloaded
+        fn_ret_k = fn_ret_k
+        fn_ret_v = fn_ret_v
+        lifted_t = lifted_t
+        lifted_m = lifted_m
+        lifted_k = lifted_k
+        repr_tag_e = repr_tag_e
+        repr_tag_f = repr_tag_f
+        repr_from_e = repr_from_e
+        repr_from_f = repr_from_f
+        repr_name_e = repr_name_e
+        repr_name_f = repr_name_f
+        emitted_rec_invs = []
+        emitted_fn_keys = []
+        known_globals = known_globals
+        fn_body_emitted = []
+    }
+}
+
+/// Resolves nominal/alias chains to the underlying Lean 4 carrier type (erasing refinements).
+pure fn lb_render_type_erased(
+    arena syntax.AstArena,
+    ctx LeanBridgeCtx,
+    tid syntax.TypeId,
+    self_target Text,
+    depth int
+) Text {
+    if depth > 20 {
+        return "Int"
+    }
+    match lb_get_type(arena, tid) {
+        None => "Unit"
+        Some(tn) => match tn.kind {
+            syntax.TypeKind.TyNamed => {
+                let raw = lb_short_name(tn.name)
+                let short = if raw == "Self" && !self_target.is_empty() { self_target } else { raw }
+                if lb_is_int_type_name(short)
+                    || short.match("Ptr" | "MutPtr" | "RawPtr" | "CVoid" | "OpaquePtr" | "AtomicInt" | "AtomicBool" | "Mutex" | "Channel") {
+                    return "Int"
+                }
+                if lb_is_bool_type_name(short) {
+                    return "Bool"
+                }
+                if lb_is_float_type_name(short) {
+                    return "Float"
+                }
+                if lb_is_text_type_name(short) || short == "CStr" {
+                    return "String"
+                }
+                if short == "Unit" || short == "void" || short == "Never" {
+                    return "Unit"
+                }
+                if short == "Bytes" {
+                    return "Bytes"
+                }
+                if short == "BytesSlice" {
+                    return "BytesSlice"
+                }
+                if (short == "List" || short == "Slice" || short == "GhostSeq") && tn.args.len() >= 1 {
+                    let elem = lb_render_type_erased(arena, ctx, tn.args[0], self_target, v_inc(depth))
+                    return "(List " ++ elem ++ ")"
+                }
+                if short == "Option" && tn.args.len() >= 1 {
+                    let elem = lb_render_type_erased(arena, ctx, tn.args[0], self_target, v_inc(depth))
+                    return "(Option " ++ elem ++ ")"
+                }
+                if (short == "Result" || short == "TautResult") && tn.args.len() >= 2 {
+                    let t1 = lb_render_type_erased(arena, ctx, tn.args[0], self_target, v_inc(depth))
+                    let t2 = lb_render_type_erased(arena, ctx, tn.args[1], self_target, v_inc(depth))
+                    return "(TautResult " ++ t1 ++ " " ++ t2 ++ ")"
+                }
+                if (short == "Map" || short == "GhostMap") && tn.args.len() >= 2 {
+                    let k = lb_render_type_erased(arena, ctx, tn.args[0], self_target, v_inc(depth))
+                    let v = lb_render_type_erased(arena, ctx, tn.args[1], self_target, v_inc(depth))
+                    return "(TautGhostMap " ++ k ++ " " ++ v ++ ")"
+                }
+                if (short == "Set" || short == "GhostSet") && tn.args.len() >= 1 {
+                    let k = lb_render_type_erased(arena, ctx, tn.args[0], self_target, v_inc(depth))
+                    return "(TautGhostSet " ++ k ++ ")"
+                }
+                if short == "GhostMultiset" && tn.args.len() >= 1 {
+                    let k = lb_render_type_erased(arena, ctx, tn.args[0], self_target, v_inc(depth))
+                    return "(TautGhostMultiset " ++ k ++ ")"
+                }
+                if (short == "NonNegative" || short == "Positive" || short == "Finite") && tn.args.len() >= 1 {
+                    return lb_render_type_erased(arena, ctx, tn.args[0], self_target, v_inc(depth))
+                }
+                // Check user type alias / nominal type
+                match lb_find_alias(ctx, short) {
+                    Some(al) => {
+                        return lb_render_type_erased(arena, ctx, al.base_ty_id, self_target, v_inc(depth))
+                    }
+                    None => {}
+                }
+                let san = lb_sanitize_ident(short)
+                if tn.args.len() > 0 {
+                    let b = text.TextBuilder.new()
+                    b.push("(")
+                    b.push(san)
+                    var ai = 0
+                    while ai < tn.args.len() {
+                        b.push(" ")
+                        b.push(lb_render_type_erased(arena, ctx, tn.args[ai], self_target, v_inc(depth)))
+                        ai = v_inc(ai)
+                    }
+                    b.push(")")
+                    return b.finish()
+                }
+                san
+            }
+            syntax.TypeKind.TyTuple => {
+                if tn.args.len() == 0 {
+                    return "Unit"
+                }
+                if tn.args.len() == 1 {
+                    return lb_render_type_erased(arena, ctx, tn.args[0], self_target, v_inc(depth))
+                }
+                let b = text.TextBuilder.new()
+                b.push("(")
+                var ai = 0
+                while ai < tn.args.len() {
+                    if ai > 0 {
+                        b.push(" × ")
+                    }
+                    b.push(lb_render_type_erased(arena, ctx, tn.args[ai], self_target, v_inc(depth)))
+                    ai = v_inc(ai)
+                }
+                b.push(")")
+                b.finish()
+            }
+            syntax.TypeKind.TyArray => {
+                if tn.args.len() >= 1 {
+                    "(List " ++ lb_render_type_erased(arena, ctx, tn.args[0], self_target, v_inc(depth)) ++ ")"
+                } else {
+                    "(List Int)"
+                }
+            }
+            syntax.TypeKind.TyFn => {
+                let b = text.TextBuilder.new()
+                b.push("(")
+                var ai = 0
+                while ai < tn.args.len() {
+                    b.push(lb_render_type_erased(arena, ctx, tn.args[ai], self_target, v_inc(depth)))
+                    b.push(" → ")
+                    ai = v_inc(ai)
+                }
+                b.push(lb_render_type_erased(arena, ctx, tn.ret_ty, self_target, v_inc(depth)))
+                b.push(")")
+                b.finish()
+            }
+            syntax.TypeKind.TyDyn | syntax.TypeKind.TyInferred => "Int"
+        }
+    }
+}
+
+/// Resolves the underlying Taut type name of a TypeId (unwrapping type aliases).
+pure fn lb_resolve_underlying_ty_name(
+    arena syntax.AstArena,
+    ctx LeanBridgeCtx,
+    tid syntax.TypeId,
+    self_target Text,
+    depth int
+) Text {
+    if depth > 16 {
+        return "Int"
+    }
+    match lb_get_type(arena, tid) {
+        None => "Unit"
+        Some(tn) => match tn.kind {
+            syntax.TypeKind.TyNamed => {
+                let raw = lb_short_name(tn.name)
+                let short = if raw == "Self" && !self_target.is_empty() { self_target } else { raw }
+                match lb_find_alias(ctx, short) {
+                    Some(al) => lb_resolve_underlying_ty_name(arena, ctx, al.base_ty_id, self_target, v_inc(depth))
+                    None => short
+                }
+            }
+            syntax.TypeKind.TyTuple => "Tuple"
+            syntax.TypeKind.TyArray => "List"
+            syntax.TypeKind.TyFn => "Fn"
+            syntax.TypeKind.TyDyn | syntax.TypeKind.TyInferred => "Int"
+        }
+    }
+}
+
+/// Infers the Taut type name of an expression for method dispatch, unsigned shift selection,
+/// and enum variant qualification.
+pure fn lb_infer_expr_ty(
+    arena syntax.AstArena,
+    ctx LeanBridgeCtx,
+    loc_k List[Text],
+    loc_v List[Text],
+    eid syntax.ExprId,
+    depth int
+) Text {
+    if depth > 24 {
+        return ""
+    }
+    match arena_get_expr(arena, eid) {
+        None => ""
+        Some(en) => match en.kind {
+            syntax.ExprKind.ExInt => {
+                if en.text.ends_with("u32") { return "u32" }
+                if en.text.ends_with("u64") { return "u64" }
+                if en.text.ends_with("u8") { return "u8" }
+                if en.text.ends_with("u16") { return "u16" }
+                if en.text.ends_with("usize") { return "usize" }
+                if en.text.ends_with("i32") { return "i32" }
+                "int"
+            }
+            syntax.ExprKind.ExFloat => "float"
+            syntax.ExprKind.ExBool => "bool"
+            syntax.ExprKind.ExStr | syntax.ExprKind.ExFStr | syntax.ExprKind.ExCStr => "Text"
+            syntax.ExprKind.ExByteStr => "Bytes"
+            syntax.ExprKind.ExIdent => {
+                match lb_map_get(loc_k, loc_v, en.text) {
+                    Some(t) => t
+                    None => {
+                        let s = lb_short_name(en.text)
+                        match lb_find_enum(ctx, s) {
+                            Some(e) => e.name
+                            None => match lb_find_rec(ctx, s) {
+                                Some(r) => r.name
+                                None => ""
+                            }
+                        }
+                    }
+                }
+            }
+            syntax.ExprKind.ExField => {
+                let recv_ty = lb_infer_expr_ty(arena, ctx, loc_k, loc_v, en.lhs, v_inc(depth))
+                if !recv_ty.is_empty() {
+                    match lb_rec_field_ty(ctx, recv_ty, en.text) {
+                        Some(ft) => { return ft }
+                        None => {}
+                    }
+                    if lb_enum_has_variant(ctx, recv_ty, en.text) {
+                        return recv_ty
+                    }
+                }
+                match arena_get_expr(arena, en.lhs) {
+                    Some(le) => {
+                        if le.kind.tag() == syntax.ExprKind.ExIdent.tag() {
+                            let es = lb_short_name(le.text)
+                            if lb_enum_has_variant(ctx, es, en.text) {
+                                return es
+                            }
+                        }
+                    }
+                    None => {}
+                }
+                ""
+            }
+            syntax.ExprKind.ExRecordLit => lb_short_name(en.text)
+            syntax.ExprKind.ExCast => lb_type_short_name(arena, en.ty)
+            syntax.ExprKind.ExPackBits => lb_type_short_name(arena, en.ty)
+            syntax.ExprKind.ExMethodCall => {
+                if en.text == "tag" || en.text == "len" {
+                    return "int"
+                }
+                if en.text == "is_empty" {
+                    return "bool"
+                }
+                if en.text == "name" || en.text == "label" || en.text == "display" {
+                    return "Text"
+                }
+                let recv_ty = lb_infer_expr_ty(arena, ctx, loc_k, loc_v, en.lhs, v_inc(depth))
+                if !recv_ty.is_empty() {
+                    match lb_pair_get(ctx.lifted_t, ctx.lifted_m, ctx.lifted_k, recv_ty, en.text) {
+                        Some(lkey) => match lb_map_get(ctx.fn_ret_k, ctx.fn_ret_v, lkey) {
+                            Some(rt) => { return rt }
+                            None => {}
+                        }
+                        None => {}
+                    }
+                }
+                ""
+            }
+            syntax.ExprKind.ExCall => {
+                match arena_get_expr(arena, en.lhs) {
+                    Some(ce) => {
+                        if ce.kind.tag() == syntax.ExprKind.ExIdent.tag() {
+                            if ce.text == "len" {
+                                return "int"
+                            }
+                            let key = lb_sanitize_ident_raw(lb_short_name(ce.text))
+                            match lb_map_get(ctx.fn_ret_k, ctx.fn_ret_v, key) {
+                                Some(rt) => { return rt }
+                                None => {}
+                            }
+                        }
+                    }
+                    None => {}
+                }
+                ""
+            }
+            syntax.ExprKind.ExBinary => {
+                if en.bin_op.is_comparison() || en.bin_op.tag() == syntax.BinOpKind.BinAnd.tag()
+                    || en.bin_op.tag() == syntax.BinOpKind.BinOr.tag() {
+                    return "bool"
+                }
+                lb_infer_expr_ty(arena, ctx, loc_k, loc_v, en.lhs, v_inc(depth))
+            }
+            syntax.ExprKind.ExUnary => match en.un_op {
+                syntax.UnOpKind.UnNot => "bool"
+                syntax.UnOpKind.UnNeg | syntax.UnOpKind.UnBitNot | syntax.UnOpKind.UnAwait => {
+                    lb_infer_expr_ty(arena, ctx, loc_k, loc_v, en.lhs, v_inc(depth))
+                }
+            }
+            syntax.ExprKind.ExIf => {
+                if en.stmts.len() > 0 {
+                    match arena_get_stmt(arena, en.stmts[en.stmts.len() - 1]) {
+                        Some(st) => {
+                            let t = lb_infer_expr_ty(arena, ctx, loc_k, loc_v, st.expr, v_inc(depth))
+                            if !t.is_empty() { return t }
+                        }
+                        None => {}
+                    }
+                }
+                lb_infer_expr_ty(arena, ctx, loc_k, loc_v, en.rhs, v_inc(depth))
+            }
+            syntax.ExprKind.ExMatch => {
+                if en.text == ".match" {
+                    return "bool"
+                }
+                if en.arms.len() > 0 {
+                    return lb_infer_expr_ty(arena, ctx, loc_k, loc_v, en.arms[0].body, v_inc(depth))
+                }
+                ""
+            }
+            syntax.ExprKind.ExOld => {
+                if en.args.len() > 0 {
+                    lb_infer_expr_ty(arena, ctx, loc_k, loc_v, en.args[0], v_inc(depth))
+                } else {
+                    ""
+                }
+            }
+            syntax.ExprKind.ExBlock | syntax.ExprKind.ExWrapping => {
+                if en.stmts.len() > 0 {
+                    match arena_get_stmt(arena, en.stmts[en.stmts.len() - 1]) {
+                        Some(st) => lb_infer_expr_ty(arena, ctx, loc_k, loc_v, st.expr, v_inc(depth))
+                        None => ""
+                    }
+                } else {
+                    ""
+                }
+            }
+            syntax.ExprKind.ExImplies | syntax.ExprKind.ExForall | syntax.ExprKind.ExExists => "bool"
+            syntax.ExprKind.ExRange | syntax.ExprKind.ExCoalesce | syntax.ExprKind.ExTupleIdx
+                | syntax.ExprKind.ExIndex | syntax.ExprKind.ExSlice | syntax.ExprKind.ExTry
+                | syntax.ExprKind.ExAwait | syntax.ExprKind.ExMacroCall | syntax.ExprKind.ExTuple
+                | syntax.ExprKind.ExList | syntax.ExprKind.ExArrayRepeat | syntax.ExprKind.ExLambda
+                | syntax.ExprKind.ExComptime | syntax.ExprKind.ExUnsafe | syntax.ExprKind.ExQuote
+                | syntax.ExprKind.ExUnquote | syntax.ExprKind.ExBreak | syntax.ExprKind.ExContinue => ""
+        }
+    }
+}

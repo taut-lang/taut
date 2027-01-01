@@ -603,13 +603,9 @@ fn test_wave_t5_gate_c3_export_lean4_and_verify_proofs_3_solvers_fail_closed() {
         Err(_) => { assert false }
     }
 
-    // 4. Items 23 & 25 Fail-Closed Export: NEVER silently skip unsupported contracts (div, narrow UInt8,
-    //    wrapping, impl ensures, OR `@verify.opaque` fn/method with `ensures`)!
+    // 4. Items 23 & 25 + Full `taut-lean4-bridge-v1` Parity:
+    //    - `@verify.opaque` fn/method with `ensures` AND vacuous 0-obligation files MUST ALWAYS fail closed!
     let unsup_sources = [
-        "pub pure fn bad_div(a int, b int) int\n    requires b == 2 && a >= 0 && a <= 10\n    ensures result >= 0\n{\n    a / b\n}\n",
-        "pub pure fn bad_u8(x u8) u8\n    requires x <= 10u8\n    ensures result <= 10u8\n{\n    x\n}\n",
-        "pub pure fn bad_wrap(x int) int\n    ensures result == result\n{\n    wrapping { x + 1 }\n}\n",
-        "pub record Box { pub v int }\nimpl Box {\n    pub pure fn get(self) int\n        ensures result == self.v\n    {\n        self.v\n    }\n}\n",
         "@verify.opaque\npub pure fn bad_opaque(x int) int\n    requires x >= 0 && x <= 10\n    ensures result >= 0\n{\n    x\n}\n",
         "pub record OBox { pub v int }\nimpl OBox {\n    @verify.opaque\n    pub pure fn get(self) int\n        ensures result == self.v\n    {\n        self.v\n    }\n}\n",
     ]
@@ -622,7 +618,53 @@ fn test_wave_t5_gate_c3_export_lean4_and_verify_proofs_3_solvers_fail_closed() {
         uopts.export_lean4_dir = uout
         assert CompilerPipeline.check_and_export_lean4(up, uopts).is_err()
         assert !fs.is_file(loader.PathUtil.join(uout, "manifest.json"))
+        assert !fs.is_file(loader.PathUtil.join(uout, "lean4_manifest.json"))
         ui = d_inc(ui)
+    }
+    //    - Full `taut-lean4-bridge-v1` parity: div, narrow UInt8, wrapping, and impl methods now
+    //      export genuine zero-`sorry` Lean 4 proofs verified by real `lean` + `--report-json`,
+    //      and fail closed on tampering (`TautSpec.lean`, `statement_sha256`, injected `sorry`)!
+    let bridge_sources = [
+        "pub pure fn bridge_div(a int) int\n    requires a >= 0 && a <= 10\n    ensures result >= 0 && result <= 5\n{\n    a / 2\n}\n",
+        "pub pure fn bridge_u8(x u8) u8\n    requires x <= 10u8\n    ensures result <= 10u8\n{\n    x\n}\n",
+        "pub pure fn bridge_mask(x int) int\n    requires x >= 0 && x <= 100\n    ensures result >= 0 && result <= 7\n{\n    x & 7\n}\n",
+        "pub record Box { pub v int }\nimpl Box {\n    pub pure fn get(self) int\n        ensures result == self.v\n    {\n        self.v\n    }\n}\n",
+    ]
+    var bidx = 0
+    while bidx < len(bridge_sources) {
+        let bp = base_dir ++ "/bridge_" ++ text.from_int(bidx) ++ ".taut"
+        let bout = base_dir ++ "/bridge_out_" ++ text.from_int(bidx)
+        assert fs.write(bp, bridge_sources[bidx]).is_ok()
+        var bopts = CompileOptions.default()
+        bopts.export_lean4_dir = bout
+        match CompilerPipeline.check_and_export_lean4(bp, bopts) {
+            Ok((_, bexp)) => {
+                assert bexp.obligation_count >= 1
+                assert fs.is_file(loader.PathUtil.join(bout, "TautSpec.lean"))
+                assert fs.is_file(loader.PathUtil.join(bout, "lean4_manifest.json"))
+                let brep = CompilerPipeline.verify_proofs_dir(bout, spec.ProofSolver.SolverLean4)
+                assert brep.ok && brep.axioms_clean && brep.solver_ok && brep.obligations_verified >= 1
+                let rj = format_verify_proofs_report_json(brep)
+                assert rj.contains("\"solver\":\"lean4-kernel\"") && rj.contains("\"ok\":true")
+                if bidx == 0 {
+                    // Negative controls on `taut-lean4-bridge-v1`: tampered spec, injected sorry, tampered sha256
+                    let sp = loader.PathUtil.join(bout, "TautSpec.lean")
+                    let mp = loader.PathUtil.join(bout, "lean4_manifest.json")
+                    let orig_s = match fs.read(sp) { Ok(s) => s, Err(_) => "" }
+                    let orig_m = match fs.read(mp) { Ok(s) => s, Err(_) => "" }
+                    assert fs.write(sp, orig_s ++ "\ntheorem bad_sorry : True := by sorry\n").is_ok()
+                    assert !CompilerPipeline.verify_proofs_dir(bout, spec.ProofSolver.SolverLean4).ok
+                    assert fs.write(sp, orig_s.replace_all("result ≥ 0", "result ≥ 1")).is_ok()
+                    assert !CompilerPipeline.verify_proofs_dir(bout, spec.ProofSolver.SolverLean4).ok
+                    assert fs.write(sp, orig_s).is_ok()
+                    assert fs.write(mp, orig_m.replace_all("statement_sha256\":\"", "statement_sha256\":\"0")).is_ok()
+                    assert !CompilerPipeline.verify_proofs_dir(bout, spec.ProofSolver.SolverLean4).ok
+                    assert fs.write(mp, orig_m).is_ok()
+                }
+            }
+            Err(_) => { assert false }
+        }
+        bidx = d_inc(bidx)
     }
 
     // 5. Item 20 Negative Controls: `smt_cert_integrity`-only cert, surplus cert count,

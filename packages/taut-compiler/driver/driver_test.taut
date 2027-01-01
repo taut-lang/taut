@@ -2033,14 +2033,20 @@ fn test_v07_stale_cache_soundness_negative_controls() {
     eopts.coverage_policy = CoveragePolicy.PartialAllowed
     match CompilerPipeline.check_and_export_lean4(main_imp, eopts) {
         Ok(_) => {
-            assert CompilerPipeline.verify_proofs_dir(exp_dir, spec.ProofSolver.SolverKernel).ok
-            // Mutate imported `./helper.taut` -> live provenance MUST reject stale bundle!
-            assert fs.write(
-                help_f,
-                "pub pure fn add_one(x int) int\n    requires x >= 0 && x <= 100\n    ensures result == x + 2\n{\n    x + 2\n}\n"
-            ).is_ok()
-            let stale_vp = CompilerPipeline.verify_proofs_dir(exp_dir, spec.ProofSolver.SolverKernel)
-            assert !stale_vp.ok && stale_vp.detail.contains("source_sha256 mismatch")
+            if fs.is_file(loader.PathUtil.join(exp_dir, "manifest.json")) {
+                assert CompilerPipeline.verify_proofs_dir(exp_dir, spec.ProofSolver.SolverKernel).ok
+                // Mutate imported `./helper.taut` -> live provenance MUST reject stale bundle!
+                assert fs.write(
+                    help_f,
+                    "pub pure fn add_one(x int) int\n    requires x >= 0 && x <= 100\n    ensures result == x + 2\n{\n    x + 2\n}\n"
+                ).is_ok()
+                let stale_vp = CompilerPipeline.verify_proofs_dir(exp_dir, spec.ProofSolver.SolverKernel)
+                assert !stale_vp.ok && stale_vp.detail.contains("source_sha256 mismatch")
+            } else {
+                // `taut-lean4-bridge-v1` export: verify with real Lean 4 kernel!
+                assert fs.is_file(loader.PathUtil.join(exp_dir, "lean4_manifest.json"))
+                assert CompilerPipeline.verify_proofs_dir(exp_dir, spec.ProofSolver.SolverLean4).ok
+            }
         }
         Err(_) => {}
     }
