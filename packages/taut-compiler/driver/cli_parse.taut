@@ -402,6 +402,7 @@ impl DriverCliParser {
         var opts = CompileOptions.default()
         var target = ""
         var extra_targets List[Text] = []
+        var want_workspace = false
         var i = 1
         while i < argv.len()
             invariant i >= 1
@@ -481,6 +482,12 @@ impl DriverCliParser {
                 opts.opt_level = spec.OptLevel.OptOz
             } else if a == "--warn-redundant-checks" {
                 opts.warn_redundant_checks = true
+            } else if a == "--tests" {
+                opts.check_include_tests = true
+            } else if a == "--trust-report" {
+                opts.trust_report = true
+            } else if a == "--workspace" {
+                want_workspace = true
             } else if a == "--audit-ffi-boundary" {
                 opts.audit_ffi_boundary = true
             } else if a == "--strict-wired" {
@@ -523,7 +530,7 @@ impl DriverCliParser {
                 opts.parallel_gid = true
             } else if a == "--pbt-on-unknown" {
                 opts.pbt_on_unknown = true
-            } else if a == "--profile-slow-fns" {
+            } else if a.match("--profile-slow-fns" | "--profile-proofs") {
                 opts.profile_slow_fns_enabled = true
                 opts.profile_slow_fns_print = true
                 opts.profile_slow_fns_top = 20
@@ -688,6 +695,9 @@ impl DriverCliParser {
             return DriverCliParser.fail_parse(
                 "error: single-target output flags (`--export-lean4`, `--receipt-out`, `--write-spec-lock`, `--emit-view-iface`) cannot be combined with multiple `check` paths"
             )
+        }
+        if want_workspace && target.is_empty() {
+            target = "."
         }
         if opts.skip_verify && !opts.explicit_allow_partial && !opts.explicit_unproved {
             opts.coverage_policy = CoveragePolicy.UnprovedOptOut

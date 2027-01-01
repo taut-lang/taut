@@ -527,3 +527,17 @@ fn test_modelcheck_spec_jit_cli_flags_and_live_runner_parity() {
 
     remove_temp_dir_best_effort(work)
 }
+
+@test
+pub fn test_ecosystem_cli_flags_tests_trust_report_profile_proofs_workspace() {
+    let p_chk = DriverCliParser.parse(["check", "--tests", "--trust-report", "--profile-proofs", "foo.taut"])
+    assert p_chk.exit_code == 0
+    assert p_chk.opts.check_include_tests
+    assert p_chk.opts.trust_report
+    assert p_chk.opts.profile_slow_fns_enabled
+    assert p_chk.target == "foo.taut"
+
+    let p_ws = DriverCliParser.parse(["test", "--workspace", "--backend", "kova"])
+    assert p_ws.exit_code == 0
+    assert p_ws.target == "."
+}

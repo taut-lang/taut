@@ -703,6 +703,14 @@ impl TautcDriver {
                         io.println(summary.json_body)
                     } else {
                         io.println(summary.format_human())
+                        if opts.trust_report {
+                            io.println(
+                                "  trust-report: ok=" ++ (if summary.ok { "true" } else { "false" })
+                                    ++ " proved=" ++ text.from_int(summary.clauses_proved)
+                                    ++ " refuted=" ++ text.from_int(summary.clauses_refuted)
+                                    ++ " unknown=" ++ text.from_int(summary.clauses_unknown)
+                            )
+                        }
                     }
                     if opts.profile_slow_fns_enabled || !opts.profile_json_path.is_empty() {
                         match VerifyFineCache.emit_profile_outputs(prof, opts) {
@@ -761,6 +769,14 @@ impl TautcDriver {
                                 Some(cov) => { io.println("  " ++ cov.format_concise_summary()) }
                                 None => {}
                             }
+                        }
+                        if opts.trust_report {
+                            io.println(
+                                "  trust-report: ok=" ++ (if summary.ok { "true" } else { "false" })
+                                    ++ " proved=" ++ text.from_int(summary.clauses_proved)
+                                    ++ " refuted=" ++ text.from_int(summary.clauses_refuted)
+                                    ++ " unknown=" ++ text.from_int(summary.clauses_unknown)
+                            )
                         }
                     }
                     if opts.profile_slow_fns_enabled || !opts.profile_json_path.is_empty() {

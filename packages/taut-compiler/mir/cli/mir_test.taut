@@ -3658,3 +3658,28 @@ pub pure fn f(a int) u8 { pack_bits[u8](8: a) }
         Err(msg) => { assert msg.contains("out of bounds") }
     }
 }
+
+@test
+fn test_byte_str_rodata_blob_symbols_scoped_per_fn() {
+    let src = """
+pub pure fn pkg_a__hex() Span[u8] { b"0123456789abcdef" }
+pub pure fn pkg_b__tag() Span[u8] { b"kbc-cert-sha256:" }
+"""
+    let m = match mir.AstLowerer.lower_source("bstr_scope", src) {
+        Ok(mm) => mm
+        Err(msg) => {
+            assert false
+            mir.MirModule.new("err")
+        }
+    }
+    var seen_a = false
+    var seen_b = false
+    var i = 0
+    while i < m.data_blobs.len() {
+        let nm = m.data_blobs[i].name
+        if nm.starts_with("__taut_bstr_pkg_a__hex_") { seen_a = true }
+        if nm.starts_with("__taut_bstr_pkg_b__tag_") { seen_b = true }
+        i = i + 1
+    }
+    assert seen_a && seen_b
+}

@@ -931,21 +931,15 @@ impl L0Verifier {
                                             refine_env_float_cond(arena, st.expr, true, [], [], env)
                                         } else {
                                             self.active_may_trap = true
-                                            if ares.status.tag() == ClauseStatus.Refuted.tag() {
-                                                if !self.suppress_diags && !env.is_unreachable() {
-                                                    let afn = self.active_fn_name
-                                                    self.add_diag(
-                                                        DiagCode.E0414,
-                                                        "statically refuted `assert` in `" ++ afn ++ "`: " ++ ares.detail,
-                                                        "fix the assertion condition or remove unreachable failing `assert`",
-                                                        st.span
-                                                    )
-                                                }
-                                            } else {
-                                                // Runtime `assert` traps on false (`active_may_trap = true`),
-                                                // so execution past this statement guarantees `st.expr` holds.
-                                                refine_env_from_cond(arena, st.expr, true, env, 0)
-                                                refine_env_float_cond(arena, st.expr, true, [], [], env)
+                                            if ares.status.tag() == ClauseStatus.Refuted.tag()
+                                                && !self.suppress_diags && !env.is_unreachable() {
+                                                let afn = self.active_fn_name
+                                                self.add_diag(
+                                                    DiagCode.E0414,
+                                                    "statically refuted `assert` in `" ++ afn ++ "`: " ++ ares.detail,
+                                                    "fix the assertion condition or remove unreachable failing `assert`",
+                                                    st.span
+                                                )
                                             }
                                         }
                                     } else {

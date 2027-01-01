@@ -205,7 +205,8 @@ impl AstLowerer {
         var di = 0
         while di < self.module.data_blobs.len() {
             let db = self.module.data_blobs[di]
-            if db.name.starts_with("__taut_bstr_") && db.bytes.len() == bs.len() {
+            if db.name.starts_with("__taut_bstr_") && !db.name.starts_with("__taut_bstr_const_")
+                && db.bytes.len() == bs.len() {
                 var same = true
                 var bi = 0
                 while bi < bs.len() && bi < db.bytes.len() {
@@ -223,7 +224,8 @@ impl AstLowerer {
             di = mir_inc(di)
         }
         if sym.is_empty() {
-            sym = "__taut_bstr_" ++ text.from_int(self.module.data_blobs.len())
+            let fn_tag = if self.cur_fn.name.is_empty() { "mod" } else { self.cur_fn.name }
+            sym = "__taut_bstr_" ++ fn_tag ++ "_" ++ text.from_int(self.module.data_blobs.len())
             discard self.module.add_rodata_blob(sym, bs, 1, "")
         }
         let ptr_v = self.fresh_val(MirType.ptr_ty())

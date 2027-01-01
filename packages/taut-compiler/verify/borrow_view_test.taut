@@ -891,17 +891,18 @@ fn t_neg() {
     let r_neg = PureVerifier.check_source(neg_list, false)
     testing.assert_true(!r_neg.ok && r_neg.has_code(DiagCode.E0410), "NEG: unguarded xs[0] MUST still emit E0410")
 
-    // 3. Positive: runtime non-test `assert n >= 29` traps on false so continuation safely indexes `buf[n - 29]`
-    let pos_rt_assert = """
-pub pure fn read_tail(buf Bytes) u8 {
-    let n = len(buf)
-    assert n >= 29
-    let t = n - 29
-    buf[t]
+    // 3. Negative (DEF-228 bug 9): unproved non-test `assert` MUST NOT refine env or bypass postconditions!
+    let neg_rt_assert = """
+pub pure fn assert_no_poison(x int) int
+    requires x >= 0 && x <= 10
+    ensures result == x
+{
+    assert x == 0
+    0
 }
 """
-    let r_rt = PureVerifier.check_source(pos_rt_assert, false)
-    testing.assert_true(r_rt.ok, "POS: runtime assert n >= 29 must refine continuation for buf[n - 29]")
+    let r_rt = PureVerifier.check_source(neg_rt_assert, false)
+    testing.assert_true(!r_rt.ok && !r_rt.all_clauses_proved(), "NEG (DEF-228 bug 9): unproved non-test assert must NOT poison env")
 
     // 4. Negative: `@verify.checkfree` with runtime `assert n >= 29` MUST still fail closed with E0622!
     let neg_cf = """
@@ -909,7 +910,7 @@ pub pure fn read_tail(buf Bytes) u8 {
 pub pure fn bad_cf_tail(buf Bytes) u8 {
     let n = len(buf)
     assert n >= 29
-    buf[n - 29]
+    if n >= 29 { buf[n - 29] } else { 0u8 }
 }
 """
     let r_cf = PureVerifier.check_source(neg_cf, false)

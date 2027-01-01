@@ -1199,7 +1199,7 @@ impl DepTautMetaCache {
         let audit_root = cov_resolve_audit_root(pdir, pdir)
         let entry_file = if fs.is_dir(norm_p) { "" } else { norm_p }
         let dsb = DepTautMetaCache.try_prepare_entry_with_dep_stubs_mode(
-            pdir, entry_file, audit_root, opts, false, path
+            pdir, entry_file, audit_root, opts, opts.check_include_tests, path
         ) ?? return None
         let comb_parsed = match syntax.Parser.parse_source(dsb.comb_src) {
             Ok(p) => p
