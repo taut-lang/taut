@@ -56,16 +56,23 @@ jobs:
           entries = [
               {
                   "target": "aarch64-apple-darwin",
-                  "extra_targets": "x86_64-apple-darwin",
-                  "label": "aarch64 + x86_64-apple-darwin",
                   "os": "macos-latest",
                   "ext": "tar.gz",
+                  "is_native": True,
+                  "linux_pkg": False,
+              },
+              {
+                  "target": "x86_64-apple-darwin",
+                  "os": "macos-latest",
+                  "ext": "tar.gz",
+                  "is_native": False,
                   "linux_pkg": False,
               },
               {
                   "target": "x86_64-unknown-linux-gnu",
                   "os": "ubuntu-latest",
                   "ext": "tar.gz",
+                  "is_native": True,
                   "linux_pkg": True,
                   "deb_arch": "amd64",
                   "rpm_arch": "x86_64",
@@ -74,6 +81,7 @@ jobs:
                   "target": "aarch64-unknown-linux-gnu",
                   "os": "ubuntu-24.04-arm",
                   "ext": "tar.gz",
+                  "is_native": True,
                   "linux_pkg": True,
                   "deb_arch": "arm64",
                   "rpm_arch": "aarch64",
@@ -82,12 +90,14 @@ jobs:
                   "target": "x86_64-pc-windows-msvc",
                   "os": "windows-latest",
                   "ext": "zip",
+                  "is_native": True,
                   "linux_pkg": False,
               },
               {
                   "target": "aarch64-pc-windows-msvc",
                   "os": "windows-11-arm",
                   "ext": "zip",
+                  "is_native": True,
                   "linux_pkg": False,
               },
           ]
@@ -102,7 +112,7 @@ jobs:
     name: Package (${{ matrix.label || matrix.target }})
     needs: prepare-matrix
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 30
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
@@ -264,10 +274,10 @@ jobs:
                 --std "${PWD}/${PKG_DIR}/share/taut/std" \
                 --out-dir "${PKG_DIR}/share/taut/tautpkg" \
                 --opt O2 || echo "WARN: precompile-std skipped on ${TARGET}"
-            elif [ "${TARGET}" = "x86_64-apple-darwin" ] && [ -x "taut-${TAG}-aarch64-apple-darwin/bin/tautc" ]; then
-              echo "Cross-building standalone Pure-Taut compiler (bin/tautc + bin/taut) for x86_64-apple-darwin via Kova..."
+            elif [ "${TARGET}" = "x86_64-apple-darwin" ]; then
+              echo "Cross-building standalone Pure-Taut compiler (bin/tautc + bin/taut) for x86_64-apple-darwin via 1-hop rolling Pure-Taut seed..."
               env -u TAUT_PACKAGES_DIR TAUT_STD_DIR="${PWD}/std" \
-                "./taut-${TAG}-aarch64-apple-darwin/bin/tautc" build --allow-partial-coverage --opt O2 \
+                ./target/release/taut build --allow-partial-coverage --backend kova --opt O2 \
                 --target x86_64-macos \
                 packages/taut-compiler/driver/cli.taut \
                 -o "${PKG_DIR}/bin/tautc"
@@ -284,12 +294,7 @@ jobs:
             ls -lh "dist/${PKG_DIR}.tar.gz"
           }
 
-          package_one "${{ matrix.target }}" "true"
-          if [ "${{ github.event_name }}" != "pull_request" ]; then
-            for EXTRA_TARGET in ${{ matrix.extra_targets }}; do
-              package_one "${EXTRA_TARGET}" "false"
-            done
-          fi
+          package_one "${{ matrix.target }}" "${{ matrix.is_native }}"
 
       - name: Package, build Pure-Taut `tautc.exe` & smoke-test archive (Windows)
         if: runner.os == 'Windows'
